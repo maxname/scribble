@@ -1,0 +1,254 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AuthUser } from "../auth.ts";
+import { StoreError } from "../db/errors.ts";
+import type { Role } from "../permissions.ts";
+import { createApp } from "./app.ts";
+import type { ApiStore } from "./store.ts";
+
+const PID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
+const PAGE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const ORIGIN = "http://localhost:5173";
+
+const alice: AuthUser = { id: "alice", name: "alice", email: "alice@scribble.test" };
+
+// Every store method fails loudly unless a test stubs it.
+function stubStore(overrides: Partial<ApiStore> = {}): ApiStore {
+  const handler: ProxyHandler<object> = {
+    get: (_, key: string) =>
+      key in overrides
+        ? overrides[key as keyof ApiStore]
+        : key === "upsertUser"
+          ? async () => {}
+          : async () => {
+              throw new Error(`store.${key} was not stubbed`);
+            },
+  };
+  return new Proxy({}, handler) as ApiStore;
+}
+
+// `role` is the caller's role in every project (null = not a member).
+function setup(store: ApiStore, role: Role | null = "owner") {
+  const notifier = { closeDocuments: vi.fn() };
+  const withRole = new Proxy(store, {
+    get: (target, key) => (key === "getProjectRole" ? async () => role : Reflect.get(target, key)),
+  });
+  const app = createApp({
+    verifyToken: async (token) => {
+      if (token !== "good") {
+        throw new Error("bad token");
+      }
+      return alice;
+    },
+    store: withRole,
+    notifier,
+    corsOrigins: [ORIGIN],
+  });
+  const request = (method: string, path: string, body?: unknown, token = "good") =>
+    app.request(path, {
+      method,
+      headers: {
+        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(body !== undefined && { "Content-Type": "application/json" }),
+      },
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+    });
+  return { app, request, notifier };
+}
+
+async function errorOf(response: Response) {
+  return ((await response.json()) as { error: { code: string } }).error.code;
+}
+
+describe("authentication", () => {
+  it("rejects requests without a bearer token", async () => {
+    const { request } = setup(stubStore());
+    const response = await request("GET", "/api/me", undefined, "");
+    expect(response.status).toBe(401);
+    expect(await errorOf(response)).toBe("unauthorized");
+  });
+
+  it("rejects invalid tokens", async () => {
+    const { request } = setup(stubStore());
+    const response = await request("GET", "/api/me", undefined, "forged");
+    expect(response.status).toBe(401);
+  });
+
+  it("upserts the user and returns them from /me", async () => {
+    const upsertUser = vi.fn(async () => {});
+    const { request } = setup(stubStore({ upsertUser }));
+    const response = await request("GET", "/api/me");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(alice);
+    expect(upsertUser).toHaveBeenCalledWith(alice);
+  });
+
+  it("maps an email clash on upsert to 409", async () => {
+    const { request } = setup(
+      stubStore({
+        upsertUser: async () => {
+          throw new StoreError("email_taken");
+        },
+      }),
+    );
+    const response = await request("GET", "/api/me");
+    expect(response.status).toBe(409);
+    expect(await errorOf(response)).toBe("email_taken");
+  });
+});
+
+describe("CORS", () => {
+  it("answers preflight from allowed origins without a token", async () => {
+    const { app } = setup(stubStore());
+    const response = await app.request("/api/projects", {
+      method: "OPTIONS",
+      headers: {
+        Origin: ORIGIN,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+      },
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("access-control-allow-origin")).toBe(ORIGIN);
+  });
+
+  it("does not allow other origins", async () => {
+    const { app } = setup(stubStore());
+    const response = await app.request("/api/projects", {
+      method: "OPTIONS",
+      headers: { Origin: "http://evil.example", "Access-Control-Request-Method": "GET" },
+    });
+    expect(response.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
+describe("authorization", () => {
+  it("hides projects from non-members with 404", async () => {
+    const { request } = setup(stubStore(), null);
+    const response = await request("GET", `/api/projects/${PID}/pages`);
+    expect(response.status).toBe(404);
+    expect(await errorOf(response)).toBe("not_found");
+  });
+
+  it("returns 403 to members lacking the action", async () => {
+    const { request } = setup(stubStore(), "viewer");
+    const response = await request("POST", `/api/projects/${PID}/pages`, { name: "New" });
+    expect(response.status).toBe(403);
+    expect(await errorOf(response)).toBe("forbidden");
+  });
+
+  it("lets editors create pages", async () => {
+    const createPage = vi.fn(async () => ({ id: PAGE }) as never);
+    const { request } = setup(stubStore({ createPage }), "editor");
+    const response = await request("POST", `/api/projects/${PID}/pages`, { name: "  New  " });
+    expect(response.status).toBe(201);
+    expect(createPage).toHaveBeenCalledWith(PID, "New", alice.id);
+  });
+
+  it("treats malformed ids as not found", async () => {
+    const { request } = setup(stubStore());
+    expect((await request("GET", "/api/projects/not-a-uuid")).status).toBe(404);
+    expect((await request("GET", `/api/projects/${PID}/pages/123`)).status).toBe(404);
+  });
+
+  it("lets a member leave but not remove others", async () => {
+    const changeMember = vi.fn(async () => null);
+    const listProjectDocumentNames = vi.fn(async () => [`page:${PAGE}`]);
+    const { request, notifier } = setup(
+      stubStore({ changeMember, listProjectDocumentNames }),
+      "viewer",
+    );
+
+    expect((await request("DELETE", `/api/projects/${PID}/members/someone-else`)).status).toBe(403);
+    expect(changeMember).not.toHaveBeenCalled();
+
+    expect((await request("DELETE", `/api/projects/${PID}/members/${alice.id}`)).status).toBe(204);
+    expect(changeMember).toHaveBeenCalledWith(PID, { type: "remove", userId: alice.id }, alice.id);
+    expect(notifier.closeDocuments).toHaveBeenCalledWith([`page:${PAGE}`]);
+  });
+});
+
+describe("validation and errors", () => {
+  it("rejects invalid names with field details", async () => {
+    const { request } = setup(stubStore());
+    const response = await request("POST", "/api/projects", { name: "   " });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "validation",
+        message: "name must be 1-120 characters",
+        details: { field: "name" },
+      },
+    });
+  });
+
+  it("rejects malformed JSON", async () => {
+    const { request } = setup(stubStore());
+    const response = await request("POST", "/api/projects", "{not json");
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe("validation");
+  });
+
+  it("maps store errors to HTTP statuses", async () => {
+    const { request } = setup(
+      stubStore({
+        deletePage: async () => {
+          throw new StoreError("last_page", "a project must keep at least one page");
+        },
+      }),
+    );
+    const response = await request("DELETE", `/api/projects/${PID}/pages/${PAGE}`);
+    expect(response.status).toBe(409);
+    expect(await errorOf(response)).toBe("last_page");
+  });
+
+  it("reports unknown emails on invite as user_not_found", async () => {
+    const { request } = setup(stubStore({ findUserByEmail: async () => null }));
+    const response = await request("POST", `/api/projects/${PID}/members`, {
+      email: "ghost@scribble.test",
+      role: "viewer",
+    });
+    expect(response.status).toBe(404);
+    expect(await errorOf(response)).toBe("user_not_found");
+  });
+
+  it("hides internal errors", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { request } = setup(
+      stubStore({
+        listProjects: async () => {
+          throw new Error("connection refused at 10.0.0.5");
+        },
+      }),
+    );
+    const response = await request("GET", "/api/projects");
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: { code: "internal", message: "internal server error" },
+    });
+  });
+
+  it("returns 404 for unknown routes", async () => {
+    const { request } = setup(stubStore());
+    expect((await request("GET", "/api/nope")).status).toBe(404);
+  });
+});
+
+describe("collab re-authorization", () => {
+  it("closes the deleted page's document", async () => {
+    const { request, notifier } = setup(stubStore({ deletePage: async () => `page:${PAGE}` }));
+    expect((await request("DELETE", `/api/projects/${PID}/pages/${PAGE}`)).status).toBe(204);
+    expect(notifier.closeDocuments).toHaveBeenCalledWith([`page:${PAGE}`]);
+  });
+
+  it("closes all project documents after a role change", async () => {
+    const { request, notifier } = setup(
+      stubStore({
+        changeMember: async () => ({ userId: "bob", name: "bob", email: "b@x.io", role: "viewer" }),
+        listProjectDocumentNames: async () => [`page:${PAGE}`, `component:${PID}`],
+      }),
+    );
+    const response = await request("PATCH", `/api/projects/${PID}/members/bob`, { role: "viewer" });
+    expect(response.status).toBe(200);
+    expect(notifier.closeDocuments).toHaveBeenCalledWith([`page:${PAGE}`, `component:${PID}`]);
+  });
+});

@@ -1,0 +1,99 @@
+import type { Pool } from "pg";
+import type { AuthUser } from "../auth.ts";
+import { listProjectDocumentNames } from "../db/access.ts";
+import {
+  type ComponentRecord,
+  createComponent,
+  deleteComponent,
+  listComponents,
+  renameComponent,
+} from "../db/components.ts";
+import { changeMember, getProjectRole, listMembers, type MemberRecord } from "../db/members.ts";
+import {
+  createPage,
+  deletePage,
+  getPage,
+  listPages,
+  type PageRecord,
+  renamePage,
+  reorderPages,
+} from "../db/pages.ts";
+import {
+  createProject,
+  deleteProject,
+  getProject,
+  listProjects,
+  type ProjectRecord,
+  renameProject,
+} from "../db/projects.ts";
+import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
+import type { MemberChange, Role } from "../permissions.ts";
+
+// Everything the REST API needs from persistence. Routes depend on this
+// interface so they can be tested with an in-memory fake.
+export interface ApiStore {
+  upsertUser(user: AuthUser): Promise<void>;
+  findUserByEmail(email: string): Promise<UserRecord | null>;
+  getProjectRole(projectId: string, userId: string): Promise<Role | null>;
+  listProjectDocumentNames(projectId: string): Promise<string[]>;
+
+  listProjects(userId: string): Promise<ProjectRecord[]>;
+  getProject(projectId: string, userId: string): Promise<ProjectRecord | null>;
+  createProject(userId: string, name: string): Promise<{ project: ProjectRecord }>;
+  renameProject(projectId: string, name: string): Promise<boolean>;
+  deleteProject(projectId: string): Promise<string[]>;
+
+  listMembers(projectId: string): Promise<MemberRecord[]>;
+  changeMember(
+    projectId: string,
+    change: MemberChange,
+    actorId: string,
+  ): Promise<MemberRecord | null>;
+
+  listPages(projectId: string): Promise<PageRecord[]>;
+  getPage(projectId: string, pageId: string): Promise<PageRecord | null>;
+  createPage(projectId: string, name: string, userId: string): Promise<PageRecord>;
+  renamePage(projectId: string, pageId: string, name: string): Promise<PageRecord | null>;
+  reorderPages(projectId: string, ids: readonly string[]): Promise<PageRecord[]>;
+  deletePage(projectId: string, pageId: string): Promise<string>;
+
+  listComponents(projectId: string): Promise<ComponentRecord[]>;
+  createComponent(projectId: string, name: string, userId: string): Promise<ComponentRecord>;
+  renameComponent(
+    projectId: string,
+    componentId: string,
+    name: string,
+  ): Promise<ComponentRecord | null>;
+  deleteComponent(projectId: string, componentId: string): Promise<boolean>;
+}
+
+export function createPgStore(pool: Pool): ApiStore {
+  return {
+    upsertUser: (user) => upsertUser(pool, user),
+    findUserByEmail: (email) => findUserByEmail(pool, email),
+    getProjectRole: (projectId, userId) => getProjectRole(pool, projectId, userId),
+    listProjectDocumentNames: (projectId) => listProjectDocumentNames(pool, projectId),
+
+    listProjects: (userId) => listProjects(pool, userId),
+    getProject: (projectId, userId) => getProject(pool, projectId, userId),
+    createProject: (userId, name) => createProject(pool, userId, name),
+    renameProject: (projectId, name) => renameProject(pool, projectId, name),
+    deleteProject: (projectId) => deleteProject(pool, projectId),
+
+    listMembers: (projectId) => listMembers(pool, projectId),
+    changeMember: (projectId, change, actorId) => changeMember(pool, projectId, change, actorId),
+
+    listPages: (projectId) => listPages(pool, projectId),
+    getPage: (projectId, pageId) => getPage(pool, projectId, pageId),
+    createPage: (projectId, name, userId) => createPage(pool, projectId, name, userId),
+    renamePage: (projectId, pageId, name) => renamePage(pool, projectId, pageId, name),
+    reorderPages: (projectId, ids) => reorderPages(pool, projectId, ids),
+    deletePage: (projectId, pageId) => deletePage(pool, projectId, pageId),
+
+    listComponents: (projectId) => listComponents(pool, projectId),
+    createComponent: (projectId, name, userId) => createComponent(pool, projectId, name, userId),
+    renameComponent: (projectId, componentId, name) =>
+      renameComponent(pool, projectId, componentId, name),
+    deleteComponent: (projectId, componentId) => deleteComponent(pool, projectId, componentId),
+  };
+}
