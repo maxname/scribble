@@ -7,7 +7,7 @@ import { createApp } from "./api/app.ts";
 import type { CollabNotifier } from "./api/context.ts";
 import { createPgStore } from "./api/store.ts";
 import { createTokenVerifier } from "./auth.ts";
-import { type CollabContext, createCollabHooks } from "./collab.ts";
+import { type CollabContext, closeDocumentSockets, createCollabHooks } from "./collab.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { runMigrations } from "./migrate.ts";
@@ -51,11 +51,7 @@ await collabServer.listen();
 // With several server instances only this one closes its connections right
 // away; the others re-check on the next token sync or reconnect.
 const notifier: CollabNotifier = {
-  closeDocuments(names) {
-    for (const name of names) {
-      collabServer.hocuspocus.closeConnections(name);
-    }
-  },
+  closeDocuments: (names) => void closeDocumentSockets(collabServer.hocuspocus, names),
 };
 
 const app = createApp({

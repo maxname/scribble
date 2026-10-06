@@ -32,6 +32,38 @@ interface TokenSyncData {
 // Clients only learn "permission denied"; the reason stays in the server log.
 class CollabAccessError extends Error {}
 
+// The subset of the Hocuspocus instance needed to drop connections.
+interface CollabDocuments {
+  documents: Map<
+    string,
+    { getConnections(): Array<{ webSocket: { close(code?: number, reason?: string): void } }> }
+  >;
+}
+
+export const ACCESS_CHANGED = { code: 4403, reason: "access changed" } as const;
+
+// Makes clients of these documents reconnect so they are re-authorized with
+// their current permissions (after a delete, role change or removal).
+// Hocuspocus' own closeConnections() only closes the document inside the
+// multiplexed socket: updates stop, but the provider neither reconnects nor
+// learns that access changed. Closing the socket triggers the provider's
+// normal reconnect, which re-authenticates every document on that socket.
+export function closeDocumentSockets(
+  hocuspocus: CollabDocuments,
+  names: readonly string[],
+): number {
+  const sockets = new Set<{ close(code?: number, reason?: string): void }>();
+  for (const name of new Set(names)) {
+    for (const connection of hocuspocus.documents.get(name)?.getConnections() ?? []) {
+      sockets.add(connection.webSocket);
+    }
+  }
+  for (const socket of sockets) {
+    socket.close(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
+  }
+  return sockets.size;
+}
+
 export function createCollabHooks({
   verifyToken,
   getDocumentAccess,

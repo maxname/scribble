@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "./auth.ts";
-import { type CollabContext, createCollabHooks } from "./collab.ts";
+import {
+  ACCESS_CHANGED,
+  type CollabContext,
+  closeDocumentSockets,
+  createCollabHooks,
+} from "./collab.ts";
 import type { DocumentAccess } from "./db/access.ts";
 
 const ID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
@@ -112,5 +117,33 @@ describe("onTokenSync", () => {
   it("closes the connection when the new token is invalid", async () => {
     const { onTokenSync } = hooks({ role: "editor", projectId: PROJECT, deleted: false }, false);
     await expect(onTokenSync(data)).rejects.toThrow("forbidden");
+  });
+});
+
+describe("closeDocumentSockets", () => {
+  const socket = () => ({ close: vi.fn() });
+
+  it("closes each affected socket once, even when it carries several documents", () => {
+    const shared = socket();
+    const other = socket();
+    const untouched = socket();
+    const hocuspocus = {
+      documents: new Map([
+        ["page:a", { getConnections: () => [{ webSocket: shared }, { webSocket: other }] }],
+        ["page:b", { getConnections: () => [{ webSocket: shared }] }],
+        ["page:c", { getConnections: () => [{ webSocket: untouched }] }],
+      ]),
+    };
+
+    expect(closeDocumentSockets(hocuspocus, ["page:a", "page:b", "page:a"])).toBe(2);
+
+    expect(shared.close).toHaveBeenCalledOnce();
+    expect(shared.close).toHaveBeenCalledWith(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
+    expect(other.close).toHaveBeenCalledOnce();
+    expect(untouched.close).not.toHaveBeenCalled();
+  });
+
+  it("ignores documents that are not loaded", () => {
+    expect(closeDocumentSockets({ documents: new Map() }, ["page:missing"])).toBe(0);
   });
 });
