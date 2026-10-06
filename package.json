@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit"
@@ -28,9 +28,11 @@
   "dependencies": {
     "@hocuspocus/provider": "^4.7.0",
     "@hocuspocus/server": "^4.7.0",
+    "oidc-client-ts": "^3.5.0",
     "pixi.js": "^8.22.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "react-oidc-context": "^3.3.1",
     "yjs": "^13.6.33"
   }
 }
