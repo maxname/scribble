@@ -3,6 +3,7 @@ import { createRemoteJWKSet, type JWTVerifyGetKey, jwtVerify } from "jose";
 export interface AuthUser {
   id: string;
   name: string;
+  email: string;
 }
 
 export interface VerifierOptions {
@@ -30,8 +31,13 @@ export function createTokenVerifier({
     if (!payload.sub) {
       throw new Error("token has no subject");
     }
+    // Members are invited by email, so every user must have one.
+    const email = payload.email;
+    if (typeof email !== "string" || email === "") {
+      throw new Error("token has no email claim");
+    }
 
-    const name = payload.preferred_username ?? payload.email ?? payload.sub;
-    return { id: payload.sub, name: String(name) };
+    const name = payload.preferred_username ?? email;
+    return { id: payload.sub, name: String(name), email };
   };
 }

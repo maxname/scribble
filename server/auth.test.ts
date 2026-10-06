@@ -30,17 +30,27 @@ describe("createTokenVerifier", () => {
   const verify = () =>
     createTokenVerifier({ issuer, clientId, getKey: async () => keys.publicKey });
 
+  const email = "dev@scribble.local";
+
   it("accepts a valid token and returns the user", async () => {
-    const token = await sign({ sub: "user-1", azp: clientId, preferred_username: "dev" });
-    await expect(verify()(token)).resolves.toEqual({ id: "user-1", name: "dev" });
+    const token = await sign({ sub: "user-1", azp: clientId, preferred_username: "dev", email });
+    await expect(verify()(token)).resolves.toEqual({ id: "user-1", name: "dev", email });
   });
 
-  it("falls back to email, then sub, for the display name", async () => {
-    const withEmail = await sign({ sub: "user-1", azp: clientId, email: "dev@scribble.local" });
-    await expect(verify()(withEmail)).resolves.toMatchObject({ name: "dev@scribble.local" });
+  it("falls back to the email for the display name", async () => {
+    const token = await sign({ sub: "user-1", azp: clientId, email });
+    await expect(verify()(token)).resolves.toEqual({ id: "user-1", name: email, email });
+  });
 
-    const bare = await sign({ sub: "user-1", azp: clientId });
-    await expect(verify()(bare)).resolves.toMatchObject({ name: "user-1" });
+  it("rejects a token without an email claim", async () => {
+    const missing = await sign({ sub: "user-1", azp: clientId, preferred_username: "dev" });
+    await expect(verify()(missing)).rejects.toThrow(/email/);
+
+    const empty = await sign({ sub: "user-1", azp: clientId, email: "" });
+    await expect(verify()(empty)).rejects.toThrow(/email/);
+
+    const notString = await sign({ sub: "user-1", azp: clientId, email: 42 });
+    await expect(verify()(notString)).rejects.toThrow(/email/);
   });
 
   it("rejects a token from another issuer", async () => {
