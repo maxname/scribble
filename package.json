@@ -15,6 +15,7 @@
     "dev:server": "node --env-file-if-exists=.env --watch server/index.ts",
     "start:server": "node --env-file-if-exists=.env server/index.ts",
     "test": "vitest run",
+    "test:db": "DB_TESTS=1 vitest run",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit"

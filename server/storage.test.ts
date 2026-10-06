@@ -19,13 +19,28 @@ describe("createDocumentStore", () => {
     await expect(createDocumentStore(pool).fetch("missing")).resolves.toBeNull();
   });
 
-  it("upserts the state by document name", async () => {
+  const ID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
+  const state = new Uint8Array([9, 8, 7]);
+
+  it("upserts a page document only while its page exists", async () => {
     const { pool, query } = fakePool();
-    const state = new Uint8Array([9, 8, 7]);
-    await createDocumentStore(pool).store("room-1", state);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("on conflict (name) do update"), [
-      "room-1",
-      state,
-    ]);
+    await createDocumentStore(pool).store(`page:${ID}`, state);
+    const [sql, params] = query.mock.calls[0] ?? [];
+    expect(sql).toMatch(/where exists \(select 1 from pages where id = \$3\)/);
+    expect(sql).toMatch(/on conflict \(name\) do update/);
+    expect(params).toEqual([`page:${ID}`, state, ID]);
+  });
+
+  it("checks the components table for component documents", async () => {
+    const { pool, query } = fakePool();
+    await createDocumentStore(pool).store(`component:${ID}`, state);
+    expect(String(query.mock.calls[0]?.[0])).toMatch(/from components where id = \$3/);
+  });
+
+  it("never persists documents with unknown names", async () => {
+    const { pool, query } = fakePool();
+    await createDocumentStore(pool).store("shared-note", state);
+    await createDocumentStore(pool).store("page:not-a-uuid", state);
+    expect(query).not.toHaveBeenCalled();
   });
 });

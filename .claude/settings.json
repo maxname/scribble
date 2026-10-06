@@ -4,6 +4,7 @@
       "Bash(pnpm exec biome *)",
       "Bash(pnpm exec tsc *)",
       "Bash(pnpm test)",
+      "Bash(pnpm test:db)",
       "Bash(pnpm dev)",
       "Bash(pnpm build)",
       "Bash(pnpm preview)",

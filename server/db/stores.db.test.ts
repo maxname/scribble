@@ -1,0 +1,364 @@
+import { randomUUID } from "node:crypto";
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AuthUser } from "../auth.ts";
+import { formatDocumentName } from "../documents.ts";
+import { createDocumentStore } from "../storage.ts";
+import { getDocumentAccess, listProjectDocumentNames } from "./access.ts";
+import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
+import { StoreError } from "./errors.ts";
+import { changeMember, getProjectRole, listMembers } from "./members.ts";
+import { createPage, deletePage, getPage, listPages, renamePage, reorderPages } from "./pages.ts";
+import {
+  createProject,
+  deleteProject,
+  getProject,
+  listProjects,
+  renameProject,
+} from "./projects.ts";
+import { createTestDatabase, type TestDatabase } from "./testing.ts";
+import { findUserByEmail, upsertUser } from "./users.ts";
+
+let db: TestDatabase;
+let pool: pg.Pool;
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  pool = db.pool;
+}, 30_000);
+
+afterAll(async () => {
+  await db?.drop();
+});
+
+let seq = 0;
+async function newUser(label = "user"): Promise<AuthUser> {
+  seq++;
+  const user = {
+    id: `sub-${label}-${seq}`,
+    name: `${label}${seq}`,
+    email: `${label}${seq}@scribble.test`,
+  };
+  await upsertUser(pool, user);
+  return user;
+}
+
+async function newProject(owner: AuthUser) {
+  return createProject(pool, owner.id, "Board");
+}
+
+async function expectStoreError(promise: Promise<unknown>, code: StoreError["code"]) {
+  await expect(promise).rejects.toSatisfy(
+    (error: unknown) => error instanceof StoreError && error.code === code,
+  );
+}
+
+describe("users", () => {
+  it("inserts, updates and finds users by email case-insensitively", async () => {
+    const user = await newUser("alice");
+    await upsertUser(pool, { ...user, name: "Alice Renamed" });
+
+    const found = await findUserByEmail(pool, user.email.toUpperCase());
+    expect(found).toEqual({ id: user.id, name: "Alice Renamed", email: user.email });
+    expect(await findUserByEmail(pool, "nobody@scribble.test")).toBeNull();
+  });
+
+  it("rejects a second account with the same email", async () => {
+    const user = await newUser("bob");
+    await expectStoreError(
+      upsertUser(pool, { id: "another-sub", name: "Bob 2", email: user.email.toUpperCase() }),
+      "email_taken",
+    );
+  });
+});
+
+describe("projects", () => {
+  it("creates a project with its creator as owner and a first page", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+
+    expect(project).toMatchObject({ name: "Board", role: "owner" });
+    expect(firstPage).toMatchObject({ projectId: project.id, name: "Page 1", position: 0 });
+    expect(await getProjectRole(pool, project.id, owner.id)).toBe("owner");
+    expect(await listPages(pool, project.id)).toHaveLength(1);
+  });
+
+  it("only shows projects to their members", async () => {
+    const owner = await newUser();
+    const outsider = await newUser();
+    const { project } = await newProject(owner);
+
+    expect((await listProjects(pool, owner.id)).map((p) => p.id)).toContain(project.id);
+    expect((await listProjects(pool, outsider.id)).map((p) => p.id)).not.toContain(project.id);
+    expect(await getProject(pool, project.id, outsider.id)).toBeNull();
+    expect(await getProject(pool, project.id, owner.id)).toMatchObject({ role: "owner" });
+  });
+
+  it("renames a project", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    expect(await renameProject(pool, project.id, "Renamed")).toBe(true);
+    expect(await getProject(pool, project.id, owner.id)).toMatchObject({ name: "Renamed" });
+    expect(await renameProject(pool, randomUUID(), "x")).toBe(false);
+  });
+
+  it("deletes a project with its pages, components, members and documents", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const component = await createComponent(pool, project.id, "Button", owner.id);
+    const docs = createDocumentStore(pool);
+    await docs.store(formatDocumentName("page", firstPage.id), new Uint8Array([1]));
+    await docs.store(formatDocumentName("component", component.id), new Uint8Array([2]));
+
+    const names = await deleteProject(pool, project.id);
+
+    expect(names.sort()).toEqual(
+      [
+        formatDocumentName("page", firstPage.id),
+        formatDocumentName("component", component.id),
+      ].sort(),
+    );
+    expect(await docs.fetch(formatDocumentName("page", firstPage.id))).toBeNull();
+    expect(await docs.fetch(formatDocumentName("component", component.id))).toBeNull();
+    expect(await getProjectRole(pool, project.id, owner.id)).toBeNull();
+    expect(await listPages(pool, project.id)).toEqual([]);
+  });
+});
+
+describe("members", () => {
+  it("adds, re-roles and removes members", async () => {
+    const owner = await newUser("owner");
+    const member = await newUser("member");
+    const { project } = await newProject(owner);
+
+    const added = await changeMember(
+      pool,
+      project.id,
+      { type: "add", userId: member.id, role: "viewer" },
+      owner.id,
+    );
+    expect(added).toEqual({
+      userId: member.id,
+      name: member.name,
+      email: member.email,
+      role: "viewer",
+    });
+
+    await changeMember(
+      pool,
+      project.id,
+      { type: "update", userId: member.id, role: "editor" },
+      owner.id,
+    );
+    expect((await listMembers(pool, project.id)).map((m) => [m.userId, m.role])).toEqual([
+      [owner.id, "owner"],
+      [member.id, "editor"],
+    ]);
+
+    const removed = await changeMember(
+      pool,
+      project.id,
+      { type: "remove", userId: member.id },
+      owner.id,
+    );
+    expect(removed).toBeNull();
+    expect(await getProjectRole(pool, project.id, member.id)).toBeNull();
+  });
+
+  it("rejects invalid membership changes", async () => {
+    const owner = await newUser();
+    const stranger = await newUser();
+    const { project } = await newProject(owner);
+
+    await expectStoreError(
+      changeMember(pool, project.id, { type: "add", userId: owner.id, role: "viewer" }, owner.id),
+      "already_member",
+    );
+    await expectStoreError(
+      changeMember(pool, project.id, { type: "remove", userId: stranger.id }, owner.id),
+      "not_member",
+    );
+    await expectStoreError(
+      changeMember(
+        pool,
+        project.id,
+        { type: "update", userId: owner.id, role: "editor" },
+        owner.id,
+      ),
+      "last_owner",
+    );
+    await expectStoreError(
+      changeMember(pool, project.id, { type: "remove", userId: owner.id }, owner.id),
+      "last_owner",
+    );
+    await expectStoreError(
+      changeMember(pool, randomUUID(), { type: "remove", userId: owner.id }, owner.id),
+      "not_found",
+    );
+  });
+
+  it("never loses the last owner under concurrent demotions", async () => {
+    const a = await newUser("a");
+    const b = await newUser("b");
+    const { project } = await newProject(a);
+    await changeMember(pool, project.id, { type: "add", userId: b.id, role: "owner" }, a.id);
+
+    const results = await Promise.allSettled([
+      changeMember(pool, project.id, { type: "update", userId: a.id, role: "viewer" }, a.id),
+      changeMember(pool, project.id, { type: "update", userId: b.id, role: "viewer" }, b.id),
+    ]);
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((r) => r.status === "rejected");
+    expect(rejected?.status === "rejected" && (rejected.reason as StoreError).code).toBe(
+      "last_owner",
+    );
+    const owners = (await listMembers(pool, project.id)).filter((m) => m.role === "owner");
+    expect(owners).toHaveLength(1);
+  });
+});
+
+describe("pages", () => {
+  it("appends pages, also under concurrent creates", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+
+    await Promise.all(
+      ["A", "B", "C", "D", "E"].map((name) => createPage(pool, project.id, name, owner.id)),
+    );
+
+    const pages = await listPages(pool, project.id);
+    expect(pages.map((p) => p.position)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(pages[0]?.name).toBe("Page 1");
+  });
+
+  it("renames a page only within its own project", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const { project: other } = await newProject(owner);
+
+    expect(await renamePage(pool, other.id, firstPage.id, "Hijack")).toBeNull();
+    expect(await renamePage(pool, project.id, firstPage.id, "Intro")).toMatchObject({
+      name: "Intro",
+    });
+    expect(await getPage(pool, other.id, firstPage.id)).toBeNull();
+  });
+
+  it("reorders pages and rejects an incomplete order", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const second = await createPage(pool, project.id, "Second", owner.id);
+    const third = await createPage(pool, project.id, "Third", owner.id);
+
+    const reordered = await reorderPages(pool, project.id, [third.id, firstPage.id, second.id]);
+    expect(reordered.map((p) => [p.name, p.position])).toEqual([
+      ["Third", 0],
+      ["Page 1", 1],
+      ["Second", 2],
+    ]);
+
+    await expectStoreError(
+      reorderPages(pool, project.id, [third.id, firstPage.id]),
+      "order_mismatch",
+    );
+    await expectStoreError(
+      reorderPages(pool, project.id, [third.id, firstPage.id, second.id, randomUUID()]),
+      "order_mismatch",
+    );
+  });
+
+  it("deletes a page with its document but keeps the last page", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const second = await createPage(pool, project.id, "Second", owner.id);
+    const docs = createDocumentStore(pool);
+    const name = formatDocumentName("page", second.id);
+    await docs.store(name, new Uint8Array([7]));
+
+    expect(await deletePage(pool, project.id, second.id)).toBe(name);
+    expect(await docs.fetch(name)).toBeNull();
+
+    await expectStoreError(deletePage(pool, project.id, firstPage.id), "last_page");
+    await expectStoreError(deletePage(pool, project.id, randomUUID()), "not_found");
+  });
+});
+
+describe("components", () => {
+  it("creates, lists, renames and soft-deletes components", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    const card = await createComponent(pool, project.id, "card", owner.id);
+    await createComponent(pool, project.id, "Button", owner.id);
+
+    expect((await listComponents(pool, project.id)).map((c) => c.name)).toEqual(["Button", "card"]);
+    expect(await renameComponent(pool, project.id, card.id, "Card")).toMatchObject({
+      name: "Card",
+    });
+
+    expect(await deleteComponent(pool, project.id, card.id)).toBe(true);
+    expect(await deleteComponent(pool, project.id, card.id)).toBe(false);
+    expect((await listComponents(pool, project.id)).map((c) => c.name)).toEqual(["Button"]);
+    expect(await renameComponent(pool, project.id, card.id, "Again")).toBeNull();
+  });
+});
+
+describe("document access", () => {
+  it("returns the member's role for page documents", async () => {
+    const owner = await newUser();
+    const viewer = await newUser();
+    const outsider = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    await changeMember(
+      pool,
+      project.id,
+      { type: "add", userId: viewer.id, role: "viewer" },
+      owner.id,
+    );
+    const ref = { kind: "page", id: firstPage.id } as const;
+
+    expect(await getDocumentAccess(pool, ref, owner.id)).toEqual({
+      role: "owner",
+      projectId: project.id,
+      deleted: false,
+    });
+    expect(await getDocumentAccess(pool, ref, viewer.id)).toMatchObject({ role: "viewer" });
+    expect(await getDocumentAccess(pool, ref, outsider.id)).toBeNull();
+    expect(await getDocumentAccess(pool, { kind: "page", id: randomUUID() }, owner.id)).toBeNull();
+  });
+
+  it("flags soft-deleted components and lists all project documents", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const component = await createComponent(pool, project.id, "Icon", owner.id);
+    const ref = { kind: "component", id: component.id } as const;
+
+    expect(await getDocumentAccess(pool, ref, owner.id)).toMatchObject({ deleted: false });
+    await deleteComponent(pool, project.id, component.id);
+    expect(await getDocumentAccess(pool, ref, owner.id)).toMatchObject({ deleted: true });
+
+    expect((await listProjectDocumentNames(pool, project.id)).sort()).toEqual(
+      [
+        formatDocumentName("component", component.id),
+        formatDocumentName("page", firstPage.id),
+      ].sort(),
+    );
+  });
+});
+
+describe("document store", () => {
+  it("does not resurrect the document of a deleted page", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    const page = await createPage(pool, project.id, "Doomed", owner.id);
+    const docs = createDocumentStore(pool);
+    const name = formatDocumentName("page", page.id);
+
+    await docs.store(name, new Uint8Array([1, 2]));
+    expect(await docs.fetch(name)).toEqual(Buffer.from([1, 2]));
+
+    await deletePage(pool, project.id, page.id);
+    // A late, debounced store from a connection that was still open.
+    await docs.store(name, new Uint8Array([3]));
+    expect(await docs.fetch(name)).toBeNull();
+  });
+});
