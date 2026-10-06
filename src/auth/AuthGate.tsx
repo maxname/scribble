@@ -1,5 +1,8 @@
 import { useAuth } from "react-oidc-context";
 import { Outlet, useLocation } from "react-router";
+import { Button } from "@/components/ui/button";
+import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
 
 // Renders the app only for signed-in users. Signing in remembers the current
 // path (see safeReturnTo) so deep links survive the Keycloak round-trip.
@@ -12,30 +15,36 @@ export function AuthGate() {
     });
 
   if (auth.isLoading) {
-    return <p className="centered">Loading…</p>;
-  }
-
-  if (auth.error) {
     return (
-      <main className="centered">
-        <h1>scribble</h1>
-        <p role="alert">Authentication error: {auth.error.message}</p>
-        <button type="button" onClick={signIn}>
-          Try again
-        </button>
-      </main>
+      <div className="flex h-svh items-center justify-center">
+        <Spinner aria-label="Loading" />
+      </div>
     );
   }
 
-  if (!auth.isAuthenticated) {
+  if (!auth.isAuthenticated || auth.error) {
     return (
-      <main className="centered">
-        <h1>scribble</h1>
-        <p>Sign in to see your projects.</p>
-        <button type="button" className="primary" onClick={signIn}>
-          Sign in
-        </button>
-      </main>
+      <div className="flex h-svh items-center justify-center p-4">
+        <Card className="w-full max-w-xs">
+          <CardHeader>
+            <CardTitle className="font-heading text-base">scribble</CardTitle>
+            <CardDescription>
+              {auth.error ? (
+                <span role="alert" className="text-destructive">
+                  Authentication error: {auth.error.message}
+                </span>
+              ) : (
+                "Collaborative diagrams. Sign in to see your projects."
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardFooter>
+            <Button className="w-full" onClick={signIn}>
+              {auth.error ? "Try again" : "Sign in"}
+            </Button>
+          </CardFooter>
+        </Card>
+      </div>
     );
   }
 

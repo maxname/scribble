@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import type { Project, Role } from "@/api/types";
+import { filterProjects, formatRelative } from "./filter";
+
+function project(name: string, role: Role, updatedAt: string): Project {
+  return { id: name, name, role, createdAt: updatedAt, updatedAt };
+}
+
+const projects = [
+  project("Roadmap", "owner", "2026-10-01T10:00:00.000Z"),
+  project("design system", "editor", "2026-10-03T10:00:00.000Z"),
+  project("Archive 10", "viewer", "2026-09-01T10:00:00.000Z"),
+  project("Archive 9", "owner", "2026-09-02T10:00:00.000Z"),
+];
+
+const names = (list: Project[]) => list.map((p) => p.name);
+
+describe("filterProjects", () => {
+  it("sorts by last update by default", () => {
+    expect(names(filterProjects(projects, { query: "", filter: "all", sort: "updated" }))).toEqual([
+      "design system",
+      "Roadmap",
+      "Archive 9",
+      "Archive 10",
+    ]);
+  });
+
+  it("sorts by name case-insensitively with natural numbers", () => {
+    expect(names(filterProjects(projects, { query: "", filter: "all", sort: "name" }))).toEqual([
+      "Archive 9",
+      "Archive 10",
+      "design system",
+      "Roadmap",
+    ]);
+  });
+
+  it("filters owned and shared projects", () => {
+    expect(names(filterProjects(projects, { query: "", filter: "mine", sort: "name" }))).toEqual([
+      "Archive 9",
+      "Roadmap",
+    ]);
+    expect(names(filterProjects(projects, { query: "", filter: "shared", sort: "name" }))).toEqual([
+      "Archive 10",
+      "design system",
+    ]);
+  });
+
+  it("searches names case-insensitively, ignoring surrounding spaces", () => {
+    expect(
+      names(filterProjects(projects, { query: "  ARCH ", filter: "all", sort: "name" })),
+    ).toEqual(["Archive 9", "Archive 10"]);
+    expect(filterProjects(projects, { query: "zzz", filter: "all", sort: "name" })).toEqual([]);
+  });
+
+  it("does not mutate the input", () => {
+    const copy = [...projects];
+    filterProjects(projects, { query: "", filter: "all", sort: "name" });
+    expect(projects).toEqual(copy);
+  });
+});
+
+describe("formatRelative", () => {
+  const now = Date.parse("2026-10-06T12:00:00.000Z");
+
+  it.each([
+    ["2026-10-06T11:59:40.000Z", "just now"],
+    ["2026-10-06T11:55:00.000Z", "5 minutes ago"],
+    ["2026-10-06T09:00:00.000Z", "3 hours ago"],
+    ["2026-10-05T12:00:00.000Z", "yesterday"],
+    ["2026-09-28T12:00:00.000Z", "last week"],
+    ["2025-10-06T12:00:00.000Z", "last year"],
+  ])("formats %s as %s", (iso, expected) => {
+    expect(formatRelative(iso, now)).toBe(expected);
+  });
+});

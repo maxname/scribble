@@ -3,7 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Cpath d='M9 21c3-8 6-10 8-6s5 2 6-4' stroke='%23fafafa' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
     <title>scribble</title>
+    <script>
+      // Apply the saved theme before the app loads, so dark mode never flashes light.
+      // next-themes (storageKey "scribble-theme") takes over once React runs.
+      try {
+        const theme = localStorage.getItem("scribble-theme") || "system";
+        const dark =
+          theme === "dark" ||
+          (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.add(dark ? "dark" : "light");
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      } catch {
+        // Storage unavailable (private mode etc.): next-themes falls back to the system theme.
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
