@@ -5,7 +5,7 @@ A page is an infinite canvas (canvas content not built yet). Each project has a 
 registry; permissions are per project: **owner / editor / viewer**.
 
 ## Stack
-- Frontend: React 19, TypeScript 7 (native/Go compiler), react-router, TanStack Query, Pixi.js (canvas, upcoming)
+- Frontend: React 19, TypeScript 7 (native/Go compiler), react-router, TanStack Query (server state), Zustand (UI state), shadcn/ui on Base UI + Tailwind v4, Zod + react-hook-form, Pixi.js (canvas, upcoming)
 - Realtime: Yjs + Hocuspocus
 - Backend: Node 24, Hono (REST), Hocuspocus (WebSocket) — one process
 - Data: PostgreSQL (plain SQL migrations), Redis
@@ -34,7 +34,16 @@ registry; permissions are per project: **owner / editor / viewer**.
 - Yjs documents are named `page:<uuid>` and `component:<uuid>` (`server/documents.ts`); anything else is rejected. Viewers (and everyone on a soft-deleted component) get read-only collab connections.
 - After deletes and permission changes the API closes the affected WebSockets (`closeDocumentSockets`), so clients reconnect and are re-authorized. Hocuspocus' own `closeConnections()` is not enough (it leaves the client idle). Only the instance that served the request closes immediately; others rely on token sync/reconnect.
 - Server code runs TypeScript natively on Node 24 (type stripping): relative imports in `server/` and `scripts/` need the `.ts` extension; no enums/namespaces.
-- Frontend: `src/api/client.ts` (fetch + bearer token, `ApiError`), `src/api/queries.ts` (TanStack Query hooks; invalidations are exact on purpose), `src/auth/AuthGate.tsx` (deep links survive sign-in via `safeReturnTo`), `src/collab/useCollabDoc.ts` (opens a page/component document, exposes `readOnly`).
+- Validation: request schemas live in `shared/schemas.ts` (Zod) and are used by the API (`parseInput`) and the forms (`zodResolver`). The client imports `@shared/schemas`; server code imports it by relative path.
+- Frontend data: `src/api/client.ts` (fetch + bearer token, `ApiError`), `src/api/queries.ts` (TanStack Query hooks; invalidations are exact on purpose), `src/auth/AuthGate.tsx` (deep links survive sign-in via `safeReturnTo`), `src/collab/useCollabDoc.ts` (opens a page/component document, exposes `readOnly`).
+- UI shell: browser-like tabs. Home is pinned; each open project is a tab. The **active tab is derived from the URL** (`/` or `/projects/:id[/pages/:pageId]`, see `src/shell/tabs-routing.ts`); the Zustand store (`src/tabs/store.ts`, pure logic in `src/tabs/model.ts`) only keeps open tabs (with the page last shown) and recents, persisted per user in localStorage. Project tab = resizable sidebar (pages, components) + canvas placeholder + Share dialog.
+
+## UI conventions (shadcn/ui)
+- Components are in `src/components/ui` (generated, `base-mira` style on **Base UI**): custom triggers use `render={<Button …/>}` (not `asChild`), `nativeButton={false}` when rendering a link, `Select` needs `items`, `ToggleGroup` values are arrays. Add components with `pnpm dlx shadcn@latest add <name>`; check docs with `pnpm dlx shadcn@latest docs <name>`.
+- Icons are Hugeicons (the preset's set) via `src/components/icon.tsx`; inside buttons use `data-icon`, no size classes.
+- Compact density; semantic color tokens only (no raw colors, no manual `dark:` overrides). Theme = next-themes (light/dark/system, `scribble-theme` key; `index.html` applies it before React loads).
+- Forms: `Field`/`FieldLabel`/`FieldError` + react-hook-form + the shared Zod schema. Mutation results go to toasts (`sonner`, `src/lib/notify.ts`).
+- Generated `src/components/ui/*` files carry a `biome-ignore-all` header; Biome's Tailwind parsing is enabled via `--css-parse-tailwind-directives` in the lint/format scripts (biome.json is protected by an ECC hook).
 
 ## Conventions
 - Use Biome for lint and formatting; do not add ESLint or Prettier.
