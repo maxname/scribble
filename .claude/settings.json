@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm exec biome *)",
+      "Bash(pnpm exec tsc *)",
+      "Bash(pnpm test)",
+      "Bash(pnpm run *)"
+    ],
+    "deny": [
+      "Bash(pnpm publish*)",
+      "Bash(npm publish*)"
+    ]
+  }
+}
