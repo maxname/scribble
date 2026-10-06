@@ -1,0 +1,41 @@
+// Response shapes of the REST API (server/db/*.ts records).
+
+export type Role = "owner" | "editor" | "viewer";
+
+export interface Me {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  role: Role;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Member {
+  userId: string;
+  name: string;
+  email: string;
+  role: Role;
+}
+
+export interface Page {
+  id: string;
+  projectId: string;
+  name: string;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Component {
+  id: string;
+  projectId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}

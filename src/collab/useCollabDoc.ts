@@ -8,10 +8,16 @@ export type CollabStatus = "connecting" | "synced" | "unauthorized" | "disconnec
 interface CollabState {
   doc: Y.Doc | null;
   status: CollabStatus;
+  // Viewers get a read-only connection: the server ignores their updates.
+  readOnly: boolean;
 }
 
-// Opens a shared Yjs document on the Hocuspocus server, authenticating with the
-// current OIDC access token. The provider is torn down on unmount or sign-out.
+const INITIAL: CollabState = { doc: null, status: "connecting", readOnly: false };
+
+// Opens a shared Yjs document (`page:<id>` / `component:<id>`) on the
+// Hocuspocus server, authenticating with the current OIDC access token. The
+// server re-authorizes on reconnect (it drops connections after permission
+// changes) and on token sync, which is sent whenever the token is renewed.
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -23,7 +29,8 @@ export function useCollabDoc(name: string, url: string): CollabState {
     tokenRef.current = accessToken;
   }, [accessToken]);
 
-  const [state, setState] = useState<CollabState>({ doc: null, status: "connecting" });
+  const providerRef = useRef<HocuspocusProvider | null>(null);
+  const [state, setState] = useState<CollabState>(INITIAL);
 
   useEffect(() => {
     if (!signedIn) {
@@ -31,31 +38,47 @@ export function useCollabDoc(name: string, url: string): CollabState {
     }
 
     const doc = new Y.Doc();
-    const setStatus = (status: CollabStatus) =>
-      setState((current) => (current.doc === doc ? { doc, status } : current));
-    setState({ doc, status: "connecting" });
+    const update = (patch: Partial<Omit<CollabState, "doc">>) =>
+      setState((current) => (current.doc === doc ? { ...current, ...patch } : current));
+    setState({ ...INITIAL, doc });
 
     const provider = new HocuspocusProvider({
       url,
       name,
       document: doc,
       token: () => tokenRef.current ?? "",
-      onSynced: () => setStatus("synced"),
-      onAuthenticationFailed: () => setStatus("unauthorized"),
-      onDisconnect: () => setStatus("disconnected"),
+      onAuthenticated: ({ scope }) => update({ readOnly: scope === "readonly" }),
+      onSynced: () => update({ status: "synced" }),
+      onAuthenticationFailed: () => update({ status: "unauthorized" }),
+      onDisconnect: () => update({ status: "disconnected" }),
       onStatus: ({ status }) => {
         if (status === "connecting") {
-          setStatus("connecting");
+          update({ status: "connecting" });
         }
       },
     });
+    providerRef.current = provider;
 
     return () => {
+      providerRef.current = null;
       provider.destroy();
       doc.destroy();
-      setState({ doc: null, status: "connecting" });
+      setState(INITIAL);
     };
   }, [signedIn, name, url]);
+
+  // Send renewed tokens to the server so it re-checks access (onTokenSync).
+  const lastSentToken = useRef(accessToken);
+  useEffect(() => {
+    if (!accessToken || accessToken === lastSentToken.current) {
+      return;
+    }
+    lastSentToken.current = accessToken;
+    const provider = providerRef.current;
+    if (provider?.isAuthenticated) {
+      provider.sendToken().catch(() => {});
+    }
+  }, [accessToken]);
 
   return state;
 }

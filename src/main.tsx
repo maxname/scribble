@@ -1,8 +1,14 @@
-import { StrictMode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type ReactNode, StrictMode, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthProvider } from "react-oidc-context";
+import { BrowserRouter, useNavigate } from "react-router";
 import { App } from "./App";
+import { ApiProvider } from "./api/ApiProvider";
+import { ApiError } from "./api/client";
 import { buildOidcConfig } from "./auth/config";
+import { safeReturnTo } from "./auth/returnTo";
+import "./styles.css";
 
 const oidcConfig = buildOidcConfig({
   authority: import.meta.env.VITE_OIDC_AUTHORITY ?? "http://localhost:8080/realms/scribble",
@@ -10,10 +16,33 @@ const oidcConfig = buildOidcConfig({
   origin: window.location.origin,
 });
 
-// Drop ?code&state from the URL once the sign-in callback has been processed.
-const onSigninCallback = () => {
-  window.history.replaceState({}, document.title, window.location.pathname);
-};
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 10_000,
+      // Client errors (404, 403, ...) will not fix themselves; retry only 5xx/network.
+      retry: (failures, error) =>
+        !(error instanceof ApiError && error.status < 500) && failures < 2,
+    },
+  },
+});
+
+// Inside the router so the sign-in callback can navigate back to the page the
+// user started from (and drop ?code&state from the URL).
+function OidcProvider({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
+  const onSigninCallback = useCallback(
+    (user?: { state?: unknown }) => {
+      void navigate(safeReturnTo(user?.state), { replace: true });
+    },
+    [navigate],
+  );
+  return (
+    <AuthProvider {...oidcConfig} onSigninCallback={onSigninCallback}>
+      {children}
+    </AuthProvider>
+  );
+}
 
 const container = document.getElementById("root");
 if (!container) {
@@ -22,8 +51,14 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    <AuthProvider {...oidcConfig} onSigninCallback={onSigninCallback}>
-      <App />
-    </AuthProvider>
+    <BrowserRouter>
+      <OidcProvider>
+        <QueryClientProvider client={queryClient}>
+          <ApiProvider>
+            <App />
+          </ApiProvider>
+        </QueryClientProvider>
+      </OidcProvider>
+    </BrowserRouter>
   </StrictMode>,
 );
