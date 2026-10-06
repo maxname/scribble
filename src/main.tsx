@@ -1,14 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ThemeProvider } from "next-themes";
 import { type ReactNode, StrictMode, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthProvider } from "react-oidc-context";
 import { BrowserRouter, useNavigate } from "react-router";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { App } from "./App";
 import { ApiProvider } from "./api/ApiProvider";
 import { ApiError } from "./api/client";
 import { buildOidcConfig } from "./auth/config";
 import { safeReturnTo } from "./auth/returnTo";
-import "./styles.css";
+import "./index.css";
 
 const oidcConfig = buildOidcConfig({
   authority: import.meta.env.VITE_OIDC_AUTHORITY ?? "http://localhost:8080/realms/scribble",
@@ -51,14 +54,25 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    <BrowserRouter>
-      <OidcProvider>
-        <QueryClientProvider client={queryClient}>
-          <ApiProvider>
-            <App />
-          </ApiProvider>
-        </QueryClientProvider>
-      </OidcProvider>
-    </BrowserRouter>
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="system"
+      enableSystem
+      disableTransitionOnChange
+      storageKey="scribble-theme"
+    >
+      <TooltipProvider>
+        <BrowserRouter>
+          <OidcProvider>
+            <QueryClientProvider client={queryClient}>
+              <ApiProvider>
+                <App />
+              </ApiProvider>
+            </QueryClientProvider>
+          </OidcProvider>
+        </BrowserRouter>
+        <Toaster position="bottom-right" />
+      </TooltipProvider>
+    </ThemeProvider>
   </StrictMode>,
 );

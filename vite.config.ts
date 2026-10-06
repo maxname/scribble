@@ -1,3 +1,5 @@
+import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { configDefaults, defineConfig } from "vitest/config";
 
@@ -6,7 +8,10 @@ import { configDefaults, defineConfig } from "vitest/config";
 const dbTests = process.env.DB_TESTS === "1";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: { "@": path.resolve(import.meta.dirname, "./src") },
+  },
   test: {
     environment: "node",
     include: dbTests ? ["**/*.db.test.ts"] : configDefaults.include,
