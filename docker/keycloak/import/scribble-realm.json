@@ -23,6 +23,7 @@
   ],
   "users": [
     {
+      "id": "e184cce7-eb64-4fea-bba4-be29ac0f93c1",
       "username": "dev",
       "enabled": true,
       "email": "dev@scribble.local",
@@ -30,6 +31,26 @@
       "firstName": "Dev",
       "lastName": "User",
       "credentials": [{ "type": "password", "value": "dev", "temporary": false }]
+    },
+    {
+      "id": "5b0f3c2a-7d1e-4c8b-9a6f-2e4d1c3b5a70",
+      "username": "editor",
+      "enabled": true,
+      "email": "editor@scribble.local",
+      "emailVerified": true,
+      "firstName": "Editor",
+      "lastName": "User",
+      "credentials": [{ "type": "password", "value": "editor", "temporary": false }]
+    },
+    {
+      "id": "8c2e4a6b-1f3d-4e5c-b7a9-0d2f4b6c8e91",
+      "username": "viewer",
+      "enabled": true,
+      "email": "viewer@scribble.local",
+      "emailVerified": true,
+      "firstName": "Viewer",
+      "lastName": "User",
+      "credentials": [{ "type": "password", "value": "viewer", "temporary": false }]
     }
   ]
 }

@@ -23,7 +23,7 @@ Collaborative whiteboard/canvas app.
 - Typecheck: `pnpm typecheck`
 - Local services (Postgres, Redis, Keycloak): `cp .env.example .env` once, then `docker compose up -d`
   - Postgres `localhost:5432`, Redis `localhost:6379`, Keycloak `http://localhost:8080` (admin/admin, dev only)
-  - OIDC: realm `scribble`, issuer `http://localhost:8080/realms/scribble`, public client `scribble-web` (code flow + PKCE S256, redirect `http://localhost:5173/*`), test user `dev` / `dev`
+  - OIDC: realm `scribble`, issuer `http://localhost:8080/realms/scribble`, public client `scribble-web` (code flow + PKCE S256, redirect `http://localhost:5173/*`), test users `dev`/`dev`, `editor`/`editor`, `viewer`/`viewer` (emails `<name>@scribble.local`; user ids are fixed in the realm JSON so `sub` stays stable across re-imports)
   - Realm is imported from `docker/keycloak/import/scribble-realm.json` only when the realm does not exist yet; to re-import, delete the realm in Keycloak or run `docker compose down -v`
 
 ## Conventions
