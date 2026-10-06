@@ -18,6 +18,8 @@ Collaborative whiteboard/canvas app.
 - Lint: `pnpm lint`
 - Format: `pnpm format`
 - Typecheck: `pnpm typecheck`
+- Local services (Postgres, Redis, Keycloak): `cp .env.example .env` once, then `docker compose up -d`
+  - Postgres `localhost:5432`, Redis `localhost:6379`, Keycloak `http://localhost:8080` (admin/admin, dev only)
 
 ## Conventions
 - Use Biome for lint and formatting; do not add ESLint or Prettier.

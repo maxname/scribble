@@ -4,6 +4,12 @@
       "Bash(pnpm exec biome *)",
       "Bash(pnpm exec tsc *)",
       "Bash(pnpm test)",
+      "Bash(pnpm dev)",
+      "Bash(pnpm build)",
+      "Bash(pnpm preview)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm format)",
+      "Bash(pnpm typecheck)",
       "Bash(pnpm run *)"
     ],
     "deny": ["Bash(pnpm publish*)", "Bash(npm publish*)"]
