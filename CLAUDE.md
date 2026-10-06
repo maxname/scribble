@@ -13,6 +13,9 @@ Collaborative whiteboard/canvas app.
 ## Commands
 - Package manager: pnpm (do not use npm or yarn)
 - Dev: `pnpm dev`
+- Collab server (Hocuspocus, `ws://127.0.0.1:1234`): `pnpm dev:server` (watch) / `pnpm start:server`; needs `docker compose up -d`
+  - Runs TypeScript natively on Node 24 (type stripping): relative imports in `server/` need the `.ts` extension, no enums/namespaces
+  - Auth: JWT from Keycloak verified via JWKS (issuer + `azp` must match); documents persist in Postgres table `documents`; Redis syncs multiple server instances
 - Build: `pnpm build`
 - Test: `pnpm test`
 - Lint: `pnpm lint`

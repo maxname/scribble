@@ -1,0 +1,43 @@
+export interface ServerConfig {
+  host: string;
+  port: number;
+  databaseUrl: string;
+  redis: { host: string; port: number };
+  oidc: { issuer: string; clientId: string };
+}
+
+type Env = Record<string, string | undefined>;
+
+function parsePort(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined || value === "") {
+    return fallback;
+  }
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${name} must be an integer between 1 and 65535, got "${value}"`);
+  }
+  return port;
+}
+
+// Defaults match docker-compose.yml, so `pnpm dev:server` works out of the box.
+export function loadConfig(env: Env): ServerConfig {
+  const pgUser = encodeURIComponent(env.POSTGRES_USER ?? "scribble");
+  const pgPassword = encodeURIComponent(env.POSTGRES_PASSWORD ?? "scribble");
+  const pgDb = encodeURIComponent(env.POSTGRES_DB ?? "scribble");
+  const pgPort = parsePort(env.POSTGRES_PORT, 5432, "POSTGRES_PORT");
+
+  return {
+    host: env.HOCUSPOCUS_HOST ?? "127.0.0.1",
+    port: parsePort(env.HOCUSPOCUS_PORT, 1234, "HOCUSPOCUS_PORT"),
+    databaseUrl:
+      env.DATABASE_URL ?? `postgres://${pgUser}:${pgPassword}@localhost:${pgPort}/${pgDb}`,
+    redis: {
+      host: env.REDIS_HOST ?? "localhost",
+      port: parsePort(env.REDIS_PORT, 6379, "REDIS_PORT"),
+    },
+    oidc: {
+      issuer: env.OIDC_ISSUER ?? "http://localhost:8080/realms/scribble",
+      clientId: env.OIDC_CLIENT_ID ?? "scribble-web",
+    },
+  };
+}
