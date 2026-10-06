@@ -9,6 +9,24 @@ describe("loadConfig", () => {
       databaseUrl: "postgres://scribble:scribble@localhost:5432/scribble",
       redis: { host: "localhost", port: 6379 },
       oidc: { issuer: "http://localhost:8080/realms/scribble", clientId: "scribble-web" },
+      api: {
+        host: "127.0.0.1",
+        port: 3000,
+        corsOrigins: ["http://localhost:5173", "http://127.0.0.1:5173"],
+      },
+    });
+  });
+
+  it("reads the API listener and CORS origins from the environment", () => {
+    const { api } = loadConfig({
+      API_HOST: "0.0.0.0",
+      API_PORT: "3100",
+      CORS_ORIGINS: " https://app.example , https://admin.example ,, ",
+    });
+    expect(api).toEqual({
+      host: "0.0.0.0",
+      port: 3100,
+      corsOrigins: ["https://app.example", "https://admin.example"],
     });
   });
 
@@ -38,5 +56,6 @@ describe("loadConfig", () => {
   it("rejects invalid ports", () => {
     expect(() => loadConfig({ HOCUSPOCUS_PORT: "abc" })).toThrow(/HOCUSPOCUS_PORT/);
     expect(() => loadConfig({ REDIS_PORT: "70000" })).toThrow(/REDIS_PORT/);
+    expect(() => loadConfig({ API_PORT: "0" })).toThrow(/API_PORT/);
   });
 });
