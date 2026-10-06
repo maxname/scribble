@@ -1,4 +1,8 @@
 import { useAuth } from "react-oidc-context";
+import { SharedNote } from "./collab/SharedNote";
+
+const COLLAB_URL = import.meta.env.VITE_COLLAB_URL ?? "ws://127.0.0.1:1234";
+const NOTE_DOCUMENT = "shared-note";
 
 export function App() {
   const auth = useAuth();
@@ -38,6 +42,7 @@ export function App() {
       <button type="button" onClick={() => void auth.signoutRedirect()}>
         Sign out
       </button>
+      <SharedNote name={NOTE_DOCUMENT} url={COLLAB_URL} />
     </main>
   );
 }
