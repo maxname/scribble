@@ -1,9 +1,10 @@
 import type { Context } from "hono";
+import { uuidSchema } from "../../shared/schemas.ts";
 import type { AuthUser } from "../auth.ts";
 import { type Action, can, type Role } from "../permissions.ts";
 import { forbidden, notFound } from "./errors.ts";
 import type { ApiStore } from "./store.ts";
-import { parseUuid, readObject, ValidationError } from "./validate.ts";
+import { ValidationError } from "./validate.ts";
 
 export type Env = { Variables: { user: AuthUser } };
 export type AppContext = Context<Env>;
@@ -21,21 +22,20 @@ export interface RouteDeps {
 
 // Path ids that are not valid uuids cannot exist, so they are a plain 404.
 export function pathId(c: AppContext, param: string, what: string): string {
-  try {
-    return parseUuid(c.req.param(param));
-  } catch {
+  const result = uuidSchema.safeParse(c.req.param(param));
+  if (!result.success) {
     throw notFound(what);
   }
+  return result.data;
 }
 
-export async function readBody(c: AppContext): Promise<Record<string, unknown>> {
-  let body: unknown;
+// The JSON body, still unvalidated: routes pass it through parseInput().
+export async function readBody(c: AppContext): Promise<unknown> {
   try {
-    body = await c.req.json();
+    return await c.req.json();
   } catch {
     throw new ValidationError("body", "request body must be valid JSON");
   }
-  return readObject(body);
 }
 
 // Resolves the caller's role in the project and checks the action.

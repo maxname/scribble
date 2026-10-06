@@ -1,7 +1,8 @@
 import type { Hono } from "hono";
+import { nameBodySchema, reorderPagesSchema } from "../../../shared/schemas.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { notFound } from "../errors.ts";
-import { parseIdList, parseName } from "../validate.ts";
+import { parseInput } from "../validate.ts";
 
 export function registerPageRoutes(app: Hono<Env>, { store, notifier }: RouteDeps) {
   app.get("/api/projects/:pid/pages", async (c) => {
@@ -13,7 +14,7 @@ export function registerPageRoutes(app: Hono<Env>, { store, notifier }: RouteDep
   app.post("/api/projects/:pid/pages", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "page:create");
-    const name = parseName((await readBody(c)).name);
+    const name = parseInput(nameBodySchema, await readBody(c)).name;
     return c.json(await store.createPage(projectId, name, c.get("user").id), 201);
   });
 
@@ -21,7 +22,7 @@ export function registerPageRoutes(app: Hono<Env>, { store, notifier }: RouteDep
   app.put("/api/projects/:pid/pages/order", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "page:reorder");
-    const ids = parseIdList((await readBody(c)).ids);
+    const ids = parseInput(reorderPagesSchema, await readBody(c)).ids;
     return c.json(await store.reorderPages(projectId, ids));
   });
 
@@ -39,7 +40,7 @@ export function registerPageRoutes(app: Hono<Env>, { store, notifier }: RouteDep
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "page:rename");
     const pageId = pathId(c, "id", "page");
-    const name = parseName((await readBody(c)).name);
+    const name = parseInput(nameBodySchema, await readBody(c)).name;
     const page = await store.renamePage(projectId, pageId, name);
     if (!page) {
       throw notFound("page");

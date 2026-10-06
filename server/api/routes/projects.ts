@@ -1,7 +1,8 @@
 import type { Hono } from "hono";
+import { nameBodySchema } from "../../../shared/schemas.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { notFound } from "../errors.ts";
-import { parseName } from "../validate.ts";
+import { parseInput } from "../validate.ts";
 
 export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: RouteDeps) {
   app.get("/api/me", (c) => c.json(c.get("user")));
@@ -9,7 +10,7 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
   app.get("/api/projects", async (c) => c.json(await store.listProjects(c.get("user").id)));
 
   app.post("/api/projects", async (c) => {
-    const name = parseName((await readBody(c)).name);
+    const name = parseInput(nameBodySchema, await readBody(c)).name;
     const { project } = await store.createProject(c.get("user").id, name);
     return c.json(project, 201);
   });
@@ -26,7 +27,7 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
   app.patch("/api/projects/:pid", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "project:rename");
-    const name = parseName((await readBody(c)).name);
+    const name = parseInput(nameBodySchema, await readBody(c)).name;
     await store.renameProject(projectId, name);
     const project = await store.getProject(projectId, c.get("user").id);
     if (!project) {

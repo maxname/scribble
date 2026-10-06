@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { inviteMemberSchema, updateMemberSchema } from "../../../shared/schemas.ts";
 import { mayRemoveMember } from "../../permissions.ts";
 import {
   type AppContext,
@@ -9,7 +10,7 @@ import {
   requireRole,
 } from "../context.ts";
 import { forbidden, HttpError, notFound } from "../errors.ts";
-import { parseEmail, parseRole } from "../validate.ts";
+import { parseInput } from "../validate.ts";
 
 // Member ids are Keycloak subjects (opaque strings), not our uuids.
 function memberId(c: AppContext): string {
@@ -36,9 +37,7 @@ export function registerMemberRoutes(app: Hono<Env>, { store, notifier }: RouteD
   app.post("/api/projects/:pid/members", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "member:add");
-    const body = await readBody(c);
-    const email = parseEmail(body.email);
-    const role = parseRole(body.role);
+    const { email, role } = parseInput(inviteMemberSchema, await readBody(c));
 
     const user = await store.findUserByEmail(email);
     if (!user) {
@@ -60,7 +59,7 @@ export function registerMemberRoutes(app: Hono<Env>, { store, notifier }: RouteD
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "member:update");
     const userId = memberId(c);
-    const role = parseRole((await readBody(c)).role);
+    const { role } = parseInput(updateMemberSchema, await readBody(c));
 
     const member = await store.changeMember(
       projectId,

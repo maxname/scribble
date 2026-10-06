@@ -10,7 +10,10 @@ const dbTests = process.env.DB_TESTS === "1";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: { "@": path.resolve(import.meta.dirname, "./src") },
+    alias: {
+      "@": path.resolve(import.meta.dirname, "./src"),
+      "@shared": path.resolve(import.meta.dirname, "./shared"),
+    },
   },
   test: {
     environment: "node",
