@@ -11,13 +11,13 @@ Collaborative whiteboard/canvas app.
 - Tooling: Biome (lint + format)
 
 ## Commands
-Fill in once `package.json` exists:
 - Package manager: pnpm (do not use npm or yarn)
 - Dev: `pnpm dev`
 - Build: `pnpm build`
 - Test: `pnpm test`
-- Lint/format: `pnpm exec biome check .` / `pnpm exec biome check --write .`
-- Typecheck: `pnpm exec tsc --noEmit`
+- Lint: `pnpm lint`
+- Format: `pnpm format`
+- Typecheck: `pnpm typecheck`
 
 ## Conventions
 - Use Biome for lint and formatting; do not add ESLint or Prettier.

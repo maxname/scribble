@@ -6,9 +6,6 @@
       "Bash(pnpm test)",
       "Bash(pnpm run *)"
     ],
-    "deny": [
-      "Bash(pnpm publish*)",
-      "Bash(npm publish*)"
-    ]
+    "deny": ["Bash(pnpm publish*)", "Bash(npm publish*)"]
   }
 }
