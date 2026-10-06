@@ -7,12 +7,6 @@ function fakePool(rows: unknown[] = []) {
 }
 
 describe("createDocumentStore", () => {
-  it("creates the documents table idempotently", async () => {
-    const { pool, query } = fakePool();
-    await createDocumentStore(pool).init();
-    expect(String(query.mock.calls[0]?.[0])).toMatch(/create table if not exists documents/);
-  });
-
   it("returns the stored state for a known document", async () => {
     const data = Buffer.from([1, 2, 3]);
     const { pool, query } = fakePool([{ data }]);

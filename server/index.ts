@@ -4,13 +4,17 @@ import { Server } from "@hocuspocus/server";
 import pg from "pg";
 import { type AuthUser, createTokenVerifier } from "./auth.ts";
 import { loadConfig } from "./config.ts";
+import { runMigrations } from "./migrate.ts";
 import { createDocumentStore } from "./storage.ts";
 
 const config = loadConfig(process.env);
 
 const pool = new pg.Pool({ connectionString: config.databaseUrl });
+const applied = await runMigrations(pool);
+if (applied.length > 0) {
+  console.log(`applied migrations: ${applied.join(", ")}`);
+}
 const documents = createDocumentStore(pool);
-await documents.init();
 
 const verifyToken = createTokenVerifier(config.oidc);
 

@@ -11,6 +11,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "migrate": "node --env-file-if-exists=.env server/migrate.ts",
     "dev:server": "node --env-file-if-exists=.env --watch server/index.ts",
     "start:server": "node --env-file-if-exists=.env server/index.ts",
     "test": "vitest run",

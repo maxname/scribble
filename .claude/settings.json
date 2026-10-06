@@ -7,6 +7,7 @@
       "Bash(pnpm dev)",
       "Bash(pnpm build)",
       "Bash(pnpm preview)",
+      "Bash(pnpm migrate)",
       "Bash(pnpm dev:server)",
       "Bash(pnpm start:server)",
       "Bash(pnpm lint)",

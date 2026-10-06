@@ -1,24 +1,14 @@
 import type { Pool } from "pg";
 
 export interface DocumentStore {
-  init(): Promise<void>;
   fetch(name: string): Promise<Uint8Array | null>;
   store(name: string, state: Uint8Array): Promise<void>;
 }
 
 // One row per Yjs document; `data` holds the full encoded document state.
+// The table is created by migrations (server/migrations).
 export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
   return {
-    async init() {
-      await pool.query(
-        `create table if not exists documents (
-           name text primary key,
-           data bytea not null,
-           updated_at timestamptz not null default now()
-         )`,
-      );
-    },
-
     async fetch(name) {
       const { rows } = await pool.query<{ data: Buffer }>(
         "select data from documents where name = $1",
