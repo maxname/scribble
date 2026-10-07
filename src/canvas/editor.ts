@@ -616,6 +616,11 @@ export class CanvasEditor {
         textResolution: EXPORT_SCALE,
         gaps: gaps.get(node.id),
         image: this.image,
+        // Printed on paper: labels outside frames sit on white.
+        surface:
+          node.type === "line"
+            ? this.surfaceOf(node, false, resolveColor("paper", false))
+            : undefined,
       });
       views.set(node.id, view);
     }
@@ -871,6 +876,18 @@ export class CanvasEditor {
 
   private readonly image = (id: string) => this.images?.get(id) ?? null;
 
+  // What a line's label sits on: the fill of the innermost frame it is in
+  // that has one, else `page` (the canvas; white paper in exports).
+  private surfaceOf(node: StyledNode, dark: boolean, page: number): number {
+    for (const id of ancestors(this.tree, node.id)) {
+      const frame = this.nodes.find((candidate) => candidate.id === id);
+      if (frame && (frame.style.fillStyle === "solid" || frame.style.fillStyle === "gradient")) {
+        return resolveColor(frame.style.fillColor, dark);
+      }
+    }
+    return page;
+  }
+
   private render(): void {
     if (!this.ready) {
       return;
@@ -893,6 +910,8 @@ export class CanvasEditor {
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
         image: this.image,
+        surface:
+          node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(dark)) : undefined,
       });
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
@@ -1131,7 +1150,9 @@ export class CanvasEditor {
           : resolveTextColor(style, this.options.dark),
       ),
       // A line's label edits on a patch of canvas colour, like it renders.
-      background: isLine ? toCss(canvasBackground(this.options.dark)) : "transparent",
+      background: isLine
+        ? toCss(this.surfaceOf(node, this.options.dark, canvasBackground(this.options.dark)))
+        : "transparent",
       height: "auto",
     });
     const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);

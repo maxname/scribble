@@ -219,8 +219,10 @@ export function toCss(color: number): string {
   return `#${color.toString(16).padStart(6, "0")}`;
 }
 
+// The canvas: half a tone off "paper", so frames (white sheets by default)
+// stand out from it — zinc-100 in the light theme, zinc-900 in the dark one.
 export function canvasBackground(dark: boolean): number {
-  return resolveColor("paper", dark);
+  return dark ? 0x18181b : 0xf4f4f5;
 }
 
 function channels(color: number): [number, number, number] {

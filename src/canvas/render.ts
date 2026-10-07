@@ -76,6 +76,9 @@ export interface DrawOptions {
   gaps?: readonly Gap[];
   // Shapes' icons: the library image for an asset id (null while loading).
   image?: (id: string) => Texture | null;
+  // Lines: the colour under the label (the canvas, or the frame it is in),
+  // for the patch that keeps the line from striking through the text.
+  surface?: number;
 }
 
 // Shadows (world px): shapes get a subtle "lifted" look suitable for
@@ -176,10 +179,11 @@ export class NodeView {
       this.shapeKey = shapeKey;
       this.drawShape(node, dark, gaps);
     }
-    const labelKey = JSON.stringify([node, dark, textResolution, hideLabel]);
+    const surface = options.surface ?? canvasBackground(dark);
+    const labelKey = JSON.stringify([node, dark, textResolution, hideLabel, surface]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
-      this.drawLabel(node, dark, textResolution, hideLabel);
+      this.drawLabel(node, dark, textResolution, hideLabel, surface);
     }
     this.drawIcons(node, image);
   }
@@ -226,7 +230,13 @@ export class NodeView {
     }
   }
 
-  private drawLabel(node: StyledNode, dark: boolean, resolution: number, hidden: boolean): void {
+  private drawLabel(
+    node: StyledNode,
+    dark: boolean,
+    resolution: number,
+    hidden: boolean,
+    surface: number,
+  ): void {
     this.underline.clear();
     this.labelBackground.clear();
     this.labelRect = null;
@@ -265,7 +275,7 @@ export class NodeView {
     this.label.position.set(origin.x, origin.y);
     this.labelRect = { x: origin.x, y: origin.y, width: metrics.width, height: metrics.height };
     if (isLine) {
-      // A patch of canvas colour, so the line does not strike through the text.
+      // A patch of what is under it, so the line does not strike through the text.
       // Line height adds leading above and below the glyphs, and the font box
       // keeps room for ascenders/descenders most labels do not use; trim both
       // so the padding looks the same on all four sides.
@@ -278,7 +288,7 @@ export class NodeView {
           metrics.width + 2 * pad,
           metrics.height - 2 * leading + 2 * pad,
         )
-        .fill(canvasBackground(dark));
+        .fill(surface);
     }
     if (style.underline) {
       for (const [a, b] of underlineSegments(origin, metrics.lineWidths, style.fontSize, align)) {
