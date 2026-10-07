@@ -95,6 +95,8 @@ const SHADOWS: Record<"shape" | "frame", ShadowLook> = {
   frame: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
 };
 const SHADOW_COLOR = 0x000000;
+// Corner radius of the patch under a line's label (world px).
+const LABEL_PATCH_RADIUS = 3;
 const PATTERN_WIDTH = 1;
 
 // Gradient start → end in the shape's local 0..1 box; the end gets the gradient color.
@@ -282,11 +284,12 @@ export class NodeView {
       const pad = LINE_LABEL_PADDING;
       const leading = (style.fontSize * (LINE_HEIGHT - 1)) / 2 + style.fontSize * 0.12;
       this.labelBackground
-        .rect(
+        .roundRect(
           origin.x - pad,
           origin.y + leading - pad,
           metrics.width + 2 * pad,
           metrics.height - 2 * leading + 2 * pad,
+          LABEL_PATCH_RADIUS,
         )
         .fill(surface);
     }

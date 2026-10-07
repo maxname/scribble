@@ -1153,6 +1153,7 @@ export class CanvasEditor {
       background: isLine
         ? toCss(this.surfaceOf(node, this.options.dark, canvasBackground(this.options.dark)))
         : "transparent",
+      borderRadius: isLine ? `${3 * zoom}px` : "0",
       height: "auto",
     });
     const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);
