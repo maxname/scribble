@@ -36,14 +36,14 @@ registry; permissions are per project: **owner / editor / viewer**.
 - Server code runs TypeScript natively on Node 24 (type stripping): relative imports in `server/` and `scripts/` need the `.ts` extension; no enums/namespaces.
 - Validation: request schemas live in `shared/schemas.ts` (Zod) and are used by the API (`parseInput`) and the forms (`zodResolver`). The client imports `@shared/schemas`; server code imports it by relative path.
 - Frontend data: `src/api/client.ts` (fetch + bearer token, `ApiError`), `src/api/queries.ts` (TanStack Query hooks; invalidations are exact on purpose), `src/auth/AuthGate.tsx` (deep links survive sign-in via `safeReturnTo`), `src/collab/useCollabDoc.ts` (opens a page/component document, exposes `readOnly`).
-- UI shell: browser-like tabs. Home is pinned; each open project is a tab. The **active tab is derived from the URL** (`/` or `/projects/:id[/pages/:pageId]`, see `src/shell/tabs-routing.ts`); the Zustand store (`src/tabs/store.ts`, pure logic in `src/tabs/model.ts`) only keeps open tabs (with the page last shown) and recents, persisted per user in localStorage. Project tab = resizable sidebar (pages, components) + canvas placeholder + Share dialog.
+- UI shell: browser-like tabs. Home is pinned; each open project is a tab; tabs shrink to fit (down to an icon) instead of scrolling. The **active tab is derived from the URL** (`/` or `/projects/:id[/pages/:pageId]`, see `src/shell/tabs-routing.ts`); the Zustand store (`src/tabs/store.ts`, pure logic in `src/tabs/model.ts`) only keeps open tabs (with the page last shown) and recents, persisted per user in localStorage. Project tab = resizable sidebar (pages, components) + canvas placeholder + Share dialog.
 
 ## UI conventions (shadcn/ui)
-- Components are in `src/components/ui` (generated, `base-mira` style on **Base UI**): custom triggers use `render={<Button …/>}` (not `asChild`), `nativeButton={false}` when rendering a link, `Select` needs `items`, `ToggleGroup` values are arrays. Add components with `pnpm dlx shadcn@latest add <name>`; check docs with `pnpm dlx shadcn@latest docs <name>`.
+- Components are in `src/components/ui` (generated, `base-nova` style on **Base UI**): custom triggers use `render={<Button …/>}` (not `asChild`), `nativeButton={false}` when rendering a link, `Select` needs `items`, `ToggleGroup` values are arrays. Add components with `pnpm dlx shadcn@latest add <name>`; check docs with `pnpm dlx shadcn@latest docs <name>`.
 - Icons are Hugeicons (the preset's set) via `src/components/icon.tsx`; inside buttons use `data-icon`, no size classes.
-- Compact density; semantic color tokens only (no raw colors, no manual `dark:` overrides). Theme = next-themes (light/dark/system, `scribble-theme` key; `index.html` applies it before React loads).
+- Sizing: controls 32px (`h-8`, default button/input size), body text 14px (`text-sm`); use default sizes, not `sm`, for toolbar controls. Semantic color tokens only (no raw colors, no manual `dark:` overrides). Theme = next-themes (light/dark/system, `scribble-theme` key; `index.html` applies it before React loads).
 - Forms: `Field`/`FieldLabel`/`FieldError` + react-hook-form + the shared Zod schema. Mutation results go to toasts (`sonner`, `src/lib/notify.ts`).
-- Generated `src/components/ui/*` files carry a `biome-ignore-all` header; Biome's Tailwind parsing is enabled via `--css-parse-tailwind-directives` in the lint/format scripts (biome.json is protected by an ECC hook).
+- Biome ignores the generated `src/components/ui` (keeps `shadcn add --diff` useful) and parses Tailwind v4 directives (`biome.json`).
 
 ## Conventions
 - Use Biome for lint and formatting; do not add ESLint or Prettier.

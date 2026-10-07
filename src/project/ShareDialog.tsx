@@ -89,7 +89,7 @@ function RoleSelect({
       disabled={disabled}
       onValueChange={(next) => next && onChange(next as Role)}
     >
-      <SelectTrigger size="sm" aria-label={label} className="w-24">
+      <SelectTrigger aria-label={label} className="w-24">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -160,7 +160,7 @@ function InviteForm({ projectId }: { projectId: string }) {
           <RoleSelect value={field.value} onChange={field.onChange} label="Role for the invite" />
         )}
       />
-      <Button type="submit" size="sm" disabled={addMember.isPending}>
+      <Button type="submit" disabled={addMember.isPending}>
         {addMember.isPending ? (
           <Spinner data-icon="inline-start" />
         ) : (
@@ -211,13 +211,11 @@ function MemberList({
             const isMe = member.userId === myId;
             return (
               <li key={member.userId} className="flex items-center gap-2 py-0.5">
-                <Avatar className="size-7">
-                  <AvatarFallback className="text-[0.625rem]">
-                    {initials(member.name)}
-                  </AvatarFallback>
+                <Avatar className="size-8">
+                  <AvatarFallback className="text-xs">{initials(member.name)}</AvatarFallback>
                 </Avatar>
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-xs font-medium">
+                  <span className="truncate text-sm font-medium">
                     {member.name}
                     {isMe && <span className="font-normal text-muted-foreground"> (you)</span>}
                   </span>
@@ -242,12 +240,7 @@ function MemberList({
                   <RoleBadge role={member.role} />
                 )}
                 {(isOwner || isMe) && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="w-16"
-                    onClick={() => setRemoving(member)}
-                  >
+                  <Button variant="ghost" className="w-16" onClick={() => setRemoving(member)}>
                     {isMe ? "Leave" : "Remove"}
                   </Button>
                 )}

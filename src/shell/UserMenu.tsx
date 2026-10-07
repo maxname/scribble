@@ -34,12 +34,12 @@ export function UserMenu() {
         <TooltipTrigger
           render={
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label="Account" />}
+              render={<Button variant="ghost" size="icon" aria-label="Account" />}
             />
           }
         >
-          <Avatar className="size-6">
-            <AvatarFallback className="text-[0.625rem]">{initials(name)}</AvatarFallback>
+          <Avatar className="size-7">
+            <AvatarFallback className="text-xs">{initials(name)}</AvatarFallback>
           </Avatar>
         </TooltipTrigger>
         <TooltipContent>{name}</TooltipContent>

@@ -103,7 +103,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
                   render={
                     <Button
                       variant="ghost"
-                      size="icon-xs"
+                      size="icon-sm"
                       aria-label="Add page"
                       disabled={createPage.isPending}
                       onClick={addPage}
@@ -119,8 +119,8 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
           <CollapsibleContent>
             {pages === undefined ? (
               <div className="flex flex-col gap-1 py-1">
-                <Skeleton className="h-6" />
-                <Skeleton className="h-6" />
+                <Skeleton className="h-8" />
+                <Skeleton className="h-8" />
               </div>
             ) : (
               <nav aria-label="Pages" className="flex flex-col gap-px py-1">
@@ -206,7 +206,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
   const row = (
     <div
       className={cn(
-        "group/page flex h-7 items-center gap-1 rounded-md pr-0.5 pl-2 text-xs",
+        "group/page flex h-8 items-center gap-1 rounded-md pr-1 pl-2 text-sm",
         active ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60",
       )}
     >
@@ -215,7 +215,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-1.5 outline-none focus-visible:underline"
       >
-        <Icon icon={File01Icon} className="size-3.5 shrink-0" />
+        <Icon icon={File01Icon} className="size-4 shrink-0" />
         <span className="truncate">{page.name}</span>
       </Link>
       {canEdit && (
@@ -224,7 +224,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
             render={
               <Button
                 variant="ghost"
-                size="icon-xs"
+                size="icon-sm"
                 aria-label={`Actions for ${page.name}`}
                 className="opacity-0 group-hover/page:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
               />
@@ -311,21 +311,21 @@ function ComponentsSection({ projectId }: { projectId: string }) {
       <SectionTrigger>Components</SectionTrigger>
       <CollapsibleContent>
         {components.isPending ? (
-          <Skeleton className="my-1 h-6" />
+          <Skeleton className="my-1 h-8" />
         ) : components.data?.length ? (
           <ul className="flex flex-col gap-px py-1">
             {components.data.map((component) => (
               <li
                 key={component.id}
-                className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground"
+                className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground"
               >
-                <Icon icon={ComponentIcon} className="size-3.5 shrink-0" />
+                <Icon icon={ComponentIcon} className="size-4 shrink-0" />
                 <span className="truncate">{component.name}</span>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-1 text-xs text-muted-foreground">
+          <p className="px-2 py-1 text-sm text-muted-foreground">
             No components yet. Canvas elements can be turned into reusable components.
           </p>
         )}
@@ -337,10 +337,10 @@ function ComponentsSection({ projectId }: { projectId: string }) {
 // Section header that folds its list; the chevron shows the state.
 function SectionTrigger({ children }: { children: string }) {
   return (
-    <CollapsibleTrigger className="group/section flex h-6 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30">
+    <CollapsibleTrigger className="group/section flex h-7 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30">
       <Icon
         icon={ArrowRight01Icon}
-        className="size-3 transition-transform group-aria-expanded/section:rotate-90"
+        className="size-3.5 transition-transform group-aria-expanded/section:rotate-90"
       />
       {children}
     </CollapsibleTrigger>

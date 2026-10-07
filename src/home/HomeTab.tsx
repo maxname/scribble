@@ -106,7 +106,6 @@ export function HomeTab() {
           </InputGroup>
           <ToggleGroup
             variant="outline"
-            size="sm"
             spacing={0}
             aria-label="Filter projects"
             value={[filter]}
@@ -126,7 +125,7 @@ export function HomeTab() {
             value={sort}
             onValueChange={(value) => set({ sort: value as ProjectSort })}
           >
-            <SelectTrigger size="sm" aria-label="Sort projects" className="w-32">
+            <SelectTrigger aria-label="Sort projects" className="w-32">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -141,7 +140,6 @@ export function HomeTab() {
           </Select>
           <ToggleGroup
             variant="outline"
-            size="sm"
             spacing={0}
             aria-label="Layout"
             value={[view]}
@@ -165,7 +163,7 @@ export function HomeTab() {
               <TooltipContent>List</TooltipContent>
             </Tooltip>
           </ToggleGroup>
-          <Button size="sm" onClick={() => setCreating(true)}>
+          <Button onClick={() => setCreating(true)}>
             <Icon icon={Add01Icon} data-icon="inline-start" />
             New project
           </Button>
@@ -180,7 +178,7 @@ export function HomeTab() {
               <EmptyDescription>{projects.error.message}</EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
-              <Button variant="outline" size="sm" onClick={() => void projects.refetch()}>
+              <Button variant="outline" onClick={() => void projects.refetch()}>
                 Retry
               </Button>
             </EmptyContent>
@@ -197,7 +195,7 @@ export function HomeTab() {
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
-              <Button size="sm" onClick={() => setCreating(true)}>
+              <Button onClick={() => setCreating(true)}>
                 <Icon icon={Add01Icon} data-icon="inline-start" />
                 New project
               </Button>
@@ -219,7 +217,6 @@ export function HomeTab() {
                   <EmptyContent>
                     <Button
                       variant="outline"
-                      size="sm"
                       onClick={() => {
                         setQuery("");
                         set({ filter: "all" });
@@ -266,7 +263,7 @@ function RecentProjects({ projects }: { projects: Project[] }) {
   return (
     <section className="flex flex-col gap-2">
       <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Icon icon={Clock01Icon} className="size-3.5" />
+        <Icon icon={Clock01Icon} className="size-4" />
         Recent
       </h2>
       <div className="flex flex-wrap gap-2">
@@ -274,7 +271,6 @@ function RecentProjects({ projects }: { projects: Project[] }) {
           <Button
             key={project.id}
             variant="outline"
-            size="sm"
             className="max-w-64"
             nativeButton={false}
             render={<Link to={projectPath(project)} onClick={() => rememberTab(project)} />}

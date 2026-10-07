@@ -63,13 +63,13 @@ export function ProjectTab() {
   if (project.isPending) {
     return (
       <div className="flex h-full flex-col">
-        <div className="flex h-9 items-center gap-2 border-b px-2">
+        <div className="flex h-11 items-center gap-2 border-b px-2">
           <Skeleton className="h-4 w-40" />
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex w-60 flex-col gap-1 border-r p-2">
-            <Skeleton className="h-6" />
-            <Skeleton className="h-6" />
+            <Skeleton className="h-8" />
+            <Skeleton className="h-8" />
           </div>
         </div>
       </div>
@@ -113,11 +113,11 @@ function ProjectUnavailable({
       </EmptyHeader>
       <EmptyContent>
         {gone ? (
-          <Button size="sm" variant="outline" onClick={() => actions.forget(projectId)}>
+          <Button variant="outline" onClick={() => actions.forget(projectId)}>
             Close tab
           </Button>
         ) : (
-          <Button size="sm" variant="outline" onClick={retry}>
+          <Button variant="outline" onClick={retry}>
             Retry
           </Button>
         )}
@@ -173,13 +173,13 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b px-2">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b px-2">
         <Tooltip>
           <TooltipTrigger
             render={
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 aria-label={collapsed ? "Show sidebar" : "Hide sidebar"}
                 aria-pressed={!collapsed}
                 onClick={toggleSidebar}
@@ -191,13 +191,13 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
           <TooltipContent>{collapsed ? "Show sidebar" : "Hide sidebar"}</TooltipContent>
         </Tooltip>
         <Separator orientation="vertical" className="h-4" />
-        <h1 className="truncate text-xs font-semibold">{project.name}</h1>
+        <h1 className="truncate text-sm font-semibold">{project.name}</h1>
         {activePage && (
-          <span className="truncate text-xs text-muted-foreground">/ {activePage.name}</span>
+          <span className="truncate text-sm text-muted-foreground">/ {activePage.name}</span>
         )}
         <RoleBadge role={project.role} />
         <div className="ml-auto flex items-center gap-1">
-          <Button size="sm" variant="outline" onClick={() => setDialog("share")}>
+          <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={UserGroupIcon} data-icon="inline-start" />
             Share
           </Button>
@@ -206,7 +206,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               <TooltipTrigger
                 render={
                   <DropdownMenuTrigger
-                    render={<Button variant="ghost" size="icon-sm" aria-label="Project actions" />}
+                    render={<Button variant="ghost" size="icon" aria-label="Project actions" />}
                   />
                 }
               >

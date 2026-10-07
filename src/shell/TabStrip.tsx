@@ -1,6 +1,6 @@
 import { Cancel01Icon, Folder01Icon, Home01Icon } from "@hugeicons/core-free-icons";
 import { cn } from "cn";
-import { type MouseEvent, useEffect, useRef } from "react";
+import type { MouseEvent } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,7 +11,6 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Kbd } from "@/components/ui/kbd";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HOME, type ProjectTab } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
@@ -19,14 +18,15 @@ import { useActiveRoute, useTabActions } from "./tabs-routing";
 
 const tabClass = (active: boolean) =>
   cn(
-    "group/tab flex h-7 shrink-0 items-center gap-1 rounded-md text-xs outline-none transition-colors",
+    "group/tab flex h-8 items-center gap-1.5 rounded-md text-sm outline-none transition-colors",
     active
       ? "bg-background text-foreground shadow-xs ring-1 ring-border"
       : "text-muted-foreground hover:bg-muted hover:text-foreground",
   );
 
-// Browser-like tab bar: Home is pinned, project tabs scroll horizontally and
-// can be closed (button, middle click, or the context menu).
+// Browser-like tab bar: Home is pinned; project tabs keep a natural width
+// (up to 14rem) and shrink evenly when space runs out, down to an icon.
+// Tabs close via the button, a middle click, or the context menu.
 export function TabStrip() {
   const tabs = useTabs((state) => state.tabs);
   const { activeId } = useActiveRoute();
@@ -38,26 +38,23 @@ export function TabStrip() {
         type="button"
         role="tab"
         aria-selected={activeId === HOME}
-        className={cn(tabClass(activeId === HOME), "px-2")}
+        className={cn(tabClass(activeId === HOME), "shrink-0 px-2.5")}
         onClick={() => actions.select(HOME)}
       >
-        <Icon icon={Home01Icon} className="size-3.5" />
+        <Icon icon={Home01Icon} className="size-4" />
         Home
       </button>
-      <ScrollArea className="min-w-0 flex-1 [mask-image:linear-gradient(to_right,transparent,black_12px,black_calc(100%-12px),transparent)]">
-        <div className="flex w-max items-center gap-1 pt-1 pb-2">
-          {tabs.map((tab) => (
-            <TabItem
-              key={tab.projectId}
-              tab={tab}
-              active={tab.projectId === activeId}
-              canCloseOthers={tabs.length > 1}
-              actions={actions}
-            />
-          ))}
-        </div>
-        <ScrollBar orientation="horizontal" className="data-horizontal:h-1.5" />
-      </ScrollArea>
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+        {tabs.map((tab) => (
+          <TabItem
+            key={tab.projectId}
+            tab={tab}
+            active={tab.projectId === activeId}
+            canCloseOthers={tabs.length > 1}
+            actions={actions}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -70,21 +67,7 @@ interface TabItemProps {
 }
 
 function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
-  const ref = useRef<HTMLDivElement>(null);
   const title = tab.title || "Untitled project";
-
-  // Keep the active tab in view, also when it grows (e.g. its title loads).
-  useEffect(() => {
-    const element = ref.current;
-    if (!active || !element) {
-      return;
-    }
-    const reveal = () => element.scrollIntoView({ block: "nearest", inline: "nearest" });
-    reveal();
-    const observer = new ResizeObserver(reveal);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [active]);
 
   // Middle click closes, like in browsers (mousedown is cancelled to avoid autoscroll).
   const onMouseDown = (event: MouseEvent) => {
@@ -102,8 +85,13 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
   return (
     <ContextMenu>
       <ContextMenuTrigger
-        ref={ref}
-        className={cn(tabClass(active), "max-w-56 pr-0.5 pl-2")}
+        className={cn(
+          tabClass(active),
+          // Natural width up to 14rem, shrinking evenly with the others. The active
+          // tab keeps room for its close button.
+          "@container basis-56 pr-1 pl-2.5",
+          active ? "min-w-24 shrink-[0.5]" : "min-w-10 shrink",
+        )}
         onMouseDown={onMouseDown}
         onAuxClick={onAuxClick}
       >
@@ -114,13 +102,14 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                className="flex min-w-0 items-center gap-1.5 outline-none"
+                aria-label={title}
+                className="flex min-w-0 flex-1 items-center gap-1.5 outline-none @max-[4.5rem]:justify-center"
                 onClick={() => actions.select(tab.projectId)}
               />
             }
           >
-            <Icon icon={Folder01Icon} className="size-3.5 shrink-0" />
-            <span className="truncate">{title}</span>
+            <Icon icon={Folder01Icon} className="size-4 shrink-0" />
+            <span className="truncate @max-[4.5rem]:hidden">{title}</span>
           </TooltipTrigger>
           <TooltipContent side="bottom">{title}</TooltipContent>
         </Tooltip>
@@ -129,10 +118,13 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
             render={
               <Button
                 variant="ghost"
-                size="icon-xs"
+                size="icon-sm"
                 aria-label={`Close ${title}`}
                 className={cn(
-                  !active && "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100",
+                  "shrink-0",
+                  // Inactive tabs show the button on hover, and only when wide enough.
+                  !active &&
+                    "hidden opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 @[6rem]:inline-flex",
                 )}
                 onClick={() => actions.close(tab.projectId)}
               />

@@ -29,7 +29,7 @@ export function ThemeToggle() {
         <TooltipTrigger
           render={
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label="Change theme" />}
+              render={<Button variant="ghost" size="icon" aria-label="Change theme" />}
             />
           }
         >

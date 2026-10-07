@@ -42,8 +42,8 @@ export function AppShell() {
 
   return (
     <div className="flex h-svh flex-col">
-      <header className="flex h-10 shrink-0 items-center gap-2 border-b bg-muted/40 px-2">
-        <span className="px-1 font-heading text-sm font-semibold tracking-tight">scribble</span>
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b bg-muted/40 px-2">
+        <span className="px-1 font-heading text-base font-semibold tracking-tight">scribble</span>
         <TabStrip />
         <div className="flex items-center gap-0.5">
           <ThemeToggle />

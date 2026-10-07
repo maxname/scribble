@@ -70,7 +70,7 @@ function NotFound() {
         <EmptyTitle>Page not found</EmptyTitle>
       </EmptyHeader>
       <EmptyContent>
-        <Button size="sm" variant="outline" nativeButton={false} render={<Link to="/" />}>
+        <Button variant="outline" nativeButton={false} render={<Link to="/" />}>
           Go home
         </Button>
       </EmptyContent>
