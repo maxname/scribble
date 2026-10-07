@@ -4,6 +4,7 @@ import {
   IconCircle,
   IconLine,
   IconLock,
+  IconPhotoDown,
   IconPointer,
   IconSquare,
   IconTriangle,
@@ -12,6 +13,8 @@ import {
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { usePage } from "@/api/queries";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
 import { Icon } from "@/components/icon";
 import { Badge } from "@/components/ui/badge";
@@ -28,8 +31,10 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { toastError } from "@/lib/notify";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
+import { pngFileName } from "./export-name";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import type { StyleTarget } from "./StylePanel";
 import type { NodeStyle } from "./style";
@@ -53,6 +58,15 @@ const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPoi
 
 const ZOOM_STEP = 1.25;
 
+function download(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // The page's infinite canvas: opens the page document with the user's
 // permissions and mounts the Pixi editor on it. `canEdit` (the project role)
 // decides up front whether the properties panel is shown, so viewers don't see
@@ -67,6 +81,7 @@ export function PageCanvas({
   canEdit: boolean;
 }) {
   const { doc, status, readOnly } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
+  const pageName = usePage(projectId, pageId).data?.name;
   const dark = useTheme().resolvedTheme === "dark";
   // Editing waits for authentication: until then we don't know whether the
   // connection is read-only, and the server would drop a viewer's edits anyway.
@@ -75,6 +90,21 @@ export function PageCanvas({
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<CanvasEditor | null>(null);
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
+  const savePng = async () => {
+    try {
+      const blob = await editorRef.current?.exportPng();
+      if (!blob) {
+        toast.info("Нечего сохранять: на странице пусто");
+        return;
+      }
+      download(blob, pngFileName(pageName));
+    } catch (error) {
+      toastError(error, "Не удалось сохранить PNG");
+    }
+  };
+  // The editor's ⇧⌘E handler is set up once; it calls the latest savePng.
+  const savePngRef = useRef(savePng);
+  savePngRef.current = savePng;
   const initial = useRef({ locked, dark, defaultStyle });
   initial.current = { locked, dark, defaultStyle };
   const [state, setState] = useState<EditorState>({
@@ -101,6 +131,7 @@ export function PageCanvas({
         dark: initial.current.dark,
         defaultStyle: initial.current.defaultStyle,
         onChange: setState,
+        onExport: () => void savePngRef.current(),
       });
       editorRef.current = editor;
       void editor.mount();
@@ -274,6 +305,26 @@ export function PageCanvas({
             </TooltipTrigger>
             <TooltipContent side="top">
               Приблизить <Kbd>⌘ + колесо</Kbd>
+            </TooltipContent>
+          </Tooltip>
+          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Сохранить в PNG"
+                  disabled={status !== "synced"}
+                  onClick={() => void savePng()}
+                />
+              }
+            >
+              <Icon icon={IconPhotoDown} />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {state.selection ? "Сохранить выделенное в PNG" : "Сохранить страницу в PNG"}{" "}
+              <Kbd>⇧⌘E</Kbd>
             </TooltipContent>
           </Tooltip>
         </div>

@@ -1,4 +1,4 @@
-import { Application, Container, Graphics } from "pixi.js";
+import { Application, Container, Graphics, Rectangle } from "pixi.js";
 import type * as Y from "yjs";
 import { type ArrangeOp, arrange } from "./arrange";
 import {
@@ -121,7 +121,15 @@ export interface EditorOptions {
   // Style for newly drawn nodes.
   defaultStyle: NodeStyle;
   onChange(state: EditorState): void;
+  // ⇧⌘E: the page saves a PNG (it knows the file name).
+  onExport?(): void;
 }
+
+// PNG export: pixels per world px, margin round the content (world px), and
+// the longest side allowed (keeps within GPU texture limits).
+const EXPORT_SCALE = 2;
+const EXPORT_MARGIN = 16;
+const EXPORT_MAX_SIDE = 8192;
 
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
@@ -519,6 +527,59 @@ export class CanvasEditor {
       }
     }
     return undefined;
+  }
+
+  // A PNG of the selection (everything when nothing is selected), as printed:
+  // light theme on the paper colour, line gaps only where exported lines cross,
+  // at EXPORT_SCALE with a margin. Null when there is nothing to export.
+  async exportPng(): Promise<Blob | null> {
+    if (!this.ready) {
+      return null;
+    }
+    const nodes = this.selectedIds.length > 0 ? this.selectedNodes() : this.nodes;
+    if (nodes.length === 0) {
+      return null;
+    }
+    const gaps = lineGaps(nodes);
+    const layer = new Container();
+    const views = nodes.map((node) => {
+      const view = new NodeView();
+      layer.addChild(view.root);
+      view.draw(node, false, { textResolution: EXPORT_SCALE, gaps: gaps.get(node.id) });
+      return view;
+    });
+    try {
+      // The nodes and their labels (Pixi's own bounds would count the hidden,
+      // empty labels sitting at the origin); the margin covers arrowheads
+      // and shadows.
+      const bounds = unionBounds([
+        ...nodes.map(nodeBounds),
+        ...views.flatMap((view) => (view.labelRect ? [view.labelRect] : [])),
+      ]) as Box;
+      const frame = new Rectangle(
+        Math.floor(bounds.x - EXPORT_MARGIN),
+        Math.floor(bounds.y - EXPORT_MARGIN),
+        Math.ceil(bounds.width + 2 * EXPORT_MARGIN),
+        Math.ceil(bounds.height + 2 * EXPORT_MARGIN),
+      );
+      // Stay within the GPU's texture size for huge pages.
+      const resolution = Math.min(
+        EXPORT_SCALE,
+        EXPORT_MAX_SIDE / Math.max(frame.width, frame.height),
+      );
+      const canvas = this.app.renderer.extract.canvas({
+        target: layer,
+        frame,
+        resolution,
+        clearColor: `#${canvasBackground(false).toString(16).padStart(6, "0")}`,
+      }) as HTMLCanvasElement;
+      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    } finally {
+      for (const view of views) {
+        view.destroy();
+      }
+      layer.destroy();
+    }
   }
 
   selectAll(): void {
@@ -1575,6 +1636,12 @@ export class CanvasEditor {
     }
     // ⌘Z undo, ⇧⌘Z / Ctrl+Y redo (inside text fields the native undo applies).
     const mod = event.metaKey || event.ctrlKey;
+    // ⇧⌘E saves a PNG (viewers too).
+    if (mod && event.shiftKey && !event.altKey && event.code === "KeyE") {
+      event.preventDefault();
+      this.options.onExport?.();
+      return;
+    }
     if (mod && !event.altKey && event.key.toLowerCase() === "z") {
       event.preventDefault();
       if (event.shiftKey) {
