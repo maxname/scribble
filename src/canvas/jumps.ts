@@ -8,8 +8,8 @@ import { linePath, type Point } from "./geometry";
 // Under the crossing line (and JUMP_CLEAR beyond its half width on each side)
 // the lower line is at JUMP_MIN_ALPHA; it fades back to opaque over JUMP_FADE.
 export const JUMP_CLEAR = 1;
-export const JUMP_FADE = 10;
-export const JUMP_MIN_ALPHA = 0.3;
+export const JUMP_FADE = 6;
+export const JUMP_MIN_ALPHA = 0.2;
 // A plain gap (dashed / dotted lines) leaves this much on each side.
 export const JUMP_GAP = 4;
 
