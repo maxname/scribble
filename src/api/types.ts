@@ -48,3 +48,14 @@ export interface StylePresetRecord {
   style: unknown;
   createdAt: string;
 }
+
+// An image in the project library (icons in shapes); the bytes are fetched
+// separately (GET /projects/:pid/assets/:id).
+export interface AssetRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  mime: "image/png" | "image/svg+xml";
+  size: number;
+  createdAt: string;
+}

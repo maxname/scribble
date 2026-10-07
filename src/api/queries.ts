@@ -1,7 +1,16 @@
 import type { CreatePreset } from "@shared/schemas";
 import { type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { useApi } from "./ApiProvider";
-import type { Component, Member, Page, Project, Role, StylePresetRecord } from "./types";
+import type {
+  AssetRecord,
+  Component,
+  Member,
+  Page,
+  Project,
+  Role,
+  StylePresetRecord,
+} from "./types";
 
 export const keys = {
   projects: ["projects"] as const,
@@ -11,6 +20,9 @@ export const keys = {
   members: (projectId: string) => ["projects", projectId, "members"] as const,
   components: (projectId: string) => ["projects", projectId, "components"] as const,
   presets: (projectId: string) => ["projects", projectId, "presets"] as const,
+  assets: (projectId: string) => ["projects", projectId, "assets"] as const,
+  assetFile: (projectId: string, assetId: string) =>
+    ["projects", projectId, "assets", assetId, "file"] as const,
 };
 
 // Mutation that refreshes exactly the given queries once it succeeds. Exact
@@ -193,4 +205,63 @@ export function useDeletePreset(projectId: string) {
     (presetId: string) => api.delete(`/projects/${projectId}/presets/${presetId}`),
     () => [keys.presets(projectId)],
   );
+}
+
+// --- image library (icons in shapes) ---
+
+export function useAssets(projectId: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.assets(projectId),
+    queryFn: () => api.get<AssetRecord[]>(`/projects/${projectId}/assets`),
+  });
+}
+
+// Uploads files one by one; resolves with the new records (in order).
+export function useUploadAssets(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    async (files: readonly File[]) => {
+      const records: AssetRecord[] = [];
+      for (const file of files) {
+        const name = encodeURIComponent(file.name.slice(0, 120) || "image");
+        records.push(
+          await api.upload<AssetRecord>(`/projects/${projectId}/assets?name=${name}`, file),
+        );
+      }
+      return records;
+    },
+    () => [keys.assets(projectId)],
+  );
+}
+
+export function useDeleteAsset(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (assetId: string) => api.delete(`/projects/${projectId}/assets/${assetId}`),
+    () => [keys.assets(projectId)],
+  );
+}
+
+// An object URL for a library image (for <img>); asset bytes never change, so
+// they are fetched once per session.
+export function useAssetUrl(projectId: string, assetId: string): string | undefined {
+  const api = useApi();
+  const file = useQuery({
+    queryKey: keys.assetFile(projectId, assetId),
+    queryFn: () => api.getBlob(`/projects/${projectId}/assets/${assetId}`),
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+  });
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    if (!file.data) {
+      setUrl(undefined);
+      return;
+    }
+    const next = URL.createObjectURL(file.data);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file.data]);
+  return url;
 }

@@ -3,15 +3,21 @@ import { toast } from "sonner";
 import { useCreatePreset, useDeletePreset, usePresets } from "@/api/queries";
 import { NameDialog } from "@/components/name-dialog";
 import { toastError } from "@/lib/notify";
+import { ShapeIcons } from "./IconLibrary";
 import { StylePanel, type StylePanelProps } from "./StylePanel";
 import { parseStyleObject, type StylePreset } from "./style";
 
-type Props = Omit<StylePanelProps, "projectPresets" | "onSavePreset" | "onDeletePreset"> & {
+type Props = Omit<
+  StylePanelProps,
+  "projectPresets" | "onSavePreset" | "onDeletePreset" | "icons"
+> & {
   projectId: string;
+  // The selected shapes' icons (asset ids) and how to change them.
+  icons?: { ids: readonly string[]; onChange(ids: string[]): void };
 };
 
 // The properties panel wired to the project's saved style presets.
-export function ProjectStylePanel({ projectId, ...props }: Props) {
+export function ProjectStylePanel({ projectId, icons, ...props }: Props) {
   const presets = usePresets(projectId);
   const createPreset = useCreatePreset(projectId);
   const deletePreset = useDeletePreset(projectId);
@@ -31,6 +37,16 @@ export function ProjectStylePanel({ projectId, ...props }: Props) {
     <>
       <StylePanel
         {...props}
+        icons={
+          icons && (
+            <ShapeIcons
+              projectId={projectId}
+              ids={icons.ids}
+              onChange={icons.onChange}
+              disabled={props.disabled}
+            />
+          )
+        }
         projectPresets={projectPresets}
         onSavePreset={() => setSaving(true)}
         onDeletePreset={(preset) =>

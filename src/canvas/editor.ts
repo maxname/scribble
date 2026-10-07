@@ -109,6 +109,8 @@ export interface Selection {
   types: CanvasNode["type"][];
   // The panel shows (and edits from) the topmost selected node's style.
   style: NodeStyle;
+  // The topmost selected shape's icons (asset ids); empty for lines.
+  icons: string[];
 }
 
 export interface EditorState {
@@ -130,6 +132,9 @@ export interface EditorOptions {
   // The bytes of a library image (icons in shapes); without it icons are not
   // drawn.
   loadAsset?(id: string): Promise<Blob>;
+  // Image files pasted while shapes are selected: the page uploads them to the
+  // library and resolves with their asset ids (added to those shapes).
+  uploadImages?(files: File[]): Promise<string[]>;
 }
 
 // PNG export: pixels per world px and the longest side allowed (keeps within
@@ -607,6 +612,58 @@ export class CanvasEditor {
     }
   }
 
+  // Sets the icons of the selected shapes (lines are skipped).
+  setIcons(ids: readonly string[]): void {
+    const shapes = this.selectedNodes().filter((node) => node.type !== "line");
+    if (shapes.length === 0 || this.options.readOnly) {
+      return;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const shape of shapes) {
+        updateNode(this.doc, shape.id, { icons: [...ids] });
+      }
+    });
+  }
+
+  // Appends icons to the given shapes (each keeps its own, no repeats).
+  private addIcons(shapeIds: readonly string[], assetIds: readonly string[]): void {
+    if (this.options.readOnly || assetIds.length === 0) {
+      return;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const id of shapeIds) {
+        const shape = this.nodes.find((node) => node.id === id);
+        if (shape && shape.type !== "line") {
+          const icons = shape.icons ?? [];
+          updateNode(this.doc, id, {
+            icons: [...icons, ...assetIds.filter((asset) => !icons.includes(asset))],
+          });
+        }
+      }
+    });
+  }
+
+  // An image dragged from the library and dropped at (clientX, clientY): added
+  // to the shape there, which gets selected. False when no shape is there.
+  dropIcon(clientX: number, clientY: number, assetId: string): boolean {
+    if (!this.ready || this.options.readOnly) {
+      return false;
+    }
+    const rect = this.app.canvas.getBoundingClientRect();
+    const node = this.nodeAt({ x: clientX - rect.left, y: clientY - rect.top });
+    if (!node || node.type === "line") {
+      return false;
+    }
+    this.addIcons([node.id], [assetId]);
+    this.selectedIds = [node.id];
+    this.tool = "select";
+    this.render();
+    this.emit();
+    return true;
+  }
+
   selectAll(): void {
     if (this.options.readOnly) {
       return;
@@ -647,6 +704,7 @@ export class CanvasEditor {
             ids: nodes.map((node) => node.id),
             types: [...types],
             style: top.style,
+            icons: top.type === "line" ? [] : (top.icons ?? []),
           }
         : null,
       zoom: this.camera.zoom,
@@ -728,6 +786,23 @@ export class CanvasEditor {
   };
 
   private readonly onPaste = (event: ClipboardEvent): void => {
+    // Pasted image files become icons of the selected shapes.
+    const images = [...(event.clipboardData?.files ?? [])].filter((file) =>
+      ["image/png", "image/svg+xml"].includes(file.type),
+    );
+    const shapes = this.selectedNodes().filter((node) => node.type !== "line");
+    if (
+      images.length > 0 &&
+      shapes.length > 0 &&
+      this.options.uploadImages &&
+      !this.options.readOnly &&
+      this.ownsClipboard()
+    ) {
+      event.preventDefault();
+      const ids = shapes.map((shape) => shape.id);
+      void this.options.uploadImages(images).then((assets) => this.addIcons(ids, assets));
+      return;
+    }
     const data = event.clipboardData?.getData(CLIPBOARD_TYPE);
     if (!data || this.options.readOnly || !this.ownsClipboard()) {
       return;

@@ -21,6 +21,7 @@ import {
   useReorderPages,
 } from "@/api/queries";
 import type { Page } from "@/api/types";
+import { IconLibrarySection } from "@/canvas/IconLibrary";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
 import { NameDialog } from "@/components/name-dialog";
@@ -145,6 +146,13 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
         </Collapsible>
 
         <ComponentsSection projectId={projectId} />
+
+        <Collapsible defaultOpen>
+          <SectionTrigger>Иконки проекта</SectionTrigger>
+          <CollapsibleContent>
+            <IconLibrarySection projectId={projectId} canEdit={canEdit} />
+          </CollapsibleContent>
+        </Collapsible>
       </div>
 
       <NameDialog

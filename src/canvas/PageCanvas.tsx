@@ -15,7 +15,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
-import { usePage } from "@/api/queries";
+import { usePage, useUploadAssets } from "@/api/queries";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
 import { Icon } from "@/components/icon";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +36,7 @@ import { toastError } from "@/lib/notify";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
+import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import type { StyleTarget } from "./StylePanel";
 import type { NodeStyle } from "./style";
@@ -84,6 +85,7 @@ export function PageCanvas({
   const { doc, status, readOnly } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
   const pageName = usePage(projectId, pageId).data?.name;
   const api = useApi();
+  const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
   // Editing waits for authentication: until then we don't know whether the
   // connection is read-only, and the server would drop a viewer's edits anyway.
@@ -109,6 +111,17 @@ export function PageCanvas({
   savePngRef.current = savePng;
   const loadAsset = useRef((id: string) => api.getBlob(`/projects/${projectId}/assets/${id}`));
   loadAsset.current = (id: string) => api.getBlob(`/projects/${projectId}/assets/${id}`);
+  // Images pasted onto selected shapes go to the library first.
+  const uploadImages = useRef(async (_files: File[]): Promise<string[]> => []);
+  uploadImages.current = async (files: File[]) => {
+    try {
+      const records = await uploadAssets.mutateAsync(files);
+      return records.map((record) => record.id);
+    } catch (error) {
+      toastError(error, "Не удалось загрузить картинку");
+      return [];
+    }
+  };
   const initial = useRef({ locked, dark, defaultStyle });
   initial.current = { locked, dark, defaultStyle };
   const [state, setState] = useState<EditorState>({
@@ -137,6 +150,7 @@ export function PageCanvas({
         onChange: setState,
         onExport: () => void savePngRef.current(),
         loadAsset: (id) => loadAsset.current(id),
+        uploadImages: (files) => uploadImages.current(files),
       });
       editorRef.current = editor;
       void editor.mount();
@@ -185,7 +199,29 @@ export function PageCanvas({
   return (
     <div className="flex h-full">
       <div className="relative min-w-0 flex-1 overflow-hidden">
-        <div ref={hostRef} className="absolute inset-0" />
+        <div
+          ref={hostRef}
+          role="application"
+          aria-label="Холст страницы"
+          className="absolute inset-0"
+          // Images dragged from the library (sidebar) onto a shape.
+          onDragOver={(event) => {
+            if (!locked && event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "copy";
+            }
+          }}
+          onDrop={(event) => {
+            const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+            if (!assetId || locked) {
+              return;
+            }
+            event.preventDefault();
+            if (!editorRef.current?.dropIcon(event.clientX, event.clientY, assetId)) {
+              toast.info("Перетащите картинку на блок");
+            }
+          }}
+        />
 
         <div aria-live="polite" className="absolute top-2 right-2 flex items-center gap-1">
           {readOnly && status === "synced" && <Badge variant="outline">Только просмотр</Badge>}
@@ -344,6 +380,14 @@ export function PageCanvas({
               : undefined
           }
           onArrange={state.selection ? (op) => editorRef.current?.arrangeSelection(op) : undefined}
+          icons={
+            state.selection?.types.some((type) => type !== "line")
+              ? {
+                  ids: state.selection.icons,
+                  onChange: (ids) => editorRef.current?.setIcons(ids),
+                }
+              : undefined
+          }
           title={
             state.selection && state.selection.ids.length > 1
               ? `Выбрано: ${state.selection.ids.length}`

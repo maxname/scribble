@@ -7,6 +7,10 @@ import {
   IconArrowRight,
   IconArrowUp,
   IconBold,
+  IconBoxAlignBottomLeft,
+  IconBoxAlignBottomRight,
+  IconBoxAlignTopLeft,
+  IconBoxAlignTopRight,
   IconCornerDownRight,
   IconItalic,
   IconLayoutAlignBottom,
@@ -59,6 +63,9 @@ import {
   FONT_STACKS,
   type FontFamily,
   type GradientDirection,
+  ICON_SIZES,
+  type IconCorner,
+  type IconSize,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
   MIN_STROKE_WIDTH,
@@ -130,6 +137,13 @@ const VERTICAL_ALIGN_ITEMS: { value: VerticalAlign; label: string; icon: IconTyp
   { value: "top", label: "По верхнему краю", icon: IconLayoutAlignTop },
   { value: "middle", label: "По середине", icon: IconLayoutAlignMiddle },
   { value: "bottom", label: "По нижнему краю", icon: IconLayoutAlignBottom },
+];
+
+const ICON_CORNER_ITEMS: { value: IconCorner; label: string; icon: IconType }[] = [
+  { value: "top-left", label: "Сверху слева", icon: IconBoxAlignTopLeft },
+  { value: "top-right", label: "Сверху справа", icon: IconBoxAlignTopRight },
+  { value: "bottom-left", label: "Снизу слева", icon: IconBoxAlignBottomLeft },
+  { value: "bottom-right", label: "Снизу справа", icon: IconBoxAlignBottomRight },
 ];
 
 const EMPHASIS_ITEMS: { value: "bold" | "italic" | "underline"; label: string; icon: IconType }[] =
@@ -209,6 +223,8 @@ export interface StylePanelProps {
   projectPresets: readonly StylePreset[];
   onSavePreset(): void;
   onDeletePreset(preset: StylePreset): void;
+  // The selected shapes' icons (list, add, remove), above the icon settings.
+  icons?: ReactNode;
 }
 
 export function StylePanel({
@@ -222,6 +238,7 @@ export function StylePanel({
   projectPresets,
   onSavePreset,
   onDeletePreset,
+  icons,
 }: StylePanelProps) {
   const dark = useTheme().resolvedTheme === "dark";
   const isLine = target === "line";
@@ -498,6 +515,61 @@ export function StylePanel({
             </div>
           )}
         </Section>
+
+        {!isLine && (
+          <Section title="Иконки">
+            {icons}
+            <div className="flex gap-2">
+              <ToggleGroup
+                aria-label="Размер иконок"
+                variant="outline"
+                className="min-w-0 flex-1"
+                value={[String(style.iconSize)]}
+                disabled={disabled}
+                onValueChange={(value: string[]) => {
+                  const iconSize = Number(value[0]) as IconSize;
+                  if (ICON_SIZES.includes(iconSize)) {
+                    onChange({ iconSize });
+                  }
+                }}
+              >
+                {ICON_SIZES.map((size) => (
+                  <Tooltip key={size}>
+                    <TooltipTrigger
+                      render={
+                        <ToggleGroupItem
+                          value={String(size)}
+                          aria-label={`Размер ${size} px`}
+                          className="min-w-0 flex-1 px-0 tabular-nums"
+                        />
+                      }
+                    >
+                      {size}
+                    </TooltipTrigger>
+                    <TooltipContent>Размер {size} px</TooltipContent>
+                  </Tooltip>
+                ))}
+              </ToggleGroup>
+            </div>
+            <ToggleGroup
+              aria-label="Угол иконок"
+              variant="outline"
+              className="w-full"
+              value={[style.iconCorner]}
+              disabled={disabled}
+              onValueChange={(value: string[]) => {
+                const iconCorner = value[0] as IconCorner | undefined;
+                if (iconCorner) {
+                  onChange({ iconCorner });
+                }
+              }}
+            >
+              {ICON_CORNER_ITEMS.map((item) => (
+                <IconToggle key={item.value} {...item} />
+              ))}
+            </ToggleGroup>
+          </Section>
+        )}
 
         {hasCorners && (
           <Section title="Углы">
