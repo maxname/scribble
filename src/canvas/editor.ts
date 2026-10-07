@@ -38,6 +38,7 @@ import {
   type ShapeType,
   topmostAt,
 } from "./geometry";
+import { History } from "./history";
 import { LABEL_FONTS, NodeView } from "./render";
 import {
   groupDelta,
@@ -72,6 +73,8 @@ export interface EditorState {
   tool: Tool;
   selection: Selection | null;
   zoom: number;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 export interface EditorOptions {
@@ -149,6 +152,7 @@ export class CanvasEditor {
   private lastPaste = "";
   private pasteStep = 0;
   private textarea: HTMLTextAreaElement | null = null;
+  private history: History | null = null;
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -198,6 +202,16 @@ export class CanvasEditor {
     document.addEventListener("paste", this.onPaste);
 
     this.resizeObserver.observe(this.host);
+    this.history = new History(this.doc, {
+      onChange: () => this.emit(),
+      getSelection: () => this.selectedIds,
+      setSelection: (ids) => {
+        const alive = new Set(this.nodes.map((node) => node.id));
+        this.selectedIds = ids.filter((id) => alive.has(id));
+        this.render();
+        this.emit();
+      },
+    });
     this.stopObserving = observeNodes(this.doc, this.sync);
     this.sync();
     this.emit();
@@ -232,6 +246,7 @@ export class CanvasEditor {
     document.removeEventListener("paste", this.onPaste);
     document.fonts.removeEventListener("loadingdone", this.redrawAll);
     this.textarea?.remove();
+    this.history?.destroy();
     for (const view of this.shapes.values()) {
       view.destroy();
     }
@@ -298,6 +313,9 @@ export class CanvasEditor {
     if (this.selectedIds.length === 0 || this.options.readOnly) {
       return;
     }
+    // Repeated changes of the same properties on the same selection (a slider
+    // drag, clicking through colors) are one undo step.
+    this.history?.step(`style:${Object.keys(patch).sort()}:${this.selectedIds}`);
     this.doc.transact(() => {
       for (const id of this.selectedIds) {
         updateNodeStyle(this.doc, id, patch);
@@ -317,6 +335,7 @@ export class CanvasEditor {
     if (this.selectedIds.length === 0 || this.options.readOnly) {
       return;
     }
+    this.history?.step();
     this.doc.transact(() => {
       for (const id of this.selectedIds) {
         deleteNode(this.doc, id);
@@ -334,7 +353,29 @@ export class CanvasEditor {
     }
     const next = arrange(this.nodes, new Set(this.selectedIds), op);
     if (next.some((id, index) => id !== this.nodes[index]?.id)) {
+      this.history?.step();
       setOrder(this.doc, next);
+    }
+  }
+
+  undo(): void {
+    this.travel("undo");
+  }
+
+  redo(): void {
+    this.travel("redo");
+  }
+
+  private travel(direction: "undo" | "redo"): void {
+    if (this.options.readOnly || !this.history) {
+      return;
+    }
+    this.finishEditing();
+    this.cancelInteraction();
+    if (direction === "undo") {
+      this.history.undo();
+    } else {
+      this.history.redo();
     }
   }
 
@@ -380,6 +421,8 @@ export class CanvasEditor {
           }
         : null,
       zoom: this.camera.zoom,
+      canUndo: !this.options.readOnly && (this.history?.canUndo ?? false),
+      canRedo: !this.options.readOnly && (this.history?.canRedo ?? false),
     };
     const key = JSON.stringify(state);
     if (key !== this.lastEmitted) {
@@ -468,6 +511,7 @@ export class CanvasEditor {
       return;
     }
     const ids: string[] = [];
+    this.history?.step();
     this.doc.transact(() => {
       for (const copy of copies) {
         ids.push(addNode(this.doc, copy));
@@ -503,6 +547,7 @@ export class CanvasEditor {
     this.cancelInteraction();
     this.selectedIds = [id];
     this.editingId = id;
+    this.history?.step(); // the whole editing session is one step
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Shape text");
     textarea.spellcheck = false;
@@ -548,6 +593,7 @@ export class CanvasEditor {
     this.textarea = null;
     this.editingId = null;
     textarea.remove();
+    this.history?.step();
     this.render();
     this.emit();
   }
@@ -834,6 +880,10 @@ export class CanvasEditor {
         this.emit();
       }
     }
+    const kind = this.interaction.kind;
+    if (kind === "draw" || kind === "move" || kind === "resize") {
+      this.history?.step(); // one drag = one undo step
+    }
     this.updateCursor(screen);
     this.render();
   };
@@ -973,6 +1023,22 @@ export class CanvasEditor {
     ) {
       event.preventDefault();
       this.duplicateSelection();
+      return;
+    }
+    // ⌘Z undo, ⇧⌘Z / Ctrl+Y redo (inside text fields the native undo applies).
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && !event.altKey && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        this.redo();
+      } else {
+        this.undo();
+      }
+      return;
+    }
+    if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "y") {
+      event.preventDefault();
+      this.redo();
       return;
     }
     // ⌘] / ⌘[ forward / backward; with ⌥ to front / back. Matched by physical

@@ -1,4 +1,6 @@
 import {
+  IconArrowBackUp,
+  IconArrowForwardUp,
   IconCircle,
   IconLine,
   IconLock,
@@ -75,7 +77,13 @@ export function PageCanvas({
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
   const initial = useRef({ locked, dark, defaultStyle });
   initial.current = { locked, dark, defaultStyle };
-  const [state, setState] = useState<EditorState>({ tool: "select", selection: null, zoom: 1 });
+  const [state, setState] = useState<EditorState>({
+    tool: "select",
+    selection: null,
+    zoom: 1,
+    canUndo: false,
+    canRedo: false,
+  });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -181,6 +189,43 @@ export function PageCanvas({
               </Tooltip>
             ))}
           </ToggleGroup>
+          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Undo"
+                  disabled={locked || !state.canUndo}
+                  onClick={() => editorRef.current?.undo()}
+                />
+              }
+            >
+              <Icon icon={IconArrowBackUp} />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Undo <Kbd>⌘Z</Kbd>
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Redo"
+                  disabled={locked || !state.canRedo}
+                  onClick={() => editorRef.current?.redo()}
+                />
+              }
+            >
+              <Icon icon={IconArrowForwardUp} />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Redo <Kbd>⇧⌘Z</Kbd>
+            </TooltipContent>
+          </Tooltip>
           <Separator orientation="vertical" className="mx-1 h-6" />
           <Tooltip>
             <TooltipTrigger
