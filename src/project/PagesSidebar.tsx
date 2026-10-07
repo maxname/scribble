@@ -1,14 +1,14 @@
 import {
-  Add01Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
-  ComponentIcon,
-  Delete02Icon,
-  File01Icon,
-  MoreHorizontalIcon,
-  PencilEdit02Icon,
-} from "@hugeicons/core-free-icons";
+  IconChevronDown,
+  IconChevronRight,
+  IconChevronUp,
+  IconComponents,
+  IconDots,
+  IconFile,
+  IconPencil,
+  IconPlus,
+  IconTrash,
+} from "@tabler/icons-react";
 import { cn } from "cn";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -110,7 +110,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
                     />
                   }
                 >
-                  <Icon icon={Add01Icon} />
+                  <Icon icon={IconPlus} />
                 </TooltipTrigger>
                 <TooltipContent>Add page</TooltipContent>
               </Tooltip>
@@ -215,7 +215,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-1.5 outline-none focus-visible:underline"
       >
-        <Icon icon={File01Icon} className="size-4 shrink-0" />
+        <Icon icon={IconFile} className="size-4 shrink-0" />
         <span className="truncate">{page.name}</span>
       </Link>
       {canEdit && (
@@ -230,7 +230,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
               />
             }
           >
-            <Icon icon={MoreHorizontalIcon} />
+            <Icon icon={IconDots} />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <PageMenuItems
@@ -280,22 +280,22 @@ function PageMenuItems({
     <>
       <Group>
         <Item onClick={() => onAction("rename")}>
-          <Icon icon={PencilEdit02Icon} />
+          <Icon icon={IconPencil} />
           Rename
         </Item>
         <Item disabled={first} onClick={() => onAction("up")}>
-          <Icon icon={ArrowUp01Icon} />
+          <Icon icon={IconChevronUp} />
           Move up
         </Item>
         <Item disabled={last} onClick={() => onAction("down")}>
-          <Icon icon={ArrowDown01Icon} />
+          <Icon icon={IconChevronDown} />
           Move down
         </Item>
       </Group>
       <Separator />
       <Group>
         <Item variant="destructive" disabled={only} onClick={() => onAction("delete")}>
-          <Icon icon={Delete02Icon} />
+          <Icon icon={IconTrash} />
           {only ? "Last page can't be deleted" : "Delete"}
         </Item>
       </Group>
@@ -319,7 +319,7 @@ function ComponentsSection({ projectId }: { projectId: string }) {
                 key={component.id}
                 className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground"
               >
-                <Icon icon={ComponentIcon} className="size-4 shrink-0" />
+                <Icon icon={IconComponents} className="size-4 shrink-0" />
                 <span className="truncate">{component.name}</span>
               </li>
             ))}
@@ -339,7 +339,7 @@ function SectionTrigger({ children }: { children: string }) {
   return (
     <CollapsibleTrigger className="group/section flex h-7 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30">
       <Icon
-        icon={ArrowRight01Icon}
+        icon={IconChevronRight}
         className="size-3.5 transition-transform group-aria-expanded/section:rotate-90"
       />
       {children}

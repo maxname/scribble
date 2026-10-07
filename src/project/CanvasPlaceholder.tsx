@@ -1,4 +1,4 @@
-import { LayersIcon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { IconLock, IconStack2 } from "@tabler/icons-react";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
 import { Icon } from "@/components/icon";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,7 @@ export function CanvasPlaceholder({ pageId, pageName }: { pageId: string; pageNa
       <Empty className="h-full">
         <EmptyHeader>
           <EmptyMedia variant="icon">
-            <Icon icon={SquareLock02Icon} />
+            <Icon icon={IconLock} />
           </EmptyMedia>
           <EmptyTitle role="alert">Page deleted or access revoked</EmptyTitle>
           <EmptyDescription>
@@ -52,7 +52,7 @@ export function CanvasPlaceholder({ pageId, pageName }: { pageId: string; pageNa
       <Empty className="h-full">
         <EmptyHeader>
           <EmptyMedia variant="icon">
-            <Icon icon={LayersIcon} />
+            <Icon icon={IconStack2} />
           </EmptyMedia>
           <EmptyTitle>{pageName}</EmptyTitle>
           <EmptyDescription>The infinite canvas for this page will live here.</EmptyDescription>

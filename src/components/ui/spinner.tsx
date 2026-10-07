@@ -1,11 +1,9 @@
 import { cn } from "cn"
-import { HugeiconsIcon } from "@hugeicons/react"
-import { Loading03Icon } from "@hugeicons/core-free-icons"
+import { IconLoader } from "@tabler/icons-react"
 
-// Local fix: SVG's strokeWidth may be a string, HugeiconsIcon only takes a number.
-function Spinner({ className, strokeWidth: _strokeWidth, ...props }: React.ComponentProps<"svg">) {
+function Spinner({ className, ...props }: React.ComponentProps<"svg">) {
   return (
-    <HugeiconsIcon icon={Loading03Icon} strokeWidth={2} data-slot="spinner" role="status" aria-label="Loading" className={cn("size-4 animate-spin", className)} {...props} />
+    <IconLoader data-slot="spinner" role="status" aria-label="Loading" className={cn("size-4 animate-spin", className)} {...props} />
   )
 }
 

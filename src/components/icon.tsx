@@ -1,7 +1,8 @@
-import { HugeiconsIcon, type HugeiconsIconProps } from "@hugeicons/react";
+import type { IconProps, TablerIcon } from "@tabler/icons-react";
 
-// The project's icon set is Hugeicons (shadcn "mira" preset). Inside shadcn
-// components icons are sized by the component; pass `data-icon` in buttons.
-export function Icon(props: HugeiconsIconProps) {
-  return <HugeiconsIcon strokeWidth={2} {...props} />;
+// The project's icon set is Tabler (shadcn preset). Pass the icon component
+// itself (`icon={IconHome}`); inside shadcn components icons are sized by the
+// component, in buttons mark them with `data-icon`.
+export function Icon({ icon: Glyph, ...props }: IconProps & { icon: TablerIcon }) {
+  return <Glyph stroke={2} {...props} />;
 }

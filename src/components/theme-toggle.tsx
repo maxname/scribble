@@ -1,4 +1,4 @@
-import { ComputerIcon, Moon02Icon, Sun03Icon } from "@hugeicons/core-free-icons";
+import { IconDeviceDesktop, IconMoon, IconSun } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -14,14 +14,14 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const THEMES = [
-  { value: "light", label: "Light", icon: Sun03Icon },
-  { value: "dark", label: "Dark", icon: Moon02Icon },
-  { value: "system", label: "System", icon: ComputerIcon },
+  { value: "light", label: "Light", icon: IconSun },
+  { value: "dark", label: "Dark", icon: IconMoon },
+  { value: "system", label: "System", icon: IconDeviceDesktop },
 ] as const;
 
 export function ThemeToggle() {
   const { theme = "system", setTheme, resolvedTheme } = useTheme();
-  const current = resolvedTheme === "dark" ? Moon02Icon : Sun03Icon;
+  const current = resolvedTheme === "dark" ? IconMoon : IconSun;
 
   return (
     <DropdownMenu>

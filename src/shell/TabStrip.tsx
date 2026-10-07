@@ -1,4 +1,4 @@
-import { Cancel01Icon, Folder01Icon, Home01Icon } from "@hugeicons/core-free-icons";
+import { IconFolder, IconHome, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
 import type { MouseEvent } from "react";
 import { Icon } from "@/components/icon";
@@ -41,7 +41,7 @@ export function TabStrip() {
         className={cn(tabClass(activeId === HOME), "shrink-0 px-2.5")}
         onClick={() => actions.select(HOME)}
       >
-        <Icon icon={Home01Icon} className="size-4" />
+        <Icon icon={IconHome} className="size-4" />
         Home
       </button>
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
@@ -108,7 +108,7 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
               />
             }
           >
-            <Icon icon={Folder01Icon} className="size-4 shrink-0" />
+            <Icon icon={IconFolder} className="size-4 shrink-0" />
             <span className="truncate @max-[4.5rem]:hidden">{title}</span>
           </TooltipTrigger>
           <TooltipContent side="bottom">{title}</TooltipContent>
@@ -130,7 +130,7 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
               />
             }
           >
-            <Icon icon={Cancel01Icon} />
+            <Icon icon={IconX} />
           </TooltipTrigger>
           <TooltipContent side="bottom">
             Close tab <Kbd>Middle click</Kbd>

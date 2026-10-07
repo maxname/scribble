@@ -1,4 +1,4 @@
-import { Logout01Icon } from "@hugeicons/core-free-icons";
+import { IconLogout } from "@tabler/icons-react";
 import { useAuth } from "react-oidc-context";
 import { Icon } from "@/components/icon";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -56,7 +56,7 @@ export function UserMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={() => void auth.signoutRedirect()}>
-            <Icon icon={Logout01Icon} />
+            <Icon icon={IconLogout} />
             Sign out
           </DropdownMenuItem>
         </DropdownMenuGroup>

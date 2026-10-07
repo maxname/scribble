@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { UserAdd01Icon } from "@hugeicons/core-free-icons";
 import { type InviteMember, inviteMemberSchema, ROLES, type Role } from "@shared/schemas";
+import { IconUserPlus } from "@tabler/icons-react";
 import { useId, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useAuth } from "react-oidc-context";
@@ -164,7 +164,7 @@ function InviteForm({ projectId }: { projectId: string }) {
         {addMember.isPending ? (
           <Spinner data-icon="inline-start" />
         ) : (
-          <Icon icon={UserAdd01Icon} data-icon="inline-start" />
+          <Icon icon={IconUserPlus} data-icon="inline-start" />
         )}
         Invite
       </Button>

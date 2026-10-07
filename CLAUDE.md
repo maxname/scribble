@@ -40,7 +40,7 @@ registry; permissions are per project: **owner / editor / viewer**.
 
 ## UI conventions (shadcn/ui)
 - Components are in `src/components/ui` (generated, `base-nova` style on **Base UI**): custom triggers use `render={<Button …/>}` (not `asChild`), `nativeButton={false}` when rendering a link, `Select` needs `items`, `ToggleGroup` values are arrays. Add components with `pnpm dlx shadcn@latest add <name>`; check docs with `pnpm dlx shadcn@latest docs <name>`.
-- Icons are Hugeicons (the preset's set) via `src/components/icon.tsx`; inside buttons use `data-icon`, no size classes.
+- Icons are Tabler (`@tabler/icons-react`, the preset's set) via `src/components/icon.tsx` (`<Icon icon={IconHome} />`); inside buttons use `data-icon`, no size classes. Font: IBM Plex Sans; colors: zinc.
 - Sizing: controls 32px (`h-8`, default button/input size), body text 14px (`text-sm`); use default sizes, not `sm`, for toolbar controls. Semantic color tokens only (no raw colors, no manual `dark:` overrides). Theme = next-themes (light/dark/system, `scribble-theme` key; `index.html` applies it before React loads).
 - Forms: `Field`/`FieldLabel`/`FieldError` + react-hook-form + the shared Zod schema. Mutation results go to toasts (`sonner`, `src/lib/notify.ts`).
 - Biome ignores the generated `src/components/ui` (keeps `shadcn add --diff` useful) and parses Tailwind v4 directives (`biome.json`).

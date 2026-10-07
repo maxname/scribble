@@ -1,11 +1,11 @@
 import {
-  Add01Icon,
-  Clock01Icon,
-  Folder01Icon,
-  GridViewIcon,
-  ListViewIcon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+  IconClock,
+  IconFolder,
+  IconLayoutGrid,
+  IconList,
+  IconPlus,
+  IconSearch,
+} from "@tabler/icons-react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -95,7 +95,7 @@ export function HomeTab() {
           <h1 className="mr-auto font-heading text-base font-semibold">Projects</h1>
           <InputGroup className="w-56">
             <InputGroupAddon>
-              <Icon icon={Search01Icon} />
+              <Icon icon={IconSearch} />
             </InputGroupAddon>
             <InputGroupInput
               aria-label="Search projects"
@@ -152,19 +152,19 @@ export function HomeTab() {
           >
             <Tooltip>
               <TooltipTrigger render={<ToggleGroupItem value="grid" aria-label="Grid" />}>
-                <Icon icon={GridViewIcon} />
+                <Icon icon={IconLayoutGrid} />
               </TooltipTrigger>
               <TooltipContent>Grid</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger render={<ToggleGroupItem value="list" aria-label="List" />}>
-                <Icon icon={ListViewIcon} />
+                <Icon icon={IconList} />
               </TooltipTrigger>
               <TooltipContent>List</TooltipContent>
             </Tooltip>
           </ToggleGroup>
           <Button onClick={() => setCreating(true)}>
-            <Icon icon={Add01Icon} data-icon="inline-start" />
+            <Icon icon={IconPlus} data-icon="inline-start" />
             New project
           </Button>
         </div>
@@ -187,7 +187,7 @@ export function HomeTab() {
           <Empty className="border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
-                <Icon icon={Folder01Icon} />
+                <Icon icon={IconFolder} />
               </EmptyMedia>
               <EmptyTitle>No projects yet</EmptyTitle>
               <EmptyDescription>
@@ -196,7 +196,7 @@ export function HomeTab() {
             </EmptyHeader>
             <EmptyContent>
               <Button onClick={() => setCreating(true)}>
-                <Icon icon={Add01Icon} data-icon="inline-start" />
+                <Icon icon={IconPlus} data-icon="inline-start" />
                 New project
               </Button>
             </EmptyContent>
@@ -263,7 +263,7 @@ function RecentProjects({ projects }: { projects: Project[] }) {
   return (
     <section className="flex flex-col gap-2">
       <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Icon icon={Clock01Icon} className="size-4" />
+        <Icon icon={IconClock} className="size-4" />
         Recent
       </h2>
       <div className="flex flex-wrap gap-2">
@@ -275,7 +275,7 @@ function RecentProjects({ projects }: { projects: Project[] }) {
             nativeButton={false}
             render={<Link to={projectPath(project)} onClick={() => rememberTab(project)} />}
           >
-            <Icon icon={Folder01Icon} data-icon="inline-start" />
+            <Icon icon={IconFolder} data-icon="inline-start" />
             <span className="truncate">{project.name}</span>
           </Button>
         ))}

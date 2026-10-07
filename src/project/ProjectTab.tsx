@@ -1,13 +1,13 @@
 import {
-  Cancel01Icon,
-  Delete02Icon,
-  Logout01Icon,
-  MoreHorizontalIcon,
-  PencilEdit02Icon,
-  SidebarLeftIcon,
-  SquareLock02Icon,
-  UserGroupIcon,
-} from "@hugeicons/core-free-icons";
+  IconDots,
+  IconLayoutSidebar,
+  IconLock,
+  IconLogout,
+  IconPencil,
+  IconTrash,
+  IconUsers,
+  IconX,
+} from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { usePanelRef } from "react-resizable-panels";
@@ -102,7 +102,7 @@ function ProjectUnavailable({
     <Empty className="h-full">
       <EmptyHeader>
         <EmptyMedia variant="icon">
-          <Icon icon={SquareLock02Icon} />
+          <Icon icon={IconLock} />
         </EmptyMedia>
         <EmptyTitle role="alert">
           {gone ? "Project not available" : "Could not load the project"}
@@ -186,7 +186,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               />
             }
           >
-            <Icon icon={SidebarLeftIcon} />
+            <Icon icon={IconLayoutSidebar} />
           </TooltipTrigger>
           <TooltipContent>{collapsed ? "Show sidebar" : "Hide sidebar"}</TooltipContent>
         </Tooltip>
@@ -198,7 +198,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <RoleBadge role={project.role} />
         <div className="ml-auto flex items-center gap-1">
           <Button variant="outline" onClick={() => setDialog("share")}>
-            <Icon icon={UserGroupIcon} data-icon="inline-start" />
+            <Icon icon={IconUsers} data-icon="inline-start" />
             Share
           </Button>
           <DropdownMenu>
@@ -210,7 +210,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
                   />
                 }
               >
-                <Icon icon={MoreHorizontalIcon} />
+                <Icon icon={IconDots} />
               </TooltipTrigger>
               <TooltipContent>Project actions</TooltipContent>
             </Tooltip>
@@ -218,24 +218,24 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               <DropdownMenuGroup>
                 {isOwner && (
                   <DropdownMenuItem onClick={() => setDialog("rename")}>
-                    <Icon icon={PencilEdit02Icon} />
+                    <Icon icon={IconPencil} />
                     Rename project
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onClick={() => actions.close(project.id)}>
-                  <Icon icon={Cancel01Icon} />
+                  <Icon icon={IconX} />
                   Close tab
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
                 <DropdownMenuItem onClick={() => setDialog("leave")}>
-                  <Icon icon={Logout01Icon} />
+                  <Icon icon={IconLogout} />
                   Leave project
                 </DropdownMenuItem>
                 {isOwner && (
                   <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
-                    <Icon icon={Delete02Icon} />
+                    <Icon icon={IconTrash} />
                     Delete project
                   </DropdownMenuItem>
                 )}
