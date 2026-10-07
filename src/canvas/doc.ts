@@ -97,6 +97,8 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
       return null;
     }
     const points = parsePoints(get("points"));
+    const labelT = get("labelT");
+    const labelOffset = get("labelOffset");
     const startBinding = parseBinding(get("startBinding"));
     const endBinding = parseBinding(get("endBinding"));
     return {
@@ -109,6 +111,8 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
       ...(points.length > 0 && { points }),
       ...(startBinding && { startBinding }),
       ...(endBinding && { endBinding }),
+      ...(finite(labelT) && { labelT: Math.max(0, Math.min(1, labelT)) }),
+      ...(finite(labelOffset) && { labelOffset: Math.max(-1000, Math.min(1000, labelOffset)) }),
     };
   }
   if (type === "rect" || type === "ellipse" || type === "triangle") {

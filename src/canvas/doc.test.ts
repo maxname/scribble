@@ -150,4 +150,16 @@ describe("canvas document", () => {
       ?.set("points", [{ x: 1, y: 2 }, { x: "a" }, null, 7]);
     expect(readNodes(doc)[0]).toMatchObject({ points: [{ x: 1, y: 2 }] });
   });
+
+  it("stores where a line's label was dragged, clamped", () => {
+    const doc = new Y.Doc();
+    addNode(
+      doc,
+      { type: "line", x1: 0, y1: 0, x2: 96, y2: 0, labelT: 0.25, labelOffset: -12 },
+      "l",
+    );
+    expect(readNodes(doc)[0]).toMatchObject({ labelT: 0.25, labelOffset: -12 });
+    updateNode(doc, "l", { labelT: 7 });
+    expect(readNodes(doc)[0]).toMatchObject({ labelT: 1 });
+  });
 });

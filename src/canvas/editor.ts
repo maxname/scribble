@@ -78,7 +78,7 @@ import {
   resolveTextColor,
   toCss,
 } from "./style";
-import { LINE_HEIGHT, lineLabelBox, textBox, textResolution } from "./text";
+import { LINE_HEIGHT, lineLabelBox, projectOnPath, textBox, textResolution } from "./text";
 import {
   type Camera,
   panBy,
@@ -122,6 +122,8 @@ const MIDPOINT_RADIUS = 3; // screen px
 const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 // How close a line end must come to a side anchor to attach to it.
 const ANCHOR_REACH = 12; // screen px
+// A label dropped this close to its line snaps back onto it.
+const LABEL_SNAP = 6; // screen px
 const SELECTION = 0x3b82f6;
 
 const TOOL_KEYS: Record<string, Tool> = {
@@ -161,6 +163,8 @@ type Interaction =
   // Dragging bend `index` of a line (`original` already contains it when the
   // bend was just pulled out of a segment midpoint).
   | { kind: "bend"; pointerId: number; id: string; index: number; original: LineNode }
+  // Dragging a line's label along (and beside) the line's resolved path.
+  | { kind: "label"; pointerId: number; id: string; path: Point[] }
   | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode };
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -687,7 +691,9 @@ export class CanvasEditor {
     const zoom = this.camera.zoom;
     const isLine = node.type === "line";
     // Same placement as the rendered label (render.ts).
-    const box = isLine ? lineLabelBox(linePath(node)) : textBox(node);
+    const box = isLine
+      ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
+      : textBox(node);
     const verticalAlign = isLine ? "middle" : style.verticalAlign;
     const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     Object.assign(textarea.style, {
@@ -940,7 +946,10 @@ export class CanvasEditor {
     segmentMidpoints(line).forEach((mid, i) => {
       const a = path[i] as Point;
       const b = path[i + 1] as Point;
-      if (Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT) {
+      if (
+        Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT &&
+        !this.underLabel(line.id, mid)
+      ) {
         const p = worldToScreen(this.camera, mid);
         this.overlay.circle(p.x, p.y, MIDPOINT_RADIUS).fill({ color: SELECTION, alpha: 0.45 });
       }
@@ -973,7 +982,11 @@ export class CanvasEditor {
     const segment = segmentMidpoints(line).findIndex((mid, i) => {
       const a = path[i] as Point;
       const b = path[i + 1] as Point;
-      return Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT && near(mid, HANDLE_SIZE);
+      return (
+        Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT &&
+        near(mid, HANDLE_SIZE) &&
+        !this.underLabel(line.id, mid)
+      );
     });
     return segment === -1 ? null : { line, index: segment, insert: true };
   }
@@ -1053,6 +1066,40 @@ export class CanvasEditor {
     );
   }
 
+  // Whether a world point lies under a line's label (its midpoint handles
+  // there are hidden: the label takes the pointer).
+  private underLabel(lineId: string, world: Point): boolean {
+    const rect = this.shapes.get(lineId)?.labelRect;
+    return (
+      !!rect &&
+      world.x >= rect.x &&
+      world.x <= rect.x + rect.width &&
+      world.y >= rect.y &&
+      world.y <= rect.y + rect.height
+    );
+  }
+
+  // The line whose label is under `screen` (topmost first).
+  private labelAt(screen: Point): StyledLine | undefined {
+    const world = screenToWorld(this.camera, screen);
+    const pad = 3 / this.camera.zoom;
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      const rect = node.type === "line" ? this.shapes.get(node.id)?.labelRect : null;
+      if (
+        node.type === "line" &&
+        rect &&
+        world.x >= rect.x - pad &&
+        world.x <= rect.x + rect.width + pad &&
+        world.y >= rect.y - pad &&
+        world.y <= rect.y + rect.height + pad
+      ) {
+        return node;
+      }
+    }
+    return undefined;
+  }
+
   private nodeAt(screen: Point): StyledNode | undefined {
     return topmostAt(
       this.nodes,
@@ -1078,12 +1125,12 @@ export class CanvasEditor {
     if (interaction.kind === "draw" || this.tool !== "select") return "crosshair";
     if (interaction.kind === "move") return "move";
     if (interaction.kind === "marquee") return "default";
-    if (interaction.kind === "bend") return "move";
+    if (interaction.kind === "bend" || interaction.kind === "label") return "move";
     if (interaction.kind === "resize") return handleCursor(interaction.handle);
     if (!screen || this.options.readOnly) return "default";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
-    if (this.bendAt(screen)) return "move";
+    if (this.bendAt(screen) || this.labelAt(screen)) return "move";
     return this.nodeAt(screen) ? "move" : "default";
   }
 
@@ -1136,8 +1183,23 @@ export class CanvasEditor {
       const handle = this.handleAt(screen);
       const selected = this.selectedNode();
       const hit = this.nodeAt(screen);
-      const bend = handle ? null : this.bendAt(screen);
-      if (bend) {
+      // A label sits over its segment's midpoint handle: the label wins.
+      const labelled = handle ? undefined : this.labelAt(screen);
+      const bend = handle || labelled ? null : this.bendAt(screen);
+      if (labelled) {
+        if (event.shiftKey) {
+          this.selectedIds = toggled(this.selectedIds, labelled.id);
+        } else {
+          this.selectedIds = [labelled.id];
+          this.interaction = {
+            kind: "label",
+            pointerId: event.pointerId,
+            id: labelled.id,
+            path: linePath(labelled),
+          };
+        }
+        this.emit();
+      } else if (bend) {
         this.interaction = {
           kind: "bend",
           pointerId: event.pointerId,
@@ -1188,7 +1250,13 @@ export class CanvasEditor {
       }
     }
     const kind = this.interaction.kind;
-    if (kind === "draw" || kind === "move" || kind === "resize" || kind === "bend") {
+    if (
+      kind === "draw" ||
+      kind === "move" ||
+      kind === "resize" ||
+      kind === "bend" ||
+      kind === "label"
+    ) {
       this.history?.step(); // one drag = one undo step
     }
     this.updateCursor(screen);
@@ -1258,6 +1326,12 @@ export class CanvasEditor {
             );
           }
         });
+        return;
+      }
+      case "label": {
+        const { t, offset } = projectOnPath(interaction.path, world);
+        const onLine = Math.abs(offset) * this.camera.zoom < LABEL_SNAP;
+        updateNode(this.doc, interaction.id, { labelT: t, labelOffset: onLine ? 0 : offset });
         return;
       }
       case "bend": {
@@ -1383,7 +1457,7 @@ export class CanvasEditor {
       return;
     }
     const screen = this.localPoint(event);
-    const node = this.nodeAt(screen);
+    const node = this.labelAt(screen) ?? this.nodeAt(screen);
     // On a bend: remove it; anywhere else on a node: edit its label (lines too).
     if (
       node?.type === "line" &&

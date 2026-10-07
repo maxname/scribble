@@ -4,6 +4,8 @@ import {
   blockOrigin,
   lineLabelBox,
   pathMidpoint,
+  pointAlongPath,
+  projectOnPath,
   TEXT_PADDING,
   textBox,
   textResolution,
@@ -89,5 +91,31 @@ describe("line labels", () => {
     expect(pathMidpoint(elbow)).toEqual({ x: 100, y: 100 });
     const box = lineLabelBox(elbow);
     expect(blockOrigin(box, 40, 20, "center", "middle")).toEqual({ x: 80, y: 90 });
+  });
+});
+
+describe("dragging line labels", () => {
+  const path = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+  ];
+
+  it("finds points along the path with the segment's normal", () => {
+    expect(pointAlongPath(path, 0.25)).toEqual({ point: { x: 50, y: 0 }, normal: { x: -0, y: 1 } });
+    expect(pointAlongPath(path, 0.75).point).toEqual({ x: 100, y: 50 });
+  });
+
+  it("projects a pointer to a position along the path and a side offset", () => {
+    expect(projectOnPath(path, { x: 50, y: 20 })).toEqual({ t: 0.25, offset: 20 });
+    const beside = projectOnPath(path, { x: 130, y: 50 });
+    expect(beside.t).toBeCloseTo(0.75);
+    expect(beside.offset).toBe(-30);
+  });
+
+  it("places the label box at the dragged position", () => {
+    const box = lineLabelBox(path, 0.25, 20);
+    expect(box.x + box.width / 2).toBe(50);
+    expect(box.y).toBe(20);
   });
 });

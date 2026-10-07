@@ -38,6 +38,10 @@ export interface LineNode {
   // the stored coordinates are the fallback.
   startBinding?: Binding | null;
   endBinding?: Binding | null;
+  // Label position: fraction of the way along the line and distance beside
+  // it (along the segment's normal); default the middle, on the line.
+  labelT?: number;
+  labelOffset?: number;
 }
 
 export type Side = "top" | "right" | "bottom" | "left";

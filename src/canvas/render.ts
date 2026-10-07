@@ -17,7 +17,7 @@ import {
   TextStyle,
 } from "pixi.js";
 import type { StyledNode } from "./doc";
-import { linePath, nodeBounds, type Point } from "./geometry";
+import { type Box, linePath, nodeBounds, type Point } from "./geometry";
 import {
   arrowHead,
   dashPattern,
@@ -116,6 +116,8 @@ export class NodeView {
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
   // (and re-rasterizing text) only when something visible changed.
   private shapeKey = "";
+  // Where the label was drawn (world), for hit testing; null without one.
+  labelRect: Box | null = null;
   private labelKey = "";
 
   constructor() {
@@ -157,6 +159,7 @@ export class NodeView {
   private drawLabel(node: StyledNode, dark: boolean, resolution: number, hidden: boolean): void {
     this.underline.clear();
     this.labelBackground.clear();
+    this.labelRect = null;
     if (node.text.trim() === "" || hidden) {
       this.label.visible = false;
       return;
@@ -165,7 +168,9 @@ export class NodeView {
     const { style } = node;
     const isLine = node.type === "line";
     // Lines: centred on the path's middle; shapes: in their text box.
-    const box = isLine ? lineLabelBox(linePath(node)) : textBox(node);
+    const box = isLine
+      ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
+      : textBox(node);
     const align = isLine ? "center" : style.textAlign;
     const vertical = isLine ? "middle" : style.verticalAlign;
     const color = isLine ? resolveColor(style.textColor, dark) : resolveTextColor(style, dark);
@@ -187,6 +192,7 @@ export class NodeView {
     const metrics = CanvasTextMetrics.measureText(node.text, textStyle);
     const origin = blockOrigin(box, metrics.width, metrics.height, align, vertical);
     this.label.position.set(origin.x, origin.y);
+    this.labelRect = { x: origin.x, y: origin.y, width: metrics.width, height: metrics.height };
     if (isLine) {
       // A patch of canvas colour, so the line does not strike through the text.
       const pad = LINE_LABEL_PADDING;
