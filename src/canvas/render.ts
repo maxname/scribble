@@ -285,6 +285,33 @@ export class NodeView {
     }
   }
 
+  // What is actually drawn (world): strokes with their width, arrowheads,
+  // labels, the shadow with its blur; hidden and empty parts left out.
+  contentBounds(): Box | null {
+    let box: Box | null = null;
+    for (const child of this.root.children) {
+      if (!child.visible) continue;
+      const b = child.getBounds();
+      if (b.width <= 0 && b.height <= 0) continue;
+      const blur = child === this.shadow && this.shadow.filters.length > 0 ? 2 * SHADOW_BLUR : 0;
+      const part = {
+        x: b.x - blur,
+        y: b.y - blur,
+        width: b.width + 2 * blur,
+        height: b.height + 2 * blur,
+      };
+      box = box
+        ? {
+            x: Math.min(box.x, part.x),
+            y: Math.min(box.y, part.y),
+            width: Math.max(box.x + box.width, part.x + part.width) - Math.min(box.x, part.x),
+            height: Math.max(box.y + box.height, part.y + part.height) - Math.min(box.y, part.y),
+          }
+        : part;
+    }
+    return box;
+  }
+
   destroy(): void {
     this.root.destroy({ children: true });
     this.blur?.destroy();

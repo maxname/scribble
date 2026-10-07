@@ -125,10 +125,9 @@ export interface EditorOptions {
   onExport?(): void;
 }
 
-// PNG export: pixels per world px, margin round the content (world px), and
-// the longest side allowed (keeps within GPU texture limits).
+// PNG export: pixels per world px and the longest side allowed (keeps within
+// GPU texture limits).
 const EXPORT_SCALE = 2;
-const EXPORT_MARGIN = 16;
 const EXPORT_MAX_SIDE = 8192;
 
 const HIT_TOLERANCE = 6; // screen px
@@ -530,8 +529,9 @@ export class CanvasEditor {
   }
 
   // A PNG of the selection (everything when nothing is selected), as printed:
-  // light theme on the paper colour, line gaps only where exported lines cross,
-  // at EXPORT_SCALE with a margin. Null when there is nothing to export.
+  // light theme on a transparent background, cropped to what is drawn, line
+  // gaps only where exported lines cross, at EXPORT_SCALE. Null when there is
+  // nothing to export.
   async exportPng(): Promise<Blob | null> {
     if (!this.ready) {
       return null;
@@ -549,29 +549,33 @@ export class CanvasEditor {
       return view;
     });
     try {
-      // The nodes and their labels (Pixi's own bounds would count the hidden,
-      // empty labels sitting at the origin); the margin covers arrowheads
-      // and shadows.
-      const bounds = unionBounds([
-        ...nodes.map(nodeBounds),
-        ...views.flatMap((view) => (view.labelRect ? [view.labelRect] : [])),
-      ]) as Box;
-      const frame = new Rectangle(
-        Math.floor(bounds.x - EXPORT_MARGIN),
-        Math.floor(bounds.y - EXPORT_MARGIN),
-        Math.ceil(bounds.width + 2 * EXPORT_MARGIN),
-        Math.ceil(bounds.height + 2 * EXPORT_MARGIN),
-      );
+      // Tight round what is drawn (Pixi's own bounds would count the hidden,
+      // empty labels sitting at the origin).
+      const bounds = unionBounds(views.flatMap((view) => view.contentBounds() ?? []));
+      if (!bounds) {
+        return null;
+      }
       // Stay within the GPU's texture size for huge pages.
       const resolution = Math.min(
         EXPORT_SCALE,
-        EXPORT_MAX_SIDE / Math.max(frame.width, frame.height),
+        EXPORT_MAX_SIDE / Math.max(bounds.width, bounds.height),
+      );
+      // Snapped to output pixels (not world px), so no empty edge is left.
+      const snap = (v: number, round: (n: number) => number) => round(v * resolution) / resolution;
+      const x = snap(bounds.x, Math.floor);
+      const y = snap(bounds.y, Math.floor);
+      const frame = new Rectangle(
+        x,
+        y,
+        snap(bounds.x + bounds.width, Math.ceil) - x,
+        snap(bounds.y + bounds.height, Math.ceil) - y,
       );
       const canvas = this.app.renderer.extract.canvas({
         target: layer,
         frame,
         resolution,
-        clearColor: `#${canvasBackground(false).toString(16).padStart(6, "0")}`,
+        clearColor: [0, 0, 0, 0], // transparent
+        antialias: true,
       }) as HTMLCanvasElement;
       return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     } finally {
