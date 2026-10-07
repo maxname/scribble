@@ -464,9 +464,12 @@ export function resolveLine(
 
   if (line.style.routing === "orthogonal") {
     const { start: startSide, end: endSide } = lineSides(line, shapes);
-    const start =
-      startPort ?? (startShape && startSide ? anchorPoint(startShape, startSide) : rawStart);
-    const end = endPort ?? (endShape && endSide ? anchorPoint(endShape, endSide) : rawEnd);
+    const onSide = (shape: StyledShape | undefined, side: Side | null, port?: Point) =>
+      shape && side
+        ? clearOf(shape, port ?? anchorPoint(shape, side), SIDE_DIRECTION[side])
+        : undefined;
+    const start = onSide(startShape, startSide, startPort) ?? rawStart;
+    const end = onSide(endShape, endSide, endPort) ?? rawEnd;
     const obstacles = obstaclesFor(start, end, startShape, endShape, shapes);
     return {
       ...line,
@@ -494,9 +497,41 @@ export function resolveLine(
   const startAim = bends[0] ?? endFixed ?? (endShape ? boxCenter(nodeBounds(endShape)) : rawEnd);
   const endAim =
     bends.at(-1) ?? startFixed ?? (startShape ? boxCenter(nodeBounds(startShape)) : rawStart);
-  const start = startFixed ?? (startShape ? boundaryPoint(startShape, startAim) : rawStart);
-  const end = endFixed ?? (endShape ? boundaryPoint(endShape, endAim) : rawEnd);
+  const place = (
+    shape: StyledShape | undefined,
+    binding: Binding | null | undefined,
+    fixedPoint: Point | undefined,
+    aim: Point,
+    raw: Point,
+  ) => {
+    if (!shape) {
+      return raw;
+    }
+    if (fixedPoint && binding?.side) {
+      return clearOf(shape, fixedPoint, SIDE_DIRECTION[binding.side]);
+    }
+    const point = boundaryPoint(shape, aim);
+    const c = boxCenter(nodeBounds(shape));
+    return clearOf(shape, point, { x: point.x - c.x, y: point.y - c.y });
+  };
+  const start = place(startShape, line.startBinding, startFixed, startAim, rawStart);
+  const end = place(endShape, line.endBinding, endFixed, endAim, rawEnd);
   return { ...line, x1: start.x, y1: start.y, x2: end.x, y2: end.y };
+}
+
+// Gap between an attached end and the outer edge of the shape's border.
+export const ATTACH_GAP = 1;
+
+// Moves an end on a shape's outline out along `direction`, past half the
+// shape's border width plus ATTACH_GAP, so the line stops just short of it.
+function clearOf(shape: StyledShape, point: Point, direction: Point): Point {
+  const len = Math.hypot(direction.x, direction.y);
+  if (len === 0) {
+    return point;
+  }
+  const border = shape.style.strokeStyle === "none" ? 0 : shape.style.strokeWidth / 2;
+  const by = border + ATTACH_GAP;
+  return { x: point.x + (direction.x / len) * by, y: point.y + (direction.y / len) * by };
 }
 
 // Resolves every line in a node list (z-order unchanged).

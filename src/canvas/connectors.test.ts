@@ -80,7 +80,7 @@ describe("resolveConnectors", () => {
       b,
       line({ startBinding: { nodeId: "a", side: null }, endBinding: { nodeId: "b", side: null } }),
     ];
-    expect(resolveConnectors(nodes)[2]).toMatchObject({ x1: 100, y1: 30, x2: 300, y2: 30 });
+    expect(resolveConnectors(nodes)[2]).toMatchObject({ x1: 102, y1: 30, x2: 298, y2: 30 });
   });
 
   it("follows the shape when it moves and keeps fixed sides", () => {
@@ -93,7 +93,7 @@ describe("resolveConnectors", () => {
         endBinding: { nodeId: "b", side: "top" },
       }),
     ];
-    expect(resolveConnectors(nodes)[2]).toMatchObject({ x1: 50, y1: 60, x2: 350, y2: 200 });
+    expect(resolveConnectors(nodes)[2]).toMatchObject({ x1: 50, y1: 62, x2: 350, y2: 198 });
   });
 
   it("falls back to the stored ends when a shape is gone", () => {
@@ -114,8 +114,8 @@ describe("resolveConnectors", () => {
     ];
     const resolved = resolveConnectors(nodes)[2] as StyledLine;
     // Relative to their size the shapes are further apart vertically: a's bottom → b's top.
-    expect(resolved).toMatchObject({ x1: 50, y1: 60, x2: 350, y2: 200 });
-    const path = [{ x: 50, y: 60 }, ...(resolved.points ?? []), { x: 350, y: 200 }];
+    expect(resolved).toMatchObject({ x1: 50, y1: 62, x2: 350, y2: 198 });
+    const path = [{ x: 50, y: 62 }, ...(resolved.points ?? []), { x: 350, y: 198 }];
     for (let i = 1; i < path.length; i++) {
       const p = path[i - 1] as { x: number; y: number };
       const q = path[i] as { x: number; y: number };
@@ -196,7 +196,7 @@ describe("ports", () => {
 
   it("puts a single connector in the middle of its side", () => {
     const resolved = resolveConnectors([hub, up, toHub("a", "up", "right")])[2] as StyledLine;
-    expect(resolved).toMatchObject({ x1: 100, y1: 30 });
+    expect(resolved).toMatchObject({ x1: 102, y1: 30 });
   });
 
   it("spreads two connectors at 1/3 and 2/3, ordered by their targets", () => {
@@ -208,8 +208,8 @@ describe("ports", () => {
       toHub("toUp", "up", "right"),
     ];
     const resolved = resolveConnectors(nodes);
-    expect(resolved[4]).toMatchObject({ x1: 100, y1: 20 }); // to the upper target: upper slot
-    expect(resolved[3]).toMatchObject({ x1: 100, y1: 40 });
+    expect(resolved[4]).toMatchObject({ x1: 102, y1: 20 }); // to the upper target: upper slot
+    expect(resolved[3]).toMatchObject({ x1: 102, y1: 40 });
   });
 
   it("follows a hand-set order over the automatic one", () => {
@@ -239,6 +239,19 @@ describe("ports", () => {
     ];
     // Both targets are clearly to the right: both float onto hub's right side.
     expect(portGroups(nodes).get("hub|right")?.length).toBe(2);
+  });
+});
+
+describe("attach gap", () => {
+  it("stops attached ends 1px outside the shape's border", () => {
+    const a = shape("a", 0, 0);
+    const thick = { ...shape("b", 300, 0), style: { ...DEFAULT_STYLE, strokeWidth: 6 } };
+    const l = line({
+      startBinding: { nodeId: "a", side: "right" },
+      endBinding: { nodeId: "b", side: "left" },
+    });
+    // Border 2 → 1 + 1; border 6 → 3 + 1.
+    expect(resolveConnectors([a, thick, l])[2]).toMatchObject({ x1: 102, x2: 296 });
   });
 });
 
