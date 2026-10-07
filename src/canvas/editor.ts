@@ -57,6 +57,7 @@ import {
   type ShapeType,
   SIDES,
   type Side,
+  snapPoint,
   topmostAt,
 } from "./geometry";
 import { History } from "./history";
@@ -1371,7 +1372,8 @@ export class CanvasEditor {
         return;
       }
       case "label": {
-        const { t, offset } = projectOnPath(interaction.path, world);
+        // The label's centre goes to the grid point under the pointer.
+        const { t, offset } = projectOnPath(interaction.path, snapPoint(world));
         const onLine = Math.abs(offset) * this.camera.zoom < LABEL_SNAP;
         updateNode(this.doc, interaction.id, { labelT: t, labelOffset: onLine ? 0 : offset });
         return;
