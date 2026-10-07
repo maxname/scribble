@@ -183,6 +183,92 @@ export function dashSegments(outline: Outline, pattern: readonly number[]): Poin
   return segments;
 }
 
+// Cuts gaps out of an open path: each `{point, half}` removes the stretch
+// `half` long on both sides of the place on the path nearest to `point`.
+// Returns the remaining pieces (each a polyline).
+export function cutPath(
+  path: readonly Point[],
+  gaps: readonly { point: Point; half: number }[],
+): Point[][] {
+  if (gaps.length === 0 || path.length < 2) {
+    return [[...path]];
+  }
+  const along = [0];
+  for (let i = 1; i < path.length; i++) {
+    along.push((along[i - 1] as number) + length(sub(path[i] as Point, path[i - 1] as Point)));
+  }
+  const total = along.at(-1) as number;
+  // Arc length of the nearest place on the path.
+  const locate = (p: Point): number => {
+    let best = { s: 0, d: Number.POSITIVE_INFINITY };
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1] as Point;
+      const ab = sub(path[i] as Point, a);
+      const l2 = ab.x * ab.x + ab.y * ab.y;
+      const u =
+        l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / l2));
+      const d = length(sub(p, add(a, scale(ab, u))));
+      if (d < best.d) {
+        best = { s: (along[i - 1] as number) + Math.sqrt(l2) * u, d };
+      }
+    }
+    return best.s;
+  };
+  // Merged cut intervals, in order.
+  const cuts = gaps
+    .map(({ point, half }) => {
+      const s = locate(point);
+      return [Math.max(0, s - half), Math.min(total, s + half)] as [number, number];
+    })
+    .sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const cut of cuts) {
+    const last = merged.at(-1);
+    if (last && cut[0] <= last[1]) {
+      last[1] = Math.max(last[1], cut[1]);
+    } else {
+      merged.push([...cut]);
+    }
+  }
+  const pieces: Point[][] = [];
+  let from = 0;
+  for (const [start, end] of [...merged, [total, total] as [number, number]]) {
+    if (start - from > 1e-6) {
+      pieces.push(slice(path, along, from, start));
+    }
+    from = Math.max(from, end);
+  }
+  return pieces;
+}
+
+// The part of `path` between arc lengths `from` and `to`.
+function slice(
+  path: readonly Point[],
+  along: readonly number[],
+  from: number,
+  to: number,
+): Point[] {
+  const at = (s: number): Point => {
+    for (let i = 1; i < path.length; i++) {
+      const s1 = along[i] as number;
+      if (s <= s1 || i === path.length - 1) {
+        const s0 = along[i - 1] as number;
+        return lerp(path[i - 1] as Point, path[i] as Point, s1 === s0 ? 0 : (s - s0) / (s1 - s0));
+      }
+    }
+    return path[0] as Point;
+  };
+  const points = [at(from)];
+  for (let i = 1; i < path.length - 1; i++) {
+    const s = along[i] as number;
+    if (s > from && s < to) {
+      points.push(path[i] as Point);
+    }
+  }
+  points.push(at(to));
+  return points;
+}
+
 // Evenly spaced points along a path (a dot every `spacing`).
 export function dotsAlong(outline: Outline, spacing: number): Point[] {
   const path = closedPath(outline);

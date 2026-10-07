@@ -61,6 +61,7 @@ import {
   topmostAt,
 } from "./geometry";
 import { History } from "./history";
+import { type Gap, lineGaps } from "./jumps";
 import { insertBend, moveBend, removeBend, segmentMidpoints, simplifyBends } from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
 import {
@@ -199,6 +200,8 @@ export class CanvasEditor {
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
   private nodes: StyledNode[] = [];
+  // Where lines are broken for lines crossing over them (`lineGaps`).
+  private gaps = new Map<string, Gap[]>();
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
   private selectedIds: string[] = [];
@@ -532,6 +535,7 @@ export class CanvasEditor {
 
   private readonly sync = (): void => {
     this.nodes = resolveConnectors(readNodes(this.doc));
+    this.gaps = lineGaps(this.nodes);
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
     if (this.selectedIds.some((id) => !alive.has(id))) {
@@ -591,6 +595,7 @@ export class CanvasEditor {
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
+        gaps: this.gaps.get(node.id),
       });
     });
     for (const [id, view] of this.shapes) {

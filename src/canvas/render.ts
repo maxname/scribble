@@ -18,8 +18,10 @@ import {
 } from "pixi.js";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point } from "./geometry";
+import type { Gap } from "./jumps";
 import {
   arrowHead,
+  cutPath,
   dashPattern,
   dashSegments,
   dotGrid,
@@ -65,6 +67,8 @@ export interface DrawOptions {
   textResolution?: number;
   // The label is being edited in an HTML overlay.
   hideLabel?: boolean;
+  // Lines: where to break the stroke for lines crossing over it (`jumps.ts`).
+  gaps?: readonly Gap[];
 }
 
 // A subtle "lifted" look suitable for diagrams, not a dramatic drop shadow.
@@ -141,13 +145,13 @@ export class NodeView {
   }
 
   draw(node: StyledNode, dark: boolean, options: DrawOptions = {}): void {
-    const { alpha = 1, textResolution = 1, hideLabel = false } = options;
+    const { alpha = 1, textResolution = 1, hideLabel = false, gaps = [] } = options;
     this.root.alpha = alpha;
     const { text: _text, ...shape } = node;
-    const shapeKey = JSON.stringify([shape, dark]);
+    const shapeKey = JSON.stringify([shape, dark, gaps]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
-      this.drawShape(node, dark);
+      this.drawShape(node, dark, gaps);
     }
     const labelKey = JSON.stringify([node, dark, textResolution, hideLabel]);
     if (labelKey !== this.labelKey) {
@@ -217,7 +221,7 @@ export class NodeView {
     }
   }
 
-  private drawShape(node: StyledNode, dark: boolean): void {
+  private drawShape(node: StyledNode, dark: boolean, gaps: readonly Gap[]): void {
     const { style } = node;
     const strokeColor = resolveColor(style.strokeColor, dark);
     const fillColor = resolveColor(style.fillColor, dark);
@@ -231,7 +235,7 @@ export class NodeView {
     const isLine = node.type === "line";
     const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
     if (isLine) {
-      drawLine(this.stroke, outline, style, strokeColor);
+      drawLine(this.stroke, outline, style, strokeColor, gaps);
     } else {
       if (style.fillStyle === "solid") {
         this.fill.poly(flat(outline.points)).fill(fillColor);
@@ -265,7 +269,7 @@ export class NodeView {
         this.shadow.poly(flat(outline.points)).fill(SHADOW_COLOR);
       }
       if (isLine) {
-        drawLine(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
+        drawLine(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR, gaps);
       } else if (style.strokeStyle !== "none") {
         strokeOutline(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
       }
@@ -311,7 +315,13 @@ function strokeOutline(g: Graphics, outline: Outline, style: NodeStyle, color: n
   g.stroke({ width, color, join: "round", cap: "round" });
 }
 
-function drawLine(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
+function drawLine(
+  g: Graphics,
+  outline: Outline,
+  style: NodeStyle,
+  color: number,
+  gaps: readonly Gap[],
+): void {
   const path = outline.points;
   const start = path[0] as Point;
   const end = path.at(-1) as Point;
@@ -322,12 +332,10 @@ function drawLine(g: Graphics, outline: Outline, style: NodeStyle, color: number
   const startHead = arrowHead(style.startArrow, start, path[1] as Point, style.strokeWidth);
   const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
   const trimmed = insetPath(path, startHead.inset, endHead.inset);
-  strokeOutline(
-    g,
-    { points: roundedPolyline(trimmed, style.radius), closed: false },
-    lineStyle,
-    color,
-  );
+  // Each piece left between the gaps is stroked on its own (dashes restart).
+  for (const piece of cutPath(roundedPolyline(trimmed, style.radius), gaps)) {
+    strokeOutline(g, { points: piece, closed: false }, lineStyle, color);
+  }
   for (const head of [startHead.shape, endHead.shape]) {
     if (head) {
       drawHead(g, head, style.strokeWidth, color);

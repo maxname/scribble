@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Point } from "./geometry";
 import {
   arrowHead,
+  cutPath,
   dashPattern,
   dashSegments,
   dotGrid,
@@ -202,5 +203,54 @@ describe("polylines", () => {
       { x: 100, y: 70 },
     ]);
     expect(insetPath(elbow, 500, 0)[0]).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("cutPath", () => {
+  const rounded = (pieces: { x: number; y: number }[][]) =>
+    pieces.map((piece) =>
+      piece.map((p) => ({ x: Math.round(p.x * 1e6) / 1e6, y: Math.round(p.y * 1e6) / 1e6 })),
+    );
+  const path = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+  ];
+
+  it("returns the path whole without gaps", () => {
+    expect(cutPath(path, [])).toEqual([path]);
+  });
+
+  it("removes a stretch around each gap, keeping corners", () => {
+    expect(rounded(cutPath(path, [{ point: { x: 50, y: 0 }, half: 5 }]))).toEqual([
+      [
+        { x: 0, y: 0 },
+        { x: 45, y: 0 },
+      ],
+      [
+        { x: 55, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+      ],
+    ]);
+  });
+
+  it("merges overlapping gaps and drops empty pieces", () => {
+    const pieces = cutPath(path, [
+      { point: { x: 100, y: 50 }, half: 5 },
+      { point: { x: 100, y: 56 }, half: 5 },
+      { point: { x: 100, y: 98 }, half: 5 },
+    ]);
+    expect(rounded(pieces)).toEqual([
+      [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 45 },
+      ],
+      [
+        { x: 100, y: 61 },
+        { x: 100, y: 93 },
+      ],
+    ]);
   });
 });
