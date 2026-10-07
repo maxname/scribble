@@ -160,3 +160,33 @@ export function visibleAt(
     return frame?.type !== "frame" || frame.clip === false || contains(nodeBounds(frame), p);
   });
 }
+
+// What comes to the front with nodes dropped into a frame (or onto the page):
+// the nodes, everything inside them, the selected lines and the lines
+// attached to any of those — so their stacking among themselves stays as it
+// was (lines above the shapes they connect).
+export function dropGroup(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  moved: readonly string[],
+  selected: readonly string[],
+): Set<string> {
+  const group = new Set([...moved, ...descendants(tree, moved)]);
+  const picked = new Set(selected);
+  for (const node of nodes) {
+    if (
+      node.type === "line" &&
+      (picked.has(node.id) ||
+        group.has(node.startBinding?.nodeId ?? "") ||
+        group.has(node.endBinding?.nodeId ?? ""))
+    ) {
+      group.add(node.id);
+    }
+  }
+  return group;
+}
+
+// The z-order with `group` moved to the front, each part keeping its order.
+export function toFront(order: readonly string[], group: ReadonlySet<string>): string[] {
+  return [...order.filter((id) => !group.has(id)), ...order.filter((id) => group.has(id))];
+}

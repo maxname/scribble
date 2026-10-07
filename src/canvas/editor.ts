@@ -43,10 +43,12 @@ import {
   ancestors,
   descendants,
   drawOrder,
+  dropGroup,
   type FrameTree,
   frameAt,
   frameTree,
   outermost,
+  toFront,
   visibleAt,
 } from "./frames";
 import {
@@ -729,8 +731,9 @@ export class CanvasEditor {
   }
 
   // After a move: the moved nodes (the outermost of the selection; lines
-  // follow their ends) go into `target`, or onto the page (null). A node that
-  // changes frame comes to the front of its new siblings.
+  // follow their ends) go into `target`, or onto the page (null). Nodes that
+  // change frame come to the front of their new siblings — together with
+  // their content and their lines, keeping how those stack among themselves.
   private dropInto(target: string | null): void {
     const moved = outermost(this.tree, this.selectedIds).filter((id) => {
       const node = this.nodes.find((candidate) => candidate.id === id);
@@ -739,15 +742,18 @@ export class CanvasEditor {
     if (moved.length === 0) {
       return;
     }
-    const front = new Set(moved);
+    const group = dropGroup(this.nodes, this.tree, moved, this.selectedIds);
     this.doc.transact(() => {
       for (const id of moved) {
         updateNode(this.doc, id, { parent: target });
       }
-      setOrder(this.doc, [
-        ...this.nodes.map((node) => node.id).filter((id) => !front.has(id)),
-        ...moved,
-      ]);
+      setOrder(
+        this.doc,
+        toFront(
+          this.nodes.map((node) => node.id),
+          group,
+        ),
+      );
     });
   }
 

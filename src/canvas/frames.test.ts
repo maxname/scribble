@@ -4,9 +4,11 @@ import {
   ancestors,
   descendants,
   drawOrder,
+  dropGroup,
   frameAt,
   frameTree,
   outermost,
+  toFront,
   visibleAt,
 } from "./frames";
 import { DEFAULT_STYLE } from "./style";
@@ -102,5 +104,32 @@ describe("dropping into frames", () => {
     expect(frameAt(all, clipped, { x: 300, y: 80 })).toBe("A");
     const open = [A, { ...B, clip: false }, C];
     expect(frameAt(open, frameTree(open), { x: 300, y: 80 })).toBe("C");
+  });
+});
+
+describe("stacking after a drop", () => {
+  it("brings the dropped shapes forward together with their lines, in order", () => {
+    // Page: p (another shape), x and y with a line l between them on top, and
+    // an unrelated line u. x and y are dropped into frame A.
+    const p = node("p", "rect", 600, 0, 50, 50);
+    const x = node("x", "rect", 600, 100, 50, 50);
+    const y = node("y", "rect", 700, 100, 50, 50);
+    const l: StyledLine = {
+      ...line("l", 650, 125, 700, 125),
+      startBinding: { nodeId: "x", side: null },
+      endBinding: { nodeId: "y", side: null },
+    };
+    const u = line("u", 600, 300, 700, 300);
+    const nodes = [A, x, l, p, y, u];
+    const tree = frameTree(nodes);
+    const group = dropGroup(nodes, tree, ["x", "y"], ["x", "y"]);
+    expect([...group].sort()).toEqual(["l", "x", "y"]);
+    // The line stays above both shapes (it was above x, and comes with them).
+    expect(toFront(["A", "x", "y", "l", "p", "u"], group)).toEqual(["A", "p", "u", "x", "y", "l"]);
+  });
+
+  it("takes a dropped frame's content along", () => {
+    const tree = frameTree([A, B, a, b]);
+    expect([...dropGroup([A, B, a, b], tree, ["B"], ["B"])].sort()).toEqual(["B", "b"]);
   });
 });
