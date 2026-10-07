@@ -464,6 +464,135 @@ export function portPoints(
   return points;
 }
 
+// Facing ports of a connector this close across (less than a grid step) are
+// lined up, so it runs straight instead of taking a tiny step.
+export const JOG_LIMIT = GRID;
+// Least distance kept between a moved port and its neighbours / the corners.
+const PORT_MIN_GAP = GRID / 2;
+
+const opposite = (a: Side, b: Side) =>
+  SIDE_DIRECTION[a].x === -SIDE_DIRECTION[b].x && SIDE_DIRECTION[a].y === -SIDE_DIRECTION[b].y;
+
+// Moving ports along their sides (after they were spread): how far each may
+// go, and moving it there.
+function portMover(
+  groups: ReadonlyMap<string, Port[]>,
+  shapes: ReadonlyMap<string, StyledShape>,
+  points: Map<string, PortPlacement>,
+) {
+  // Where a port may move along its side: between its neighbours and short
+  // of the corners.
+  const room = (lineId: string, end: LineEnd, side: Side): [number, number] | null => {
+    const list = [...groups.values()].find((ports) =>
+      ports.some((port) => port.lineId === lineId && port.end === end),
+    );
+    const index = list?.findIndex((port) => port.lineId === lineId && port.end === end) ?? -1;
+    const port = list?.[index];
+    const shape = port ? shapes.get(port.shapeId) : undefined;
+    if (!list || !port || !shape) {
+      return null;
+    }
+    const b = nodeBounds(shape);
+    const horizontal = side === "top" || side === "bottom";
+    const along = horizontal ? "x" : "y";
+    const from = horizontal ? b.x : b.y;
+    const length = horizontal ? b.width : b.height;
+    const margin = Math.min(length / 2, Math.max(PORT_MIN_GAP, shape.style.radius + 2));
+    let low = from + margin;
+    let high = from + length - margin;
+    const neighbour = (other: Port | undefined) =>
+      other ? points.get(portPointKey(other.lineId, other.end))?.point[along] : undefined;
+    const before = neighbour(list[index - 1]);
+    const after = neighbour(list[index + 1]);
+    if (before !== undefined) low = Math.max(low, before + PORT_MIN_GAP);
+    if (after !== undefined) high = Math.min(high, after - PORT_MIN_GAP);
+    return low <= high ? [low, high] : null;
+  };
+  const move = (lineId: string, end: LineEnd, shapeId: string, side: Side, to: number) => {
+    const shape = shapes.get(shapeId);
+    const placement = points.get(portPointKey(lineId, end));
+    if (!shape || !placement) {
+      return;
+    }
+    const b = nodeBounds(shape);
+    const t = side === "top" || side === "bottom" ? (to - b.x) / b.width : (to - b.y) / b.height;
+    points.set(portPointKey(lineId, end), { ...placement, point: sidePoint(shape, side, t) });
+  };
+
+  return { room, move };
+}
+
+// Moves one end of each nearly-straight orthogonal connector (between facing
+// sides) in line with the other — only within the room it has on its side.
+export function alignFacingPorts(
+  nodes: readonly StyledNode[],
+  groups: ReadonlyMap<string, Port[]>,
+  shapes: ReadonlyMap<string, StyledShape>,
+  points: Map<string, PortPlacement>,
+): void {
+  const { room, move } = portMover(groups, shapes, points);
+  for (const line of nodes) {
+    if (line.type !== "line" || line.style.routing !== "orthogonal") {
+      continue;
+    }
+    const startShape = boundShape(line.startBinding, shapes);
+    const endShape = boundShape(line.endBinding, shapes);
+    const start = points.get(portPointKey(line.id, "start"));
+    const end = points.get(portPointKey(line.id, "end"));
+    if (!startShape || !endShape || !start || !end) {
+      continue;
+    }
+    const sides = lineSides(line, shapes);
+    if (!sides.start || !sides.end || !opposite(sides.start, sides.end)) {
+      continue;
+    }
+    // Facing each other (the end lies ahead of the start's side).
+    const ahead = SIDE_DIRECTION[sides.start];
+    const gap = (end.point.x - start.point.x) * ahead.x + (end.point.y - start.point.y) * ahead.y;
+    if (gap <= 0) {
+      continue;
+    }
+    const along = ahead.x !== 0 ? "y" : "x";
+    const a = start.point[along];
+    const b = end.point[along];
+    if (a === b || Math.abs(a - b) >= JOG_LIMIT) {
+      continue;
+    }
+    const startRoom = room(line.id, "start", sides.start);
+    const endRoom = room(line.id, "end", sides.end);
+    const fits = (r: [number, number] | null, v: number) => r !== null && v >= r[0] && v <= r[1];
+    // Move the end sharing its side with more ports first (it is already
+    // off-centre); a lone port in the middle of its side stays put.
+    const endFirst = end.count >= start.count;
+    const tries: [LineEnd, number][] = endFirst
+      ? [
+          ["end", a],
+          ["start", b],
+        ]
+      : [
+          ["start", b],
+          ["end", a],
+        ];
+    const fit = tries.find(([which, to]) => fits(which === "start" ? startRoom : endRoom, to));
+    if (fit) {
+      const [which, to] = fit;
+      const shape = which === "start" ? startShape : endShape;
+      move(line.id, which, shape.id, which === "start" ? sides.start : sides.end, to);
+      continue;
+    }
+    // Neither end can reach the other: meet where both can.
+    if (startRoom && endRoom) {
+      const low = Math.max(startRoom[0], endRoom[0]);
+      const high = Math.min(startRoom[1], endRoom[1]);
+      if (low <= high) {
+        const to = Math.min(high, Math.max(low, (a + b) / 2));
+        move(line.id, "start", startShape.id, sides.start, to);
+        move(line.id, "end", endShape.id, sides.end, to);
+      }
+    }
+  }
+}
+
 // A line with its bound ends (and, when orthogonal, its route) resolved.
 export function resolveLine(
   line: StyledLine,
@@ -550,12 +679,76 @@ function clearOf(shape: StyledShape, point: Point, direction: Point): Point {
   return { x: point.x + (direction.x / len) * by, y: point.y + (direction.y / len) * by };
 }
 
+// A route that steps aside just before an end (a turn less than JOG_LIMIT
+// before the end's stub — the way past a neighbour was a little off the
+// port): the port moves along its side by that step, if it has the room, and
+// the line is routed again. The new route is kept when it has fewer bends.
+function straightenEnds(
+  line: StyledLine,
+  routed: StyledLine,
+  groups: ReadonlyMap<string, Port[]>,
+  shapes: ReadonlyMap<string, StyledShape>,
+  points: Map<string, PortPlacement>,
+): StyledLine {
+  if (line.style.routing !== "orthogonal") {
+    return routed;
+  }
+  const sides = lineSides(line, shapes);
+  const { room, move } = portMover(groups, shapes, points);
+  let best = routed;
+  for (const end of ["start", "end"] as const) {
+    const side = sides[end];
+    const binding = end === "start" ? line.startBinding : line.endBinding;
+    const shape = boundShape(binding, shapes);
+    const key = portPointKey(line.id, end);
+    const placement = points.get(key);
+    if (!side || !shape || !placement) {
+      continue;
+    }
+    const path = linePath(best);
+    if (path.length < 4) {
+      continue;
+    }
+    // The end, the bend before it (the stub's far end) and the one before that.
+    const [, near, far] = end === "start" ? path : [...path].reverse();
+    const along = side === "top" || side === "bottom" ? "x" : "y";
+    const across = along === "x" ? "y" : "x";
+    const step = (far as Point)[along] - (near as Point)[along];
+    // A jog: the segment after the stub runs along the side (perpendicular to
+    // the stub) and is short.
+    if (
+      step === 0 ||
+      Math.abs(step) >= JOG_LIMIT ||
+      Math.abs((far as Point)[across] - (near as Point)[across]) > 1e-6
+    ) {
+      continue;
+    }
+    const to = placement.point[along] + step;
+    const r = room(line.id, end, side);
+    if (!r || to < r[0] || to > r[1]) {
+      continue;
+    }
+    move(line.id, end, shape.id, side, to);
+    const again = resolveLine(line, shapes, points);
+    if ((again.points?.length ?? 0) < (best.points?.length ?? 0)) {
+      best = again;
+    } else {
+      points.set(key, placement); // no better: put the port back
+    }
+  }
+  return best;
+}
+
 // Resolves every line in a node list (z-order unchanged).
 export function resolveConnectors(nodes: readonly StyledNode[]): StyledNode[] {
   const shapes = shapeMap(nodes);
-  const ports = portPoints(portGroups(nodes, shapes), shapes);
+  const groups = portGroups(nodes, shapes);
+  const ports = portPoints(groups, shapes);
+  alignFacingPorts(nodes, groups, shapes, ports);
   const resolved = nodes.map((node) =>
-    node.type === "line" ? resolveLine(node, shapes, ports) : node,
+    node.type === "line"
+      ? straightenEnds(node, resolveLine(node, shapes, ports), groups, shapes, ports)
+      : node,
   );
   // Orthogonal connectors sharing a track are spread apart.
   const orthogonal = resolved.flatMap((node, index) =>

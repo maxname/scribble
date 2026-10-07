@@ -185,10 +185,12 @@ export function dashSegments(outline: Outline, pattern: readonly number[]): Poin
 
 // Cuts gaps out of an open path: each `{point, half}` removes the stretch
 // `half` long on both sides of the place on the path nearest to `point`.
-// Returns the remaining pieces (each a polyline).
+// Gaps leaving less than `bridge` between them become one gap (no short
+// dashes where the path crosses a bundle). Returns the remaining pieces.
 export function cutPath(
   path: readonly Point[],
   gaps: readonly { point: Point; half: number }[],
+  bridge = 0,
 ): Point[][] {
   if (gaps.length === 0 || path.length < 2) {
     return [[...path]];
@@ -224,7 +226,7 @@ export function cutPath(
   const merged: [number, number][] = [];
   for (const cut of cuts) {
     const last = merged.at(-1);
-    if (last && cut[0] <= last[1]) {
+    if (last && cut[0] - last[1] < bridge + 1e-9) {
       last[1] = Math.max(last[1], cut[1]);
     } else {
       merged.push([...cut]);

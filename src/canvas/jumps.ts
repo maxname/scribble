@@ -6,6 +6,9 @@ import { linePath, type Point } from "./geometry";
 
 // Clear space on each side of the crossing line, beyond its half width.
 export const JUMP_GAP = 4;
+// Pieces shorter than this between two gaps are dropped: crossing a bundle of
+// parallel lines makes one gap, not a dashed stretch.
+export const JUMP_BRIDGE = 12;
 
 // A gap centred on `point` (on the lower line), `half` long on each side.
 export interface Gap {

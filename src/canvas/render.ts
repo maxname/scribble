@@ -18,7 +18,7 @@ import {
 } from "pixi.js";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point } from "./geometry";
-import type { Gap } from "./jumps";
+import { type Gap, JUMP_BRIDGE } from "./jumps";
 import {
   arrowHead,
   cutPath,
@@ -333,7 +333,7 @@ function drawLine(
   const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
   const trimmed = insetPath(path, startHead.inset, endHead.inset);
   // Each piece left between the gaps is stroked on its own (dashes restart).
-  for (const piece of cutPath(roundedPolyline(trimmed, style.radius), gaps)) {
+  for (const piece of cutPath(roundedPolyline(trimmed, style.radius), gaps, JUMP_BRIDGE)) {
     strokeOutline(g, { points: piece, closed: false }, lineStyle, color);
   }
   for (const head of [startHead.shape, endHead.shape]) {

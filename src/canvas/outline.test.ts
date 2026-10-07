@@ -253,4 +253,26 @@ describe("cutPath", () => {
       ],
     ]);
   });
+
+  it("bridges pieces shorter than `bridge` between gaps", () => {
+    const straight = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+    ];
+    const gaps = [
+      { point: { x: 40, y: 0 }, half: 5 },
+      { point: { x: 56, y: 0 }, half: 5 },
+    ];
+    expect(rounded(cutPath(straight, gaps, 12))).toEqual([
+      [
+        { x: 0, y: 0 },
+        { x: 35, y: 0 },
+      ],
+      [
+        { x: 61, y: 0 },
+        { x: 100, y: 0 },
+      ],
+    ]);
+    expect(cutPath(straight, gaps, 0)).toHaveLength(3);
+  });
 });

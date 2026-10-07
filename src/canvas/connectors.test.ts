@@ -123,6 +123,91 @@ describe("resolveConnectors", () => {
     }
   });
 
+  it("lines up facing ports that are nearly opposite (no tiny step)", () => {
+    const nearly = { ...b, y: 6 }; // left side's middle at y = 36, a's right at 30
+    const nodes: StyledNode[] = [
+      a,
+      nearly,
+      line({
+        style: orthogonal,
+        startBinding: { nodeId: "a", side: "right" },
+        endBinding: { nodeId: "b", side: "left" },
+      }),
+    ];
+    const resolved = resolveConnectors(nodes)[2] as StyledLine;
+    expect(resolved.y1).toBe(30);
+    expect(resolved.y2).toBe(30);
+    expect(resolved.points ?? []).toEqual([]);
+  });
+
+  it("keeps a real offset (a grid step or more) as it is", () => {
+    const lower = { ...b, y: 16 };
+    const nodes: StyledNode[] = [
+      a,
+      lower,
+      line({
+        style: orthogonal,
+        startBinding: { nodeId: "a", side: "right" },
+        endBinding: { nodeId: "b", side: "left" },
+      }),
+    ];
+    const resolved = resolveConnectors(nodes)[2] as StyledLine;
+    expect(resolved.y1).toBe(30);
+    expect(resolved.y2).toBe(46);
+  });
+
+  it("does not move a port onto its neighbours", () => {
+    // b's left side holds two ports (y = 20 and 40); the upper connector
+    // starts at y = 30 on a, 10px off — its port may move to 30 (room up to
+    // 40 - 8), the lower one comes from c far below and stays.
+    const c = shape("c", 0, 400);
+    const nodes: StyledNode[] = [
+      a,
+      b,
+      c,
+      line({
+        id: "upper",
+        style: orthogonal,
+        startBinding: { nodeId: "a", side: "right" },
+        endBinding: { nodeId: "b", side: "left" },
+      }),
+      line({
+        id: "lower",
+        style: orthogonal,
+        startBinding: { nodeId: "c", side: "right" },
+        endBinding: { nodeId: "b", side: "left" },
+      }),
+    ];
+    const resolved = resolveConnectors(nodes);
+    const upper = resolved[3] as StyledLine;
+    const lower = resolved[4] as StyledLine;
+    expect(upper.y2).toBe(30);
+    expect(lower.y2).toBe(40);
+  });
+
+  it("moves a port to save a tiny step the route takes round a neighbour", () => {
+    // From a's bottom into b's right side; c sits just below b's port height,
+    // so the route has to pass above c's clearance and would drop a few px
+    // right before b. b's port moves up by that step instead.
+    const top = shape("a", 200, 0);
+    const left = shape("b", 0, 100);
+    const below = shape("c", 200, 140);
+    const nodes: StyledNode[] = [
+      top,
+      left,
+      below,
+      line({
+        style: orthogonal,
+        startBinding: { nodeId: "a", side: "bottom" },
+        endBinding: { nodeId: "b", side: "right" },
+      }),
+    ];
+    const resolved = resolveConnectors(nodes)[3] as StyledLine;
+    expect(resolved.points).toHaveLength(1); // one corner, no step
+    expect(resolved.y2).toBeLessThan(130); // above the middle of b's side
+    expect(resolved.y2).toBeGreaterThan(100);
+  });
+
   it("keeps an orthogonal route's shape when its shape is gone but the side is kept", () => {
     const l = line({
       style: orthogonal,
