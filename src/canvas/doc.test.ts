@@ -136,4 +136,18 @@ describe("canvas document", () => {
     expect(readNodes(doc).map((n) => n.id)).toEqual(["b", "a"]);
     expect(doc.getArray(ORDER).toArray()).toEqual(["b", "a"]);
   });
+
+  it("stores bend points and skips malformed ones", () => {
+    const doc = new Y.Doc();
+    const line = { type: "line", x1: 0, y1: 0, x2: 96, y2: 64 } as const;
+    addNode(doc, { ...line, points: [{ x: 96, y: 0 }] }, "l");
+    expect(readNodes(doc)[0]).toMatchObject({ points: [{ x: 96, y: 0 }] });
+    updateNode(doc, "l", { points: [] });
+    expect(readNodes(doc)[0]).not.toHaveProperty("points");
+    doc
+      .getMap<Y.Map<unknown>>(NODES)
+      .get("l")
+      ?.set("points", [{ x: 1, y: 2 }, { x: "a" }, null, 7]);
+    expect(readNodes(doc)[0]).toMatchObject({ points: [{ x: 1, y: 2 }] });
+  });
 });

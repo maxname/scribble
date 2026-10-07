@@ -33,7 +33,14 @@ export function unionBounds(boxes: readonly Box[]): Box | null {
 
 export function translateNode<T extends CanvasNode>(node: T, dx: number, dy: number): T {
   return node.type === "line"
-    ? { ...node, x1: node.x1 + dx, y1: node.y1 + dy, x2: node.x2 + dx, y2: node.y2 + dy }
+    ? {
+        ...node,
+        x1: node.x1 + dx,
+        y1: node.y1 + dy,
+        x2: node.x2 + dx,
+        y2: node.y2 + dy,
+        ...(node.points && { points: node.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) }),
+      }
     : { ...node, x: node.x + dx, y: node.y + dy };
 }
 

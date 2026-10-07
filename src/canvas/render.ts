@@ -27,10 +27,11 @@ import {
   dotsAlong,
   type HeadShape,
   hatchLines,
-  insetSegment,
+  insetPath,
   nodeOutline,
   type Outline,
   PATTERN_SPACING,
+  roundedPolyline,
 } from "./outline";
 import {
   FONT_STACKS,
@@ -285,14 +286,22 @@ function strokeOutline(g: Graphics, outline: Outline, style: NodeStyle, color: n
 }
 
 function drawLine(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
-  const [start, end] = outline.points as [Point, Point];
+  const path = outline.points;
+  const start = path[0] as Point;
+  const end = path.at(-1) as Point;
   // A line always has a visible stroke ("none" only applies to shapes).
   const lineStyle: NodeStyle =
     style.strokeStyle === "none" ? { ...style, strokeStyle: "solid" } : style;
-  const startHead = arrowHead(style.startArrow, start, end, style.strokeWidth);
-  const endHead = arrowHead(style.endArrow, end, start, style.strokeWidth);
-  const segment = insetSegment(start, end, startHead.inset, endHead.inset);
-  strokeOutline(g, { points: segment, closed: false }, lineStyle, color);
+  // Arrowheads follow the end segments, not the start–end chord.
+  const startHead = arrowHead(style.startArrow, start, path[1] as Point, style.strokeWidth);
+  const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
+  const trimmed = insetPath(path, startHead.inset, endHead.inset);
+  strokeOutline(
+    g,
+    { points: roundedPolyline(trimmed, style.radius), closed: false },
+    lineStyle,
+    color,
+  );
   for (const head of [startHead.shape, endHead.shape]) {
     if (head) {
       drawHead(g, head, style.strokeWidth, color);

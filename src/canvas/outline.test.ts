@@ -7,10 +7,12 @@ import {
   dotGrid,
   dotsAlong,
   hatchLines,
+  insetPath,
   insetSegment,
   nodeOutline,
   type Outline,
   roundedPolygon,
+  roundedPolyline,
 } from "./outline";
 
 const square = [
@@ -160,5 +162,33 @@ describe("fill patterns", () => {
       { x: 20, y: 12 },
       { x: 28, y: 12 },
     ]);
+  });
+});
+
+describe("polylines", () => {
+  const elbow = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+  ];
+
+  it("rounds bends but keeps the ends", () => {
+    expect(roundedPolyline(elbow, 0)).toEqual(elbow);
+    const rounded = roundedPolyline(elbow, 20);
+    expect(rounded[0]).toEqual({ x: 0, y: 0 });
+    expect(rounded.at(-1)).toEqual({ x: 100, y: 100 });
+    expect(rounded.some((p) => p.x === 100 && p.y === 0)).toBe(false);
+    for (const p of rounded.slice(1, -1)) {
+      expect(Math.hypot(p.x - 80, p.y - 20)).toBeCloseTo(20);
+    }
+  });
+
+  it("insets only the end segments", () => {
+    expect(insetPath(elbow, 10, 30)).toEqual([
+      { x: 10, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 70 },
+    ]);
+    expect(insetPath(elbow, 500, 0)[0]).toEqual({ x: 0, y: 0 });
   });
 });

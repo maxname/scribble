@@ -31,6 +31,13 @@ export interface LineNode {
   y1: number;
   x2: number;
   y2: number;
+  // Bend points between the ends, in order (none for a straight line).
+  points?: Point[];
+}
+
+// All vertices of a line: start, bends, end.
+export function linePath(line: LineNode): Point[] {
+  return [{ x: line.x1, y: line.y1 }, ...(line.points ?? []), { x: line.x2, y: line.y2 }];
 }
 
 export type CanvasNode = ShapeNode | LineNode;
@@ -116,9 +123,13 @@ export function trianglePoints(box: Box): [Point, Point, Point] {
 }
 
 export function nodeBounds(node: CanvasNode): Box {
-  return node.type === "line"
-    ? normalizeBox(node.x1, node.y1, node.x2, node.y2)
-    : { x: node.x, y: node.y, width: node.width, height: node.height };
+  if (node.type !== "line") {
+    return { x: node.x, y: node.y, width: node.width, height: node.height };
+  }
+  const path = linePath(node);
+  const xs = path.map((p) => p.x);
+  const ys = path.map((p) => p.y);
+  return normalizeBox(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
 }
 
 export function distanceToSegment(p: Point, a: Point, b: Point): number {
@@ -145,10 +156,10 @@ function insideTriangle(p: Point, [a, b, c]: [Point, Point, Point]): boolean {
 // outline alone would be a tiny target); lines within `tolerance` of the segment.
 export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean {
   switch (node.type) {
-    case "line":
-      return (
-        distanceToSegment(p, { x: node.x1, y: node.y1 }, { x: node.x2, y: node.y2 }) <= tolerance
-      );
+    case "line": {
+      const path = linePath(node);
+      return path.slice(1).some((b, i) => distanceToSegment(p, path[i] as Point, b) <= tolerance);
+    }
     case "rect":
       return (
         p.x >= node.x - tolerance &&
@@ -195,6 +206,9 @@ export function moveNode<T extends CanvasNode>(original: T, dx: number, dy: numb
       y1: original.y1 + y,
       x2: original.x2 + x,
       y2: original.y2 + y,
+      ...(original.points && {
+        points: original.points.map((p) => ({ x: p.x + x, y: p.y + y })),
+      }),
     };
   }
   return { ...original, x: snap(original.x + dx), y: snap(original.y + dy) };

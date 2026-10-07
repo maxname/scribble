@@ -1,5 +1,6 @@
 import * as Y from "yjs";
-import type { CanvasNode, LineNode, ShapeNode } from "./geometry";
+import type { CanvasNode, LineNode, Point, ShapeNode } from "./geometry";
+import { MAX_BENDS } from "./polyline";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
 // Page document layout (shared by everyone on the page):
@@ -54,13 +55,29 @@ function parseNode(id: string, map: Y.Map<unknown>): StyledNode | null {
   return parseNodeFields(id, (key) => map.get(key));
 }
 
+// Bend points: an array of {x, y}; malformed entries are skipped.
+function parsePoints(value: unknown): Point[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.slice(0, MAX_BENDS).flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) {
+      return [];
+    }
+    const { x, y } = entry as { x?: unknown; y?: unknown };
+    return finite(x) && finite(y) ? [{ x, y }] : [];
+  });
+}
+
 function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {
   const type = get("type");
   if (type === "line") {
     const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(get);
-    return finite(x1) && finite(y1) && finite(x2) && finite(y2)
-      ? { id, type, x1, y1, x2, y2 }
-      : null;
+    if (!(finite(x1) && finite(y1) && finite(x2) && finite(y2))) {
+      return null;
+    }
+    const points = parsePoints(get("points"));
+    return points.length > 0 ? { id, type, x1, y1, x2, y2, points } : { id, type, x1, y1, x2, y2 };
   }
   if (type === "rect" || type === "ellipse" || type === "triangle") {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);

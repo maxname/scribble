@@ -30,15 +30,26 @@ import {
   boxHandlePoint,
   type CanvasNode,
   type Handle,
+  type LineNode,
   lineFromDrag,
+  linePath,
   moveLineEnd,
   nodeBounds,
   type Point,
   resizeBox,
   type ShapeType,
+  snapPoint,
   topmostAt,
 } from "./geometry";
 import { History } from "./history";
+import {
+  insertBend,
+  moveBend,
+  removeBend,
+  segmentAt,
+  segmentMidpoints,
+  simplifyBends,
+} from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
 import {
   groupDelta,
@@ -87,6 +98,10 @@ export interface EditorOptions {
 
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
+const BEND_RADIUS = 4.5; // screen px
+const MIDPOINT_RADIUS = 3; // screen px
+// Segments shorter than this on screen get no midpoint handle.
+const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 const SELECTION = 0x3b82f6;
 
 const TOOL_KEYS: Record<string, Tool> = {
@@ -110,6 +125,9 @@ type Interaction =
       originals: CanvasNode[];
     }
   | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // Dragging bend `index` of a line (`original` already contains it when the
+  // bend was just pulled out of a segment midpoint).
+  | { kind: "bend"; pointerId: number; id: string; index: number; original: LineNode }
   | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode };
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -651,12 +669,15 @@ export class CanvasEditor {
     const single = nodes.length === 1;
     for (const node of nodes) {
       if (node.type === "line") {
-        const a = worldToScreen(this.camera, { x: node.x1, y: node.y1 });
-        const b = worldToScreen(this.camera, { x: node.x2, y: node.y2 });
-        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1, color: SELECTION });
-        if (single) {
-          this.drawHandle(a);
-          this.drawHandle(b);
+        const path = linePath(node).map((p) => worldToScreen(this.camera, p));
+        this.overlay
+          .poly(
+            path.flatMap((p) => [p.x, p.y]),
+            false,
+          )
+          .stroke({ width: 1, color: SELECTION });
+        if (single && !this.options.readOnly) {
+          this.drawLineHandles(node, path);
         }
       } else {
         this.strokeScreenBox(nodeBounds(node));
@@ -695,6 +716,50 @@ export class CanvasEditor {
         box.height * this.camera.zoom + 2 * pad,
       )
       .stroke({ width: 1, color: SELECTION });
+  }
+
+  // Ends (squares), bends (circles) and segment midpoints (faint dots that
+  // pull out a new bend).
+  private drawLineHandles(line: LineNode, path: Point[]): void {
+    segmentMidpoints(line).forEach((mid, i) => {
+      const a = path[i] as Point;
+      const b = path[i + 1] as Point;
+      if (Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT) {
+        const p = worldToScreen(this.camera, mid);
+        this.overlay.circle(p.x, p.y, MIDPOINT_RADIUS).fill({ color: SELECTION, alpha: 0.45 });
+      }
+    });
+    for (const p of path.slice(1, -1)) {
+      this.overlay
+        .circle(p.x, p.y, BEND_RADIUS)
+        .fill({ color: 0xffffff })
+        .stroke({ width: 1, color: SELECTION });
+    }
+    this.drawHandle(path[0] as Point);
+    this.drawHandle(path.at(-1) as Point);
+  }
+
+  // The bend (or segment midpoint) of the single selected line under `screen`.
+  private bendAt(screen: Point): { line: LineNode; index: number; insert: boolean } | null {
+    const line = this.selectedNode();
+    if (line?.type !== "line" || this.options.readOnly) {
+      return null;
+    }
+    const near = (world: Point, reach: number) => {
+      const p = worldToScreen(this.camera, world);
+      return Math.hypot(p.x - screen.x, p.y - screen.y) <= reach;
+    };
+    const bend = (line.points ?? []).findIndex((p) => near(p, HANDLE_SIZE));
+    if (bend !== -1) {
+      return { line, index: bend, insert: false };
+    }
+    const path = linePath(line).map((p) => worldToScreen(this.camera, p));
+    const segment = segmentMidpoints(line).findIndex((mid, i) => {
+      const a = path[i] as Point;
+      const b = path[i + 1] as Point;
+      return Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT && near(mid, HANDLE_SIZE);
+    });
+    return segment === -1 ? null : { line, index: segment, insert: true };
   }
 
   private drawHandle(p: Point): void {
@@ -789,10 +854,12 @@ export class CanvasEditor {
     if (interaction.kind === "draw" || this.tool !== "select") return "crosshair";
     if (interaction.kind === "move") return "move";
     if (interaction.kind === "marquee") return "default";
+    if (interaction.kind === "bend") return "move";
     if (interaction.kind === "resize") return handleCursor(interaction.handle);
     if (!screen || this.options.readOnly) return "default";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
+    if (this.bendAt(screen)) return "move";
     return this.nodeAt(screen) ? "move" : "default";
   }
 
@@ -840,7 +907,18 @@ export class CanvasEditor {
       const handle = this.handleAt(screen);
       const selected = this.selectedNode();
       const hit = this.nodeAt(screen);
-      if (handle && selected) {
+      const bend = handle ? null : this.bendAt(screen);
+      if (bend) {
+        this.interaction = {
+          kind: "bend",
+          pointerId: event.pointerId,
+          id: bend.line.id,
+          index: bend.index,
+          original: bend.insert
+            ? insertBend(bend.line, bend.index, segmentMidpoints(bend.line)[bend.index] as Point)
+            : bend.line,
+        };
+      } else if (handle && selected) {
         this.interaction = {
           kind: "resize",
           pointerId: event.pointerId,
@@ -881,7 +959,7 @@ export class CanvasEditor {
       }
     }
     const kind = this.interaction.kind;
-    if (kind === "draw" || kind === "move" || kind === "resize") {
+    if (kind === "draw" || kind === "move" || kind === "resize" || kind === "bend") {
       this.history?.step(); // one drag = one undo step
     }
     this.updateCursor(screen);
@@ -927,6 +1005,13 @@ export class CanvasEditor {
         });
         return;
       }
+      case "bend": {
+        const moved = moveBend(interaction.original, interaction.index, world, {
+          constrain: event.shiftKey,
+        });
+        updateNode(this.doc, interaction.id, { points: moved.points ?? [] });
+        return;
+      }
       case "marquee": {
         interaction.current = world;
         const inside = nodesInBox(this.nodes, marqueeBox(interaction.start, world));
@@ -970,6 +1055,16 @@ export class CanvasEditor {
     if (this.app.canvas.hasPointerCapture(event.pointerId)) {
       this.app.canvas.releasePointerCapture(event.pointerId);
     }
+    if (interaction.kind === "bend") {
+      // A bend dragged back into line (or onto a neighbour) disappears.
+      const line = this.nodes.find((node) => node.id === interaction.id);
+      if (line?.type === "line") {
+        const simplified = simplifyBends(line);
+        if ((simplified.points ?? []).length !== (line.points ?? []).length) {
+          updateNode(this.doc, line.id, { points: simplified.points ?? [] });
+        }
+      }
+    }
     if (interaction.kind === "draw" && event.type === "pointerup") {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));
       this.shiftDown = event.shiftKey;
@@ -1000,11 +1095,39 @@ export class CanvasEditor {
     if (this.options.readOnly || this.tool !== "select") {
       return;
     }
-    const node = this.nodeAt(this.localPoint(event));
-    if (node && node.type !== "line") {
+    const screen = this.localPoint(event);
+    const node = this.nodeAt(screen);
+    if (node?.type === "line") {
+      this.toggleBendAt(node, screen);
+    } else if (node) {
       this.startEditing(node.id);
     }
   };
+
+  // Double-click on a bend removes it; elsewhere on a line adds one there.
+  private toggleBendAt(line: LineNode, screen: Point): void {
+    const world = screenToWorld(this.camera, screen);
+    const reach = HANDLE_SIZE / this.camera.zoom;
+    const bend = (line.points ?? []).findIndex(
+      (p) => Math.hypot(p.x - world.x, p.y - world.y) <= reach,
+    );
+    let next: LineNode | null = null;
+    if (bend !== -1) {
+      next = removeBend(line, bend);
+    } else {
+      const segment = segmentAt(line, world, HIT_TOLERANCE / this.camera.zoom);
+      if (segment !== -1) {
+        next = insertBend(line, segment, snapPoint(world));
+      }
+    }
+    if (next) {
+      this.history?.step();
+      updateNode(this.doc, line.id, { points: next.points ?? [] });
+      this.selectedIds = [line.id];
+      this.render();
+      this.emit();
+    }
+  }
 
   private readonly onContextMenu = (event: MouseEvent): void => {
     event.preventDefault();

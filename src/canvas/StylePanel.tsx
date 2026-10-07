@@ -218,7 +218,8 @@ export function StylePanel({
 }: StylePanelProps) {
   const dark = useTheme().resolvedTheme === "dark";
   const isLine = target === "line";
-  const hasCorners = target === "rect" || target === "triangle" || target === "any";
+  // Lines use the radius for their bends.
+  const hasCorners = target !== "ellipse";
   const hasArrows = isLine || target === "any";
   const strokeItems = isLine ? STROKE_ITEMS.filter((item) => item.value !== "none") : STROKE_ITEMS;
 

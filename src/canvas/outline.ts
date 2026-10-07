@@ -1,6 +1,6 @@
 // Pure path math for drawing styled nodes: outlines (with rounded corners),
 // dashes, dots, arrowheads and fill patterns. World coordinates throughout.
-import { type Box, type CanvasNode, type Point, trianglePoints } from "./geometry";
+import { type Box, type CanvasNode, linePath, type Point, trianglePoints } from "./geometry";
 import type { ArrowHead, StrokeStyle } from "./style";
 
 export interface Outline {
@@ -25,44 +25,60 @@ function unit(a: Point): Point {
   return len === 0 ? { x: 1, y: 0 } : scale(a, 1 / len);
 }
 
-// Polygon with circular arcs of `radius` in its corners. The radius shrinks
-// where an edge is too short to fit it (at most half of each adjacent edge).
+// Circular arc of `radius` replacing the corner at `p` (between the edges to
+// `prev` and `next`). The radius shrinks where an edge is too short to fit it
+// (at most half of each adjacent edge). A degenerate corner stays a point.
+function cornerArc(prev: Point, p: Point, next: Point, radius: number): Point[] {
+  const toPrev = sub(prev, p);
+  const toNext = sub(next, p);
+  const lenPrev = length(toPrev);
+  const lenNext = length(toNext);
+  const u1 = unit(toPrev);
+  const u2 = unit(toNext);
+  const angle = Math.acos(Math.max(-1, Math.min(1, u1.x * u2.x + u1.y * u2.y)));
+  if (radius <= 0 || lenPrev === 0 || lenNext === 0 || angle < 1e-6 || Math.PI - angle < 1e-6) {
+    return [p];
+  }
+  const tanHalf = Math.tan(angle / 2);
+  const distance = Math.min(radius / tanHalf, lenPrev / 2, lenNext / 2);
+  const r = distance * tanHalf;
+  const from = add(p, scale(u1, distance));
+  const to = add(p, scale(u2, distance));
+  const center = add(p, scale(unit(add(u1, u2)), r / Math.sin(angle / 2)));
+  const a1 = Math.atan2(from.y - center.y, from.x - center.x);
+  let sweep = Math.atan2(to.y - center.y, to.x - center.x) - a1;
+  if (sweep > Math.PI) sweep -= 2 * Math.PI;
+  if (sweep < -Math.PI) sweep += 2 * Math.PI;
+  const steps = Math.max(2, Math.min(64, Math.ceil((Math.abs(sweep) * r) / CURVE_STEP)));
+  return Array.from({ length: steps + 1 }, (_, s) => {
+    const a = a1 + (sweep * s) / steps;
+    return { x: center.x + r * Math.cos(a), y: center.y + r * Math.sin(a) };
+  });
+}
+
+// Polygon with circular arcs of `radius` in its corners.
 export function roundedPolygon(corners: readonly Point[], radius: number): Point[] {
   if (radius <= 0) {
     return [...corners];
   }
   const n = corners.length;
-  const result: Point[] = [];
-  for (let i = 0; i < n; i++) {
-    const p = corners[i] as Point;
-    const toPrev = sub(corners[(i + n - 1) % n] as Point, p);
-    const toNext = sub(corners[(i + 1) % n] as Point, p);
-    const lenPrev = length(toPrev);
-    const lenNext = length(toNext);
-    const u1 = unit(toPrev);
-    const u2 = unit(toNext);
-    const angle = Math.acos(Math.max(-1, Math.min(1, u1.x * u2.x + u1.y * u2.y)));
-    if (lenPrev === 0 || lenNext === 0 || angle < 1e-6 || Math.PI - angle < 1e-6) {
-      result.push(p);
-      continue;
-    }
-    const tanHalf = Math.tan(angle / 2);
-    const distance = Math.min(radius / tanHalf, lenPrev / 2, lenNext / 2);
-    const r = distance * tanHalf;
-    const from = add(p, scale(u1, distance));
-    const to = add(p, scale(u2, distance));
-    const center = add(p, scale(unit(add(u1, u2)), r / Math.sin(angle / 2)));
-    const a1 = Math.atan2(from.y - center.y, from.x - center.x);
-    let sweep = Math.atan2(to.y - center.y, to.x - center.x) - a1;
-    if (sweep > Math.PI) sweep -= 2 * Math.PI;
-    if (sweep < -Math.PI) sweep += 2 * Math.PI;
-    const steps = Math.max(2, Math.min(64, Math.ceil((Math.abs(sweep) * r) / CURVE_STEP)));
-    for (let s = 0; s <= steps; s++) {
-      const a = a1 + (sweep * s) / steps;
-      result.push({ x: center.x + r * Math.cos(a), y: center.y + r * Math.sin(a) });
-    }
+  return corners.flatMap((p, i) =>
+    cornerArc(corners[(i + n - 1) % n] as Point, p, corners[(i + 1) % n] as Point, radius),
+  );
+}
+
+// Open polyline with rounded bends (the ends stay where they are).
+export function roundedPolyline(points: readonly Point[], radius: number): Point[] {
+  if (radius <= 0 || points.length < 3) {
+    return [...points];
   }
-  return result;
+  return [
+    points[0] as Point,
+    ...points
+      .slice(1, -1)
+      .flatMap((p, i) => cornerArc(points[i] as Point, p, points[i + 2] as Point, radius)),
+    points.at(-1) as Point,
+  ];
 }
 
 export function ellipsePoints(box: Box): Point[] {
@@ -81,13 +97,8 @@ export function ellipsePoints(box: Box): Point[] {
 export function nodeOutline(node: CanvasNode, radius: number): Outline {
   switch (node.type) {
     case "line":
-      return {
-        points: [
-          { x: node.x1, y: node.y1 },
-          { x: node.x2, y: node.y2 },
-        ],
-        closed: false,
-      };
+      // The raw vertices: arrowheads need the end segments; drawLine rounds the bends.
+      return { points: linePath(node), closed: false };
     case "ellipse":
       return { points: ellipsePoints(node), closed: true };
     case "triangle":
@@ -262,6 +273,26 @@ export function arrowHead(
         inset: size / 3,
       };
   }
+}
+
+// Shortens a path's first and last segments (for arrowheads); an end segment
+// too short for its inset is kept whole.
+export function insetPath(path: readonly Point[], insetStart: number, insetEnd: number): Point[] {
+  if (path.length === 2) {
+    return insetSegment(path[0] as Point, path[1] as Point, insetStart, insetEnd);
+  }
+  const result = [...path];
+  const shorten = (from: number, toward: number, inset: number) => {
+    const a = path[from] as Point;
+    const b = path[toward] as Point;
+    const len = length(sub(b, a));
+    if (inset > 0 && inset < len) {
+      result[from] = lerp(a, b, inset / len);
+    }
+  };
+  shorten(0, 1, insetStart);
+  shorten(path.length - 1, path.length - 2, insetEnd);
+  return result;
 }
 
 // Shortens a segment at both ends; a segment too short for both insets is kept whole.
