@@ -70,4 +70,59 @@ describe("nudgePaths", () => {
     expect(a[0]).toEqual(longest[0]);
     expect(a.at(-1)).toEqual(longest.at(-1));
   });
+
+  it("separates a bracket from a through run that passes just beside it", () => {
+    // A bracket out of a shape's left side and back (opens to +x), and a
+    // connector from the left climbing past it 2px away.
+    const bracket: Point[] = [
+      { x: 200, y: 300 },
+      { x: 184, y: 300 },
+      { x: 184, y: 100 },
+      { x: 200, y: 100 },
+    ];
+    const through: Point[] = [
+      { x: 0, y: 280 },
+      { x: 186, y: 280 },
+      { x: 186, y: 50 },
+      { x: 400, y: 50 },
+      { x: 400, y: 80 },
+    ];
+    const [a, b] = nudgePaths([bracket, through]) as [Point[], Point[]];
+    const bracketX = (a[1] as Point).x;
+    const throughX = (b[1] as Point).x;
+    // The bracket stays next to its shape; the through run goes outside it
+    // (and so does not cross the bracket's stubs).
+    expect(bracketX).toBe(184);
+    expect(throughX).toBe(184 - NUDGE_GAP);
+    expect((a[2] as Point).x).toBe(bracketX);
+  });
+
+  it("does not push a line into the next one when spreading", () => {
+    // A through run 2px beside a bracket, and another line exactly a gap
+    // outside the bracket: all three end up a gap apart.
+    const bracket: Point[] = [
+      { x: 200, y: 300 },
+      { x: 184, y: 300 },
+      { x: 184, y: 100 },
+      { x: 200, y: 100 },
+    ];
+    const through: Point[] = [
+      { x: 0, y: 280 },
+      { x: 186, y: 280 },
+      { x: 186, y: 50 },
+      { x: 400, y: 50 },
+      { x: 400, y: 80 },
+    ];
+    const outer: Point[] = [
+      { x: 150, y: 0 },
+      { x: 150, y: 20 },
+      { x: 184 - NUDGE_GAP, y: 20 },
+      { x: 184 - NUDGE_GAP, y: 260 },
+      { x: 120, y: 260 },
+      { x: 120, y: 400 },
+    ];
+    const [a, b, c] = nudgePaths([bracket, through, outer]) as [Point[], Point[], Point[]];
+    const xs = [(c[2] as Point).x, (b[1] as Point).x, (a[1] as Point).x];
+    expect(xs).toEqual([184 - 2 * NUDGE_GAP, 184 - NUDGE_GAP, 184]);
+  });
 });

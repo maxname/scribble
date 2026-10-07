@@ -13,6 +13,9 @@
 // Other runs sharing exactly the same track are fanned out around it; of two
 // heading the same way, the one that joins the track further along leaves it
 // first, so they do not cross either.
+//
+// Finally, runs still closer than a gap to another line (near, not on one
+// track) are spread evenly, keeping their order, with brackets innermost.
 import { GRID, type Point } from "./geometry";
 
 export const NUDGE_GAP = GRID;
@@ -79,6 +82,49 @@ export function nudgePaths(paths: readonly Point[][]): Point[][] {
     }
   }
 
+  // 3. Whatever still runs closer than a gap to another line (near but not
+  // exactly on one track, or a bracket next to a through run): spread evenly;
+  // brackets still only move outwards.
+  // Runs exactly a gap from the cluster join it (chained), so spreading one
+  // pair never pushes it into the next line; repeat until nothing moves.
+  for (let pass = 0; pass < 4; pass++) {
+    let moved = false;
+    const placed = runs.map((run) => ({
+      ...run,
+      coord: targets.get(`${run.path}:${run.k}`) ?? run.coord,
+      original: run.coord,
+    }));
+    for (const vertical of [true, false]) {
+      const list = placed.filter((r) => r.vertical === vertical);
+      for (const cluster of clusters(list, NUDGE_GAP + EPS)) {
+        if (new Set(cluster.map((r) => r.path)).size < 2) continue;
+        if (!cluster.some((a) => cluster.some((b) => a !== b && tooClose(a, b)))) continue;
+        // Brackets innermost (nearest the shapes they wrap), the rest outside
+        // them in their current order: no crossings, nothing pushed inwards.
+        cluster.sort((a, b) => a.opens - b.opens || a.coord - b.coord || a.path - b.path);
+        const n = cluster.length;
+        const mean = cluster.reduce((sum, r) => sum + r.coord, 0) / n;
+        const spread = cluster.map((_, i) => mean + (i - (n - 1) / 2) * NUDGE_GAP);
+        // A bracket may not move towards the side it opens to (from where it
+        // was routed); shift the whole set as little as that allows.
+        let low = Number.NEGATIVE_INFINITY;
+        let high = Number.POSITIVE_INFINITY;
+        cluster.forEach((run, i) => {
+          const room = run.original - (spread[i] as number);
+          if (run.opens > 0) high = Math.min(high, room);
+          if (run.opens < 0) low = Math.max(low, room);
+        });
+        const shift = low > high ? high : Math.min(Math.max(0, low), high);
+        cluster.forEach((run, i) => {
+          const target = (spread[i] as number) + shift;
+          if (Math.abs(target - run.coord) > EPS) moved = true;
+          targets.set(`${run.path}:${run.k}`, target);
+        });
+      }
+    }
+    if (!moved) break;
+  }
+
   if (targets.size === 0) {
     return paths.map((path) => [...path]);
   }
@@ -134,17 +180,27 @@ function collectRuns(paths: readonly Point[][]): Run[] {
   return runs;
 }
 
+// Different lines running side by side closer than a gap.
+function tooClose(a: Run, b: Run): boolean {
+  return (
+    a.path !== b.path &&
+    Math.abs(a.coord - b.coord) < NUDGE_GAP - EPS &&
+    a.from < b.to - EPS &&
+    b.from < a.to - EPS
+  );
+}
+
 // Groups runs that overlap along their length and lie within `reach` of each
 // other across it (chained).
-function clusters(runs: readonly Run[], reach: number): Run[][] {
-  const groups: Run[][] = [];
-  const seen = new Set<Run>();
+function clusters<T extends Run>(runs: readonly T[], reach: number): T[][] {
+  const groups: T[][] = [];
+  const seen = new Set<T>();
   for (const start of runs) {
     if (seen.has(start)) continue;
     const group = [start];
     seen.add(start);
     for (let i = 0; i < group.length; i++) {
-      const a = group[i] as Run;
+      const a = group[i] as T;
       for (const b of runs) {
         if (
           !seen.has(b) &&
