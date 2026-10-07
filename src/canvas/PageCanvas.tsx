@@ -28,6 +28,9 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
+import { StylePanel } from "./StylePanel";
+import type { NodeStyle } from "./style";
+import { useDefaultStyle } from "./style-defaults";
 
 const COLLAB_URL = import.meta.env.VITE_COLLAB_URL ?? "ws://127.0.0.1:1234";
 
@@ -48,8 +51,10 @@ const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPoi
 const ZOOM_STEP = 1.25;
 
 // The page's infinite canvas: opens the page document with the user's
-// permissions and mounts the Pixi editor on it.
-export function PageCanvas({ pageId }: { pageId: string }) {
+// permissions and mounts the Pixi editor on it. `canEdit` (the project role)
+// decides up front whether the properties panel is shown, so viewers don't see
+// it flash while the connection authenticates.
+export function PageCanvas({ pageId, canEdit }: { pageId: string; canEdit: boolean }) {
   const { doc, status, readOnly } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
   const dark = useTheme().resolvedTheme === "dark";
   // Editing waits for authentication: until then we don't know whether the
@@ -58,9 +63,10 @@ export function PageCanvas({ pageId }: { pageId: string }) {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<CanvasEditor | null>(null);
-  const initial = useRef({ locked, dark });
-  initial.current = { locked, dark };
-  const [state, setState] = useState<EditorState>({ tool: "select", selectedId: null, zoom: 1 });
+  const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
+  const initial = useRef({ locked, dark, defaultStyle });
+  initial.current = { locked, dark, defaultStyle };
+  const [state, setState] = useState<EditorState>({ tool: "select", selection: null, zoom: 1 });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -76,6 +82,7 @@ export function PageCanvas({ pageId }: { pageId: string }) {
       editor = new CanvasEditor(host, doc, {
         readOnly: initial.current.locked,
         dark: initial.current.dark,
+        defaultStyle: initial.current.defaultStyle,
         onChange: setState,
       });
       editorRef.current = editor;
@@ -96,6 +103,15 @@ export function PageCanvas({ pageId }: { pageId: string }) {
     editorRef.current?.setDark(dark);
   }, [dark]);
 
+  useEffect(() => {
+    editorRef.current?.setDefaultStyle(defaultStyle);
+  }, [defaultStyle]);
+
+  const changeStyle = (patch: Partial<NodeStyle>) => {
+    updateDefaultStyle(patch);
+    editorRef.current?.applyStyle(patch);
+  };
+
   if (status === "unauthorized") {
     return (
       <Empty className="h-full">
@@ -113,98 +129,108 @@ export function PageCanvas({ pageId }: { pageId: string }) {
   }
 
   return (
-    <div className="relative h-full overflow-hidden">
-      <div ref={hostRef} className="absolute inset-0" />
+    <div className="flex h-full">
+      <div className="relative min-w-0 flex-1 overflow-hidden">
+        <div ref={hostRef} className="absolute inset-0" />
 
-      <div aria-live="polite" className="absolute top-2 right-2 flex items-center gap-1">
-        {readOnly && status === "synced" && <Badge variant="outline">View only</Badge>}
-        <Badge variant={status === "synced" ? "secondary" : "outline"}>
-          {status !== "synced" && <Spinner data-icon="inline-start" />}
-          {STATUS[status]}
-        </Badge>
-      </div>
+        <div aria-live="polite" className="absolute top-2 right-2 flex items-center gap-1">
+          {readOnly && status === "synced" && <Badge variant="outline">View only</Badge>}
+          <Badge variant={status === "synced" ? "secondary" : "outline"}>
+            {status !== "synced" && <Spinner data-icon="inline-start" />}
+            {STATUS[status]}
+          </Badge>
+        </div>
 
-      <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
-        <ToggleGroup
-          aria-label="Tools"
-          spacing={1}
-          value={[state.tool]}
-          onValueChange={(value: string[]) => {
-            const tool = value[0] as Tool | undefined;
-            if (tool) {
-              editorRef.current?.setTool(tool);
-            }
-          }}
-        >
-          {TOOLS.map(({ tool, label, shortcut, icon }) => (
-            <Tooltip key={tool}>
-              <TooltipTrigger
-                render={
-                  <ToggleGroupItem
-                    value={tool}
-                    aria-label={label}
-                    disabled={locked && tool !== "select"}
-                  />
-                }
-              >
-                <Icon icon={icon} />
-              </TooltipTrigger>
-              <TooltipContent side="top">
-                {label} <Kbd>{shortcut}</Kbd>
-              </TooltipContent>
-            </Tooltip>
-          ))}
-        </ToggleGroup>
-        <Separator orientation="vertical" className="mx-1 h-6" />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Zoom out"
-                onClick={() => editorRef.current?.zoomBy(1 / ZOOM_STEP)}
-              />
-            }
+        <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+          <ToggleGroup
+            aria-label="Tools"
+            spacing={1}
+            value={[state.tool]}
+            onValueChange={(value: string[]) => {
+              const tool = value[0] as Tool | undefined;
+              if (tool) {
+                editorRef.current?.setTool(tool);
+              }
+            }}
           >
-            <Icon icon={IconZoomOut} />
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            Zoom out <Kbd>⌘ scroll</Kbd>
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                className="w-14 tabular-nums"
-                onClick={() => editorRef.current?.resetZoom()}
-              />
-            }
-          >
-            {Math.round(state.zoom * 100)}%
-          </TooltipTrigger>
-          <TooltipContent side="top">Reset to 100%</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Zoom in"
-                onClick={() => editorRef.current?.zoomBy(ZOOM_STEP)}
-              />
-            }
-          >
-            <Icon icon={IconZoomIn} />
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            Zoom in <Kbd>⌘ scroll</Kbd>
-          </TooltipContent>
-        </Tooltip>
+            {TOOLS.map(({ tool, label, shortcut, icon }) => (
+              <Tooltip key={tool}>
+                <TooltipTrigger
+                  render={
+                    <ToggleGroupItem
+                      value={tool}
+                      aria-label={label}
+                      disabled={locked && tool !== "select"}
+                    />
+                  }
+                >
+                  <Icon icon={icon} />
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {label} <Kbd>{shortcut}</Kbd>
+                </TooltipContent>
+              </Tooltip>
+            ))}
+          </ToggleGroup>
+          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Zoom out"
+                  onClick={() => editorRef.current?.zoomBy(1 / ZOOM_STEP)}
+                />
+              }
+            >
+              <Icon icon={IconZoomOut} />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Zoom out <Kbd>⌘ scroll</Kbd>
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  className="w-14 tabular-nums"
+                  onClick={() => editorRef.current?.resetZoom()}
+                />
+              }
+            >
+              {Math.round(state.zoom * 100)}%
+            </TooltipTrigger>
+            <TooltipContent side="top">Reset to 100%</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Zoom in"
+                  onClick={() => editorRef.current?.zoomBy(ZOOM_STEP)}
+                />
+              }
+            >
+              <Icon icon={IconZoomIn} />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Zoom in <Kbd>⌘ scroll</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        </div>
       </div>
+      {canEdit && !readOnly && (
+        <StylePanel
+          target={state.selection?.type ?? (state.tool === "select" ? "any" : state.tool)}
+          style={state.selection?.style ?? defaultStyle}
+          disabled={locked}
+          onChange={changeStyle}
+        />
+      )}
     </div>
   );
 }

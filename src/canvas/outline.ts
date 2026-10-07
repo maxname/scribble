@@ -1,0 +1,315 @@
+// Pure path math for drawing styled nodes: outlines (with rounded corners),
+// dashes, dots, arrowheads and fill patterns. World coordinates throughout.
+import { type Box, type CanvasNode, type Point, trianglePoints } from "./geometry";
+import type { ArrowHead, StrokeStyle } from "./style";
+
+export interface Outline {
+  points: Point[];
+  closed: boolean;
+}
+
+// Max distance between samples on curves, in world px.
+const CURVE_STEP = 2;
+
+const add = (a: Point, b: Point): Point => ({ x: a.x + b.x, y: a.y + b.y });
+const sub = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y });
+const scale = (a: Point, k: number): Point => ({ x: a.x * k, y: a.y * k });
+const length = (a: Point) => Math.hypot(a.x, a.y);
+const lerp = (a: Point, b: Point, t: number): Point => ({
+  x: a.x + (b.x - a.x) * t,
+  y: a.y + (b.y - a.y) * t,
+});
+
+function unit(a: Point): Point {
+  const len = length(a);
+  return len === 0 ? { x: 1, y: 0 } : scale(a, 1 / len);
+}
+
+// Polygon with circular arcs of `radius` in its corners. The radius shrinks
+// where an edge is too short to fit it (at most half of each adjacent edge).
+export function roundedPolygon(corners: readonly Point[], radius: number): Point[] {
+  if (radius <= 0) {
+    return [...corners];
+  }
+  const n = corners.length;
+  const result: Point[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = corners[i] as Point;
+    const toPrev = sub(corners[(i + n - 1) % n] as Point, p);
+    const toNext = sub(corners[(i + 1) % n] as Point, p);
+    const lenPrev = length(toPrev);
+    const lenNext = length(toNext);
+    const u1 = unit(toPrev);
+    const u2 = unit(toNext);
+    const angle = Math.acos(Math.max(-1, Math.min(1, u1.x * u2.x + u1.y * u2.y)));
+    if (lenPrev === 0 || lenNext === 0 || angle < 1e-6 || Math.PI - angle < 1e-6) {
+      result.push(p);
+      continue;
+    }
+    const tanHalf = Math.tan(angle / 2);
+    const distance = Math.min(radius / tanHalf, lenPrev / 2, lenNext / 2);
+    const r = distance * tanHalf;
+    const from = add(p, scale(u1, distance));
+    const to = add(p, scale(u2, distance));
+    const center = add(p, scale(unit(add(u1, u2)), r / Math.sin(angle / 2)));
+    const a1 = Math.atan2(from.y - center.y, from.x - center.x);
+    let sweep = Math.atan2(to.y - center.y, to.x - center.x) - a1;
+    if (sweep > Math.PI) sweep -= 2 * Math.PI;
+    if (sweep < -Math.PI) sweep += 2 * Math.PI;
+    const steps = Math.max(2, Math.min(64, Math.ceil((Math.abs(sweep) * r) / CURVE_STEP)));
+    for (let s = 0; s <= steps; s++) {
+      const a = a1 + (sweep * s) / steps;
+      result.push({ x: center.x + r * Math.cos(a), y: center.y + r * Math.sin(a) });
+    }
+  }
+  return result;
+}
+
+export function ellipsePoints(box: Box): Point[] {
+  const rx = box.width / 2;
+  const ry = box.height / 2;
+  const perimeter = 2 * Math.PI * Math.sqrt((rx * rx + ry * ry) / 2);
+  const steps = Math.max(24, Math.min(360, Math.ceil(perimeter / CURVE_STEP)));
+  const cx = box.x + rx;
+  const cy = box.y + ry;
+  return Array.from({ length: steps }, (_, i) => {
+    const a = (2 * Math.PI * i) / steps;
+    return { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) };
+  });
+}
+
+export function nodeOutline(node: CanvasNode, radius: number): Outline {
+  switch (node.type) {
+    case "line":
+      return {
+        points: [
+          { x: node.x1, y: node.y1 },
+          { x: node.x2, y: node.y2 },
+        ],
+        closed: false,
+      };
+    case "ellipse":
+      return { points: ellipsePoints(node), closed: true };
+    case "triangle":
+      return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
+    case "rect": {
+      const right = node.x + node.width;
+      const bottom = node.y + node.height;
+      const corners = [
+        { x: node.x, y: node.y },
+        { x: right, y: node.y },
+        { x: right, y: bottom },
+        { x: node.x, y: bottom },
+      ];
+      return { points: roundedPolygon(corners, radius), closed: true };
+    }
+  }
+}
+
+// Dash and gap lengths scale with the stroke so thick lines stay readable.
+export function dashPattern(style: StrokeStyle, width: number): { dash: number; gap: number } {
+  return style === "dotted"
+    ? { dash: 0, gap: 2 * width + 4 }
+    : { dash: 4 * width + 2, gap: 2 * width + 4 };
+}
+
+function closedPath(outline: Outline): Point[] {
+  const first = outline.points[0];
+  return outline.closed && first ? [...outline.points, first] : outline.points;
+}
+
+// Splits a path into dashes (each a polyline), continuing the pattern across corners.
+export function dashSegments(outline: Outline, dash: number, gap: number): Point[][] {
+  const path = closedPath(outline);
+  const segments: Point[][] = [];
+  if (path.length < 2 || dash <= 0 || gap <= 0) {
+    return segments;
+  }
+  let drawing = true;
+  let remaining = dash;
+  let current: Point[] = [path[0] as Point];
+  for (let i = 1; i < path.length; i++) {
+    let a = path[i - 1] as Point;
+    const b = path[i] as Point;
+    let left = length(sub(b, a));
+    while (left > 1e-9) {
+      const step = Math.min(remaining, left);
+      const p = lerp(a, b, step / left);
+      if (drawing) {
+        current.push(p);
+      }
+      remaining -= step;
+      left -= step;
+      a = p;
+      if (remaining <= 1e-9) {
+        if (drawing) {
+          segments.push(current);
+        }
+        drawing = !drawing;
+        remaining = drawing ? dash : gap;
+        current = [p];
+      }
+    }
+  }
+  if (drawing && current.length > 1) {
+    segments.push(current);
+  }
+  return segments;
+}
+
+// Evenly spaced points along a path (a dot every `spacing`).
+export function dotsAlong(outline: Outline, spacing: number): Point[] {
+  const path = closedPath(outline);
+  const dots: Point[] = [];
+  if (path.length === 0 || spacing <= 0) {
+    return dots;
+  }
+  let total = 0;
+  for (let i = 1; i < path.length; i++) {
+    total += length(sub(path[i] as Point, path[i - 1] as Point));
+  }
+  // Closed paths: spread the dots so the seam has the same spacing.
+  const count = outline.closed
+    ? Math.max(1, Math.round(total / spacing))
+    : Math.floor(total / spacing) + 1;
+  const step = outline.closed || count <= 1 ? total / count : total / (count - 1) || 0;
+  let segment = 1;
+  let walked = 0;
+  for (let k = 0; k < count; k++) {
+    const target = k * step;
+    while (segment < path.length - 1) {
+      const len = length(sub(path[segment] as Point, path[segment - 1] as Point));
+      if (walked + len >= target) break;
+      walked += len;
+      segment++;
+    }
+    const a = path[segment - 1] as Point;
+    const b = path[segment] ?? a;
+    const len = length(sub(b, a));
+    dots.push(len === 0 ? a : lerp(a, b, Math.min(1, (target - walked) / len)));
+  }
+  return dots;
+}
+
+export type HeadShape =
+  | { kind: "open"; points: Point[] }
+  | { kind: "filled"; points: Point[] }
+  | { kind: "circle"; center: Point; radius: number };
+
+export function arrowSize(strokeWidth: number): number {
+  return 6 + strokeWidth * 3;
+}
+
+// Arrowhead at `tip` for a line coming from `from`. `inset` is how far the
+// line itself should stop short of the tip so it ends inside the head.
+export function arrowHead(
+  head: ArrowHead,
+  tip: Point,
+  from: Point,
+  strokeWidth: number,
+): { shape: HeadShape | null; inset: number } {
+  const size = arrowSize(strokeWidth);
+  const u = unit(sub(tip, from));
+  const n = { x: -u.y, y: u.x };
+  const back = sub(tip, scale(u, size));
+  switch (head) {
+    case "none":
+      return { shape: null, inset: 0 };
+    case "arrow":
+      return {
+        shape: {
+          kind: "open",
+          points: [add(back, scale(n, size / 2)), tip, sub(back, scale(n, size / 2))],
+        },
+        inset: 0,
+      };
+    case "triangle":
+      return {
+        shape: {
+          kind: "filled",
+          points: [tip, add(back, scale(n, size / 2)), sub(back, scale(n, size / 2))],
+        },
+        inset: size / 2,
+      };
+    case "diamond": {
+      const middle = sub(tip, scale(u, size / 2));
+      return {
+        shape: {
+          kind: "filled",
+          points: [tip, add(middle, scale(n, size / 3)), back, sub(middle, scale(n, size / 3))],
+        },
+        inset: size / 2,
+      };
+    }
+    case "circle":
+      return {
+        shape: { kind: "circle", center: sub(tip, scale(u, size / 3)), radius: size / 3 },
+        inset: size / 3,
+      };
+  }
+}
+
+// Shortens a segment at both ends; a segment too short for both insets is kept whole.
+export function insetSegment(a: Point, b: Point, insetA: number, insetB: number): [Point, Point] {
+  const len = length(sub(b, a));
+  if (len === 0 || insetA + insetB >= len) {
+    return [a, b];
+  }
+  return [lerp(a, b, insetA / len), lerp(a, b, 1 - insetB / len)];
+}
+
+// Pattern fills are drawn over the shape's bounds and clipped to the shape.
+// Lines and dots sit on a world-aligned lattice so neighbouring shapes match.
+export const PATTERN_SPACING = 8;
+
+export function hatchLines(box: Box, cross: boolean, spacing = PATTERN_SPACING): [Point, Point][] {
+  const lines: [Point, Point][] = [];
+  const top = box.y;
+  const bottom = box.y + box.height;
+  // "/" lines: x + y = k.
+  for (
+    let k = Math.floor((box.x + top) / spacing) * spacing;
+    k <= box.x + box.width + bottom;
+    k += spacing
+  ) {
+    lines.push([
+      { x: k - top, y: top },
+      { x: k - bottom, y: bottom },
+    ]);
+  }
+  if (cross) {
+    // "\" lines: x - y = k.
+    for (
+      let k = Math.floor((box.x - bottom) / spacing) * spacing;
+      k <= box.x + box.width - top;
+      k += spacing
+    ) {
+      lines.push([
+        { x: k + top, y: top },
+        { x: k + bottom, y: bottom },
+      ]);
+    }
+  }
+  return lines;
+}
+
+export function dotGrid(box: Box, spacing = PATTERN_SPACING): Point[] {
+  const dots: Point[] = [];
+  const half = spacing / 2;
+  for (
+    let y = Math.floor(box.y / spacing) * spacing + half;
+    y <= box.y + box.height;
+    y += spacing
+  ) {
+    for (
+      let x = Math.floor(box.x / spacing) * spacing + half;
+      x <= box.x + box.width;
+      x += spacing
+    ) {
+      if (x >= box.x && y >= box.y) {
+        dots.push({ x, y });
+      }
+    }
+  }
+  return dots;
+}

@@ -1,15 +1,23 @@
 import * as Y from "yjs";
 import type { CanvasNode, LineNode, ShapeNode } from "./geometry";
+import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
 // Page document layout (shared by everyone on the page):
 //   nodes: Y.Map<id, Y.Map<field, value>>  one Y.Map per shape, so concurrent
 //                                          edits to different fields merge
 //   order: Y.Array<id>                     z-order, last is on top
+// A node's map holds its geometry (see geometry.ts) and style (style.ts) as
+// flat fields.
 export const NODES = "nodes";
 export const ORDER = "order";
 
-export type NewNode = Omit<ShapeNode, "id"> | Omit<LineNode, "id">;
-type NodePatch = Partial<Omit<ShapeNode, "id" | "type">> | Partial<Omit<LineNode, "id" | "type">>;
+export type StyledNode = CanvasNode & { style: NodeStyle };
+export type NewNode = (Omit<ShapeNode, "id"> | Omit<LineNode, "id">) & {
+  style?: Partial<NodeStyle>;
+};
+export type GeometryPatch =
+  | Partial<Omit<ShapeNode, "id" | "type">>
+  | Partial<Omit<LineNode, "id" | "type">>;
 
 function nodesMap(doc: Y.Doc) {
   return doc.getMap<Y.Map<unknown>>(NODES);
@@ -23,7 +31,12 @@ const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
 // Remote data is untrusted: anything malformed is skipped rather than drawn.
-function parseNode(id: string, map: Y.Map<unknown>): CanvasNode | null {
+function parseNode(id: string, map: Y.Map<unknown>): StyledNode | null {
+  const geometry = parseGeometry(id, map);
+  return geometry && { ...geometry, style: parseStyle((key) => map.get(key)) };
+}
+
+function parseGeometry(id: string, map: Y.Map<unknown>): CanvasNode | null {
   const type = map.get("type");
   if (type === "line") {
     const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((key) => map.get(key));
@@ -42,10 +55,10 @@ function parseNode(id: string, map: Y.Map<unknown>): CanvasNode | null {
 
 // Nodes in z-order. Nodes missing from `order` (concurrent edits) go on top
 // instead of disappearing; order entries without a node are ignored.
-export function readNodes(doc: Y.Doc): CanvasNode[] {
+export function readNodes(doc: Y.Doc): StyledNode[] {
   const nodes = nodesMap(doc);
   const seen = new Set<string>();
-  const result: CanvasNode[] = [];
+  const result: StyledNode[] = [];
   const add = (id: string) => {
     const map = nodes.get(id);
     if (seen.has(id) || !(map instanceof Y.Map)) {
@@ -67,15 +80,28 @@ export function readNodes(doc: Y.Doc): CanvasNode[] {
 }
 
 export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUID()): string {
+  const { style, ...geometry } = node;
+  const fields = { ...geometry, ...DEFAULT_STYLE, ...style };
   doc.transact(() => {
-    nodesMap(doc).set(id, new Y.Map<unknown>(Object.entries(node)));
+    nodesMap(doc).set(id, new Y.Map<unknown>(Object.entries(fields)));
     orderArray(doc).push([id]);
   });
   return id;
 }
 
 // Writes only the fields that changed, so drags don't flood the document.
-export function updateNode(doc: Y.Doc, id: string, patch: NodePatch): void {
+export function updateNode(doc: Y.Doc, id: string, patch: GeometryPatch): void {
+  writeFields(doc, id, patch);
+}
+
+export function updateNodeStyle(doc: Y.Doc, id: string, patch: Partial<NodeStyle>): void {
+  const known = Object.entries(patch).filter(([key]) =>
+    STYLE_KEYS.includes(key as keyof NodeStyle),
+  );
+  writeFields(doc, id, Object.fromEntries(known));
+}
+
+function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): void {
   const map = nodesMap(doc).get(id);
   if (!(map instanceof Y.Map)) {
     return;

@@ -1,6 +1,15 @@
 import { Application, Container, Graphics } from "pixi.js";
 import type * as Y from "yjs";
-import { addNode, deleteNode, observeNodes, readNodes, updateNode } from "./doc";
+import {
+  addNode,
+  deleteNode,
+  type GeometryPatch,
+  observeNodes,
+  readNodes,
+  type StyledNode,
+  updateNode,
+  updateNodeStyle,
+} from "./doc";
 import {
   BOX_HANDLE_CURSORS,
   BOX_HANDLES,
@@ -9,7 +18,6 @@ import {
   boxHandlePoint,
   type CanvasNode,
   type Handle,
-  type LineNode,
   lineFromDrag,
   moveLineEnd,
   moveNode,
@@ -18,8 +26,9 @@ import {
   resizeBox,
   type ShapeType,
   topmostAt,
-  trianglePoints,
 } from "./geometry";
+import { NodeView } from "./render";
+import { canvasBackground, type NodeStyle } from "./style";
 import {
   type Camera,
   panBy,
@@ -31,19 +40,26 @@ import {
 
 export type Tool = "select" | ShapeType | "line";
 
+export interface Selection {
+  id: string;
+  type: CanvasNode["type"];
+  style: NodeStyle;
+}
+
 export interface EditorState {
   tool: Tool;
-  selectedId: string | null;
+  selection: Selection | null;
   zoom: number;
 }
 
 export interface EditorOptions {
   readOnly: boolean;
   dark: boolean;
+  // Style for newly drawn nodes.
+  defaultStyle: NodeStyle;
   onChange(state: EditorState): void;
 }
 
-const STROKE_WIDTH = 2; // world units: scales with zoom like the drawing itself
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
 const SELECTION = 0x3b82f6;
@@ -55,9 +71,6 @@ const TOOL_KEYS: Record<string, Tool> = {
   t: "triangle",
   l: "line",
 };
-
-const palette = (dark: boolean) =>
-  dark ? { background: 0x09090b, stroke: 0xfafafa } : { background: 0xffffff, stroke: 0x000000 };
 
 type Interaction =
   | { kind: "idle" }
@@ -84,12 +97,12 @@ export class CanvasEditor {
   private readonly app = new Application();
   private readonly world = new Container();
   private readonly shapeLayer = new Container();
-  private readonly preview = new Graphics();
+  private readonly preview = new NodeView();
   private readonly overlay = new Graphics();
-  private readonly shapes = new Map<string, Graphics>();
+  private readonly shapes = new Map<string, NodeView>();
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
-  private nodes: CanvasNode[] = [];
+  private nodes: StyledNode[] = [];
   private tool: Tool = "select";
   private selectedId: string | null = null;
   private interaction: Interaction = { kind: "idle" };
@@ -98,6 +111,7 @@ export class CanvasEditor {
   private ready = false;
   private destroyed = false;
   private stopObserving: (() => void) | null = null;
+  private lastEmitted = "";
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -117,7 +131,7 @@ export class CanvasEditor {
       antialias: true,
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
-      background: palette(this.options.dark).background,
+      background: canvasBackground(this.options.dark),
     });
     if (this.destroyed) {
       this.app.destroy(true, { children: true });
@@ -129,7 +143,7 @@ export class CanvasEditor {
     canvas.style.touchAction = "none";
     this.host.appendChild(canvas);
 
-    this.world.addChild(this.shapeLayer, this.preview);
+    this.world.addChild(this.shapeLayer, this.preview.root);
     this.app.stage.addChild(this.world, this.overlay);
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
@@ -155,6 +169,10 @@ export class CanvasEditor {
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
+    for (const view of this.shapes.values()) {
+      view.destroy();
+    }
+    this.shapes.clear();
     if (this.ready) {
       this.app.destroy(true, { children: true });
     }
@@ -190,7 +208,7 @@ export class CanvasEditor {
   setDark(dark: boolean): void {
     this.options = { ...this.options, dark };
     if (this.ready) {
-      this.app.renderer.background.color = palette(dark).background;
+      this.app.renderer.background.color = canvasBackground(dark);
     }
     this.render();
   }
@@ -204,6 +222,19 @@ export class CanvasEditor {
 
   resetZoom(): void {
     this.zoomBy(1 / this.camera.zoom);
+  }
+
+  setDefaultStyle(style: NodeStyle): void {
+    this.options = { ...this.options, defaultStyle: style };
+    this.render();
+  }
+
+  // Applies style changes to the selected node (the panel also updates the
+  // defaults, so the next node is drawn the same way).
+  applyStyle(patch: Partial<NodeStyle>): void {
+    if (this.selectedId && !this.options.readOnly) {
+      updateNodeStyle(this.doc, this.selectedId, patch);
+    }
   }
 
   deleteSelection(): void {
@@ -221,64 +252,63 @@ export class CanvasEditor {
     this.nodes = readNodes(this.doc);
     if (this.selectedId && !this.nodes.some((node) => node.id === this.selectedId)) {
       this.selectedId = null; // deleted by someone else
-      this.emit();
     }
     this.render();
+    this.emit(); // the selected node's style may have changed remotely
   };
 
+  // Notifies React only when something it shows changed (sync runs on every
+  // remote keystroke and drag step).
   private emit(): void {
-    this.options.onChange({
+    const node = this.selectedNode();
+    const state: EditorState = {
       tool: this.tool,
-      selectedId: this.selectedId,
+      selection: node ? { id: node.id, type: node.type, style: node.style } : null,
       zoom: this.camera.zoom,
-    });
+    };
+    const key = JSON.stringify(state);
+    if (key !== this.lastEmitted) {
+      this.lastEmitted = key;
+      this.options.onChange(state);
+    }
   }
 
   private render(): void {
     if (!this.ready) {
       return;
     }
-    const { stroke } = palette(this.options.dark);
+    const { dark } = this.options;
     this.world.position.set(this.camera.x, this.camera.y);
     this.world.scale.set(this.camera.zoom);
 
     const alive = new Set<string>();
     this.nodes.forEach((node, index) => {
       alive.add(node.id);
-      let graphics = this.shapes.get(node.id);
-      if (!graphics) {
-        graphics = new Graphics();
-        this.shapes.set(node.id, graphics);
+      let view = this.shapes.get(node.id);
+      if (!view) {
+        view = new NodeView();
+        this.shapes.set(node.id, view);
       }
-      this.shapeLayer.addChildAt(graphics, Math.min(index, this.shapeLayer.children.length));
-      drawNode(graphics.clear(), node);
-      graphics.stroke({ width: STROKE_WIDTH, color: stroke, join: "round", cap: "round" });
+      this.shapeLayer.addChildAt(view.root, Math.min(index, this.shapeLayer.children.length));
+      view.draw(node, dark);
     });
-    for (const [id, graphics] of this.shapes) {
+    for (const [id, view] of this.shapes) {
       if (!alive.has(id)) {
-        graphics.destroy();
+        view.destroy();
         this.shapes.delete(id);
       }
     }
 
-    this.renderPreview(stroke);
+    this.renderPreview();
     this.renderSelection();
   }
 
-  private renderPreview(stroke: number): void {
-    this.preview.clear();
+  private renderPreview(): void {
     const interaction = this.interaction;
-    if (interaction.kind !== "draw") {
-      return;
+    this.preview.root.visible = interaction.kind === "draw";
+    if (interaction.kind === "draw") {
+      this.preview.draw(this.draftNode(interaction), this.options.dark, 0.6);
     }
-    drawNode(this.preview, this.draftNode(interaction));
-    this.preview.stroke({
-      width: STROKE_WIDTH,
-      color: stroke,
-      alpha: 0.6,
-      join: "round",
-      cap: "round",
-    });
   }
 
   // Selection outline and handles are drawn in screen space so they keep their
@@ -318,22 +348,25 @@ export class CanvasEditor {
 
   // --- helpers ---
 
-  private selectedNode(): CanvasNode | undefined {
+  private selectedNode(): StyledNode | undefined {
     return this.nodes.find((node) => node.id === this.selectedId);
   }
 
-  private draftNode(draw: Extract<Interaction, { kind: "draw" }>): CanvasNode {
+  private draftNode(draw: Extract<Interaction, { kind: "draw" }>): StyledNode {
+    const style = this.options.defaultStyle;
     if (draw.tool === "line") {
       return {
         id: "draft",
         type: "line",
         ...lineFromDrag(draw.start, draw.current, { constrain: this.shiftDown }),
+        style,
       };
     }
     return {
       id: "draft",
       type: draw.tool,
       ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
+      style,
     };
   }
 
@@ -395,7 +428,7 @@ export class CanvasEditor {
 
   private cancelInteraction(): void {
     this.interaction = { kind: "idle" };
-    this.preview.clear();
+    this.preview.root.visible = false;
   }
 
   // --- input ---
@@ -616,28 +649,8 @@ function handleCursor(handle: Handle): string {
   return handle === "start" || handle === "end" ? "crosshair" : BOX_HANDLE_CURSORS[handle];
 }
 
-function withoutIdentity(node: CanvasNode) {
-  const { id: _id, type: _type, ...fields } = node;
-  return fields as Partial<Omit<LineNode, "id" | "type">>;
-}
-
-function drawNode(graphics: Graphics, node: CanvasNode): Graphics {
-  switch (node.type) {
-    case "rect":
-      return graphics.rect(node.x, node.y, node.width, node.height);
-    case "ellipse":
-      return graphics.ellipse(
-        node.x + node.width / 2,
-        node.y + node.height / 2,
-        node.width / 2,
-        node.height / 2,
-      );
-    case "triangle":
-      return graphics.poly(
-        trianglePoints(node).flatMap((p) => [p.x, p.y]),
-        true,
-      );
-    case "line":
-      return graphics.moveTo(node.x1, node.y1).lineTo(node.x2, node.y2);
-  }
+// Geometry fields only: what a move or resize writes back.
+function withoutIdentity(node: CanvasNode): GeometryPatch {
+  const { id: _id, type: _type, style: _style, ...fields } = node as StyledNode;
+  return fields;
 }

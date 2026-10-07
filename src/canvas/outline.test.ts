@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import type { Point } from "./geometry";
+import {
+  arrowHead,
+  dashSegments,
+  dotGrid,
+  dotsAlong,
+  hatchLines,
+  insetSegment,
+  nodeOutline,
+  type Outline,
+  roundedPolygon,
+} from "./outline";
+
+const square = [
+  { x: 0, y: 0 },
+  { x: 100, y: 0 },
+  { x: 100, y: 100 },
+  { x: 0, y: 100 },
+];
+
+const pathLength = (points: Point[]) =>
+  points.slice(1).reduce((sum, p, i) => {
+    const prev = points[i] as Point;
+    return sum + Math.hypot(p.x - prev.x, p.y - prev.y);
+  }, 0);
+
+describe("roundedPolygon", () => {
+  it("keeps sharp corners without a radius", () => {
+    expect(roundedPolygon(square, 0)).toEqual(square);
+  });
+
+  it("replaces corners with arcs tangent to the edges", () => {
+    const points = roundedPolygon(square, 20);
+    // Starts where the arc leaves the left edge of the top-left corner.
+    expect(points[0]?.x).toBeCloseTo(0);
+    expect(points[0]?.y).toBeCloseTo(20);
+    // Every point of the top-left arc is 20 from its centre (20, 20).
+    const arc = points.filter((p) => p.x <= 20 && p.y <= 20);
+    for (const p of arc) {
+      expect(Math.hypot(p.x - 20, p.y - 20)).toBeCloseTo(20);
+    }
+    expect(points.some((p) => p.x === 0 && p.y === 0)).toBe(false);
+  });
+
+  it("shrinks the radius to fit short edges", () => {
+    const points = roundedPolygon(square, 500);
+    const xs = points.map((p) => p.x);
+    expect(Math.min(...xs)).toBeCloseTo(0);
+    expect(Math.max(...xs)).toBeCloseTo(100);
+  });
+});
+
+describe("nodeOutline", () => {
+  it("samples ellipses densely and closes shapes", () => {
+    const ellipse = nodeOutline(
+      { id: "e", type: "ellipse", x: 0, y: 0, width: 200, height: 100 },
+      0,
+    );
+    expect(ellipse.closed).toBe(true);
+    expect(ellipse.points.length).toBeGreaterThanOrEqual(24);
+    const line = nodeOutline({ id: "l", type: "line", x1: 0, y1: 0, x2: 10, y2: 0 }, 99);
+    expect(line).toEqual({
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+      ],
+      closed: false,
+    });
+  });
+});
+
+describe("dashes and dots", () => {
+  const line: Outline = {
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+    ],
+    closed: false,
+  };
+
+  it("splits a path into dashes of the given length", () => {
+    const dashes = dashSegments(line, 10, 5);
+    expect(dashes).toHaveLength(7); // 0-10, 15-25, … 90-100
+    expect(dashes[1]?.[0]?.x).toBeCloseTo(15);
+    expect(dashes.slice(0, -1).every((dash) => Math.abs(pathLength(dash) - 10) < 1e-9)).toBe(true);
+  });
+
+  it("continues the pattern around corners of closed paths", () => {
+    const dashes = dashSegments({ points: square, closed: true }, 30, 10);
+    const total = dashes.reduce((sum, dash) => sum + pathLength(dash), 0);
+    expect(total).toBeCloseTo(300); // 400 perimeter, 3/4 drawn
+    expect(dashes.some((dash) => dash.length > 2)).toBe(true); // a dash bends round a corner
+  });
+
+  it("spaces dots evenly, including across the seam of closed paths", () => {
+    expect(dotsAlong(line, 25).map((p) => p.x)).toEqual([0, 25, 50, 75, 100]);
+    const dots = dotsAlong({ points: square, closed: true }, 50);
+    expect(dots).toHaveLength(8);
+    expect(dots[7]).toEqual({ x: 0, y: 50 });
+  });
+});
+
+describe("arrowheads", () => {
+  it("points the head along the line and insets filled heads", () => {
+    const tip = { x: 100, y: 0 };
+    const from = { x: 0, y: 0 };
+    const triangle = arrowHead("triangle", tip, from, 2);
+    expect(triangle.shape).toMatchObject({ kind: "filled" });
+    expect(triangle.inset).toBeGreaterThan(0);
+    if (triangle.shape?.kind === "filled") {
+      expect(triangle.shape.points[0]).toEqual(tip);
+      expect(triangle.shape.points.slice(1).every((p) => p.x < 100)).toBe(true);
+    }
+    expect(arrowHead("arrow", tip, from, 2).inset).toBe(0);
+    expect(arrowHead("none", tip, from, 2)).toEqual({ shape: null, inset: 0 });
+  });
+
+  it("shortens a segment unless the insets would swallow it", () => {
+    const a = { x: 0, y: 0 };
+    const b = { x: 100, y: 0 };
+    expect(insetSegment(a, b, 10, 20)).toEqual([
+      { x: 10, y: 0 },
+      { x: 80, y: 0 },
+    ]);
+    expect(insetSegment(a, b, 60, 60)).toEqual([a, b]);
+  });
+});
+
+describe("fill patterns", () => {
+  const box = { x: 0, y: 0, width: 32, height: 16 };
+
+  it("covers the box with world-aligned diagonal lines", () => {
+    const hatch = hatchLines(box, false, 8);
+    expect(hatch.length).toBeGreaterThan(0);
+    for (const [a, b] of hatch) {
+      expect(a.x + a.y).toBeCloseTo(b.x + b.y);
+      expect((a.x + a.y) % 8).toBeCloseTo(0);
+    }
+    expect(hatchLines(box, true, 8).length).toBeGreaterThan(hatch.length);
+  });
+
+  it("places dots inside the box on a lattice", () => {
+    expect(dotGrid(box, 8)).toEqual([
+      { x: 4, y: 4 },
+      { x: 12, y: 4 },
+      { x: 20, y: 4 },
+      { x: 28, y: 4 },
+      { x: 4, y: 12 },
+      { x: 12, y: 12 },
+      { x: 20, y: 12 },
+      { x: 28, y: 12 },
+    ]);
+  });
+});

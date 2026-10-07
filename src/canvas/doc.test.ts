@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { addNode, deleteNode, NODES, ORDER, observeNodes, readNodes, updateNode } from "./doc";
+import {
+  addNode,
+  deleteNode,
+  NODES,
+  ORDER,
+  observeNodes,
+  readNodes,
+  updateNode,
+  updateNodeStyle,
+} from "./doc";
+import { DEFAULT_STYLE } from "./style";
 
 const square = { type: "rect", x: 0, y: 0, width: 32, height: 32 } as const;
 
@@ -10,8 +20,8 @@ describe("canvas document", () => {
     const a = addNode(doc, square, "a");
     const b = addNode(doc, { type: "line", x1: 0, y1: 0, x2: 64, y2: 0 }, "b");
     expect(readNodes(doc)).toEqual([
-      { id: a, ...square },
-      { id: b, type: "line", x1: 0, y1: 0, x2: 64, y2: 0 },
+      { id: a, ...square, style: DEFAULT_STYLE },
+      { id: b, type: "line", x1: 0, y1: 0, x2: 64, y2: 0, style: DEFAULT_STYLE },
     ]);
   });
 
@@ -75,5 +85,32 @@ describe("canvas document", () => {
     stop();
     updateNode(doc, "a", { x: 32 });
     expect(listener).toHaveBeenCalledTimes(calls);
+  });
+
+  it("stores styles with new nodes and updates them field by field", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { ...square, style: { strokeColor: "#ef4444", shadow: true } }, "a");
+    expect(readNodes(doc)[0]?.style).toEqual({
+      ...DEFAULT_STYLE,
+      strokeColor: "#ef4444",
+      shadow: true,
+    });
+    updateNodeStyle(doc, "a", { fillStyle: "hatch", x: 99 } as never);
+    const node = readNodes(doc)[0];
+    expect(node?.style.fillStyle).toBe("hatch");
+    expect(node).toMatchObject({ x: 0 });
+  });
+
+  it("gives nodes without style fields the default look and drops bad values", () => {
+    const doc = new Y.Doc();
+    const nodes = doc.getMap<Y.Map<unknown>>(NODES);
+    nodes.set("old", new Y.Map<unknown>(Object.entries(square)));
+    nodes.set(
+      "bad",
+      new Y.Map<unknown>(Object.entries({ ...square, strokeColor: "red", strokeWidth: 500 })),
+    );
+    const [old, bad] = readNodes(doc);
+    expect(old?.style).toEqual(DEFAULT_STYLE);
+    expect(bad?.style).toMatchObject({ strokeColor: "ink", strokeWidth: 16 });
   });
 });
