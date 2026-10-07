@@ -183,16 +183,8 @@ export function dashSegments(outline: Outline, pattern: readonly number[]): Poin
   return segments;
 }
 
-// Cuts gaps out of an open path: each `{point, half}` removes the stretch
-// `half` long on both sides of the place on the path nearest to `point`.
-// Returns the remaining pieces (each a polyline).
-export function cutPath(
-  path: readonly Point[],
-  gaps: readonly { point: Point; half: number }[],
-): Point[][] {
-  if (gaps.length === 0 || path.length < 2) {
-    return [[...path]];
-  }
+// Arc lengths along an open path, and where on it a point is.
+function measure(path: readonly Point[]) {
   const along = [0];
   for (let i = 1; i < path.length; i++) {
     along.push((along[i - 1] as number) + length(sub(path[i] as Point, path[i - 1] as Point)));
@@ -214,7 +206,16 @@ export function cutPath(
     }
     return best.s;
   };
-  // Merged cut intervals, in order.
+  return { along, total, locate };
+}
+
+// The stretches `half` long on both sides of each gap's place on the path,
+// merged, in order (arc lengths).
+function gapIntervals(
+  gaps: readonly { point: Point; half: number }[],
+  total: number,
+  locate: (p: Point) => number,
+): [number, number][] {
   const cuts = gaps
     .map(({ point, half }) => {
       const s = locate(point);
@@ -230,13 +231,93 @@ export function cutPath(
       merged.push([...cut]);
     }
   }
+  return merged;
+}
+
+// Cuts gaps out of an open path: each `{point, half}` removes the stretch
+// `half` long on both sides of the place on the path nearest to `point`.
+// Returns the remaining pieces (each a polyline).
+export function cutPath(
+  path: readonly Point[],
+  gaps: readonly { point: Point; half: number }[],
+): Point[][] {
+  if (gaps.length === 0 || path.length < 2) {
+    return [[...path]];
+  }
+  const { along, total, locate } = measure(path);
   const pieces: Point[][] = [];
   let from = 0;
-  for (const [start, end] of [...merged, [total, total] as [number, number]]) {
-    if (start - from > 1e-6) {
-      pieces.push(slice(path, along, from, start));
+  for (const [start, end] of [...gapIntervals(gaps, total, locate), [total, total]]) {
+    if ((start as number) - from > 1e-6) {
+      pieces.push(slice(path, along, from, start as number));
     }
-    from = Math.max(from, end);
+    from = Math.max(from, end as number);
+  }
+  return pieces;
+}
+
+// The faded stretches round gaps (what cutPath removed), as straight pieces
+// over which the opacity changes linearly (to be drawn with a gradient):
+// `floor` within `clear` of a gap, rising linearly to 1 at `half`; where
+// fades of gaps close together meet, the lower wins. Fully transparent pieces
+// are left out.
+export interface FadePiece {
+  from: Point;
+  to: Point;
+  alphaFrom: number;
+  alphaTo: number;
+}
+
+export function fadeRuns(
+  path: readonly Point[],
+  gaps: readonly { point: Point; clear: number; half: number }[],
+  floor = 0,
+): FadePiece[] {
+  if (gaps.length === 0 || path.length < 2) {
+    return [];
+  }
+  const { along, total, locate } = measure(path);
+  const centres = gaps.map((gap) => ({ ...gap, s: locate(gap.point) })).sort((a, b) => a.s - b.s);
+  const alphaAt = (s: number) =>
+    floor +
+    (1 - floor) *
+      Math.min(
+        ...centres.map(({ s: c, clear, half }) =>
+          Math.max(0, Math.min(1, (Math.abs(s - c) - clear) / Math.max(half - clear, 1e-6))),
+        ),
+      );
+  // Where the opacity stops being linear: the fades' ends, path corners, and
+  // where the rise of one gap's fade meets the fall of the next one's.
+  const breaks = [
+    ...centres.flatMap(({ s, clear, half }) => [s - half, s - clear, s + clear, s + half]),
+    ...along,
+    ...centres.slice(1).map((b, i) => {
+      const a = centres[i] as (typeof centres)[number];
+      return (a.s + b.s + a.clear - b.clear) / 2;
+    }),
+  ];
+  const pieces: FadePiece[] = [];
+  for (const [start, end] of gapIntervals(gaps, total, locate)) {
+    const cuts = [
+      start,
+      ...[...new Set(breaks)]
+        .filter((b) => b > start + 1e-6 && b < end - 1e-6)
+        .sort((a, b) => a - b),
+      end,
+    ];
+    for (let k = 1; k < cuts.length; k++) {
+      const a = cuts[k - 1] as number;
+      const b = cuts[k] as number;
+      const alphaFrom = alphaAt(a);
+      const alphaTo = alphaAt(b);
+      if (alphaFrom < 0.01 && alphaTo < 0.01) {
+        continue;
+      }
+      const [from, to] = [slice(path, along, a, a), slice(path, along, b, b)].map(
+        (points) => points[0] as Point,
+      ) as [Point, Point];
+      pieces.push({ from, to, alphaFrom, alphaTo });
+    }
   }
   return pieces;
 }

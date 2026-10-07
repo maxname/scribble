@@ -1,15 +1,23 @@
 // Line jumps (pure): where two lines cross, the lower one (earlier in z-order)
-// is drawn with a short gap, so the upper one visibly passes over it and it is
-// clear which line goes where.
+// fades to a faint trace under the upper one (solid lines; dashed and dotted
+// ones get a plain gap), so the upper one visibly passes over it and it is clear which
+// line goes where.
 import type { StyledNode } from "./doc";
 import { linePath, type Point } from "./geometry";
 
-// Clear space on each side of the crossing line, beyond its half width.
+// Under the crossing line (and JUMP_CLEAR beyond its half width on each side)
+// the lower line is at JUMP_MIN_ALPHA; it fades back to opaque over JUMP_FADE.
+export const JUMP_CLEAR = 1;
+export const JUMP_FADE = 10;
+export const JUMP_MIN_ALPHA = 0.3;
+// A plain gap (dashed / dotted lines) leaves this much on each side.
 export const JUMP_GAP = 4;
 
-// A gap centred on `point` (on the lower line), `half` long on each side.
+// A gap centred on `point` (on the lower line): faintest within `clear` on
+// each side, faded up to opaque at `half`.
 export interface Gap {
   point: Point;
+  clear: number;
   half: number;
 }
 
@@ -24,12 +32,13 @@ export function lineGaps(nodes: readonly StyledNode[]): Map<string, Gap[]> {
     const found: Gap[] = [];
     for (let j = i + 1; j < lines.length; j++) {
       const upper = lines[j] as StyledNode;
-      const half = upper.style.strokeWidth / 2 + JUMP_GAP;
+      const clear = upper.style.strokeWidth / 2 + JUMP_CLEAR;
+      const half = clear + JUMP_FADE;
       // Keep clear of the ends: the gap must not eat an end or an arrowhead.
-      const margin = half + lower.style.strokeWidth * 2;
+      const margin = upper.style.strokeWidth / 2 + JUMP_GAP + lower.style.strokeWidth * 2;
       for (const point of crossings(path, paths[j] as Point[])) {
         if (distanceFromEnds(path, point) > margin) {
-          found.push({ point, half });
+          found.push({ point, clear, half });
         }
       }
     }

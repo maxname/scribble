@@ -7,6 +7,7 @@ import {
   dashSegments,
   dotGrid,
   dotsAlong,
+  fadeRuns,
   hatchLines,
   insetPath,
   insetSegment,
@@ -252,5 +253,61 @@ describe("cutPath", () => {
         { x: 100, y: 93 },
       ],
     ]);
+  });
+});
+
+describe("fadeRuns", () => {
+  const straight = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+  ];
+  const gap = { point: { x: 50, y: 0 }, clear: 2, half: 12 };
+
+  it("fades linearly from opaque to the floor and back, round the crossing", () => {
+    expect(fadeRuns(straight, [gap], 0.3)).toEqual([
+      { from: { x: 38, y: 0 }, to: { x: 48, y: 0 }, alphaFrom: 1, alphaTo: 0.3 },
+      { from: { x: 48, y: 0 }, to: { x: 52, y: 0 }, alphaFrom: 0.3, alphaTo: 0.3 },
+      { from: { x: 52, y: 0 }, to: { x: 62, y: 0 }, alphaFrom: 0.3, alphaTo: 1 },
+    ]);
+  });
+
+  it("leaves out the fully transparent middle without a floor", () => {
+    const pieces = fadeRuns(straight, [gap]);
+    expect(pieces.map((p) => [p.from.x, p.to.x])).toEqual([
+      [38, 48],
+      [52, 62],
+    ]);
+  });
+
+  it("covers exactly what cutPath removes", () => {
+    const kept = cutPath(straight, [gap]);
+    expect(kept.map((piece) => [piece[0]?.x, piece.at(-1)?.x])).toEqual([
+      [0, 38],
+      [62, 100],
+    ]);
+  });
+
+  it("splits at corners so every piece is straight", () => {
+    const corner = [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 50, y: 50 },
+    ];
+    const pieces = fadeRuns(corner, [{ point: { x: 44, y: 0 }, clear: 2, half: 12 }]);
+    for (const p of pieces) {
+      expect(p.from.x === p.to.x || p.from.y === p.to.y).toBe(true);
+    }
+    expect(pieces.some((p) => p.to.x === 50 && p.to.y === 0)).toBe(true);
+  });
+
+  it("takes the lower opacity where fades of two crossings meet", () => {
+    const pieces = fadeRuns(straight, [
+      { point: { x: 40, y: 0 }, clear: 2, half: 12 },
+      { point: { x: 52, y: 0 }, clear: 2, half: 12 },
+    ]);
+    // Between the two the fades meet at 46: 6 from each, (6 - 2) / 10 = 0.4.
+    const meet = pieces.find((p) => p.to.x === 46);
+    expect(meet?.alphaTo).toBeCloseTo(0.4, 5);
+    expect(pieces.find((p) => p.from.x === 46)?.alphaFrom).toBeCloseTo(0.4, 5);
   });
 });

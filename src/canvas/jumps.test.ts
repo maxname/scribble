@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StyledLine, StyledShape } from "./connectors";
-import { crossings, JUMP_GAP, lineGaps } from "./jumps";
+import { crossings, JUMP_CLEAR, JUMP_FADE, lineGaps } from "./jumps";
 import { DEFAULT_STYLE } from "./style";
 
 const line = (id: string, patch: Partial<StyledLine>): StyledLine => ({
@@ -22,7 +22,11 @@ describe("lineGaps", () => {
   it("breaks the lower line where the upper one crosses it", () => {
     const gaps = lineGaps([horizontal, vertical]);
     expect(gaps.get("h")).toEqual([
-      { point: { x: 100, y: 50 }, half: DEFAULT_STYLE.strokeWidth / 2 + JUMP_GAP },
+      {
+        point: { x: 100, y: 50 },
+        clear: DEFAULT_STYLE.strokeWidth / 2 + JUMP_CLEAR,
+        half: DEFAULT_STYLE.strokeWidth / 2 + JUMP_CLEAR + JUMP_FADE,
+      },
     ]);
     expect(gaps.has("v")).toBe(false);
   });
@@ -35,7 +39,10 @@ describe("lineGaps", () => {
 
   it("sizes the gap by the crossing line's width", () => {
     const thick = { ...vertical, style: { ...DEFAULT_STYLE, strokeWidth: 6 } };
-    expect(lineGaps([horizontal, thick]).get("h")?.[0]?.half).toBe(3 + JUMP_GAP);
+    expect(lineGaps([horizontal, thick]).get("h")?.[0]).toMatchObject({
+      clear: 3 + JUMP_CLEAR,
+      half: 3 + JUMP_CLEAR + JUMP_FADE,
+    });
   });
 
   it("ignores crossings near a line's ends and lines that only touch", () => {

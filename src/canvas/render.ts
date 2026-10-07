@@ -10,6 +10,7 @@ import "@fontsource-variable/ibm-plex-sans/standard-italic.css";
 import {
   BlurFilter,
   CanvasTextMetrics,
+  Color,
   Container,
   FillGradient,
   Graphics,
@@ -18,7 +19,7 @@ import {
 } from "pixi.js";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point } from "./geometry";
-import type { Gap } from "./jumps";
+import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
 import {
   arrowHead,
   cutPath,
@@ -27,6 +28,7 @@ import {
   dotGrid,
   dotSpacing,
   dotsAlong,
+  fadeRuns,
   type HeadShape,
   hatchLines,
   insetPath,
@@ -117,6 +119,8 @@ export class NodeView {
   private readonly labelBackground = new Graphics();
   private blur: BlurFilter | null = null;
   private gradient: FillGradient | null = null;
+  // Gradients of line fades under crossing lines (freed on redraw).
+  private fades: FillGradient[] = [];
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
   // (and re-rasterizing text) only when something visible changed.
   private shapeKey = "";
@@ -230,12 +234,16 @@ export class NodeView {
     }
     this.gradient?.destroy();
     this.gradient = null;
+    for (const fade of this.fades) {
+      fade.destroy();
+    }
+    this.fades = [];
 
     const outline = nodeOutline(node, style.radius);
     const isLine = node.type === "line";
     const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
     if (isLine) {
-      drawLine(this.stroke, outline, style, strokeColor, gaps);
+      drawLine(this.stroke, outline, style, strokeColor, gaps, this.fades);
     } else {
       if (style.fillStyle === "solid") {
         this.fill.poly(flat(outline.points)).fill(fillColor);
@@ -269,7 +277,14 @@ export class NodeView {
         this.shadow.poly(flat(outline.points)).fill(SHADOW_COLOR);
       }
       if (isLine) {
-        drawLine(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR, gaps);
+        drawLine(
+          this.shadow,
+          outline,
+          { ...style, strokeStyle: "solid" },
+          SHADOW_COLOR,
+          gaps,
+          this.fades,
+        );
       } else if (style.strokeStyle !== "none") {
         strokeOutline(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
       }
@@ -316,6 +331,9 @@ export class NodeView {
     this.root.destroy({ children: true });
     this.blur?.destroy();
     this.gradient?.destroy();
+    for (const fade of this.fades) {
+      fade.destroy();
+    }
   }
 }
 
@@ -348,6 +366,7 @@ function drawLine(
   style: NodeStyle,
   color: number,
   gaps: readonly Gap[],
+  gradients: FillGradient[],
 ): void {
   const path = outline.points;
   const start = path[0] as Point;
@@ -359,9 +378,38 @@ function drawLine(
   const startHead = arrowHead(style.startArrow, start, path[1] as Point, style.strokeWidth);
   const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
   const trimmed = insetPath(path, startHead.inset, endHead.inset);
-  // Each piece left between the gaps is stroked on its own (dashes restart).
-  for (const piece of cutPath(roundedPolyline(trimmed, style.radius), gaps)) {
-    strokeOutline(g, { points: piece, closed: false }, lineStyle, color);
+  const drawn = roundedPolyline(trimmed, style.radius);
+  if (lineStyle.strokeStyle === "solid") {
+    // Under crossing lines a solid line fades to a faint trace and back.
+    for (const piece of cutPath(drawn, gaps)) {
+      strokeOutline(g, { points: piece, closed: false }, lineStyle, color);
+    }
+    for (const piece of fadeRuns(drawn, gaps, JUMP_MIN_ALPHA)) {
+      const fill = new FillGradient({
+        type: "linear",
+        start: piece.from,
+        end: piece.to,
+        textureSpace: "global",
+        colorStops: [
+          { offset: 0, color: new Color(color).setAlpha(piece.alphaFrom).toRgbaString() },
+          { offset: 1, color: new Color(color).setAlpha(piece.alphaTo).toRgbaString() },
+        ],
+      });
+      gradients.push(fill);
+      g.moveTo(piece.from.x, piece.from.y)
+        .lineTo(piece.to.x, piece.to.y)
+        .stroke({ width: lineStyle.strokeWidth, fill, cap: "butt" }); // pieces abut
+    }
+  } else {
+    // Dashes and dots fade badly: a plain gap; each piece is stroked on its
+    // own (dashes restart).
+    const plain = gaps.map(({ point, clear }) => ({
+      point,
+      half: clear - JUMP_CLEAR + JUMP_GAP,
+    }));
+    for (const piece of cutPath(drawn, plain)) {
+      strokeOutline(g, { points: piece, closed: false }, lineStyle, color);
+    }
   }
   for (const head of [startHead.shape, endHead.shape]) {
     if (head) {
