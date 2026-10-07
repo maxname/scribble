@@ -7,10 +7,12 @@ import {
   IconArrowRight,
   IconArrowUp,
   IconBold,
+  IconCornerDownRight,
   IconItalic,
   IconLayoutAlignBottom,
   IconLayoutAlignMiddle,
   IconLayoutAlignTop,
+  IconLine,
   IconPlus,
   IconStackBack,
   IconStackBackward,
@@ -513,6 +515,7 @@ export function StylePanel({
             <ToggleGroup
               aria-label="Маршрут линии"
               variant="outline"
+              orientation="vertical"
               className="w-full"
               value={[style.routing]}
               disabled={disabled}
@@ -523,11 +526,15 @@ export function StylePanel({
                 }
               }}
             >
-              <ToggleGroupItem value="straight" className="flex-1">
-                Прямая
+              {/* Named by how the line runs: "под углом" read as "slanted" and
+                  was mistaken for the free line. */}
+              <ToggleGroupItem value="straight" className="w-full justify-start">
+                <Icon icon={IconLine} />
+                Напрямую
               </ToggleGroupItem>
-              <ToggleGroupItem value="orthogonal" className="flex-1">
-                Под углом
+              <ToggleGroupItem value="orthogonal" className="w-full justify-start">
+                <Icon icon={IconCornerDownRight} />
+                Прямыми углами
               </ToggleGroupItem>
             </ToggleGroup>
           </Section>
