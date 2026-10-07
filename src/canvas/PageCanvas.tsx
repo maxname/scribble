@@ -28,7 +28,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
-import { StylePanel } from "./StylePanel";
+import { ProjectStylePanel } from "./ProjectStylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 
@@ -54,7 +54,15 @@ const ZOOM_STEP = 1.25;
 // permissions and mounts the Pixi editor on it. `canEdit` (the project role)
 // decides up front whether the properties panel is shown, so viewers don't see
 // it flash while the connection authenticates.
-export function PageCanvas({ pageId, canEdit }: { pageId: string; canEdit: boolean }) {
+export function PageCanvas({
+  projectId,
+  pageId,
+  canEdit,
+}: {
+  projectId: string;
+  pageId: string;
+  canEdit: boolean;
+}) {
   const { doc, status, readOnly } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
   const dark = useTheme().resolvedTheme === "dark";
   // Editing waits for authentication: until then we don't know whether the
@@ -224,7 +232,8 @@ export function PageCanvas({ pageId, canEdit }: { pageId: string; canEdit: boole
         </div>
       </div>
       {canEdit && !readOnly && (
-        <StylePanel
+        <ProjectStylePanel
+          projectId={projectId}
           target={state.selection?.type ?? (state.tool === "select" ? "any" : state.tool)}
           style={state.selection?.style ?? defaultStyle}
           disabled={locked}

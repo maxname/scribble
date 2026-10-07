@@ -252,3 +252,74 @@ describe("collab re-authorization", () => {
     expect(notifier.closeDocuments).toHaveBeenCalledWith([`page:${PAGE}`, `component:${PID}`]);
   });
 });
+
+describe("style presets", () => {
+  const style = {
+    strokeColor: "#6c8ebf",
+    strokeWidth: 2,
+    strokeStyle: "dashed",
+    fillColor: "#dae8fc",
+    fillStyle: "gradient",
+    gradientColor: "auto",
+    gradientDirection: "south",
+    radius: 8,
+    shadow: true,
+    startArrow: "none",
+    endArrow: "triangle",
+  };
+
+  it("lets editors save a validated preset", async () => {
+    const createPreset = vi.fn(async (projectId: string, name: string) => ({
+      id: PAGE,
+      projectId,
+      name,
+      style,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }));
+    const { request } = setup(stubStore({ createPreset } as Partial<ApiStore>), "editor");
+    const response = await request("POST", `/api/projects/${PID}/presets`, {
+      name: " Service ",
+      style,
+    });
+    expect(response.status).toBe(201);
+    expect(createPreset).toHaveBeenCalledWith(PID, "Service", style, "alice");
+  });
+
+  it("rejects malformed styles and viewers", async () => {
+    const { request } = setup(stubStore(), "editor");
+    const bad = await request("POST", `/api/projects/${PID}/presets`, {
+      name: "x",
+      style: { ...style, strokeColor: "red" },
+    });
+    expect(bad.status).toBe(400);
+    expect(await errorOf(bad)).toBe("validation");
+
+    const asViewer = setup(stubStore(), "viewer");
+    const forbidden = await asViewer.request("POST", `/api/projects/${PID}/presets`, {
+      name: "x",
+      style,
+    });
+    expect(forbidden.status).toBe(403);
+  });
+
+  it("lists for every member and deletes for editors", async () => {
+    const listPresets = vi.fn(async () => []);
+    const viewer = setup(stubStore({ listPresets }), "viewer");
+    expect((await viewer.request("GET", `/api/projects/${PID}/presets`)).status).toBe(200);
+
+    const deletePreset = vi.fn(async () => false);
+    const editor = setup(stubStore({ deletePreset }), "editor");
+    const missing = await editor.request("DELETE", `/api/projects/${PID}/presets/${PAGE}`);
+    expect(missing.status).toBe(404);
+  });
+
+  it("maps the preset limit to 409", async () => {
+    const createPreset = vi.fn(async () => {
+      throw new StoreError("preset_limit");
+    });
+    const { request } = setup(stubStore({ createPreset }), "owner");
+    const response = await request("POST", `/api/projects/${PID}/presets`, { name: "x", style });
+    expect(response.status).toBe(409);
+    expect(await errorOf(response)).toBe("preset_limit");
+  });
+});

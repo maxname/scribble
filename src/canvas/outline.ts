@@ -106,11 +106,24 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
   }
 }
 
-// Dash and gap lengths scale with the stroke so thick lines stay readable.
-export function dashPattern(style: StrokeStyle, width: number): { dash: number; gap: number } {
-  return style === "dotted"
-    ? { dash: 0, gap: 2 * width + 4 }
-    : { dash: 4 * width + 2, gap: 2 * width + 4 };
+// On/off lengths of a dashed stroke, scaled with the width so thick lines stay
+// readable. `null` for strokes that are not dashed (solid, dotted, none).
+export function dashPattern(style: StrokeStyle, width: number): number[] | null {
+  switch (style) {
+    case "dashed":
+      return [4 * width + 2, 2 * width + 4];
+    case "longdash":
+      return [8 * width + 8, 3 * width + 6];
+    case "dashdot":
+      // The "dot" is a tiny dash: with round caps it renders as a dot.
+      return [6 * width + 6, 2 * width + 3, 0.01, 2 * width + 3];
+    default:
+      return null;
+  }
+}
+
+export function dotSpacing(width: number): number {
+  return 2 * width + 4;
 }
 
 function closedPath(outline: Outline): Point[] {
@@ -118,15 +131,16 @@ function closedPath(outline: Outline): Point[] {
   return outline.closed && first ? [...outline.points, first] : outline.points;
 }
 
-// Splits a path into dashes (each a polyline), continuing the pattern across corners.
-export function dashSegments(outline: Outline, dash: number, gap: number): Point[][] {
+// Splits a path into dashes (each a polyline) following an on/off `pattern`,
+// continuing it across corners.
+export function dashSegments(outline: Outline, pattern: readonly number[]): Point[][] {
   const path = closedPath(outline);
   const segments: Point[][] = [];
-  if (path.length < 2 || dash <= 0 || gap <= 0) {
+  if (path.length < 2 || pattern.length < 2 || pattern.some((value) => value <= 0)) {
     return segments;
   }
-  let drawing = true;
-  let remaining = dash;
+  let index = 0;
+  let remaining = pattern[0] as number;
   let current: Point[] = [path[0] as Point];
   for (let i = 1; i < path.length; i++) {
     let a = path[i - 1] as Point;
@@ -135,6 +149,7 @@ export function dashSegments(outline: Outline, dash: number, gap: number): Point
     while (left > 1e-9) {
       const step = Math.min(remaining, left);
       const p = lerp(a, b, step / left);
+      const drawing = index % 2 === 0;
       if (drawing) {
         current.push(p);
       }
@@ -145,13 +160,13 @@ export function dashSegments(outline: Outline, dash: number, gap: number): Point
         if (drawing) {
           segments.push(current);
         }
-        drawing = !drawing;
-        remaining = drawing ? dash : gap;
+        index = (index + 1) % pattern.length;
+        remaining = pattern[index] as number;
         current = [p];
       }
     }
   }
-  if (drawing && current.length > 1) {
+  if (index % 2 === 0 && current.length > 1) {
     segments.push(current);
   }
   return segments;

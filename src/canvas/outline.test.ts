@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Point } from "./geometry";
 import {
   arrowHead,
+  dashPattern,
   dashSegments,
   dotGrid,
   dotsAlong,
@@ -80,17 +81,25 @@ describe("dashes and dots", () => {
   };
 
   it("splits a path into dashes of the given length", () => {
-    const dashes = dashSegments(line, 10, 5);
+    const dashes = dashSegments(line, [10, 5]);
     expect(dashes).toHaveLength(7); // 0-10, 15-25, … 90-100
     expect(dashes[1]?.[0]?.x).toBeCloseTo(15);
     expect(dashes.slice(0, -1).every((dash) => Math.abs(pathLength(dash) - 10) < 1e-9)).toBe(true);
   });
 
   it("continues the pattern around corners of closed paths", () => {
-    const dashes = dashSegments({ points: square, closed: true }, 30, 10);
+    const dashes = dashSegments({ points: square, closed: true }, [30, 10]);
     const total = dashes.reduce((sum, dash) => sum + pathLength(dash), 0);
     expect(total).toBeCloseTo(300); // 400 perimeter, 3/4 drawn
     expect(dashes.some((dash) => dash.length > 2)).toBe(true); // a dash bends round a corner
+  });
+
+  it("follows multi-part patterns such as dash-dot", () => {
+    const dashes = dashSegments(line, [20, 5, 1, 5]);
+    expect(dashes.map((dash) => Math.round(pathLength(dash)))).toEqual([20, 1, 20, 1, 20, 1, 7]);
+    expect(dashPattern("solid", 2)).toBeNull();
+    expect(dashPattern("none", 2)).toBeNull();
+    expect(dashPattern("longdash", 2)?.[0]).toBeGreaterThan(dashPattern("dashed", 2)?.[0] ?? 0);
   });
 
   it("spaces dots evenly, including across the seam of closed paths", () => {

@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { NodeStyleInput } from "../../shared/schemas.ts";
 import type { AuthUser } from "../auth.ts";
 import { listProjectDocumentNames } from "../db/access.ts";
 import {
@@ -18,6 +19,7 @@ import {
   renamePage,
   reorderPages,
 } from "../db/pages.ts";
+import { createPreset, deletePreset, listPresets, type PresetRecord } from "../db/presets.ts";
 import {
   createProject,
   deleteProject,
@@ -65,6 +67,15 @@ export interface ApiStore {
     name: string,
   ): Promise<ComponentRecord | null>;
   deleteComponent(projectId: string, componentId: string): Promise<boolean>;
+
+  listPresets(projectId: string): Promise<PresetRecord[]>;
+  createPreset(
+    projectId: string,
+    name: string,
+    style: NodeStyleInput,
+    userId: string,
+  ): Promise<PresetRecord>;
+  deletePreset(projectId: string, presetId: string): Promise<boolean>;
 }
 
 export function createPgStore(pool: Pool): ApiStore {
@@ -95,5 +106,10 @@ export function createPgStore(pool: Pool): ApiStore {
     renameComponent: (projectId, componentId, name) =>
       renameComponent(pool, projectId, componentId, name),
     deleteComponent: (projectId, componentId) => deleteComponent(pool, projectId, componentId),
+
+    listPresets: (projectId) => listPresets(pool, projectId),
+    createPreset: (projectId, name, style, userId) =>
+      createPreset(pool, projectId, name, style, userId),
+    deletePreset: (projectId, presetId) => deletePreset(pool, projectId, presetId),
   };
 }

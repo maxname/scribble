@@ -5,7 +5,8 @@ export type StoreErrorCode =
   | "last_owner"
   | "last_page"
   | "order_mismatch"
-  | "email_taken";
+  | "email_taken"
+  | "preset_limit";
 
 // Expected domain failures raised by the stores; the API maps codes to HTTP statuses.
 export class StoreError extends Error {

@@ -267,7 +267,12 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <ResizableHandle />
         <ResizablePanel id="canvas" minSize={320}>
           {activePage ? (
-            <PageCanvas key={activePage.id} pageId={activePage.id} canEdit={canEdit} />
+            <PageCanvas
+              key={activePage.id}
+              projectId={project.id}
+              pageId={activePage.id}
+              canEdit={canEdit}
+            />
           ) : (
             <div className="flex h-full items-center justify-center">
               <Spinner />

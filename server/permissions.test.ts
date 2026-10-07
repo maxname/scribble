@@ -32,6 +32,9 @@ const EXPECTED: Record<Action, Record<Role, boolean>> = {
   "component:rename": { owner: true, editor: true, viewer: false },
   "component:delete": { owner: true, editor: true, viewer: false },
   "component:edit": { owner: true, editor: true, viewer: false },
+  "preset:read": { owner: true, editor: true, viewer: true },
+  "preset:create": { owner: true, editor: true, viewer: false },
+  "preset:delete": { owner: true, editor: true, viewer: false },
 };
 
 describe("can", () => {

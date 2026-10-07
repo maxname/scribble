@@ -7,23 +7,30 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { colorToCss, normalizeHex, PALETTE } from "./style";
 
 export function colorName(value: string): string {
+  if (value === "auto") {
+    return "Auto";
+  }
   return PALETTE.find((swatch) => swatch.value === value)?.name ?? value.toUpperCase();
 }
 
-// Palette swatches (shown as they look in the current theme) plus a custom color.
+// Palette swatches (shown as they look in the current theme) plus a custom
+// color. With `autoCss`, an "Auto" choice (value "auto") is offered too; it
+// previews as `autoCss`.
 export function ColorPicker({
   label,
   value,
+  autoCss,
   disabled,
   onChange,
 }: {
   label: string;
   value: string;
+  autoCss?: string;
   disabled?: boolean;
   onChange(value: string): void;
 }) {
   const dark = useTheme().resolvedTheme === "dark";
-  const css = colorToCss(value, dark);
+  const css = value === "auto" && autoCss ? autoCss : colorToCss(value, dark);
   return (
     <Popover>
       <PopoverTrigger
@@ -40,6 +47,17 @@ export function ColorPicker({
         <span className="truncate">{colorName(value)}</span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-auto">
+        {autoCss && (
+          <Button
+            variant={value === "auto" ? "secondary" : "outline"}
+            aria-pressed={value === "auto"}
+            className="justify-start"
+            onClick={() => onChange("auto")}
+          >
+            <span className="size-4 shrink-0 rounded-sm border" style={{ background: autoCss }} />
+            Auto
+          </Button>
+        )}
         <fieldset aria-label={label} className="m-0 grid grid-cols-8 gap-1 border-0 p-0">
           {PALETTE.map((swatch) => (
             <button
@@ -47,7 +65,6 @@ export function ColorPicker({
               type="button"
               aria-label={swatch.name}
               aria-pressed={swatch.value === value}
-              title={swatch.name}
               onClick={() => onChange(swatch.value)}
               className={cn(
                 "size-6 rounded-md border outline-none focus-visible:ring-3 focus-visible:ring-ring/50",

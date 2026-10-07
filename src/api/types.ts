@@ -39,3 +39,12 @@ export interface Component {
   createdAt: string;
   updatedAt: string;
 }
+
+// `style` is validated by the API but parsed again before use (parseStyleObject).
+export interface StylePresetRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  style: unknown;
+  createdAt: string;
+}

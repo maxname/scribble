@@ -21,13 +21,16 @@ export type Action =
   | "component:create"
   | "component:rename"
   | "component:delete"
-  | "component:edit";
+  | "component:edit"
+  | "preset:read"
+  | "preset:create"
+  | "preset:delete";
 
 const EVERYONE: readonly Role[] = ["owner", "editor", "viewer"];
 const EDITORS: readonly Role[] = ["owner", "editor"];
 const OWNERS: readonly Role[] = ["owner"];
 
-// Viewers read; editors also change pages and components; owners also manage
+// Viewers read; editors also change pages, components and style presets; owners also manage
 // the project itself and its members.
 const MATRIX: Record<Action, readonly Role[]> = {
   "project:read": EVERYONE,
@@ -48,6 +51,9 @@ const MATRIX: Record<Action, readonly Role[]> = {
   "component:rename": EDITORS,
   "component:delete": EDITORS,
   "component:edit": EDITORS,
+  "preset:read": EVERYONE,
+  "preset:create": EDITORS,
+  "preset:delete": EDITORS,
 };
 
 export const ACTIONS = Object.keys(MATRIX) as Action[];

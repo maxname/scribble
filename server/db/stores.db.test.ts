@@ -9,6 +9,7 @@ import { createComponent, deleteComponent, listComponents, renameComponent } fro
 import { StoreError } from "./errors.ts";
 import { changeMember, getProjectRole, listMembers } from "./members.ts";
 import { createPage, deletePage, getPage, listPages, renamePage, reorderPages } from "./pages.ts";
+import { createPreset, deletePreset, listPresets, MAX_PRESETS } from "./presets.ts";
 import {
   createProject,
   deleteProject,
@@ -360,5 +361,48 @@ describe("document store", () => {
     // A late, debounced store from a connection that was still open.
     await docs.store(name, new Uint8Array([3]));
     expect(await docs.fetch(name)).toBeNull();
+  });
+});
+
+describe("style presets", () => {
+  const style = {
+    strokeColor: "ink",
+    strokeWidth: 2,
+    strokeStyle: "solid",
+    fillColor: "#dae8fc",
+    fillStyle: "solid",
+    gradientColor: "auto",
+    gradientDirection: "south",
+    radius: 0,
+    shadow: false,
+    startArrow: "none",
+    endArrow: "none",
+  } as const;
+
+  it("creates, lists and deletes presets per project", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    const { project: other } = await newProject(owner);
+    const preset = await createPreset(pool, project.id, "Service", style, owner.id);
+    expect(preset).toMatchObject({ name: "Service", style });
+    expect((await listPresets(pool, project.id)).map((p) => p.id)).toEqual([preset.id]);
+    expect(await listPresets(pool, other.id)).toEqual([]);
+    expect(await deletePreset(pool, other.id, preset.id)).toBe(false);
+    expect(await deletePreset(pool, project.id, preset.id)).toBe(true);
+    expect(await listPresets(pool, project.id)).toEqual([]);
+  });
+
+  it("caps the number of presets per project", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    await pool.query(
+      `insert into style_presets (project_id, name, style, created_by)
+       select $1, 'p' || n, '{}'::jsonb, $2 from generate_series(1, $3) n`,
+      [project.id, owner.id, MAX_PRESETS],
+    );
+    await expectStoreError(
+      createPreset(pool, project.id, "one more", style, owner.id),
+      "preset_limit",
+    );
   });
 });

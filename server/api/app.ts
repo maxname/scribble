@@ -8,6 +8,7 @@ import { type ErrorBody, HttpError, STORE_ERROR_STATUS, unauthorized } from "./e
 import { registerComponentRoutes } from "./routes/components.ts";
 import { registerMemberRoutes } from "./routes/members.ts";
 import { registerPageRoutes } from "./routes/pages.ts";
+import { registerPresetRoutes } from "./routes/presets.ts";
 import { registerProjectRoutes } from "./routes/projects.ts";
 import type { ApiStore } from "./store.ts";
 import { ValidationError } from "./validate.ts";
@@ -70,6 +71,7 @@ export function createApp({ verifyToken, store, notifier, corsOrigins }: AppDeps
   registerMemberRoutes(app, deps);
   registerPageRoutes(app, deps);
   registerComponentRoutes(app, deps);
+  registerPresetRoutes(app, deps);
 
   app.notFound((c) =>
     c.json<ErrorBody>({ error: { code: "not_found", message: "route not found" } }, 404),

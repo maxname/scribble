@@ -1,6 +1,7 @@
+import type { CreatePreset } from "@shared/schemas";
 import { type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApi } from "./ApiProvider";
-import type { Component, Member, Page, Project, Role } from "./types";
+import type { Component, Member, Page, Project, Role, StylePresetRecord } from "./types";
 
 export const keys = {
   projects: ["projects"] as const,
@@ -9,6 +10,7 @@ export const keys = {
   page: (projectId: string, pageId: string) => ["projects", projectId, "pages", pageId] as const,
   members: (projectId: string) => ["projects", projectId, "members"] as const,
   components: (projectId: string) => ["projects", projectId, "components"] as const,
+  presets: (projectId: string) => ["projects", projectId, "presets"] as const,
 };
 
 // Mutation that refreshes exactly the given queries once it succeeds. Exact
@@ -165,4 +167,30 @@ export function useComponents(projectId: string) {
     queryKey: keys.components(projectId),
     queryFn: () => api.get<Component[]>(`/projects/${projectId}/components`),
   });
+}
+
+// --- style presets ---
+
+export function usePresets(projectId: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.presets(projectId),
+    queryFn: () => api.get<StylePresetRecord[]>(`/projects/${projectId}/presets`),
+  });
+}
+
+export function useCreatePreset(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (input: CreatePreset) => api.post<StylePresetRecord>(`/projects/${projectId}/presets`, input),
+    () => [keys.presets(projectId)],
+  );
+}
+
+export function useDeletePreset(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (presetId: string) => api.delete(`/projects/${projectId}/presets/${presetId}`),
+    () => [keys.presets(projectId)],
+  );
 }

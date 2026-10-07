@@ -40,4 +40,5 @@ export const STORE_ERROR_STATUS: Record<StoreErrorCode, HttpError["status"]> = {
   last_page: 409,
   order_mismatch: 409,
   email_taken: 409,
+  preset_limit: 409,
 };

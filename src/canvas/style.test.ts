@@ -1,5 +1,7 @@
+import { nodeStyleSchema } from "@shared/schemas";
 import { describe, expect, it } from "vitest";
 import {
+  BUILT_IN_PRESETS,
   colorToCss,
   DEFAULT_STYLE,
   isColor,
@@ -7,6 +9,7 @@ import {
   PALETTE,
   parseStyleObject,
   resolveColor,
+  resolveGradientEnd,
 } from "./style";
 
 describe("colors", () => {
@@ -53,5 +56,44 @@ describe("parseStyleObject", () => {
       fillStyle: "dots",
       endArrow: "triangle",
     });
+  });
+});
+
+describe("gradients", () => {
+  it("uses the explicit end color, or derives one that contrasts with the fill", () => {
+    const light = { ...DEFAULT_STYLE, fillColor: "#dae8fc", fillStyle: "gradient" as const };
+    expect(resolveGradientEnd({ ...light, gradientColor: "#7ea6e0" }, false)).toBe(0x7ea6e0);
+    // A light fill deepens…
+    expect(resolveGradientEnd(light, false)).toBeLessThan(0xdae8fc);
+    // …a dark one fades towards white.
+    expect(resolveGradientEnd({ ...light, fillColor: "#333333" }, false)).toBeGreaterThan(0x333333);
+  });
+
+  it("parses gradient fields defensively", () => {
+    expect(parseStyleObject({ gradientColor: "auto", gradientDirection: "east" })).toMatchObject({
+      gradientColor: "auto",
+      gradientDirection: "east",
+    });
+    expect(parseStyleObject({ gradientColor: "blue", gradientDirection: "up" })).toMatchObject({
+      gradientColor: "auto",
+      gradientDirection: "south",
+    });
+  });
+});
+
+describe("presets", () => {
+  it("provides solid and gradient variants that set stroke and fill together", () => {
+    expect(BUILT_IN_PRESETS).toHaveLength(16);
+    expect(new Set(BUILT_IN_PRESETS.map((preset) => preset.id)).size).toBe(16);
+    for (const preset of BUILT_IN_PRESETS) {
+      expect(preset.style.strokeColor).toBeDefined();
+      expect(preset.style.fillColor).toBeDefined();
+      // Applied on top of any style, a preset yields a style the API accepts.
+      expect(nodeStyleSchema.safeParse({ ...DEFAULT_STYLE, ...preset.style }).success).toBe(true);
+    }
+  });
+
+  it("keeps the client defaults valid for the API schema", () => {
+    expect(nodeStyleSchema.safeParse(DEFAULT_STYLE).success).toBe(true);
   });
 });

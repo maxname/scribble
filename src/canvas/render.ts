@@ -1,4 +1,4 @@
-import { BlurFilter, Container, Graphics } from "pixi.js";
+import { BlurFilter, Container, FillGradient, Graphics } from "pixi.js";
 import type { StyledNode } from "./doc";
 import { nodeBounds, type Point } from "./geometry";
 import {
@@ -6,6 +6,7 @@ import {
   dashPattern,
   dashSegments,
   dotGrid,
+  dotSpacing,
   dotsAlong,
   type HeadShape,
   hatchLines,
@@ -14,17 +15,42 @@ import {
   type Outline,
   PATTERN_SPACING,
 } from "./outline";
-import { type NodeStyle, resolveColor } from "./style";
+import { type GradientDirection, type NodeStyle, resolveColor, resolveGradientEnd } from "./style";
 
-const SHADOW_OFFSET = 4; // world px
-const SHADOW_BLUR = 6;
+// A subtle "lifted" look suitable for diagrams, not a dramatic drop shadow.
+const SHADOW_OFFSET = 1.5; // world px
+const SHADOW_BLUR = 2;
 const SHADOW_COLOR = 0x000000;
 const PATTERN_WIDTH = 1;
 
+// Gradient start → end in the shape's local 0..1 box; the end gets the gradient color.
+const GRADIENT_AXIS: Record<GradientDirection, [Point, Point]> = {
+  south: [
+    { x: 0, y: 0 },
+    { x: 0, y: 1 },
+  ],
+  north: [
+    { x: 0, y: 1 },
+    { x: 0, y: 0 },
+  ],
+  east: [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+  ],
+  west: [
+    { x: 1, y: 0 },
+    { x: 0, y: 0 },
+  ],
+};
+
 const flat = (points: readonly Point[]) => points.flatMap((p) => [p.x, p.y]);
 
-// One canvas node: shadow, fill (solid, or a pattern clipped by a mask) and
-// stroke, each its own Graphics so they stack correctly.
+// Fills that hide what is behind them (and so cast a solid shadow).
+const isOpaqueFill = (style: NodeStyle) =>
+  style.fillStyle === "solid" || style.fillStyle === "gradient";
+
+// One canvas node: shadow, fill (solid, gradient, or a pattern clipped by a
+// mask) and stroke, each its own Graphics so they stack correctly.
 export class NodeView {
   readonly root = new Container();
   private readonly shadow = new Graphics();
@@ -33,6 +59,7 @@ export class NodeView {
   private readonly patternMask = new Graphics();
   private readonly stroke = new Graphics();
   private blur: BlurFilter | null = null;
+  private gradient: FillGradient | null = null;
 
   constructor() {
     this.shadow.position.set(SHADOW_OFFSET, SHADOW_OFFSET);
@@ -46,41 +73,56 @@ export class NodeView {
     for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
       graphics.clear();
     }
+    this.gradient?.destroy();
+    this.gradient = null;
     this.root.alpha = alpha;
 
     const outline = nodeOutline(node, style.radius);
-    const filled = node.type !== "line" && style.fillStyle !== "none";
-    if (node.type === "line") {
+    const isLine = node.type === "line";
+    const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
+    if (isLine) {
       drawLine(this.stroke, outline, style, strokeColor);
     } else {
       if (style.fillStyle === "solid") {
         this.fill.poly(flat(outline.points)).fill(fillColor);
-      } else if (filled) {
+      } else if (style.fillStyle === "gradient") {
+        const [start, end] = GRADIENT_AXIS[style.gradientDirection];
+        this.gradient = new FillGradient({
+          type: "linear",
+          start,
+          end,
+          textureSpace: "local",
+          colorStops: [
+            { offset: 0, color: fillColor },
+            { offset: 1, color: resolveGradientEnd(style, dark) },
+          ],
+        });
+        this.fill.poly(flat(outline.points)).fill(this.gradient);
+      } else if (patterned) {
         this.patternMask.poly(flat(outline.points)).fill(0xffffff);
         drawPattern(this.pattern, nodeBounds(node), style.fillStyle, fillColor);
       }
       strokeOutline(this.stroke, outline, style, strokeColor);
     }
-    this.pattern.mask = filled && style.fillStyle !== "solid" ? this.patternMask : null;
-    this.patternMask.visible = this.pattern.mask !== null;
+    this.pattern.mask = patterned ? this.patternMask : null;
+    this.patternMask.visible = patterned;
 
     this.shadow.visible = style.shadow;
     if (style.shadow) {
-      // A soft silhouette of what is opaque: a solid fill plus the stroke
+      // A silhouette of what is opaque: solid/gradient fill plus the stroke
       // (patterns are see-through, a solid shadow would show between the lines).
-      if (style.fillStyle === "solid" && node.type !== "line") {
+      if (!isLine && isOpaqueFill(style)) {
         this.shadow.poly(flat(outline.points)).fill(SHADOW_COLOR);
       }
-      const silhouette = { ...style, strokeStyle: "solid" as const };
-      if (node.type === "line") {
-        drawLine(this.shadow, outline, silhouette, SHADOW_COLOR);
-      } else {
-        strokeOutline(this.shadow, outline, silhouette, SHADOW_COLOR);
+      if (isLine) {
+        drawLine(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
+      } else if (style.strokeStyle !== "none") {
+        strokeOutline(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
       }
-      this.shadow.alpha = dark ? 0.6 : 0.25;
+      this.shadow.alpha = dark ? 0.5 : 0.2;
       if (!this.blur) {
-        this.blur = new BlurFilter({ strength: SHADOW_BLUR, quality: 3 });
-        // Pixi pads by 2× strength, which clips the tail of a quality-3 blur.
+        this.blur = new BlurFilter({ strength: SHADOW_BLUR, quality: 2 });
+        // Pixi pads by 2× strength, which clips the tail of the blur.
         this.blur.padding = SHADOW_BLUR * 4;
       }
       this.shadow.filters = [this.blur];
@@ -92,36 +134,42 @@ export class NodeView {
   destroy(): void {
     this.root.destroy({ children: true });
     this.blur?.destroy();
+    this.gradient?.destroy();
   }
 }
 
 function strokeOutline(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
   const width = style.strokeWidth;
-  if (style.strokeStyle === "solid") {
-    g.poly(flat(outline.points), outline.closed);
-    g.stroke({ width, color, join: "round", cap: "round" });
+  if (style.strokeStyle === "none") {
     return;
   }
-  const { dash, gap } = dashPattern(style.strokeStyle, width);
   if (style.strokeStyle === "dotted") {
-    for (const dot of dotsAlong(outline, gap)) {
+    for (const dot of dotsAlong(outline, dotSpacing(width))) {
       g.circle(dot.x, dot.y, Math.max(width / 2, 0.75));
     }
     g.fill(color);
     return;
   }
-  for (const segment of dashSegments(outline, dash, gap)) {
-    g.poly(flat(segment), false);
+  const pattern = dashPattern(style.strokeStyle, width);
+  if (pattern) {
+    for (const segment of dashSegments(outline, pattern)) {
+      g.poly(flat(segment), false);
+    }
+  } else {
+    g.poly(flat(outline.points), outline.closed);
   }
   g.stroke({ width, color, join: "round", cap: "round" });
 }
 
 function drawLine(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
   const [start, end] = outline.points as [Point, Point];
+  // A line always has a visible stroke ("none" only applies to shapes).
+  const lineStyle: NodeStyle =
+    style.strokeStyle === "none" ? { ...style, strokeStyle: "solid" } : style;
   const startHead = arrowHead(style.startArrow, start, end, style.strokeWidth);
   const endHead = arrowHead(style.endArrow, end, start, style.strokeWidth);
   const segment = insetSegment(start, end, startHead.inset, endHead.inset);
-  strokeOutline(g, { points: segment, closed: false }, style, color);
+  strokeOutline(g, { points: segment, closed: false }, lineStyle, color);
   for (const head of [startHead.shape, endHead.shape]) {
     if (head) {
       drawHead(g, head, style.strokeWidth, color);

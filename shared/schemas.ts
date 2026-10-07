@@ -52,3 +52,37 @@ export const reorderPagesSchema = z.object({
     .max(1000, "ids must be a non-empty array of uuids")
     .refine((ids) => new Set(ids).size === ids.length, "ids must not contain duplicates"),
 });
+
+// --- canvas styles (node styles and project style presets) ---
+
+export const STROKE_STYLES = ["solid", "dashed", "dotted", "longdash", "dashdot", "none"] as const;
+export const FILL_STYLES = ["none", "solid", "gradient", "hatch", "crosshatch", "dots"] as const;
+export const GRADIENT_DIRECTIONS = ["south", "north", "east", "west"] as const;
+export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as const;
+export const MIN_STROKE_WIDTH = 1;
+export const MAX_STROKE_WIDTH = 16;
+export const MAX_RADIUS = 64;
+
+// "ink"/"paper" follow the theme; "auto" (gradients only) is derived from the fill.
+export const colorSchema = z
+  .string({ error: "color must be a string" })
+  .regex(/^(ink|paper|#[0-9a-f]{6})$/i, "color must be ink, paper or #rrggbb");
+export const gradientColorSchema = z.union([z.literal("auto"), colorSchema]);
+
+export const nodeStyleSchema = z.object({
+  strokeColor: colorSchema,
+  strokeWidth: z.number().min(MIN_STROKE_WIDTH).max(MAX_STROKE_WIDTH),
+  strokeStyle: z.enum(STROKE_STYLES),
+  fillColor: colorSchema,
+  fillStyle: z.enum(FILL_STYLES),
+  gradientColor: gradientColorSchema,
+  gradientDirection: z.enum(GRADIENT_DIRECTIONS),
+  radius: z.number().min(0).max(MAX_RADIUS),
+  shadow: z.boolean(),
+  startArrow: z.enum(ARROW_HEADS),
+  endArrow: z.enum(ARROW_HEADS),
+});
+export type NodeStyleInput = z.infer<typeof nodeStyleSchema>;
+
+export const createPresetSchema = z.object({ name: nameSchema, style: nodeStyleSchema });
+export type CreatePreset = z.infer<typeof createPresetSchema>;
