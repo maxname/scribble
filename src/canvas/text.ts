@@ -11,6 +11,7 @@ export function textBox(node: ShapeNode): Box {
   let box: Box;
   switch (node.type) {
     case "rect":
+    case "frame":
       box = node;
       break;
     case "ellipse": {

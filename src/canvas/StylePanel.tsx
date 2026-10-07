@@ -165,6 +165,7 @@ const TITLES: Record<StyleTarget, string> = {
   rect: "Прямоугольник",
   ellipse: "Эллипс",
   triangle: "Треугольник",
+  frame: "Фрейм",
   line: "Линия",
 };
 

@@ -146,13 +146,28 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
       ...(channels && { channels }),
     };
   }
-  if (type === "rect" || type === "ellipse" || type === "triangle") {
+  if (type === "rect" || type === "ellipse" || type === "triangle" || type === "frame") {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
       return null;
     }
     const icons = parseIcons(get("icons"));
-    return { id, type, x, y, width, height, ...(icons.length > 0 && { icons }) };
+    const parent = get("parent");
+    const clip = get("clip");
+    return {
+      id,
+      type,
+      x,
+      y,
+      width,
+      height,
+      ...(icons.length > 0 && type !== "frame" && { icons }),
+      ...(typeof parent === "string" &&
+        parent.length > 0 &&
+        parent.length <= 100 &&
+        parent !== id && { parent }),
+      ...(type === "frame" && typeof clip === "boolean" && { clip }),
+    };
   }
   return null;
 }

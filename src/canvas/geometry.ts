@@ -17,7 +17,8 @@ export interface Box {
   height: number;
 }
 
-export type ShapeType = "rect" | "ellipse" | "triangle";
+// A frame is a rectangle that holds other nodes (see frames.ts).
+export type ShapeType = "rect" | "ellipse" | "triangle" | "frame";
 
 export interface ShapeNode extends Box {
   id: string;
@@ -25,6 +26,11 @@ export interface ShapeNode extends Box {
   // Images from the project library shown inside (asset ids, in order from
   // the icon corner).
   icons?: string[];
+  // The frame this node is in (absent: on the page itself). Lines have no
+  // stored parent: they belong to the frame holding both their ends.
+  parent?: string | null;
+  // Frames: whether content is cut off at the frame's edge (default true).
+  clip?: boolean;
 }
 
 export interface LineNode {
@@ -196,6 +202,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
       return path.slice(1).some((b, i) => distanceToSegment(p, path[i] as Point, b) <= tolerance);
     }
     case "rect":
+    case "frame":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&

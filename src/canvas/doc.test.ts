@@ -186,4 +186,19 @@ describe("canvas document", () => {
     updateNode(doc, "r", { icons: [] });
     expect(readNodes(doc)[0]).not.toHaveProperty("icons");
   });
+
+  it("stores frames (with clip) and which frame a node is in", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "frame", x: 0, y: 0, width: 400, height: 300, clip: false }, "f");
+    addNode(doc, { type: "rect", x: 16, y: 16, width: 96, height: 64, parent: "f" }, "r");
+    const [frame, rect] = readNodes(doc);
+    expect(frame).toMatchObject({ type: "frame", clip: false });
+    expect(rect).toMatchObject({ parent: "f" });
+    updateNode(doc, "r", { parent: null });
+    expect(readNodes(doc)[1]).not.toHaveProperty("parent");
+    updateNode(doc, "r", { parent: "r" }); // itself: ignored
+    expect(readNodes(doc)[1]).not.toHaveProperty("parent");
+    updateNode(doc, "r", { clip: true }); // only frames clip
+    expect(readNodes(doc)[1]).not.toHaveProperty("clip");
+  });
 });

@@ -103,7 +103,8 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return { points: ellipsePoints(node), closed: true };
     case "triangle":
       return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
-    case "rect": {
+    case "rect":
+    case "frame": {
       const right = node.x + node.width;
       const bottom = node.y + node.height;
       const corners = [
