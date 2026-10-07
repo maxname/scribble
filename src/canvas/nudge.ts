@@ -1,14 +1,21 @@
-// Separates orthogonal connectors that run on top of each other (pure).
+// Separates orthogonal connectors that run on top of or close to each other
+// (pure).
 //
-// After routing, interior segments of different lines lying on the same
-// line and overlapping are spread CHANNEL_GAP apart. Only interior segments
-// move (both neighbours are perpendicular, so they just stretch); the stubs
-// at the ports stay put. The order within a bundle avoids crossings: of two
-// runs heading the same way, the one that joins the bundle further along
-// leaves the shared track first.
-import type { Point } from "./geometry";
+// After routing, interior segments ("runs") of different lines are spread
+// NUDGE_GAP apart. Only interior runs move (both neighbours are
+// perpendicular, so they just stretch); the stubs at the ports stay put.
+//
+// Brackets — runs whose neighbours both go the same way (out of a side and
+// back in) — that lie close together are spaced evenly, outwards only (so
+// none is pushed into the shapes they wrap), nested: the one spanning more
+// goes outside, so they do not cross.
+//
+// Other runs sharing exactly the same track are fanned out around it; of two
+// heading the same way, the one that joins the track further along leaves it
+// first, so they do not cross either.
+import { GRID, type Point } from "./geometry";
 
-export const NUDGE_GAP = 8;
+export const NUDGE_GAP = GRID;
 
 interface Run {
   path: number; // index of the path
@@ -17,26 +24,99 @@ interface Run {
   coord: number; // x for vertical runs, y for horizontal ones
   from: number;
   to: number; // range along the run
-  key: number; // sort key within a bundle
+  key: number; // sort key within a shared track
   flip: boolean; // incoming from the far side: offsets mirror
+  // Brackets only: the side both neighbours are on (+1/-1); the run may
+  // only move away from it.
+  opens: number;
 }
 
 const EPS = 0.5;
 
 // `paths` are full vertex lists (start, bends…, end). Returns new paths.
 export function nudgePaths(paths: readonly Point[][]): Point[][] {
+  const runs = collectRuns(paths);
+  const targets = new Map<string, number>(); // `${path}:${k}` → new coord
+
+  // 1. Brackets close to each other: even spacing, outwards, nested.
+  for (const vertical of [true, false]) {
+    for (const opens of [1, -1]) {
+      const brackets = runs.filter((r) => r.vertical === vertical && r.opens === opens);
+      for (const cluster of clusters(brackets, NUDGE_GAP * 1.5)) {
+        if (new Set(cluster.map((r) => r.path)).size < 2) continue;
+        // Outermost (largest span) first; the innermost stays where it can.
+        cluster.sort((a, b) => b.to - b.from - (a.to - a.from) || a.path - b.path);
+        const n = cluster.length;
+        const away = -opens; // direction runs may move in
+        const anchor =
+          away < 0
+            ? Math.min(...cluster.map((r, i) => r.coord + (n - 1 - i) * NUDGE_GAP))
+            : Math.max(...cluster.map((r, i) => r.coord - (n - 1 - i) * NUDGE_GAP));
+        cluster.forEach((run, i) => {
+          targets.set(`${run.path}:${run.k}`, anchor + away * (n - 1 - i) * NUDGE_GAP);
+        });
+      }
+    }
+  }
+
+  // 2. Other runs on exactly the same track: fan out around it.
+  const byTrack = new Map<string, Run[]>();
+  for (const run of runs) {
+    if (targets.has(`${run.path}:${run.k}`)) continue;
+    const track = `${run.vertical ? "v" : "h"}:${Math.round(run.coord / EPS)}`;
+    const list = byTrack.get(track) ?? [];
+    list.push(run);
+    byTrack.set(track, list);
+  }
+  for (const list of byTrack.values()) {
+    for (const bundle of clusters(list, EPS)) {
+      if (new Set(bundle.map((r) => r.path)).size < 2) continue;
+      bundle.sort((a, b) => a.key - b.key || a.path - b.path);
+      bundle.forEach((run, i) => {
+        const shift = (i - (bundle.length - 1) / 2) * NUDGE_GAP;
+        targets.set(`${run.path}:${run.k}`, run.coord + (run.flip ? -shift : shift));
+      });
+    }
+  }
+
+  if (targets.size === 0) {
+    return paths.map((path) => [...path]);
+  }
+  return paths.map((path, p) => {
+    const next = path.map((point) => ({ ...point }));
+    for (let k = 1; k + 2 < path.length; k++) {
+      const target = targets.get(`${p}:${k}`);
+      if (target === undefined) continue;
+      const a = next[k] as Point;
+      const b = next[k + 1] as Point;
+      if (a.x === b.x) {
+        a.x = target;
+        b.x = target;
+      } else {
+        a.y = target;
+        b.y = target;
+      }
+    }
+    return next;
+  });
+}
+
+function collectRuns(paths: readonly Point[][]): Run[] {
   const runs: Run[] = [];
   paths.forEach((path, p) => {
     for (let k = 1; k + 2 < path.length; k++) {
       const a = path[k] as Point;
       const b = path[k + 1] as Point;
       const before = path[k - 1] as Point;
+      const after = path[k + 2] as Point;
       const vertical = a.x === b.x && a.y !== b.y;
       const horizontal = a.y === b.y && a.x !== b.x;
       if (!vertical && !horizontal) continue;
       const along = vertical ? "y" : "x";
       const across = vertical ? "x" : "y";
       const forward = b[along] > a[along];
+      const sideBefore = Math.sign(before[across] - a[across]);
+      const sideAfter = Math.sign(after[across] - b[across]);
       runs.push({
         path: p,
         k,
@@ -47,63 +127,37 @@ export function nudgePaths(paths: readonly Point[][]): Point[][] {
         // Heading forward: the later a run joins, the earlier it leaves.
         key: forward ? -a[along] : a[along],
         flip: before[across] > a[across],
+        opens: sideBefore !== 0 && sideBefore === sideAfter ? sideBefore : 0,
       });
     }
   });
+  return runs;
+}
 
-  // Bundles: same orientation, same track, overlapping ranges, ≥ 2 paths.
-  const byTrack = new Map<string, Run[]>();
-  for (const run of runs) {
-    const track = `${run.vertical ? "v" : "h"}:${Math.round(run.coord / EPS)}`;
-    const list = byTrack.get(track) ?? [];
-    list.push(run);
-    byTrack.set(track, list);
-  }
-  const offsets = new Map<string, number>(); // `${path}:${k}` → shift
-  for (const list of byTrack.values()) {
-    list.sort((a, b) => a.from - b.from);
-    let bundle: Run[] = [];
-    let reach = Number.NEGATIVE_INFINITY;
-    const flush = () => {
-      if (new Set(bundle.map((r) => r.path)).size > 1) {
-        bundle.sort((a, b) => a.key - b.key || a.path - b.path);
-        bundle.forEach((run, i) => {
-          const shift = (i - (bundle.length - 1) / 2) * NUDGE_GAP;
-          offsets.set(`${run.path}:${run.k}`, run.flip ? -shift : shift);
-        });
-      }
-      bundle = [];
-    };
-    for (const run of list) {
-      if (run.from > reach - EPS) {
-        flush();
-        reach = run.to;
-      } else {
-        reach = Math.max(reach, run.to);
-      }
-      bundle.push(run);
-    }
-    flush();
-  }
-
-  if (offsets.size === 0) {
-    return paths.map((path) => [...path]);
-  }
-  return paths.map((path, p) => {
-    const next = path.map((point) => ({ ...point }));
-    for (let k = 1; k + 2 < path.length; k++) {
-      const shift = offsets.get(`${p}:${k}`);
-      if (!shift) continue;
-      const a = next[k] as Point;
-      const b = next[k + 1] as Point;
-      if (a.x === b.x) {
-        a.x += shift;
-        b.x += shift;
-      } else {
-        a.y += shift;
-        b.y += shift;
+// Groups runs that overlap along their length and lie within `reach` of each
+// other across it (chained).
+function clusters(runs: readonly Run[], reach: number): Run[][] {
+  const groups: Run[][] = [];
+  const seen = new Set<Run>();
+  for (const start of runs) {
+    if (seen.has(start)) continue;
+    const group = [start];
+    seen.add(start);
+    for (let i = 0; i < group.length; i++) {
+      const a = group[i] as Run;
+      for (const b of runs) {
+        if (
+          !seen.has(b) &&
+          Math.abs(a.coord - b.coord) <= reach &&
+          a.from < b.to - EPS &&
+          b.from < a.to - EPS
+        ) {
+          seen.add(b);
+          group.push(b);
+        }
       }
     }
-    return next;
-  });
+    groups.push(group);
+  }
+  return groups;
 }

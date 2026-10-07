@@ -162,7 +162,7 @@ const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y;
 // dominant axis towards the other end. With `obstacles` (shape boxes) the
 // route goes round the ones in its way.
 // Gap between parallel channels of connectors leaving the same side.
-export const CHANNEL_GAP = 8;
+export const CHANNEL_GAP = GRID;
 
 export function orthogonalRoute(
   start: Point,

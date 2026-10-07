@@ -47,4 +47,27 @@ describe("nudgePaths", () => {
     const far = upper.map((p) => ({ x: p.x, y: p.y + 1000 }));
     expect(nudgePaths([upper, far])).toEqual([upper, far]);
   });
+
+  it("spaces nearby brackets evenly, outwards and nested", () => {
+    // Three connectors leaving left sides and coming back in from the left:
+    // runs at x = 112, 112 and 127, spanning 520, 430 and 190.
+    const bracket = (x: number, y1: number, y2: number): Point[] => [
+      { x: x + 18, y: y1 },
+      { x, y: y1 },
+      { x, y: y2 },
+      { x: x + 18, y: y2 },
+    ];
+    const longest = bracket(112, 820, 300);
+    const middle = bracket(112, 742, 312);
+    const shortest = bracket(127, 330, 520);
+    const [a, b, c] = nudgePaths([longest, middle, shortest]) as [Point[], Point[], Point[]];
+    const x = (path: Point[]) => (path[1] as Point).x;
+    // Innermost stays, the others step out by the gap, nested by span.
+    expect(x(c)).toBe(127);
+    expect(x(b)).toBe(127 - NUDGE_GAP);
+    expect(x(a)).toBe(127 - 2 * NUDGE_GAP);
+    // Ends untouched.
+    expect(a[0]).toEqual(longest[0]);
+    expect(a.at(-1)).toEqual(longest.at(-1));
+  });
 });
