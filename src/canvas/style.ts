@@ -73,25 +73,25 @@ export interface Swatch {
   name: string;
 }
 
-// Diagram colors (the draw.io family): strokes on the first row, the matching
-// light fills on the second.
+// Soft diagram colors: muted strokes on the first row, the matching pastel
+// fills on the second (the same hues as the built-in presets).
 export const PALETTE: readonly Swatch[] = [
   { value: "ink", name: "Black" },
-  { value: "#666666", name: "Gray" },
-  { value: "#6c8ebf", name: "Blue" },
-  { value: "#82b366", name: "Green" },
-  { value: "#d79b00", name: "Orange" },
-  { value: "#d6b656", name: "Yellow" },
-  { value: "#b85450", name: "Red" },
-  { value: "#9673a6", name: "Purple" },
+  { value: "#a1a1aa", name: "Gray" },
+  { value: "#8fb0d9", name: "Blue" },
+  { value: "#94c4a0", name: "Green" },
+  { value: "#e8b27d", name: "Orange" },
+  { value: "#dcc274", name: "Yellow" },
+  { value: "#e39d9d", name: "Red" },
+  { value: "#b9a3d6", name: "Purple" },
   { value: "paper", name: "White" },
-  { value: "#f5f5f5", name: "Light gray" },
-  { value: "#dae8fc", name: "Light blue" },
-  { value: "#d5e8d4", name: "Light green" },
-  { value: "#ffe6cc", name: "Light orange" },
-  { value: "#fff2cc", name: "Light yellow" },
-  { value: "#f8cecc", name: "Light red" },
-  { value: "#e1d5e7", name: "Light purple" },
+  { value: "#f4f4f5", name: "Light gray" },
+  { value: "#eaf2fd", name: "Light blue" },
+  { value: "#edf7ef", name: "Light green" },
+  { value: "#fdf3e7", name: "Light orange" },
+  { value: "#fefae8", name: "Light yellow" },
+  { value: "#fdeeee", name: "Light red" },
+  { value: "#f4eefb", name: "Light purple" },
 ];
 
 export interface StylePreset {
@@ -100,16 +100,17 @@ export interface StylePreset {
   style: Partial<NodeStyle>;
 }
 
-// [name, stroke, fill, gradient end]
+// [name, stroke, fill, gradient end]. Pastel fills with a muted stroke of the
+// same hue; gradients only drift to a slightly deeper tint of the fill.
 const PRESET_COLORS: [string, string, string, string][] = [
-  ["Default", "ink", "paper", "#e6e6e6"],
-  ["Gray", "#666666", "#f5f5f5", "#b3b3b3"],
-  ["Blue", "#6c8ebf", "#dae8fc", "#7ea6e0"],
-  ["Green", "#82b366", "#d5e8d4", "#97d077"],
-  ["Orange", "#d79b00", "#ffe6cc", "#ffa500"],
-  ["Yellow", "#d6b656", "#fff2cc", "#ffd966"],
-  ["Red", "#b85450", "#f8cecc", "#ea6b66"],
-  ["Purple", "#9673a6", "#e1d5e7", "#b5739d"],
+  ["Default", "ink", "paper", "#f4f4f5"],
+  ["Gray", "#a1a1aa", "#f4f4f5", "#e4e4e7"],
+  ["Blue", "#8fb0d9", "#eaf2fd", "#d6e5fa"],
+  ["Green", "#94c4a0", "#edf7ef", "#d9efdf"],
+  ["Orange", "#e8b27d", "#fdf3e7", "#fae3cb"],
+  ["Yellow", "#dcc274", "#fefae8", "#fbf1c8"],
+  ["Red", "#e39d9d", "#fdeeee", "#f8dada"],
+  ["Purple", "#b9a3d6", "#f4eefb", "#e7dcf6"],
 ];
 
 // Like draw.io's style palette: one click sets stroke and fill together.
@@ -184,14 +185,14 @@ function luminance(color: number): number {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 
-// The far end of a gradient. "auto" contrasts with the fill: a light fill
-// deepens a little, a dark one fades towards white.
+// The far end of a gradient. "auto" stays close to the fill so gradients read
+// as a soft sheen: a light fill deepens slightly, a dark one lightens a bit.
 export function resolveGradientEnd(style: NodeStyle, dark: boolean): number {
   const fill = resolveColor(style.fillColor, dark);
   if (style.gradientColor !== "auto") {
     return resolveColor(style.gradientColor, dark);
   }
-  return luminance(fill) > 0.6 ? mixColors(fill, 0x000000, 0.18) : mixColors(fill, 0xffffff, 0.55);
+  return luminance(fill) > 0.6 ? mixColors(fill, 0x000000, 0.06) : mixColors(fill, 0xffffff, 0.25);
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));

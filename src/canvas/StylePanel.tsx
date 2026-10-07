@@ -131,7 +131,7 @@ function previewCss(partial: Partial<NodeStyle>, dark: boolean): CSSProperties {
           : "dashed";
   return {
     ...backgrounds[style.fillStyle],
-    border: `2px ${borderStyle} ${colorToCss(style.strokeColor, dark)}`,
+    border: `1.5px ${borderStyle} ${colorToCss(style.strokeColor, dark)}`,
   };
 }
 
