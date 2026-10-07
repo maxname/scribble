@@ -29,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
 import { ProjectStylePanel } from "./ProjectStylePanel";
+import type { StyleTarget } from "./StylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 
@@ -234,7 +235,12 @@ export function PageCanvas({
       {canEdit && !readOnly && (
         <ProjectStylePanel
           projectId={projectId}
-          target={state.selection?.type ?? (state.tool === "select" ? "any" : state.tool)}
+          target={panelTarget(state)}
+          title={
+            state.selection && state.selection.ids.length > 1
+              ? `${state.selection.ids.length} selected`
+              : undefined
+          }
           style={state.selection?.style ?? defaultStyle}
           disabled={locked}
           onChange={changeStyle}
@@ -242,4 +248,18 @@ export function PageCanvas({
       )}
     </div>
   );
+}
+
+// Sections the panel shows: the selection's type; for mixed shapes the shape
+// sections (no arrows); with lines and shapes together everything, like the
+// defaults; with nothing selected, the active drawing tool's.
+function panelTarget({ selection, tool }: EditorState): StyleTarget {
+  if (selection) {
+    const [only, ...rest] = selection.types;
+    if (only && rest.length === 0) {
+      return only;
+    }
+    return selection.types.includes("line") ? "any" : "rect";
+  }
+  return tool === "select" ? "any" : tool;
 }

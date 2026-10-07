@@ -30,7 +30,6 @@ import {
   type Handle,
   lineFromDrag,
   moveLineEnd,
-  moveNode,
   nodeBounds,
   type Point,
   resizeBox,
@@ -38,6 +37,14 @@ import {
   topmostAt,
 } from "./geometry";
 import { LABEL_FONTS, NodeView } from "./render";
+import {
+  groupDelta,
+  marqueeBox,
+  nodesInBox,
+  toggled,
+  translateNode,
+  unionBounds,
+} from "./selection";
 import { canvasBackground, FONT_STACKS, type NodeStyle, resolveTextColor, toCss } from "./style";
 import { LINE_HEIGHT, textBox, textResolution } from "./text";
 import {
@@ -52,8 +59,10 @@ import {
 export type Tool = "select" | ShapeType | "line";
 
 export interface Selection {
-  id: string;
-  type: CanvasNode["type"];
+  ids: string[];
+  // Distinct node types in the selection.
+  types: CanvasNode["type"][];
+  // The panel shows (and edits from) the topmost selected node's style.
   style: NodeStyle;
 }
 
@@ -87,7 +96,15 @@ type Interaction =
   | { kind: "idle" }
   | { kind: "pan"; pointerId: number; start: Point; camera: Camera }
   | { kind: "draw"; pointerId: number; tool: Exclude<Tool, "select">; start: Point; current: Point }
-  | { kind: "move"; pointerId: number; id: string; start: Point; original: CanvasNode }
+  | {
+      kind: "move";
+      pointerId: number;
+      start: Point;
+      // The node under the pointer snaps to the grid; the rest follow it.
+      grabbed: CanvasNode;
+      originals: CanvasNode[];
+    }
+  | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
   | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode };
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -115,7 +132,8 @@ export class CanvasEditor {
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
   private nodes: StyledNode[] = [];
   private tool: Tool = "select";
-  private selectedId: string | null = null;
+  // In selection order; operations use document (z-) order.
+  private selectedIds: string[] = [];
   private interaction: Interaction = { kind: "idle" };
   private spaceDown = false;
   private shiftDown = false;
@@ -229,7 +247,7 @@ export class CanvasEditor {
     }
     this.tool = tool;
     if (tool !== "select") {
-      this.selectedId = null;
+      this.selectedIds = [];
     }
     this.cancelInteraction();
     this.updateCursor();
@@ -241,7 +259,7 @@ export class CanvasEditor {
     this.options = { ...this.options, readOnly };
     if (readOnly) {
       this.tool = "select";
-      this.selectedId = null;
+      this.selectedIds = [];
       this.cancelInteraction();
     }
     this.render();
@@ -272,37 +290,59 @@ export class CanvasEditor {
     this.render();
   }
 
-  // Applies style changes to the selected node (the panel also updates the
+  // Applies style changes to every selected node (the panel also updates the
   // defaults, so the next node is drawn the same way).
   applyStyle(patch: Partial<NodeStyle>): void {
-    if (this.selectedId && !this.options.readOnly) {
-      updateNodeStyle(this.doc, this.selectedId, patch);
+    if (this.selectedIds.length === 0 || this.options.readOnly) {
+      return;
     }
+    this.doc.transact(() => {
+      for (const id of this.selectedIds) {
+        updateNodeStyle(this.doc, id, patch);
+      }
+    });
   }
 
-  // Copies the selection next to it and selects the copy (⌘/Ctrl+D).
+  // Copies the selection next to itself and selects the copies (⌘/Ctrl+D).
   duplicateSelection(): void {
-    const node = this.selectedNode();
-    if (node && !this.options.readOnly) {
-      this.addCopies(placeCopies([node], this.visibleWorld(), 1));
+    const nodes = this.selectedNodes();
+    if (nodes.length > 0 && !this.options.readOnly) {
+      this.addCopies(placeCopies(nodes, this.visibleWorld(), 1));
     }
   }
 
   deleteSelection(): void {
-    if (this.selectedId && !this.options.readOnly) {
-      deleteNode(this.doc, this.selectedId);
-      this.selectedId = null;
-      this.render();
-      this.emit();
+    if (this.selectedIds.length === 0 || this.options.readOnly) {
+      return;
     }
+    this.doc.transact(() => {
+      for (const id of this.selectedIds) {
+        deleteNode(this.doc, id);
+      }
+    });
+    this.selectedIds = [];
+    this.render();
+    this.emit();
+  }
+
+  selectAll(): void {
+    if (this.options.readOnly) {
+      return;
+    }
+    this.tool = "select";
+    this.selectedIds = this.nodes.map((node) => node.id);
+    this.render();
+    this.emit();
   }
 
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
     this.nodes = readNodes(this.doc);
-    if (this.selectedId && !this.nodes.some((node) => node.id === this.selectedId)) {
-      this.selectedId = null; // deleted by someone else
+    // Drop nodes deleted by someone else.
+    const alive = new Set(this.nodes.map((node) => node.id));
+    if (this.selectedIds.some((id) => !alive.has(id))) {
+      this.selectedIds = this.selectedIds.filter((id) => alive.has(id));
     }
     if (this.editingId && !this.nodes.some((node) => node.id === this.editingId)) {
       this.finishEditing();
@@ -314,10 +354,18 @@ export class CanvasEditor {
   // Notifies React only when something it shows changed (sync runs on every
   // remote keystroke and drag step).
   private emit(): void {
-    const node = this.selectedNode();
+    const nodes = this.selectedNodes();
+    const top = nodes.at(-1);
+    const types = new Set(nodes.map((node) => node.type));
     const state: EditorState = {
       tool: this.tool,
-      selection: node ? { id: node.id, type: node.type, style: node.style } : null,
+      selection: top
+        ? {
+            ids: nodes.map((node) => node.id),
+            types: [...types],
+            style: top.style,
+          }
+        : null,
       zoom: this.camera.zoom,
     };
     const key = JSON.stringify(state);
@@ -371,14 +419,14 @@ export class CanvasEditor {
   }
 
   private readonly onCopy = (event: ClipboardEvent): void => {
-    const node = this.selectedNode();
-    if (!node || !event.clipboardData || !this.ownsClipboard()) {
+    const nodes = this.selectedNodes();
+    if (nodes.length === 0 || !event.clipboardData || !this.ownsClipboard()) {
       return;
     }
     event.preventDefault();
-    const data = serializeNodes([node]);
+    const data = serializeNodes(nodes);
     event.clipboardData.setData(CLIPBOARD_TYPE, data);
-    event.clipboardData.setData("text/plain", clipboardText([node]));
+    event.clipboardData.setData("text/plain", clipboardText(nodes));
     this.lastPaste = data;
     this.pasteStep = 0;
   };
@@ -403,18 +451,19 @@ export class CanvasEditor {
   };
 
   private addCopies(copies: NewNode[]): void {
-    let last: string | null = null;
+    if (copies.length === 0) {
+      return;
+    }
+    const ids: string[] = [];
     this.doc.transact(() => {
       for (const copy of copies) {
-        last = addNode(this.doc, copy);
+        ids.push(addNode(this.doc, copy));
       }
     });
-    if (last) {
-      this.selectedId = last;
-      this.tool = "select";
-      this.render();
-      this.emit();
-    }
+    this.selectedIds = ids;
+    this.tool = "select";
+    this.render();
+    this.emit();
   }
 
   // The part of the world currently on screen.
@@ -439,7 +488,7 @@ export class CanvasEditor {
     }
     this.finishEditing();
     this.cancelInteraction();
-    this.selectedId = id;
+    this.selectedIds = [id];
     this.editingId = id;
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Shape text");
@@ -535,31 +584,58 @@ export class CanvasEditor {
     }
   }
 
-  // Selection outline and handles are drawn in screen space so they keep their
-  // size at any zoom.
+  // Selection outlines, handles and the marquee are drawn in screen space so
+  // they keep their size at any zoom. Handles only for a single node.
   private renderSelection(): void {
     this.overlay.clear();
-    const node = this.selectedNode();
-    if (!node) {
-      return;
-    }
-    if (node.type === "line") {
-      const a = worldToScreen(this.camera, { x: node.x1, y: node.y1 });
-      const b = worldToScreen(this.camera, { x: node.x2, y: node.y2 });
-      this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1, color: SELECTION });
-      for (const p of [a, b]) {
-        this.drawHandle(p);
+    const nodes = this.selectedNodes();
+    const single = nodes.length === 1;
+    for (const node of nodes) {
+      if (node.type === "line") {
+        const a = worldToScreen(this.camera, { x: node.x1, y: node.y1 });
+        const b = worldToScreen(this.camera, { x: node.x2, y: node.y2 });
+        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1, color: SELECTION });
+        if (single) {
+          this.drawHandle(a);
+          this.drawHandle(b);
+        }
+      } else {
+        this.strokeScreenBox(nodeBounds(node));
+        if (single) {
+          for (const handle of BOX_HANDLES) {
+            this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));
+          }
+        }
       }
-      return;
     }
-    const bounds = nodeBounds(node);
-    const topLeft = worldToScreen(this.camera, { x: bounds.x, y: bounds.y });
+    if (nodes.length > 1) {
+      const group = unionBounds(nodes.map(nodeBounds));
+      if (group) {
+        this.strokeScreenBox(group, 4);
+      }
+    }
+    const interaction = this.interaction;
+    if (interaction.kind === "marquee") {
+      const box = marqueeBox(interaction.start, interaction.current);
+      const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+      this.overlay
+        .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
+        .fill({ color: SELECTION, alpha: 0.08 })
+        .stroke({ width: 1, color: SELECTION });
+    }
+  }
+
+  // A world box outlined on screen, optionally grown by `pad` screen px.
+  private strokeScreenBox(box: Box, pad = 0): void {
+    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     this.overlay
-      .rect(topLeft.x, topLeft.y, bounds.width * this.camera.zoom, bounds.height * this.camera.zoom)
+      .rect(
+        topLeft.x - pad,
+        topLeft.y - pad,
+        box.width * this.camera.zoom + 2 * pad,
+        box.height * this.camera.zoom + 2 * pad,
+      )
       .stroke({ width: 1, color: SELECTION });
-    for (const handle of BOX_HANDLES) {
-      this.drawHandle(worldToScreen(this.camera, boxHandlePoint(bounds, handle)));
-    }
   }
 
   private drawHandle(p: Point): void {
@@ -572,8 +648,16 @@ export class CanvasEditor {
 
   // --- helpers ---
 
+  // Selected nodes in z-order (bottom first).
+  private selectedNodes(): StyledNode[] {
+    const ids = new Set(this.selectedIds);
+    return this.nodes.filter((node) => ids.has(node.id));
+  }
+
+  // The selected node when exactly one is selected (it gets handles).
   private selectedNode(): StyledNode | undefined {
-    return this.nodes.find((node) => node.id === this.selectedId);
+    const nodes = this.selectedNodes();
+    return nodes.length === 1 ? nodes[0] : undefined;
   }
 
   private draftNode(draw: Extract<Interaction, { kind: "draw" }>): StyledNode {
@@ -645,6 +729,7 @@ export class CanvasEditor {
     if (this.spaceDown) return "grab";
     if (interaction.kind === "draw" || this.tool !== "select") return "crosshair";
     if (interaction.kind === "move") return "move";
+    if (interaction.kind === "marquee") return "default";
     if (interaction.kind === "resize") return handleCursor(interaction.handle);
     if (!screen || this.options.readOnly) return "default";
     const handle = this.handleAt(screen);
@@ -695,7 +780,7 @@ export class CanvasEditor {
     } else {
       const handle = this.handleAt(screen);
       const selected = this.selectedNode();
-      const hit = handle ? selected : this.nodeAt(screen);
+      const hit = this.nodeAt(screen);
       if (handle && selected) {
         this.interaction = {
           kind: "resize",
@@ -705,23 +790,33 @@ export class CanvasEditor {
           original: selected,
         };
       } else if (hit) {
-        this.selectedId = hit.id;
-        this.interaction = {
-          kind: "move",
-          pointerId: event.pointerId,
-          id: hit.id,
-          start: world,
-          original: hit,
-        };
+        // Shift toggles the node; a click on an unselected node selects only it;
+        // dragging moves the whole selection.
+        if (event.shiftKey) {
+          this.selectedIds = toggled(this.selectedIds, hit.id);
+        } else if (!this.selectedIds.includes(hit.id)) {
+          this.selectedIds = [hit.id];
+        }
+        if (this.selectedIds.includes(hit.id)) {
+          this.interaction = {
+            kind: "move",
+            pointerId: event.pointerId,
+            start: world,
+            grabbed: hit,
+            originals: this.selectedNodes(),
+          };
+        }
         this.emit();
       } else {
-        // Empty space: deselect and pan.
-        this.selectedId = null;
+        // Empty space: rubber-band selection (Shift adds to the selection).
+        const base = event.shiftKey ? this.selectedIds : [];
+        this.selectedIds = base;
         this.interaction = {
-          kind: "pan",
+          kind: "marquee",
           pointerId: event.pointerId,
-          start: screen,
-          camera: this.camera,
+          start: world,
+          current: world,
+          base,
         };
         this.emit();
       }
@@ -753,12 +848,34 @@ export class CanvasEditor {
         this.render();
         return;
       case "move": {
-        const moved = moveNode(
-          interaction.original,
+        const delta = groupDelta(
+          interaction.grabbed,
           world.x - interaction.start.x,
           world.y - interaction.start.y,
         );
-        updateNode(this.doc, interaction.id, withoutIdentity(moved));
+        this.doc.transact(() => {
+          for (const original of interaction.originals) {
+            updateNode(
+              this.doc,
+              original.id,
+              withoutIdentity(translateNode(original, delta.x, delta.y)),
+            );
+          }
+        });
+        return;
+      }
+      case "marquee": {
+        interaction.current = world;
+        const inside = nodesInBox(this.nodes, marqueeBox(interaction.start, world));
+        const ids = [...interaction.base];
+        for (const node of inside) {
+          if (!ids.includes(node.id)) {
+            ids.push(node.id);
+          }
+        }
+        this.selectedIds = ids;
+        this.render();
+        this.emit();
         return;
       }
       case "resize": {
@@ -794,7 +911,7 @@ export class CanvasEditor {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));
       this.shiftDown = event.shiftKey;
       const { id: _draft, ...node } = this.draftNode(interaction);
-      this.selectedId = addNode(this.doc, node);
+      this.selectedIds = [addNode(this.doc, node)];
       this.tool = "select"; // like Figma: back to selection after drawing
     }
     this.cancelInteraction();
@@ -839,10 +956,15 @@ export class CanvasEditor {
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
       event.key.toLowerCase() === "d" &&
-      this.selectedId
+      this.selectedIds.length > 0
     ) {
       event.preventDefault();
       this.duplicateSelection();
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      this.selectAll();
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) {
@@ -863,7 +985,7 @@ export class CanvasEditor {
       } else if (this.tool !== "select") {
         this.tool = "select";
       } else {
-        this.selectedId = null;
+        this.selectedIds = [];
       }
       this.updateCursor();
       this.render();
@@ -875,9 +997,10 @@ export class CanvasEditor {
       this.deleteSelection();
       return;
     }
-    if (event.key === "Enter" && this.selectedId) {
+    const single = this.selectedNode();
+    if (event.key === "Enter" && single) {
       event.preventDefault();
-      this.startEditing(this.selectedId);
+      this.startEditing(single.id);
       return;
     }
     const tool = TOOL_KEYS[event.key.toLowerCase()];

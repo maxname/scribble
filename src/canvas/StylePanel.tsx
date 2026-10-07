@@ -179,6 +179,8 @@ function previewCss(partial: Partial<NodeStyle>, dark: boolean): CSSProperties {
 
 export interface StylePanelProps {
   target: StyleTarget;
+  // Overrides the heading (e.g. "3 selected").
+  title?: string;
   style: NodeStyle;
   disabled: boolean;
   onChange(patch: Partial<NodeStyle>): void;
@@ -190,6 +192,7 @@ export interface StylePanelProps {
 
 export function StylePanel({
   target,
+  title,
   style,
   disabled,
   onChange,
@@ -209,7 +212,7 @@ export function StylePanel({
       className="flex h-full w-60 shrink-0 flex-col border-l bg-background"
     >
       <div className="flex h-10 shrink-0 items-center border-b px-3 text-sm font-semibold">
-        {TITLES[target]}
+        {title ?? TITLES[target]}
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <Section title="Styles">
