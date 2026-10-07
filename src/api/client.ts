@@ -1,16 +1,61 @@
+// Russian texts for the server's stable error codes. Unknown codes fall back to
+// the server's (English) message; `validation` messages come from the shared
+// zod schemas, which are already in Russian.
+const CODE_MESSAGES: Record<string, string> = {
+  unauthorized: "Сеанс истёк. Войдите снова.",
+  forbidden: "Недостаточно прав для этого действия.",
+  already_member: "Этот пользователь уже участник проекта.",
+  not_member: "Пользователь не является участником проекта.",
+  last_owner: "В проекте должен остаться хотя бы один владелец.",
+  last_page: "В проекте должна остаться хотя бы одна страница.",
+  order_mismatch: "Список страниц изменился. Обновите страницу и попробуйте снова.",
+  email_taken: "Этот email уже используется другим аккаунтом.",
+  preset_limit: "Достигнут лимит стилей в проекте.",
+  user_not_found:
+    "Пользователь с таким email не зарегистрирован. Ему нужно хотя бы раз войти в scribble.",
+  internal: "Внутренняя ошибка сервера. Попробуйте позже.",
+};
+
+// not_found messages are "<what> not found" on the server.
+const NOT_FOUND_MESSAGES: Record<string, string> = {
+  project: "Проект не найден.",
+  page: "Страница не найдена.",
+  component: "Компонент не найден.",
+  member: "Участник не найден.",
+  preset: "Стиль не найден.",
+};
+
+export function localizeApiError(status: number, code: string, message: string): string {
+  if (code === "not_found") {
+    return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";
+  }
+  if (code === "validation") {
+    return message;
+  }
+  if (code === "http_error") {
+    return status >= 500
+      ? `Сервер недоступен (код ${status}). Попробуйте позже.`
+      : `Запрос не выполнен (код ${status}).`;
+  }
+  return CODE_MESSAGES[code] ?? message;
+}
+
 // A failed API call. `code` is the server's error code (e.g. "not_found",
 // "last_owner"); `field` names the invalid input for validation errors.
+// `message` is the user-facing (Russian) text; `serverMessage` is the raw one.
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly field?: string;
+  readonly serverMessage: string;
 
   constructor(status: number, code: string, message: string, field?: string) {
-    super(message);
+    super(localizeApiError(status, code, message));
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.field = field;
+    this.serverMessage = message;
   }
 }
 

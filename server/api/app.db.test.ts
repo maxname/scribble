@@ -103,7 +103,7 @@ describe("REST API with Postgres", () => {
 
     // Pages: viewers read, editors write.
     const pages = await call("viewer", "GET", `${base}/pages`);
-    expect(pages.body.map((p: { name: string }) => p.name)).toEqual(["Page 1"]);
+    expect(pages.body.map((p: { name: string }) => p.name)).toEqual(["Страница 1"]);
     expect((await call("viewer", "POST", `${base}/pages`, { name: "Nope" })).status).toBe(403);
     const second = await call("editor", "POST", `${base}/pages`, { name: "Flows" });
     expect(second).toMatchObject({ status: 201, body: { name: "Flows", position: 1 } });
@@ -111,7 +111,7 @@ describe("REST API with Postgres", () => {
     const reordered = await call("editor", "PUT", `${base}/pages/order`, {
       ids: [second.body.id, pages.body[0].id],
     });
-    expect(reordered.body.map((p: { name: string }) => p.name)).toEqual(["Flows", "Page 1"]);
+    expect(reordered.body.map((p: { name: string }) => p.name)).toEqual(["Flows", "Страница 1"]);
 
     // Components: same rules; soft delete hides them and closes the master doc.
     expect((await call("viewer", "POST", `${base}/components`, { name: "Card" })).status).toBe(403);

@@ -8,7 +8,7 @@ import { colorToCss, normalizeHex, PALETTE } from "./style";
 
 export function colorName(value: string): string {
   if (value === "auto") {
-    return "Auto";
+    return "Авто";
   }
   return PALETTE.find((swatch) => swatch.value === value)?.name ?? value.toUpperCase();
 }
@@ -55,7 +55,7 @@ export function ColorPicker({
             onClick={() => onChange("auto")}
           >
             <span className="size-4 shrink-0 rounded-sm border" style={{ background: autoCss }} />
-            Auto
+            Авто
           </Button>
         )}
         <fieldset aria-label={label} className="m-0 grid grid-cols-8 gap-1 border-0 p-0">
@@ -77,7 +77,7 @@ export function ColorPicker({
         <div className="flex items-center gap-2">
           <input
             type="color"
-            aria-label="Custom color"
+            aria-label="Свой цвет"
             value={css}
             onChange={(event) => onChange(event.target.value)}
             className="h-8 w-10 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5"
@@ -101,7 +101,7 @@ function HexInput({ initial, onCommit }: { initial: string; onCommit(value: stri
   };
   return (
     <Input
-      aria-label="Hex color"
+      aria-label="Цвет в HEX"
       aria-invalid={hex === null}
       value={draft}
       spellCheck={false}

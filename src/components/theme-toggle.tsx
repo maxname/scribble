@@ -14,9 +14,9 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const THEMES = [
-  { value: "light", label: "Light", icon: IconSun },
-  { value: "dark", label: "Dark", icon: IconMoon },
-  { value: "system", label: "System", icon: IconDeviceDesktop },
+  { value: "light", label: "Светлая", icon: IconSun },
+  { value: "dark", label: "Тёмная", icon: IconMoon },
+  { value: "system", label: "Системная", icon: IconDeviceDesktop },
 ] as const;
 
 export function ThemeToggle() {
@@ -29,17 +29,17 @@ export function ThemeToggle() {
         <TooltipTrigger
           render={
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon" aria-label="Change theme" />}
+              render={<Button variant="ghost" size="icon" aria-label="Сменить тему" />}
             />
           }
         >
           <Icon icon={current} />
         </TooltipTrigger>
-        <TooltipContent>Theme</TooltipContent>
+        <TooltipContent>Тема</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>Theme</DropdownMenuLabel>
+          <DropdownMenuLabel>Тема</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value)}>
             {THEMES.map(({ value, label, icon }) => (
               <DropdownMenuRadioItem key={value} value={value} closeOnClick>

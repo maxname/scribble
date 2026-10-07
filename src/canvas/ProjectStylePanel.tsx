@@ -35,25 +35,25 @@ export function ProjectStylePanel({ projectId, ...props }: Props) {
         onSavePreset={() => setSaving(true)}
         onDeletePreset={(preset) =>
           deletePreset.mutate(preset.id, {
-            onSuccess: () => toast.success(`Deleted style “${preset.name}”`),
-            onError: (error) => toastError(error, "Could not delete the style"),
+            onSuccess: () => toast.success(`Стиль «${preset.name}» удалён`),
+            onError: (error) => toastError(error, "Не удалось удалить стиль"),
           })
         }
       />
       <NameDialog
         open={saving}
         onOpenChange={setSaving}
-        title="Save style"
-        description="Everyone in the project can apply it from the Styles section."
-        label="Style name"
-        submitLabel="Save"
+        title="Сохранить стиль"
+        description="Все участники проекта смогут применить его в разделе «Стили»."
+        label="Название стиля"
+        submitLabel="Сохранить"
         pending={createPreset.isPending}
         onSubmit={(name) =>
           createPreset.mutate(
             { name, style: props.style },
             {
               onSuccess: () => setSaving(false),
-              onError: (error) => toastError(error, "Could not save the style"),
+              onError: (error) => toastError(error, "Не удалось сохранить стиль"),
             },
           )
         }

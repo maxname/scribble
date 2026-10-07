@@ -44,9 +44,9 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60],
 ];
 
-const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+const relative = new Intl.RelativeTimeFormat("ru", { numeric: "auto" });
 
-// "5 minutes ago", "yesterday", "last week"...
+// "5 минут назад", "вчера", "на прошлой неделе"...
 export function formatRelative(iso: string, now: number): string {
   const seconds = Math.round((new Date(iso).getTime() - now) / 1000);
   for (const [unit, size] of UNITS) {
@@ -54,5 +54,5 @@ export function formatRelative(iso: string, now: number): string {
       return relative.format(Math.round(seconds / size), unit);
     }
   }
-  return "just now";
+  return "только что";
 }

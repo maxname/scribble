@@ -33,7 +33,11 @@ export function TabStrip() {
   const actions = useTabActions();
 
   return (
-    <div role="tablist" aria-label="Open tabs" className="flex min-w-0 flex-1 items-center gap-1">
+    <div
+      role="tablist"
+      aria-label="Открытые вкладки"
+      className="flex min-w-0 flex-1 items-center gap-1"
+    >
       <button
         type="button"
         role="tab"
@@ -42,7 +46,7 @@ export function TabStrip() {
         onClick={() => actions.select(HOME)}
       >
         <Icon icon={IconHome} className="size-4" />
-        Home
+        Главная
       </button>
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         {tabs.map((tab) => (
@@ -67,7 +71,7 @@ interface TabItemProps {
 }
 
 function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
-  const title = tab.title || "Untitled project";
+  const title = tab.title || "Проект без названия";
 
   // Middle click closes, like in browsers (mousedown is cancelled to avoid autoscroll).
   const onMouseDown = (event: MouseEvent) => {
@@ -119,7 +123,7 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label={`Close ${title}`}
+                aria-label={`Закрыть ${title}`}
                 className={cn(
                   "shrink-0",
                   // Inactive tabs show the button on hover, and only when wide enough.
@@ -133,20 +137,20 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
             <Icon icon={IconX} />
           </TooltipTrigger>
           <TooltipContent side="bottom">
-            Close tab <Kbd>Middle click</Kbd>
+            Закрыть вкладку <Kbd>Средняя кнопка</Kbd>
           </TooltipContent>
         </Tooltip>
       </ContextMenuTrigger>
       <ContextMenuContent>
         <ContextMenuGroup>
-          <ContextMenuItem onClick={() => actions.close(tab.projectId)}>Close</ContextMenuItem>
+          <ContextMenuItem onClick={() => actions.close(tab.projectId)}>Закрыть</ContextMenuItem>
           <ContextMenuItem
             disabled={!canCloseOthers}
             onClick={() => actions.closeOthers(tab.projectId)}
           >
-            Close others
+            Закрыть другие
           </ContextMenuItem>
-          <ContextMenuItem onClick={actions.closeAll}>Close all</ContextMenuItem>
+          <ContextMenuItem onClick={actions.closeAll}>Закрыть все</ContextMenuItem>
         </ContextMenuGroup>
       </ContextMenuContent>
     </ContextMenu>

@@ -10,7 +10,7 @@ import { useAddMember, useMembers, useRemoveMember, useUpdateMember } from "@/ap
 import type { Member, Project } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
-import { RoleBadge } from "@/components/role-badge";
+import { ROLE_LABEL, RoleBadge } from "@/components/role-badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,11 +34,11 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { toastError } from "@/lib/notify";
+import { errorMessage, toastError } from "@/lib/notify";
 import { initials } from "@/shell/UserMenu";
 
 const ROLE_ITEMS = ROLES.map((role) => ({
-  label: role.charAt(0).toUpperCase() + role.slice(1),
+  label: ROLE_LABEL[role],
   value: role,
 }));
 
@@ -56,11 +56,11 @@ export function ShareDialog({ project, open, onOpenChange, onLeft }: ShareDialog
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Share “{project.name}”</DialogTitle>
+          <DialogTitle>Доступ к «{project.name}»</DialogTitle>
           <DialogDescription>
             {isOwner
-              ? "Invite people who have signed in to scribble at least once."
-              : "Only owners can invite people or change roles."}
+              ? "Пригласить можно тех, кто хотя бы раз входил в scribble."
+              : "Приглашать участников и менять роли могут только владельцы."}
           </DialogDescription>
         </DialogHeader>
         {isOwner && <InviteForm projectId={project.id} />}
@@ -89,7 +89,7 @@ function RoleSelect({
       disabled={disabled}
       onValueChange={(next) => next && onChange(next as Role)}
     >
-      <SelectTrigger aria-label={label} className="w-24">
+      <SelectTrigger aria-label={label} className="w-28">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -117,7 +117,7 @@ function InviteForm({ projectId }: { projectId: string }) {
   const onSubmit = (values: InviteMember) =>
     addMember.mutate(values, {
       onSuccess: (member) => {
-        toast.success(`Added ${member.name} as ${member.role}`);
+        toast.success(`Участник ${member.name} добавлен: ${ROLE_LABEL[member.role].toLowerCase()}`);
         form.reset({ email: "", role: values.role });
       },
       onError: (error) => {
@@ -128,11 +128,11 @@ function InviteForm({ projectId }: { projectId: string }) {
           form.setError("email", {
             message:
               error.code === "user_not_found"
-                ? "No user with this email yet. They need to sign in once first."
-                : "Already a member of this project.",
+                ? "Пользователь с таким email не найден. Ему нужно хотя бы раз войти в scribble."
+                : "Уже участник этого проекта.",
           });
         } else {
-          toastError(error, "Could not add the member");
+          toastError(error, "Не удалось добавить участника");
         }
       },
     });
@@ -141,7 +141,7 @@ function InviteForm({ projectId }: { projectId: string }) {
     <form onSubmit={form.handleSubmit(onSubmit)} className="flex items-start gap-2">
       <Field data-invalid={emailError ? true : undefined} className="flex-1">
         <FieldLabel htmlFor={emailId} className="sr-only">
-          Email
+          Электронная почта
         </FieldLabel>
         <Input
           id={emailId}
@@ -157,7 +157,7 @@ function InviteForm({ projectId }: { projectId: string }) {
         control={form.control}
         name="role"
         render={({ field }) => (
-          <RoleSelect value={field.value} onChange={field.onChange} label="Role for the invite" />
+          <RoleSelect value={field.value} onChange={field.onChange} label="Роль приглашённого" />
         )}
       />
       <Button type="submit" disabled={addMember.isPending}>
@@ -166,7 +166,7 @@ function InviteForm({ projectId }: { projectId: string }) {
         ) : (
           <Icon icon={IconUserPlus} data-icon="inline-start" />
         )}
-        Invite
+        Пригласить
       </Button>
     </form>
   );
@@ -199,14 +199,16 @@ function MemberList({
   }
   if (members.isError) {
     return (
-      <p className="text-xs text-destructive">Could not load members: {members.error.message}</p>
+      <p className="text-xs text-destructive">
+        Не удалось загрузить участников: {errorMessage(members.error)}
+      </p>
     );
   }
 
   return (
     <>
       <ScrollArea className="max-h-72">
-        <ul aria-label="Members" className="flex flex-col gap-1 pr-2">
+        <ul aria-label="Участники" className="flex flex-col gap-1 pr-2">
           {members.data.map((member) => {
             const isMe = member.userId === myId;
             return (
@@ -217,21 +219,24 @@ function MemberList({
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm font-medium">
                     {member.name}
-                    {isMe && <span className="font-normal text-muted-foreground"> (you)</span>}
+                    {isMe && <span className="font-normal text-muted-foreground"> (вы)</span>}
                   </span>
                   <span className="truncate text-xs text-muted-foreground">{member.email}</span>
                 </div>
                 {isOwner ? (
                   <RoleSelect
                     value={member.role}
-                    label={`Role of ${member.name}`}
+                    label={`Роль участника ${member.name}`}
                     disabled={update.isPending}
                     onChange={(role) =>
                       update.mutate(
                         { userId: member.userId, role },
                         {
-                          onSuccess: () => toast.success(`${member.name} is now ${role}`),
-                          onError: (error) => toastError(error, "Could not change the role"),
+                          onSuccess: () =>
+                            toast.success(
+                              `Роль участника ${member.name}: ${ROLE_LABEL[role].toLowerCase()}`,
+                            ),
+                          onError: (error) => toastError(error, "Не удалось изменить роль"),
                         },
                       )
                     }
@@ -240,8 +245,8 @@ function MemberList({
                   <RoleBadge role={member.role} />
                 )}
                 {(isOwner || isMe) && (
-                  <Button variant="ghost" className="w-16" onClick={() => setRemoving(member)}>
-                    {isMe ? "Leave" : "Remove"}
+                  <Button variant="ghost" className="w-20" onClick={() => setRemoving(member)}>
+                    {isMe ? "Выйти" : "Удалить"}
                   </Button>
                 )}
               </li>
@@ -252,13 +257,15 @@ function MemberList({
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
-        title={leaving ? `Leave “${project.name}”?` : `Remove ${removing?.name ?? ""}?`}
+        title={
+          leaving ? `Покинуть «${project.name}»?` : `Удалить ${removing?.name ?? ""} из проекта?`
+        }
         description={
           leaving
-            ? "You lose access to this project until an owner invites you again."
-            : "They lose access to this project, including any page they have open."
+            ? "Вы потеряете доступ к проекту, пока владелец снова вас не пригласит."
+            : "Участник потеряет доступ к проекту, включая открытые страницы."
         }
-        confirmLabel={leaving ? "Leave project" : "Remove"}
+        confirmLabel={leaving ? "Покинуть проект" : "Удалить"}
         destructive
         onConfirm={() => {
           const member = removing;
@@ -268,14 +275,14 @@ function MemberList({
           remove.mutate(member.userId, {
             onSuccess: () => {
               if (member.userId === myId) {
-                toast.success(`You left “${project.name}”`);
+                toast.success(`Вы покинули проект «${project.name}»`);
                 closeDialog();
                 onLeft();
               } else {
-                toast.success(`Removed ${member.name}`);
+                toast.success(`Участник ${member.name} удалён из проекта`);
               }
             },
-            onError: (error) => toastError(error, "Could not remove the member"),
+            onError: (error) => toastError(error, "Не удалось удалить участника"),
           });
         }}
       />

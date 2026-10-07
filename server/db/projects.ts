@@ -78,7 +78,7 @@ export async function createProject(
       created_at: Date;
       updated_at: Date;
     }>(
-      `insert into pages (project_id, name, position, created_by) values ($1, 'Page 1', 0, $2)
+      `insert into pages (project_id, name, position, created_by) values ($1, 'Страница 1', 0, $2)
        returning id, name, position, created_at, updated_at`,
       [project.id, userId],
     );

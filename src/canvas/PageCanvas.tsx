@@ -38,17 +38,17 @@ import { useDefaultStyle } from "./style-defaults";
 const COLLAB_URL = import.meta.env.VITE_COLLAB_URL ?? "ws://127.0.0.1:1234";
 
 const STATUS: Record<Exclude<CollabStatus, "unauthorized">, string> = {
-  connecting: "Connecting…",
-  synced: "Live",
-  disconnected: "Reconnecting…",
+  connecting: "Подключение…",
+  synced: "Онлайн",
+  disconnected: "Переподключение…",
 };
 
 const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPointer }[] = [
-  { tool: "select", label: "Select", shortcut: "V", icon: IconPointer },
-  { tool: "rect", label: "Rectangle", shortcut: "R", icon: IconSquare },
-  { tool: "ellipse", label: "Ellipse", shortcut: "O", icon: IconCircle },
-  { tool: "triangle", label: "Triangle", shortcut: "T", icon: IconTriangle },
-  { tool: "line", label: "Line", shortcut: "L", icon: IconLine },
+  { tool: "select", label: "Выделение", shortcut: "V", icon: IconPointer },
+  { tool: "rect", label: "Прямоугольник", shortcut: "R", icon: IconSquare },
+  { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: IconCircle },
+  { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle },
+  { tool: "line", label: "Линия", shortcut: "L", icon: IconLine },
 ];
 
 const ZOOM_STEP = 1.25;
@@ -136,9 +136,10 @@ export function PageCanvas({
           <EmptyMedia variant="icon">
             <Icon icon={IconLock} />
           </EmptyMedia>
-          <EmptyTitle role="alert">Page deleted or access revoked</EmptyTitle>
+          <EmptyTitle role="alert">Страница удалена или доступ закрыт</EmptyTitle>
           <EmptyDescription>
-            This page is no longer available to you. Pick another page or ask the owner for access.
+            Эта страница вам больше недоступна. Выберите другую страницу или запросите доступ у
+            владельца.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -151,7 +152,7 @@ export function PageCanvas({
         <div ref={hostRef} className="absolute inset-0" />
 
         <div aria-live="polite" className="absolute top-2 right-2 flex items-center gap-1">
-          {readOnly && status === "synced" && <Badge variant="outline">View only</Badge>}
+          {readOnly && status === "synced" && <Badge variant="outline">Только просмотр</Badge>}
           <Badge variant={status === "synced" ? "secondary" : "outline"}>
             {status !== "synced" && <Spinner data-icon="inline-start" />}
             {STATUS[status]}
@@ -160,7 +161,7 @@ export function PageCanvas({
 
         <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
           <ToggleGroup
-            aria-label="Tools"
+            aria-label="Инструменты"
             spacing={1}
             value={[state.tool]}
             onValueChange={(value: string[]) => {
@@ -196,7 +197,7 @@ export function PageCanvas({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Undo"
+                  aria-label="Отменить"
                   disabled={locked || !state.canUndo}
                   onClick={() => editorRef.current?.undo()}
                 />
@@ -205,7 +206,7 @@ export function PageCanvas({
               <Icon icon={IconArrowBackUp} />
             </TooltipTrigger>
             <TooltipContent side="top">
-              Undo <Kbd>⌘Z</Kbd>
+              Отменить <Kbd>⌘Z</Kbd>
             </TooltipContent>
           </Tooltip>
           <Tooltip>
@@ -214,7 +215,7 @@ export function PageCanvas({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Redo"
+                  aria-label="Повторить"
                   disabled={locked || !state.canRedo}
                   onClick={() => editorRef.current?.redo()}
                 />
@@ -223,7 +224,7 @@ export function PageCanvas({
               <Icon icon={IconArrowForwardUp} />
             </TooltipTrigger>
             <TooltipContent side="top">
-              Redo <Kbd>⇧⌘Z</Kbd>
+              Повторить <Kbd>⇧⌘Z</Kbd>
             </TooltipContent>
           </Tooltip>
           <Separator orientation="vertical" className="mx-1 h-6" />
@@ -233,7 +234,7 @@ export function PageCanvas({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Zoom out"
+                  aria-label="Отдалить"
                   onClick={() => editorRef.current?.zoomBy(1 / ZOOM_STEP)}
                 />
               }
@@ -241,7 +242,7 @@ export function PageCanvas({
               <Icon icon={IconZoomOut} />
             </TooltipTrigger>
             <TooltipContent side="top">
-              Zoom out <Kbd>⌘ scroll</Kbd>
+              Отдалить <Kbd>⌘ + колесо</Kbd>
             </TooltipContent>
           </Tooltip>
           <Tooltip>
@@ -256,7 +257,7 @@ export function PageCanvas({
             >
               {Math.round(state.zoom * 100)}%
             </TooltipTrigger>
-            <TooltipContent side="top">Reset to 100%</TooltipContent>
+            <TooltipContent side="top">Сбросить до 100%</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger
@@ -264,7 +265,7 @@ export function PageCanvas({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Zoom in"
+                  aria-label="Приблизить"
                   onClick={() => editorRef.current?.zoomBy(ZOOM_STEP)}
                 />
               }
@@ -272,7 +273,7 @@ export function PageCanvas({
               <Icon icon={IconZoomIn} />
             </TooltipTrigger>
             <TooltipContent side="top">
-              Zoom in <Kbd>⌘ scroll</Kbd>
+              Приблизить <Kbd>⌘ + колесо</Kbd>
             </TooltipContent>
           </Tooltip>
         </div>
@@ -284,7 +285,7 @@ export function PageCanvas({
           onArrange={state.selection ? (op) => editorRef.current?.arrangeSelection(op) : undefined}
           title={
             state.selection && state.selection.ids.length > 1
-              ? `${state.selection.ids.length} selected`
+              ? `Выбрано: ${state.selection.ids.length}`
               : undefined
           }
           style={state.selection?.style ?? defaultStyle}

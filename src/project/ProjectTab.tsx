@@ -49,7 +49,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { toastError } from "@/lib/notify";
+import { errorMessage, toastError } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
@@ -105,20 +105,20 @@ function ProjectUnavailable({
           <Icon icon={IconLock} />
         </EmptyMedia>
         <EmptyTitle role="alert">
-          {gone ? "Project not available" : "Could not load the project"}
+          {gone ? "Проект недоступен" : "Не удалось загрузить проект"}
         </EmptyTitle>
         <EmptyDescription>
-          {gone ? "It was deleted, or you no longer have access to it." : error.message}
+          {gone ? "Он удалён, или у вас больше нет к нему доступа." : errorMessage(error)}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
         {gone ? (
           <Button variant="outline" onClick={() => actions.forget(projectId)}>
-            Close tab
+            Закрыть вкладку
           </Button>
         ) : (
           <Button variant="outline" onClick={retry}>
-            Retry
+            Повторить
           </Button>
         )}
       </EmptyContent>
@@ -180,7 +180,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label={collapsed ? "Show sidebar" : "Hide sidebar"}
+                aria-label={collapsed ? "Показать боковую панель" : "Скрыть боковую панель"}
                 aria-pressed={!collapsed}
                 onClick={toggleSidebar}
               />
@@ -188,7 +188,9 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
           >
             <Icon icon={IconLayoutSidebar} />
           </TooltipTrigger>
-          <TooltipContent>{collapsed ? "Show sidebar" : "Hide sidebar"}</TooltipContent>
+          <TooltipContent>
+            {collapsed ? "Показать боковую панель" : "Скрыть боковую панель"}
+          </TooltipContent>
         </Tooltip>
         <Separator orientation="vertical" className="h-4" />
         <h1 className="truncate text-sm font-semibold">{project.name}</h1>
@@ -199,44 +201,44 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <div className="ml-auto flex items-center gap-1">
           <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={IconUsers} data-icon="inline-start" />
-            Share
+            Поделиться
           </Button>
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger
                 render={
                   <DropdownMenuTrigger
-                    render={<Button variant="ghost" size="icon" aria-label="Project actions" />}
+                    render={<Button variant="ghost" size="icon" aria-label="Действия с проектом" />}
                   />
                 }
               >
                 <Icon icon={IconDots} />
               </TooltipTrigger>
-              <TooltipContent>Project actions</TooltipContent>
+              <TooltipContent>Действия с проектом</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="end" className="min-w-44">
               <DropdownMenuGroup>
                 {isOwner && (
                   <DropdownMenuItem onClick={() => setDialog("rename")}>
                     <Icon icon={IconPencil} />
-                    Rename project
+                    Переименовать проект
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onClick={() => actions.close(project.id)}>
                   <Icon icon={IconX} />
-                  Close tab
+                  Закрыть вкладку
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
                 <DropdownMenuItem onClick={() => setDialog("leave")}>
                   <Icon icon={IconLogout} />
-                  Leave project
+                  Покинуть проект
                 </DropdownMenuItem>
                 {isOwner && (
                   <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
                     <Icon icon={IconTrash} />
-                    Delete project
+                    Удалить проект
                   </DropdownMenuItem>
                 )}
               </DropdownMenuGroup>
@@ -290,50 +292,50 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
       <NameDialog
         open={dialog === "rename"}
         onOpenChange={(open) => setDialog(open ? "rename" : null)}
-        title="Rename project"
-        label="Project name"
-        submitLabel="Rename"
+        title="Переименовать проект"
+        label="Название проекта"
+        submitLabel="Переименовать"
         initialName={project.name}
         pending={renameProject.isPending}
         onSubmit={(name) =>
           renameProject.mutate(name, {
             onSuccess: () => setDialog(null),
-            onError: (error) => toastError(error, "Could not rename the project"),
+            onError: (error) => toastError(error, "Не удалось переименовать проект"),
           })
         }
       />
       <ConfirmDialog
         open={dialog === "delete"}
         onOpenChange={(open) => setDialog(open ? "delete" : null)}
-        title={`Delete “${project.name}”?`}
-        description="All pages and components are deleted for every member. This cannot be undone."
-        confirmLabel="Delete project"
+        title={`Удалить «${project.name}»?`}
+        description="Все страницы и компоненты будут удалены для всех участников. Это действие нельзя отменить."
+        confirmLabel="Удалить проект"
         destructive
         onConfirm={() =>
           deleteProject.mutate(project.id, {
             onSuccess: () => {
-              toast.success(`Deleted “${project.name}”`);
+              toast.success(`Проект «${project.name}» удалён`);
               actions.forget(project.id);
             },
-            onError: (error) => toastError(error, "Could not delete the project"),
+            onError: (error) => toastError(error, "Не удалось удалить проект"),
           })
         }
       />
       <ConfirmDialog
         open={dialog === "leave"}
         onOpenChange={(open) => setDialog(open ? "leave" : null)}
-        title={`Leave “${project.name}”?`}
-        description="You lose access to this project until an owner invites you again."
-        confirmLabel="Leave project"
+        title={`Покинуть «${project.name}»?`}
+        description="Вы потеряете доступ к проекту, пока владелец снова вас не пригласит."
+        confirmLabel="Покинуть проект"
         destructive
         onConfirm={() =>
           myId &&
           removeMember.mutate(myId, {
             onSuccess: () => {
-              toast.success(`You left “${project.name}”`);
+              toast.success(`Вы покинули проект «${project.name}»`);
               actions.forget(project.id);
             },
-            onError: (error) => toastError(error, "Could not leave the project"),
+            onError: (error) => toastError(error, "Не удалось покинуть проект"),
           })
         }
       />

@@ -26,7 +26,7 @@ export function initials(name: string): string {
 export function UserMenu() {
   const auth = useAuth();
   const profile = auth.user?.profile;
-  const name = profile?.preferred_username ?? profile?.email ?? "Account";
+  const name = profile?.preferred_username ?? profile?.email ?? "Аккаунт";
 
   return (
     <DropdownMenu>
@@ -34,7 +34,7 @@ export function UserMenu() {
         <TooltipTrigger
           render={
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon" aria-label="Account" />}
+              render={<Button variant="ghost" size="icon" aria-label="Аккаунт" />}
             />
           }
         >
@@ -57,7 +57,7 @@ export function UserMenu() {
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={() => void auth.signoutRedirect()}>
             <Icon icon={IconLogout} />
-            Sign out
+            Выйти
           </DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>

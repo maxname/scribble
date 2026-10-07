@@ -17,7 +17,7 @@ export function AuthGate() {
   if (auth.isLoading) {
     return (
       <div className="flex h-svh items-center justify-center">
-        <Spinner aria-label="Loading" />
+        <Spinner aria-label="Загрузка" />
       </div>
     );
   }
@@ -31,16 +31,16 @@ export function AuthGate() {
             <CardDescription>
               {auth.error ? (
                 <span role="alert" className="text-destructive">
-                  Authentication error: {auth.error.message}
+                  Ошибка входа: {auth.error.message}
                 </span>
               ) : (
-                "Collaborative diagrams. Sign in to see your projects."
+                "Совместная работа над диаграммами. Войдите, чтобы открыть свои проекты."
               )}
             </CardDescription>
           </CardHeader>
           <CardFooter>
             <Button className="w-full" onClick={signIn}>
-              {auth.error ? "Try again" : "Sign in"}
+              {auth.error ? "Повторить" : "Войти"}
             </Button>
           </CardFooter>
         </Card>

@@ -67,11 +67,11 @@ function NotFound() {
   return (
     <Empty className="h-full">
       <EmptyHeader>
-        <EmptyTitle>Page not found</EmptyTitle>
+        <EmptyTitle>Страница не найдена</EmptyTitle>
       </EmptyHeader>
       <EmptyContent>
         <Button variant="outline" nativeButton={false} render={<Link to="/" />}>
-          Go home
+          На главную
         </Button>
       </EmptyContent>
     </Empty>

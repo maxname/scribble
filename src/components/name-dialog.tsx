@@ -78,7 +78,7 @@ function NameForm({
         </Field>
       </FieldGroup>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <DialogClose render={<Button variant="outline" />}>Отмена</DialogClose>
         <Button type="submit" disabled={pending}>
           {pending && <Spinner data-icon="inline-start" />}
           {submitLabel}

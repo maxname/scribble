@@ -67,10 +67,10 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
   const [deleting, setDeleting] = useState<Page | null>(null);
 
   const addPage = () => {
-    const name = `Page ${(pages?.length ?? 0) + 1}`;
+    const name = `Страница ${(pages?.length ?? 0) + 1}`;
     createPage.mutate(name, {
       onSuccess: (page) => void navigate(projectPath(projectId, page.id)),
-      onError: (error) => toastError(error, "Could not add a page"),
+      onError: (error) => toastError(error, "Не удалось добавить страницу"),
     });
   };
 
@@ -87,7 +87,9 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
       const from = ids.indexOf(page.id);
       const to = action === "up" ? from - 1 : from + 1;
       [ids[from], ids[to]] = [ids[to] as string, ids[from] as string];
-      reorder.mutate(ids, { onError: (error) => toastError(error, "Could not move the page") });
+      reorder.mutate(ids, {
+        onError: (error) => toastError(error, "Не удалось переместить страницу"),
+      });
     }
   };
 
@@ -96,7 +98,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
       <div className="flex flex-col gap-1 p-2">
         <Collapsible defaultOpen>
           <div className="flex items-center justify-between">
-            <SectionTrigger>Pages</SectionTrigger>
+            <SectionTrigger>Страницы</SectionTrigger>
             {canEdit && (
               <Tooltip>
                 <TooltipTrigger
@@ -104,7 +106,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label="Add page"
+                      aria-label="Добавить страницу"
                       disabled={createPage.isPending}
                       onClick={addPage}
                     />
@@ -112,7 +114,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
                 >
                   <Icon icon={IconPlus} />
                 </TooltipTrigger>
-                <TooltipContent>Add page</TooltipContent>
+                <TooltipContent>Добавить страницу</TooltipContent>
               </Tooltip>
             )}
           </div>
@@ -123,7 +125,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
                 <Skeleton className="h-8" />
               </div>
             ) : (
-              <nav aria-label="Pages" className="flex flex-col gap-px py-1">
+              <nav aria-label="Страницы" className="flex flex-col gap-px py-1">
                 {pages.map((page, index) => (
                   <PageRow
                     key={page.id}
@@ -148,9 +150,9 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
       <NameDialog
         open={renaming !== null}
         onOpenChange={(open) => !open && setRenaming(null)}
-        title="Rename page"
-        label="Page name"
-        submitLabel="Rename"
+        title="Переименовать страницу"
+        label="Название страницы"
+        submitLabel="Переименовать"
         initialName={renaming?.name}
         pending={renamePage.isPending}
         onSubmit={(name) =>
@@ -159,7 +161,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
             { pageId: renaming.id, name },
             {
               onSuccess: () => setRenaming(null),
-              onError: (error) => toastError(error, "Could not rename the page"),
+              onError: (error) => toastError(error, "Не удалось переименовать страницу"),
             },
           )
         }
@@ -167,9 +169,9 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title={`Delete “${deleting?.name ?? ""}”?`}
-        description="The page and its canvas are deleted for everyone in the project."
-        confirmLabel="Delete page"
+        title={`Удалить «${deleting?.name ?? ""}»?`}
+        description="Страница и её холст будут удалены для всех участников проекта."
+        confirmLabel="Удалить страницу"
         destructive
         onConfirm={() => {
           const page = deleting;
@@ -178,12 +180,12 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
           }
           deletePage.mutate(page.id, {
             onSuccess: () => {
-              toast.success(`Deleted “${page.name}”`);
+              toast.success(`Страница «${page.name}» удалена`);
               if (page.id === activePageId) {
                 void navigate(projectPath(projectId), { replace: true });
               }
             },
-            onError: (error) => toastError(error, "Could not delete the page"),
+            onError: (error) => toastError(error, "Не удалось удалить страницу"),
           });
         }}
       />
@@ -225,7 +227,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label={`Actions for ${page.name}`}
+                aria-label={`Действия со страницей ${page.name}`}
                 className="opacity-0 group-hover/page:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
               />
             }
@@ -281,22 +283,22 @@ function PageMenuItems({
       <Group>
         <Item onClick={() => onAction("rename")}>
           <Icon icon={IconPencil} />
-          Rename
+          Переименовать
         </Item>
         <Item disabled={first} onClick={() => onAction("up")}>
           <Icon icon={IconChevronUp} />
-          Move up
+          Переместить вверх
         </Item>
         <Item disabled={last} onClick={() => onAction("down")}>
           <Icon icon={IconChevronDown} />
-          Move down
+          Переместить вниз
         </Item>
       </Group>
       <Separator />
       <Group>
         <Item variant="destructive" disabled={only} onClick={() => onAction("delete")}>
           <Icon icon={IconTrash} />
-          {only ? "Last page can't be deleted" : "Delete"}
+          {only ? "Последнюю страницу нельзя удалить" : "Удалить"}
         </Item>
       </Group>
     </>
@@ -308,7 +310,7 @@ function ComponentsSection({ projectId }: { projectId: string }) {
   const components = useComponents(projectId);
   return (
     <Collapsible defaultOpen>
-      <SectionTrigger>Components</SectionTrigger>
+      <SectionTrigger>Компоненты</SectionTrigger>
       <CollapsibleContent>
         {components.isPending ? (
           <Skeleton className="my-1 h-8" />
@@ -326,7 +328,8 @@ function ComponentsSection({ projectId }: { projectId: string }) {
           </ul>
         ) : (
           <p className="px-2 py-1 text-sm text-muted-foreground">
-            No components yet. Canvas elements can be turned into reusable components.
+            Компонентов пока нет. Элементы холста можно превратить в компоненты для повторного
+            использования.
           </p>
         )}
       </CollapsibleContent>

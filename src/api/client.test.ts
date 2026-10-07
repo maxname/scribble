@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, createApiClient } from "./client";
+import { ApiError, createApiClient, localizeApiError } from "./client";
 
 function respond(status: number, body?: unknown, raw?: string) {
   return new Response(raw ?? (body === undefined ? null : JSON.stringify(body)), { status });
@@ -51,7 +51,7 @@ describe("createApiClient", () => {
       respond(400, {
         error: {
           code: "validation",
-          message: "name must be 1-120 characters",
+          message: "Название должно содержать от 1 до 120 символов",
           details: { field: "name" },
         },
       }),
@@ -81,5 +81,29 @@ describe("createApiClient", () => {
     ]);
     await expect(api.get("/me")).rejects.toMatchObject({ status: 401, code: "unauthorized" });
     expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("localizeApiError", () => {
+  it("translates known codes", () => {
+    expect(localizeApiError(409, "last_owner", "x")).toBe(
+      "В проекте должен остаться хотя бы один владелец.",
+    );
+    expect(new ApiError(403, "forbidden", "not allowed for your role").message).toBe(
+      "Недостаточно прав для этого действия.",
+    );
+  });
+
+  it("names what was not found", () => {
+    expect(localizeApiError(404, "not_found", "page not found")).toBe("Страница не найдена.");
+    expect(localizeApiError(404, "not_found", "route not found")).toBe("Не найдено.");
+  });
+
+  it("keeps validation messages and unknown codes as sent, and the raw message", () => {
+    expect(localizeApiError(400, "validation", "Введите корректный email")).toBe(
+      "Введите корректный email",
+    );
+    expect(localizeApiError(400, "bad_request", "odd")).toBe("odd");
+    expect(new ApiError(409, "last_page", "raw").serverMessage).toBe("raw");
   });
 });

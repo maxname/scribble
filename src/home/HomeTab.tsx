@@ -45,14 +45,14 @@ import {
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { toastError } from "@/lib/notify";
+import { errorMessage, toastError } from "@/lib/notify";
 import { useTabs } from "@/tabs/store";
 import { filterProjects, formatRelative, type ProjectFilter, type ProjectSort } from "./filter";
 import { type ProjectView, useHomePrefs } from "./prefs";
 
 const SORT_ITEMS = [
-  { label: "Last updated", value: "updated" },
-  { label: "Name", value: "name" },
+  { label: "По дате", value: "updated" },
+  { label: "По названию", value: "name" },
 ];
 
 const projectPath = (project: Project) => `/projects/${project.id}`;
@@ -81,25 +81,25 @@ export function HomeTab() {
     createProject.mutate(name, {
       onSuccess: (project) => {
         setCreating(false);
-        toast.success(`Created “${project.name}”`);
+        toast.success(`Проект «${project.name}» создан`);
         rememberTab(project);
         void navigate(projectPath(project));
       },
-      onError: (error) => toastError(error, "Could not create the project"),
+      onError: (error) => toastError(error, "Не удалось создать проект"),
     });
 
   return (
     <ScrollArea className="h-full">
       <div className="mx-auto flex max-w-6xl flex-col gap-5 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="mr-auto font-heading text-base font-semibold">Projects</h1>
+          <h1 className="mr-auto font-heading text-base font-semibold">Проекты</h1>
           <InputGroup className="w-56">
             <InputGroupAddon>
               <Icon icon={IconSearch} />
             </InputGroupAddon>
             <InputGroupInput
-              aria-label="Search projects"
-              placeholder="Search projects"
+              aria-label="Поиск проектов"
+              placeholder="Поиск проектов"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -107,7 +107,7 @@ export function HomeTab() {
           <ToggleGroup
             variant="outline"
             spacing={0}
-            aria-label="Filter projects"
+            aria-label="Фильтр проектов"
             value={[filter]}
             onValueChange={(value: string[]) => {
               const next = value[0] as ProjectFilter | undefined;
@@ -116,16 +116,16 @@ export function HomeTab() {
               }
             }}
           >
-            <ToggleGroupItem value="all">All</ToggleGroupItem>
-            <ToggleGroupItem value="mine">Mine</ToggleGroupItem>
-            <ToggleGroupItem value="shared">Shared</ToggleGroupItem>
+            <ToggleGroupItem value="all">Все</ToggleGroupItem>
+            <ToggleGroupItem value="mine">Мои</ToggleGroupItem>
+            <ToggleGroupItem value="shared">Общие</ToggleGroupItem>
           </ToggleGroup>
           <Select
             items={SORT_ITEMS}
             value={sort}
             onValueChange={(value) => set({ sort: value as ProjectSort })}
           >
-            <SelectTrigger aria-label="Sort projects" className="w-32">
+            <SelectTrigger aria-label="Сортировка проектов" className="w-32">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -141,7 +141,7 @@ export function HomeTab() {
           <ToggleGroup
             variant="outline"
             spacing={0}
-            aria-label="Layout"
+            aria-label="Вид"
             value={[view]}
             onValueChange={(value: string[]) => {
               const next = value[0] as ProjectView | undefined;
@@ -151,21 +151,21 @@ export function HomeTab() {
             }}
           >
             <Tooltip>
-              <TooltipTrigger render={<ToggleGroupItem value="grid" aria-label="Grid" />}>
+              <TooltipTrigger render={<ToggleGroupItem value="grid" aria-label="Плитка" />}>
                 <Icon icon={IconLayoutGrid} />
               </TooltipTrigger>
-              <TooltipContent>Grid</TooltipContent>
+              <TooltipContent>Плитка</TooltipContent>
             </Tooltip>
             <Tooltip>
-              <TooltipTrigger render={<ToggleGroupItem value="list" aria-label="List" />}>
+              <TooltipTrigger render={<ToggleGroupItem value="list" aria-label="Список" />}>
                 <Icon icon={IconList} />
               </TooltipTrigger>
-              <TooltipContent>List</TooltipContent>
+              <TooltipContent>Список</TooltipContent>
             </Tooltip>
           </ToggleGroup>
           <Button onClick={() => setCreating(true)}>
             <Icon icon={IconPlus} data-icon="inline-start" />
-            New project
+            Новый проект
           </Button>
         </div>
 
@@ -174,12 +174,12 @@ export function HomeTab() {
         ) : projects.isError ? (
           <Empty className="border">
             <EmptyHeader>
-              <EmptyTitle>Could not load projects</EmptyTitle>
-              <EmptyDescription>{projects.error.message}</EmptyDescription>
+              <EmptyTitle>Не удалось загрузить проекты</EmptyTitle>
+              <EmptyDescription>{errorMessage(projects.error)}</EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <Button variant="outline" onClick={() => void projects.refetch()}>
-                Retry
+                Повторить
               </Button>
             </EmptyContent>
           </Empty>
@@ -189,15 +189,15 @@ export function HomeTab() {
               <EmptyMedia variant="icon">
                 <Icon icon={IconFolder} />
               </EmptyMedia>
-              <EmptyTitle>No projects yet</EmptyTitle>
+              <EmptyTitle>Проектов пока нет</EmptyTitle>
               <EmptyDescription>
-                Create a project, then add pages to it and invite people to collaborate.
+                Создайте проект, добавьте в него страницы и пригласите коллег к совместной работе.
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <Button onClick={() => setCreating(true)}>
                 <Icon icon={IconPlus} data-icon="inline-start" />
-                New project
+                Новый проект
               </Button>
             </EmptyContent>
           </Empty>
@@ -206,13 +206,13 @@ export function HomeTab() {
             {!filtered && <RecentProjects projects={list} />}
             <section className="flex flex-col gap-2">
               <h2 className="text-xs font-medium text-muted-foreground">
-                {filtered ? `${visible.length} of ${list.length} projects` : "All projects"}
+                {filtered ? `Найдено: ${visible.length} из ${list.length}` : "Все проекты"}
               </h2>
               {visible.length === 0 ? (
                 <Empty className="border">
                   <EmptyHeader>
-                    <EmptyTitle>No matching projects</EmptyTitle>
-                    <EmptyDescription>Try another search or filter.</EmptyDescription>
+                    <EmptyTitle>Ничего не найдено</EmptyTitle>
+                    <EmptyDescription>Измените запрос или фильтр.</EmptyDescription>
                   </EmptyHeader>
                   <EmptyContent>
                     <Button
@@ -222,7 +222,7 @@ export function HomeTab() {
                         set({ filter: "all" });
                       }}
                     >
-                      Clear filters
+                      Сбросить фильтры
                     </Button>
                   </EmptyContent>
                 </Empty>
@@ -239,10 +239,10 @@ export function HomeTab() {
       <NameDialog
         open={creating}
         onOpenChange={setCreating}
-        title="New project"
-        description="Projects hold pages and a shared component library."
-        label="Name"
-        submitLabel="Create project"
+        title="Новый проект"
+        description="Проект содержит страницы и общую библиотеку компонентов."
+        label="Название"
+        submitLabel="Создать проект"
         pending={createProject.isPending}
         onSubmit={onCreate}
       />
@@ -264,7 +264,7 @@ function RecentProjects({ projects }: { projects: Project[] }) {
     <section className="flex flex-col gap-2">
       <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         <Icon icon={IconClock} className="size-4" />
-        Recent
+        Недавние
       </h2>
       <div className="flex flex-wrap gap-2">
         {items.map((project) => (
@@ -304,7 +304,7 @@ function ProjectGrid({ projects }: { projects: Project[] }) {
                 {project.name}
               </Link>
             </CardTitle>
-            <CardDescription>Updated {formatRelative(project.updatedAt, now)}</CardDescription>
+            <CardDescription>Изменён {formatRelative(project.updatedAt, now)}</CardDescription>
             <CardAction>
               <RoleBadge role={project.role} />
             </CardAction>
@@ -322,9 +322,9 @@ function ProjectTable({ projects }: { projects: Project[] }) {
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead className="w-24">Role</TableHead>
-            <TableHead className="w-40">Updated</TableHead>
+            <TableHead>Название</TableHead>
+            <TableHead className="w-24">Роль</TableHead>
+            <TableHead className="w-40">Изменён</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

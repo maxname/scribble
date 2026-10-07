@@ -32,7 +32,7 @@ describe("nameSchema", () => {
     const result = nameBodySchema.safeParse({ name: " " });
     expect(result.error?.issues[0]).toMatchObject({
       path: ["name"],
-      message: "name must be 1-120 characters",
+      message: "Название должно содержать от 1 до 120 символов",
     });
   });
 });

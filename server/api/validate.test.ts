@@ -22,7 +22,7 @@ describe("parseInput", () => {
   it("reports the failing field and the schema's message", () => {
     const error = errorOf(() => parseInput(nameBodySchema, { name: "" }));
     expect(error.field).toBe("name");
-    expect(error.message).toBe("name must be 1-120 characters");
+    expect(error.message).toBe("Название должно содержать от 1 до 120 символов");
   });
 
   it.each([null, "x", 1, []])("reports %j as a wrong body", (body) => {
