@@ -78,9 +78,19 @@ export interface DrawOptions {
   image?: (id: string) => Texture | null;
 }
 
-// A subtle "lifted" look suitable for diagrams, not a dramatic drop shadow.
-const SHADOW_OFFSET = 1.5; // world px
-const SHADOW_BLUR = 2;
+// Shadows (world px): shapes get a subtle "lifted" look suitable for
+// diagrams, frames a sheet's shadow like Tailwind's shadow-xs (0 1px 2px
+// black at 5%; a little stronger here, as Pixi's blur spreads it thinner).
+interface ShadowLook {
+  x: number;
+  y: number;
+  blur: number;
+  alpha: { light: number; dark: number };
+}
+const SHADOWS: Record<"shape" | "frame", ShadowLook> = {
+  shape: { x: 1.5, y: 1.5, blur: 2, alpha: { light: 0.2, dark: 0.5 } },
+  frame: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
+};
 const SHADOW_COLOR = 0x000000;
 const PATTERN_WIDTH = 1;
 
@@ -124,6 +134,7 @@ export class NodeView {
   private readonly labelBackground = new Graphics();
   private readonly icons = new Container();
   private blur: BlurFilter | null = null;
+  private shadowBlur = 0;
   private gradient: FillGradient | null = null;
   // Gradients of line fades under crossing lines (freed on redraw).
   private fades: FillGradient[] = [];
@@ -136,7 +147,6 @@ export class NodeView {
   private iconKey = "";
 
   constructor() {
-    this.shadow.position.set(SHADOW_OFFSET, SHADOW_OFFSET);
     this.root.addChild(
       this.shadow,
       this.fill,
@@ -341,12 +351,16 @@ export class NodeView {
       } else if (style.strokeStyle !== "none") {
         strokeOutline(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
       }
-      this.shadow.alpha = dark ? 0.5 : 0.2;
+      const look = SHADOWS[node.type === "frame" ? "frame" : "shape"];
+      this.shadow.position.set(look.x, look.y);
+      this.shadow.alpha = dark ? look.alpha.dark : look.alpha.light;
+      this.shadowBlur = look.blur;
       if (!this.blur) {
-        this.blur = new BlurFilter({ strength: SHADOW_BLUR, quality: 2 });
-        // Pixi pads by 2× strength, which clips the tail of the blur.
-        this.blur.padding = SHADOW_BLUR * 4;
+        this.blur = new BlurFilter({ strength: look.blur, quality: 2 });
       }
+      this.blur.strength = look.blur;
+      // Pixi pads by 2× strength, which clips the tail of the blur.
+      this.blur.padding = look.blur * 4;
       this.shadow.filters = [this.blur];
     } else {
       this.shadow.filters = [];
@@ -361,7 +375,8 @@ export class NodeView {
       if (!child.visible) continue;
       const b = child.getBounds();
       if (b.width <= 0 && b.height <= 0) continue;
-      const blur = child === this.shadow && this.shadow.filters.length > 0 ? 2 * SHADOW_BLUR : 0;
+      const blur =
+        child === this.shadow && this.shadow.filters.length > 0 ? 2 * this.shadowBlur : 0;
       const part = {
         x: b.x - blur,
         y: b.y - blur,

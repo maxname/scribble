@@ -180,6 +180,7 @@ const FRAME_STYLE: NodeStyle = {
   strokeWidth: 1,
   fillStyle: "solid",
   fillColor: "paper",
+  shadow: true, // drawn as a sheet's shadow-xs (render.ts)
 };
 
 const TOOL_KEYS: Record<string, Tool> = {
