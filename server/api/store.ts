@@ -1,7 +1,16 @@
 import type { Pool } from "pg";
 import type { NodeStyleInput } from "../../shared/schemas.ts";
+import type { AssetMime } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
 import { listProjectDocumentNames } from "../db/access.ts";
+import {
+  type AssetFile,
+  type AssetRecord,
+  createAsset,
+  deleteAsset,
+  getAssetFile,
+  listAssets,
+} from "../db/assets.ts";
 import {
   type ComponentRecord,
   createComponent,
@@ -76,6 +85,17 @@ export interface ApiStore {
     userId: string,
   ): Promise<PresetRecord>;
   deletePreset(projectId: string, presetId: string): Promise<boolean>;
+
+  listAssets(projectId: string): Promise<AssetRecord[]>;
+  createAsset(
+    projectId: string,
+    name: string,
+    mime: AssetMime,
+    data: Uint8Array,
+    userId: string,
+  ): Promise<AssetRecord>;
+  getAssetFile(projectId: string, assetId: string): Promise<AssetFile | null>;
+  deleteAsset(projectId: string, assetId: string): Promise<boolean>;
 }
 
 export function createPgStore(pool: Pool): ApiStore {
@@ -111,5 +131,11 @@ export function createPgStore(pool: Pool): ApiStore {
     createPreset: (projectId, name, style, userId) =>
       createPreset(pool, projectId, name, style, userId),
     deletePreset: (projectId, presetId) => deletePreset(pool, projectId, presetId),
+
+    listAssets: (projectId) => listAssets(pool, projectId),
+    createAsset: (projectId, name, mime, data, userId) =>
+      createAsset(pool, projectId, name, mime, data, userId),
+    getAssetFile: (projectId, assetId) => getAssetFile(pool, projectId, assetId),
+    deleteAsset: (projectId, assetId) => deleteAsset(pool, projectId, assetId),
   };
 }

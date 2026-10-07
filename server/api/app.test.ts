@@ -332,3 +332,90 @@ describe("style presets", () => {
     expect(await errorOf(response)).toBe("preset_limit");
   });
 });
+
+describe("image library (assets)", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const upload = (app: ReturnType<typeof setup>["app"], body: BodyInit, query = "?name=db.png") =>
+    app.request(`/api/projects/${PID}/assets${query}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer good", "Content-Type": "application/octet-stream" },
+      body,
+    });
+  const record = {
+    id: PAGE,
+    projectId: PID,
+    name: "db.png",
+    mime: "image/png",
+    size: PNG.length,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("lets editors upload a PNG, typed by its content", async () => {
+    const createAsset = vi.fn(async () => record);
+    const { app } = setup(stubStore({ createAsset } as Partial<ApiStore>), "editor");
+    const response = await upload(app, PNG);
+    expect(response.status).toBe(201);
+    expect(createAsset).toHaveBeenCalledWith(PID, "db.png", "image/png", PNG, "alice");
+  });
+
+  it("rejects unsafe SVGs, other files, missing names and viewers", async () => {
+    const { app } = setup(stubStore(), "editor");
+    const unsafe = await upload(app, '<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>');
+    expect(unsafe.status).toBe(400);
+    expect(await errorOf(unsafe)).toBe("invalid_image");
+    expect((await upload(app, "GIF89a")).status).toBe(400);
+    expect(await errorOf(await upload(app, PNG, ""))).toBe("validation");
+
+    const viewer = setup(stubStore(), "viewer");
+    expect((await upload(viewer.app, PNG)).status).toBe(403);
+  });
+
+  it("refuses files over the size limit", async () => {
+    const { app } = setup(stubStore(), "editor");
+    const big = new Uint8Array(512 * 1024 + 1);
+    big.set(PNG);
+    const response = await upload(app, big);
+    expect(response.status).toBe(413);
+    expect(await errorOf(response)).toBe("too_large");
+  });
+
+  it("serves the bytes to every member, inert and cacheable", async () => {
+    const getAssetFile = vi.fn(async () => ({
+      mime: "image/svg+xml" as const,
+      data: Buffer.from("<svg/>"),
+    }));
+    const { request } = setup(stubStore({ getAssetFile }), "viewer");
+    const response = await request("GET", `/api/projects/${PID}/assets/${PAGE}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/svg+xml");
+    expect(response.headers.get("content-security-policy")).toContain("sandbox");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await response.text()).toBe("<svg/>");
+  });
+
+  it("lists for members, 404s missing files and deletes for editors", async () => {
+    const listAssets = vi.fn(async () => [record]);
+    const viewer = setup(stubStore({ listAssets } as Partial<ApiStore>), "viewer");
+    expect(await (await viewer.request("GET", `/api/projects/${PID}/assets`)).json()).toEqual([
+      record,
+    ]);
+    const missing = setup(stubStore({ getAssetFile: async () => null }), "viewer");
+    expect((await missing.request("GET", `/api/projects/${PID}/assets/${PAGE}`)).status).toBe(404);
+    const viewerDelete = await viewer.request("DELETE", `/api/projects/${PID}/assets/${PAGE}`);
+    expect(viewerDelete.status).toBe(403);
+    const editor = setup(stubStore({ deleteAsset: async () => true }), "editor");
+    expect((await editor.request("DELETE", `/api/projects/${PID}/assets/${PAGE}`)).status).toBe(
+      204,
+    );
+  });
+
+  it("maps the library limit to 409", async () => {
+    const createAsset = vi.fn(async () => {
+      throw new StoreError("asset_limit");
+    });
+    const { app } = setup(stubStore({ createAsset }), "owner");
+    const response = await upload(app, PNG);
+    expect(response.status).toBe(409);
+    expect(await errorOf(response)).toBe("asset_limit");
+  });
+});

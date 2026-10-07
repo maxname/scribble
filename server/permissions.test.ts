@@ -35,6 +35,9 @@ const EXPECTED: Record<Action, Record<Role, boolean>> = {
   "preset:read": { owner: true, editor: true, viewer: true },
   "preset:create": { owner: true, editor: true, viewer: false },
   "preset:delete": { owner: true, editor: true, viewer: false },
+  "asset:read": { owner: true, editor: true, viewer: true },
+  "asset:create": { owner: true, editor: true, viewer: false },
+  "asset:delete": { owner: true, editor: true, viewer: false },
 };
 
 describe("can", () => {

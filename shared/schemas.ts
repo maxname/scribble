@@ -103,4 +103,7 @@ export const nodeStyleSchema = z.object({
 export type NodeStyleInput = z.infer<typeof nodeStyleSchema>;
 
 export const createPresetSchema = z.object({ name: nameSchema, style: nodeStyleSchema });
+
+// An uploaded image's name (its file name, shown in the library).
+export const assetNameSchema = nameSchema;
 export type CreatePreset = z.infer<typeof createPresetSchema>;

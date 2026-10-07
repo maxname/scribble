@@ -5,6 +5,7 @@ import type { AuthUser } from "../auth.ts";
 import { formatDocumentName } from "../documents.ts";
 import { createDocumentStore } from "../storage.ts";
 import { getDocumentAccess, listProjectDocumentNames } from "./access.ts";
+import { createAsset, deleteAsset, getAssetFile, listAssets } from "./assets.ts";
 import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
 import { StoreError } from "./errors.ts";
 import { changeMember, getProjectRole, listMembers } from "./members.ts";
@@ -413,5 +414,26 @@ describe("style presets", () => {
       createPreset(pool, project.id, "one more", style, owner.id),
       "preset_limit",
     );
+  });
+});
+
+describe("image library (assets)", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it("stores files per project and serves their bytes", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    const { project: other } = await newProject(owner);
+    const asset = await createAsset(pool, project.id, "db.png", "image/png", png, owner.id);
+    expect(asset).toMatchObject({ name: "db.png", mime: "image/png", size: png.length });
+    expect((await listAssets(pool, project.id)).map((a) => a.id)).toEqual([asset.id]);
+    expect(await listAssets(pool, other.id)).toEqual([]);
+    const file = await getAssetFile(pool, project.id, asset.id);
+    expect(file?.mime).toBe("image/png");
+    expect(new Uint8Array(file?.data ?? [])).toEqual(png);
+    expect(await getAssetFile(pool, other.id, asset.id)).toBeNull();
+    expect(await deleteAsset(pool, other.id, asset.id)).toBe(false);
+    expect(await deleteAsset(pool, project.id, asset.id)).toBe(true);
+    expect(await listAssets(pool, project.id)).toEqual([]);
   });
 });

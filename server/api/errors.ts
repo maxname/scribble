@@ -6,7 +6,7 @@ export interface ErrorBody {
 
 // An error that maps directly to an HTTP response.
 export class HttpError extends Error {
-  readonly status: 400 | 401 | 403 | 404 | 409 | 500;
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 500;
   readonly code: string;
   readonly details?: Record<string, unknown>;
 
@@ -41,4 +41,5 @@ export const STORE_ERROR_STATUS: Record<StoreErrorCode, HttpError["status"]> = {
   order_mismatch: 409,
   email_taken: 409,
   preset_limit: 409,
+  asset_limit: 409,
 };
