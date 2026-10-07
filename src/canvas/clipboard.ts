@@ -2,7 +2,7 @@
 // custom type (so they paste across pages, tabs and projects) and as plain
 // text (the labels) for other apps. Pasted data is untrusted and re-validated.
 import { type NewNode, parseNodeFields, type StyledNode } from "./doc";
-import { type Box, GRID, moveNode, nodeBounds } from "./geometry";
+import { type Binding, type Box, GRID, moveNode, nodeBounds } from "./geometry";
 
 export const CLIPBOARD_TYPE = "application/x-scribble+json";
 const VERSION = 1;
@@ -12,8 +12,9 @@ const MAX_NODES = 500;
 export function serializeNodes(nodes: readonly StyledNode[]): string {
   return JSON.stringify({
     scribble: VERSION,
-    // Flat fields, the same layout as a node's Y.Map.
-    nodes: nodes.map(({ id: _id, style, ...node }) => ({ ...node, ...style })),
+    // Flat fields, the same layout as a node's Y.Map, plus the original id
+    // (`ref`) so connectors copied with their shapes can be re-attached.
+    nodes: nodes.map(({ id, style, ...node }) => ({ ...node, ...style, ref: id })),
   });
 }
 
@@ -43,7 +44,10 @@ export function parseClipboard(data: string): StyledNode[] {
       return [];
     }
     const fields = value as Record<string, unknown>;
-    const node = parseNodeFields(`clip-${index}`, (key) => fields[key]);
+    const ref = fields.ref;
+    const id =
+      typeof ref === "string" && ref.length > 0 && ref.length <= 100 ? ref : `clip-${index}`;
+    const node = parseNodeFields(id, (key) => fields[key]);
     return node ? [node] : [];
   });
 }
@@ -54,7 +58,10 @@ function intersects(a: Box, b: Box): boolean {
 
 // Where copies land: `step` grid cells down-right of the originals (repeated
 // pastes cascade), or centred in the viewport when the originals are out of view.
-export function placeCopies(nodes: readonly StyledNode[], viewport: Box, step: number): NewNode[] {
+// A node to add, remembering which node it was copied from.
+export type Copy = NewNode & { sourceId: string };
+
+export function placeCopies(nodes: readonly StyledNode[], viewport: Box, step: number): Copy[] {
   if (nodes.length === 0) {
     return [];
   }
@@ -71,7 +78,28 @@ export function placeCopies(nodes: readonly StyledNode[], viewport: Box, step: n
         viewport.y + (viewport.height - group.height) / 2 - top,
       ];
   return nodes.map((node) => {
-    const { id: _id, ...moved } = moveNode(node, dx, dy);
-    return moved;
+    const { id, ...moved } = moveNode(node, dx, dy);
+    return { ...moved, sourceId: id };
   });
+}
+
+// New ids for copies; a connector end attached to a shape copied along now
+// attaches to that shape's copy, an end attached to anything else is let go
+// (its coordinates already are where it was drawn).
+export function assignCopyIds(
+  copies: readonly Copy[],
+  newId: () => string = () => crypto.randomUUID(),
+): { id: string; node: NewNode }[] {
+  const ids = new Map(copies.map((copy) => [copy.sourceId, newId()]));
+  const remap = (binding: Binding | null | undefined) => {
+    const id = binding && ids.get(binding.nodeId);
+    return id && binding ? { ...binding, nodeId: id } : null;
+  };
+  return copies.map(({ sourceId, ...node }) => ({
+    id: ids.get(sourceId) as string,
+    node:
+      node.type === "line"
+        ? { ...node, startBinding: remap(node.startBinding), endBinding: remap(node.endBinding) }
+        : node,
+  }));
 }

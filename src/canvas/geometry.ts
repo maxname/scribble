@@ -33,6 +33,21 @@ export interface LineNode {
   y2: number;
   // Bend points between the ends, in order (none for a straight line).
   points?: Point[];
+  // Ends attached to shapes (null/absent: free end at x1,y1 / x2,y2). When the
+  // shape exists, the end's position is derived from it (see connectors.ts);
+  // the stored coordinates are the fallback.
+  startBinding?: Binding | null;
+  endBinding?: Binding | null;
+}
+
+export type Side = "top" | "right" | "bottom" | "left";
+export const SIDES: readonly Side[] = ["top", "right", "bottom", "left"];
+
+// A line end attached to a shape: at the middle of one side, or floating
+// (side null: where the line towards the other end crosses the outline).
+export interface Binding {
+  nodeId: string;
+  side: Side | null;
 }
 
 // All vertices of a line: start, bends, end.
@@ -185,9 +200,13 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
 }
 
 // `nodes` are in z-order (last drawn on top).
-export function topmostAt(nodes: readonly CanvasNode[], p: Point, tolerance: number) {
+export function topmostAt<T extends CanvasNode>(
+  nodes: readonly T[],
+  p: Point,
+  tolerance: number,
+): T | undefined {
   for (let i = nodes.length - 1; i >= 0; i--) {
-    const node = nodes[i] as CanvasNode;
+    const node = nodes[i] as T;
     if (hitTest(node, p, tolerance)) {
       return node;
     }

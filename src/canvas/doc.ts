@@ -1,5 +1,13 @@
 import * as Y from "yjs";
-import type { CanvasNode, LineNode, Point, ShapeNode } from "./geometry";
+import {
+  type Binding,
+  type CanvasNode,
+  type LineNode,
+  type Point,
+  type ShapeNode,
+  SIDES,
+  type Side,
+} from "./geometry";
 import { MAX_BENDS } from "./polyline";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
@@ -69,6 +77,17 @@ function parsePoints(value: unknown): Point[] {
   });
 }
 
+function parseBinding(value: unknown): Binding | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const { nodeId, side } = value as { nodeId?: unknown; side?: unknown };
+  if (typeof nodeId !== "string" || nodeId.length === 0 || nodeId.length > 100) {
+    return null;
+  }
+  return { nodeId, side: SIDES.includes(side as Side) ? (side as Side) : null };
+}
+
 function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {
   const type = get("type");
   if (type === "line") {
@@ -77,7 +96,19 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
       return null;
     }
     const points = parsePoints(get("points"));
-    return points.length > 0 ? { id, type, x1, y1, x2, y2, points } : { id, type, x1, y1, x2, y2 };
+    const startBinding = parseBinding(get("startBinding"));
+    const endBinding = parseBinding(get("endBinding"));
+    return {
+      id,
+      type,
+      x1,
+      y1,
+      x2,
+      y2,
+      ...(points.length > 0 && { points }),
+      ...(startBinding && { startBinding }),
+      ...(endBinding && { endBinding }),
+    };
   }
   if (type === "rect" || type === "ellipse" || type === "triangle") {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);

@@ -2,17 +2,27 @@ import { Application, Container, Graphics } from "pixi.js";
 import type * as Y from "yjs";
 import { type ArrangeOp, arrange } from "./arrange";
 import {
+  assignCopyIds,
   CLIPBOARD_TYPE,
+  type Copy,
   clipboardText,
   parseClipboard,
   placeCopies,
   serializeNodes,
 } from "./clipboard";
 import {
+  anchorPoint,
+  anchorPoints,
+  lineSides,
+  linesBoundTo,
+  resolveConnectors,
+  type StyledLine,
+  type StyledShape,
+} from "./connectors";
+import {
   addNode,
   deleteNode,
   type GeometryPatch,
-  type NewNode,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -22,6 +32,7 @@ import {
   updateNodeText,
 } from "./doc";
 import {
+  type Binding,
   BOX_HANDLE_CURSORS,
   BOX_HANDLES,
   type Box,
@@ -30,6 +41,7 @@ import {
   boxHandlePoint,
   type CanvasNode,
   type Handle,
+  hitTest,
   type LineNode,
   lineFromDrag,
   linePath,
@@ -38,6 +50,8 @@ import {
   type Point,
   resizeBox,
   type ShapeType,
+  SIDES,
+  type Side,
   snapPoint,
   topmostAt,
 } from "./geometry";
@@ -102,6 +116,8 @@ const BEND_RADIUS = 4.5; // screen px
 const MIDPOINT_RADIUS = 3; // screen px
 // Segments shorter than this on screen get no midpoint handle.
 const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
+// How close a line end must come to a side anchor to attach to it.
+const ANCHOR_REACH = 12; // screen px
 const SELECTION = 0x3b82f6;
 
 const TOOL_KEYS: Record<string, Tool> = {
@@ -115,7 +131,16 @@ const TOOL_KEYS: Record<string, Tool> = {
 type Interaction =
   | { kind: "idle" }
   | { kind: "pan"; pointerId: number; start: Point; camera: Camera }
-  | { kind: "draw"; pointerId: number; tool: Exclude<Tool, "select">; start: Point; current: Point }
+  | {
+      kind: "draw";
+      pointerId: number;
+      tool: Exclude<Tool, "select">;
+      start: Point;
+      current: Point;
+      // Lines: shapes the ends attach to.
+      startBinding: Binding | null;
+      endBinding: Binding | null;
+    }
   | {
       kind: "move";
       pointerId: number;
@@ -171,6 +196,8 @@ export class CanvasEditor {
   private pasteStep = 0;
   private textarea: HTMLTextAreaElement | null = null;
   private history: History | null = null;
+  // Shape a line end would attach to (highlighted while drawing/dragging ends).
+  private connectTarget: Binding | null = null;
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -354,7 +381,31 @@ export class CanvasEditor {
       return;
     }
     this.history?.step();
+    const deleted = new Set(this.selectedIds);
     this.doc.transact(() => {
+      // Connectors attached to deleted shapes stay where they are now.
+      // Orthogonal ones keep the side they entered by, so the route keeps its shape.
+      const shapes = new Map(
+        this.nodes.flatMap((node) => (node.type === "line" ? [] : [[node.id, node] as const])),
+      );
+      for (const line of linesBoundTo(this.nodes, deleted)) {
+        if (deleted.has(line.id)) {
+          continue;
+        }
+        const sides = lineSides(line, shapes);
+        const orthogonal = line.style.routing === "orthogonal";
+        const freeze = (binding: Binding | null | undefined, side: Side | null) =>
+          binding && deleted.has(binding.nodeId)
+            ? orthogonal
+              ? { nodeId: binding.nodeId, side }
+              : null
+            : (binding ?? null);
+        updateNode(this.doc, line.id, {
+          ...lineEnds(line),
+          startBinding: freeze(line.startBinding, sides.start),
+          endBinding: freeze(line.endBinding, sides.end),
+        });
+      }
       for (const id of this.selectedIds) {
         deleteNode(this.doc, id);
       }
@@ -410,7 +461,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    this.nodes = readNodes(this.doc);
+    this.nodes = resolveConnectors(readNodes(this.doc));
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
     if (this.selectedIds.some((id) => !alive.has(id))) {
@@ -524,15 +575,15 @@ export class CanvasEditor {
     this.addCopies(placeCopies(nodes, this.visibleWorld(), this.pasteStep));
   };
 
-  private addCopies(copies: NewNode[]): void {
+  private addCopies(copies: Copy[]): void {
     if (copies.length === 0) {
       return;
     }
     const ids: string[] = [];
     this.history?.step();
     this.doc.transact(() => {
-      for (const copy of copies) {
-        ids.push(addNode(this.doc, copy));
+      for (const { id, node } of assignCopyIds(copies)) {
+        ids.push(addNode(this.doc, node, id));
       }
     });
     this.selectedIds = ids;
@@ -567,7 +618,7 @@ export class CanvasEditor {
     this.editingId = id;
     this.history?.step(); // the whole editing session is one step
     const textarea = document.createElement("textarea");
-    textarea.setAttribute("aria-label", "Shape text");
+    textarea.setAttribute("aria-label", "Текст фигуры");
     textarea.spellcheck = false;
     textarea.value = node.text;
     Object.assign(textarea.style, {
@@ -657,7 +708,11 @@ export class CanvasEditor {
     const interaction = this.interaction;
     this.preview.root.visible = interaction.kind === "draw";
     if (interaction.kind === "draw") {
-      this.preview.draw(this.draftNode(interaction), this.options.dark, { alpha: 0.6 });
+      // Resolved like a real node, so attached ends and routes show while drawing.
+      const draft = resolveConnectors([...this.nodes, this.draftNode(interaction)]).at(-1);
+      if (draft) {
+        this.preview.draw(draft, this.options.dark, { alpha: 0.6 });
+      }
     }
   }
 
@@ -694,6 +749,7 @@ export class CanvasEditor {
         this.strokeScreenBox(group, 4);
       }
     }
+    this.renderConnectTarget();
     const interaction = this.interaction;
     if (interaction.kind === "marquee") {
       const box = marqueeBox(interaction.start, interaction.current);
@@ -703,6 +759,61 @@ export class CanvasEditor {
         .fill({ color: SELECTION, alpha: 0.08 })
         .stroke({ width: 1, color: SELECTION });
     }
+  }
+
+  // The shape a line end would attach to: outlined, with its side anchors
+  // (the chosen one filled).
+  private renderConnectTarget(): void {
+    const target = this.connectTarget;
+    const shape = target && this.shapeById(target.nodeId);
+    if (!target || !shape) {
+      return;
+    }
+    this.strokeScreenBox(nodeBounds(shape), 2);
+    const anchors = anchorPoints(shape);
+    for (const side of SIDES) {
+      const p = worldToScreen(this.camera, anchors[side]);
+      const chosen = target.side === side;
+      this.overlay
+        .circle(p.x, p.y, chosen ? 5 : 3.5)
+        .fill({ color: chosen ? SELECTION : 0xffffff })
+        .stroke({ width: 1, color: SELECTION });
+    }
+  }
+
+  private shapeById(id: string): StyledShape | undefined {
+    const node = this.nodes.find((candidate) => candidate.id === id);
+    return node && node.type !== "line" ? node : undefined;
+  }
+
+  // The shape (and side) a line end at `screen` would attach to: near a side
+  // anchor → that side, over the shape → floating. Topmost shape first.
+  private connectionAt(screen: Point, exclude?: string): Binding | null {
+    const world = screenToWorld(this.camera, screen);
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (node.type === "line" || node.id === exclude) {
+        continue;
+      }
+      const anchors = anchorPoints(node);
+      const side = SIDES.find((candidate) => {
+        const p = worldToScreen(this.camera, anchors[candidate]);
+        return Math.hypot(p.x - screen.x, p.y - screen.y) <= ANCHOR_REACH;
+      });
+      if (side) {
+        return { nodeId: node.id, side };
+      }
+      if (hitTest(node, world, HIT_TOLERANCE / this.camera.zoom)) {
+        return { nodeId: node.id, side: null };
+      }
+    }
+    return null;
+  }
+
+  // Where a line end attached by `binding` sits for now (stored as fallback).
+  private bindingPoint(binding: Binding | null, fallback: Point): Point {
+    const shape = binding && this.shapeById(binding.nodeId);
+    return shape && binding?.side ? anchorPoint(shape, binding.side) : fallback;
   }
 
   // A world box outlined on screen, optionally grown by `pad` screen px.
@@ -720,7 +831,13 @@ export class CanvasEditor {
 
   // Ends (squares), bends (circles) and segment midpoints (faint dots that
   // pull out a new bend).
-  private drawLineHandles(line: LineNode, path: Point[]): void {
+  private drawLineHandles(line: StyledLine, path: Point[]): void {
+    if (line.style.routing === "orthogonal") {
+      // The route is automatic: only the ends can be dragged.
+      this.drawHandle(path[0] as Point);
+      this.drawHandle(path.at(-1) as Point);
+      return;
+    }
     segmentMidpoints(line).forEach((mid, i) => {
       const a = path[i] as Point;
       const b = path[i + 1] as Point;
@@ -742,7 +859,7 @@ export class CanvasEditor {
   // The bend (or segment midpoint) of the single selected line under `screen`.
   private bendAt(screen: Point): { line: LineNode; index: number; insert: boolean } | null {
     const line = this.selectedNode();
-    if (line?.type !== "line" || this.options.readOnly) {
+    if (line?.type !== "line" || this.options.readOnly || line.style.routing === "orthogonal") {
       return null;
     }
     const near = (world: Point, reach: number) => {
@@ -787,10 +904,18 @@ export class CanvasEditor {
   private draftNode(draw: Extract<Interaction, { kind: "draw" }>): StyledNode {
     const style = this.options.defaultStyle;
     if (draw.tool === "line") {
+      const ends = lineFromDrag(draw.start, draw.current, { constrain: this.shiftDown });
+      const start = this.bindingPoint(draw.startBinding, { x: ends.x1, y: ends.y1 });
+      const end = this.bindingPoint(draw.endBinding, { x: ends.x2, y: ends.y2 });
       return {
         id: "draft",
         type: "line",
-        ...lineFromDrag(draw.start, draw.current, { constrain: this.shiftDown }),
+        x1: start.x,
+        y1: start.y,
+        x2: end.x,
+        y2: end.y,
+        startBinding: draw.startBinding,
+        endBinding: draw.endBinding,
         style,
         text: "",
       };
@@ -829,7 +954,7 @@ export class CanvasEditor {
     );
   }
 
-  private nodeAt(screen: Point): CanvasNode | undefined {
+  private nodeAt(screen: Point): StyledNode | undefined {
     return topmostAt(
       this.nodes,
       screenToWorld(this.camera, screen),
@@ -896,12 +1021,16 @@ export class CanvasEditor {
         camera: this.camera,
       };
     } else if (this.tool !== "select") {
+      const startBinding = this.tool === "line" ? this.connectionAt(screen) : null;
+      this.connectTarget = startBinding;
       this.interaction = {
         kind: "draw",
         pointerId: event.pointerId,
         tool: this.tool,
         start: world,
         current: world,
+        startBinding,
+        endBinding: null,
       };
     } else {
       const handle = this.handleAt(screen);
@@ -973,9 +1102,15 @@ export class CanvasEditor {
     const interaction = this.interaction;
 
     switch (interaction.kind) {
-      case "idle":
+      case "idle": {
         this.updateCursor(screen);
+        const target = this.tool === "line" ? this.connectionAt(screen) : null;
+        if (JSON.stringify(target) !== JSON.stringify(this.connectTarget)) {
+          this.connectTarget = target;
+          this.render();
+        }
         return;
+      }
       case "pan":
         this.camera = panBy(
           interaction.camera,
@@ -986,6 +1121,11 @@ export class CanvasEditor {
         return;
       case "draw":
         interaction.current = world;
+        if (interaction.tool === "line") {
+          const target = this.connectionAt(screen, interaction.startBinding?.nodeId);
+          interaction.endBinding = target;
+          this.connectTarget = target;
+        }
         this.render();
         return;
       case "move": {
@@ -994,12 +1134,26 @@ export class CanvasEditor {
           world.x - interaction.start.x,
           world.y - interaction.start.y,
         );
+        if (delta.x === 0 && delta.y === 0) {
+          return;
+        }
+        // A connector moved without the shape it is attached to lets go of it.
+        const moving = new Set(interaction.originals.map((node) => node.id));
+        const keep = (binding: Binding | null | undefined) =>
+          binding && moving.has(binding.nodeId) ? binding : null;
         this.doc.transact(() => {
           for (const original of interaction.originals) {
+            const patch = withoutIdentity(translateNode(original, delta.x, delta.y));
             updateNode(
               this.doc,
               original.id,
-              withoutIdentity(translateNode(original, delta.x, delta.y)),
+              original.type === "line"
+                ? {
+                    ...patch,
+                    startBinding: keep(original.startBinding),
+                    endBinding: keep(original.endBinding),
+                  }
+                : patch,
             );
           }
         });
@@ -1030,11 +1184,22 @@ export class CanvasEditor {
         const original = interaction.original;
         if (original.type === "line") {
           const handle = interaction.handle as "start" | "end";
+          // Over a shape the end attaches to it (a side anchor, or floating).
+          const target = this.connectionAt(screen);
+          this.connectTarget = target;
+          const moved = moveLineEnd(original, handle, world, { constrain: event.shiftKey });
+          const point = this.bindingPoint(
+            target,
+            handle === "start" ? { x: moved.x1, y: moved.y1 } : { x: moved.x2, y: moved.y2 },
+          );
           updateNode(
             this.doc,
             interaction.id,
-            withoutIdentity(moveLineEnd(original, handle, world, { constrain: event.shiftKey })),
+            handle === "start"
+              ? { x1: point.x, y1: point.y, startBinding: target }
+              : { x2: point.x, y2: point.y, endBinding: target },
           );
+          this.render();
         } else {
           updateNode(
             this.doc,
@@ -1072,6 +1237,7 @@ export class CanvasEditor {
       this.selectedIds = [addNode(this.doc, node)];
       this.tool = "select"; // like Figma: back to selection after drawing
     }
+    this.connectTarget = null;
     this.cancelInteraction();
     this.updateCursor(this.localPoint(event));
     this.render();
@@ -1098,7 +1264,9 @@ export class CanvasEditor {
     const screen = this.localPoint(event);
     const node = this.nodeAt(screen);
     if (node?.type === "line") {
-      this.toggleBendAt(node, screen);
+      if (node.style.routing !== "orthogonal") {
+        this.toggleBendAt(node, screen);
+      }
     } else if (node) {
       this.startEditing(node.id);
     }
@@ -1242,6 +1410,16 @@ function handleCursor(handle: Handle): string {
 
 // Geometry fields only: what a move or resize writes back.
 function withoutIdentity(node: CanvasNode): GeometryPatch {
-  const { id: _id, type: _type, style: _style, ...fields } = node as StyledNode;
+  const { id: _id, type: _type, style, text: _text, ...fields } = node as StyledNode;
+  if (node.type === "line" && style?.routing === "orthogonal") {
+    // The route is computed (connectors.ts), not the user's bends.
+    const { points: _points, ...rest } = fields as GeometryPatch & { points?: unknown };
+    return rest;
+  }
   return fields;
+}
+
+// The ends of a (resolved) line, to freeze it where it is drawn now.
+function lineEnds(line: LineNode) {
+  return { x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2 };
 }

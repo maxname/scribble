@@ -4,7 +4,9 @@
 import { z } from "zod";
 
 export const ROLES = ["owner", "editor", "viewer"] as const;
-export const roleSchema = z.enum(ROLES, { error: "role must be one of owner, editor, viewer" });
+export const roleSchema = z.enum(ROLES, {
+  error: "Роль должна быть одной из: владелец, редактор, читатель",
+});
 export type Role = z.infer<typeof roleSchema>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -15,16 +17,16 @@ export function isUuid(value: string): boolean {
 }
 
 export const uuidSchema = z
-  .string({ error: "must be a uuid" })
+  .string({ error: "Должен быть UUID" })
   .transform((value) => value.toLowerCase())
-  .refine(isUuid, "must be a uuid");
+  .refine(isUuid, "Должен быть UUID");
 
 export const NAME_MAX = 120;
-const NAME_MESSAGE = `name must be 1-${NAME_MAX} characters`;
+const NAME_MESSAGE = `Название должно содержать от 1 до ${NAME_MAX} символов`;
 
 // Length in code points, to match Postgres char_length (the DB check constraint).
 export const nameSchema = z
-  .string({ error: "name must be a string" })
+  .string({ error: "Название должно быть строкой" })
   .trim()
   .refine((value) => {
     const length = [...value].length;
@@ -32,10 +34,10 @@ export const nameSchema = z
   }, NAME_MESSAGE);
 
 export const emailSchema = z
-  .string({ error: "email must be a string" })
+  .string({ error: "Email должен быть строкой" })
   .trim()
-  .max(254, "email must be a valid email address")
-  .regex(/^[^\s@]+@[^\s@]+$/, "email must be a valid email address");
+  .max(254, "Введите корректный email")
+  .regex(/^[^\s@]+@[^\s@]+$/, "Введите корректный email");
 
 export const nameBodySchema = z.object({ name: nameSchema });
 export type NameBody = z.infer<typeof nameBodySchema>;
@@ -47,10 +49,10 @@ export const updateMemberSchema = z.object({ role: roleSchema });
 
 export const reorderPagesSchema = z.object({
   ids: z
-    .array(uuidSchema, { error: "ids must be a non-empty array of uuids" })
-    .min(1, "ids must be a non-empty array of uuids")
-    .max(1000, "ids must be a non-empty array of uuids")
-    .refine((ids) => new Set(ids).size === ids.length, "ids must not contain duplicates"),
+    .array(uuidSchema, { error: "ids: нужен непустой массив UUID" })
+    .min(1, "ids: нужен непустой массив UUID")
+    .max(1000, "ids: нужен непустой массив UUID")
+    .refine((ids) => new Set(ids).size === ids.length, "ids: значения не должны повторяться"),
 });
 
 // --- canvas styles (node styles and project style presets) ---
@@ -59,6 +61,8 @@ export const STROKE_STYLES = ["solid", "dashed", "dotted", "longdash", "dashdot"
 export const FILL_STYLES = ["none", "solid", "gradient", "hatch", "crosshatch", "dots"] as const;
 export const GRADIENT_DIRECTIONS = ["south", "north", "east", "west"] as const;
 export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as const;
+// Lines: free polyline (manual bends) or automatic right-angle route.
+export const ROUTINGS = ["straight", "orthogonal"] as const;
 export const MIN_STROKE_WIDTH = 1;
 export const MAX_STROKE_WIDTH = 16;
 export const MAX_RADIUS = 64;
@@ -70,8 +74,8 @@ export const MAX_FONT_SIZE = 96;
 
 // "ink"/"paper" follow the theme; "auto" (gradients only) is derived from the fill.
 export const colorSchema = z
-  .string({ error: "color must be a string" })
-  .regex(/^(ink|paper|#[0-9a-f]{6})$/i, "color must be ink, paper or #rrggbb");
+  .string({ error: "Цвет должен быть строкой" })
+  .regex(/^(ink|paper|#[0-9a-f]{6})$/i, "Цвет должен быть ink, paper или #rrggbb");
 export const gradientColorSchema = z.union([z.literal("auto"), colorSchema]);
 
 export const nodeStyleSchema = z.object({
@@ -86,6 +90,7 @@ export const nodeStyleSchema = z.object({
   shadow: z.boolean(),
   startArrow: z.enum(ARROW_HEADS),
   endArrow: z.enum(ARROW_HEADS),
+  routing: z.enum(ROUTINGS),
   fontFamily: z.enum(FONT_FAMILIES),
   fontSize: z.number().min(MIN_FONT_SIZE).max(MAX_FONT_SIZE),
   bold: z.boolean(),

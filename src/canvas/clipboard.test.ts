@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { clipboardText, parseClipboard, placeCopies, serializeNodes } from "./clipboard";
+import {
+  assignCopyIds,
+  clipboardText,
+  parseClipboard,
+  placeCopies,
+  serializeNodes,
+} from "./clipboard";
 import type { StyledNode } from "./doc";
 import { DEFAULT_STYLE } from "./style";
 
@@ -26,9 +32,9 @@ const line: StyledNode = {
 const viewport = { x: 0, y: 0, width: 800, height: 600 };
 
 describe("clipboard payload", () => {
-  it("round-trips nodes without their ids", () => {
+  it("round-trips nodes, keeping the original id as a reference", () => {
     const data = serializeNodes([box, line]);
-    expect(data).not.toContain('"id"');
+    expect(parseClipboard(data).map((n) => n.id)).toEqual(["a", "b"]);
     const withoutId = ({ id: _id, ...node }: StyledNode) => node;
     expect(parseClipboard(data).map(withoutId)).toEqual([box, line].map(withoutId));
   });
@@ -62,5 +68,24 @@ describe("placeCopies", () => {
     const far = { ...box, x: 5000, y: 5000 };
     const [copy] = placeCopies([far], viewport, 1);
     expect(copy).toMatchObject({ x: 352, y: 272 });
+  });
+});
+
+describe("assignCopyIds", () => {
+  it("re-attaches connectors to copied shapes and lets go of the rest", () => {
+    const other: StyledNode = { ...box, id: "other" };
+    const connector: StyledNode = {
+      ...line,
+      startBinding: { nodeId: "a", side: "right" },
+      endBinding: { nodeId: "other", side: null },
+    };
+    let n = 0;
+    const copies = assignCopyIds(placeCopies([box, connector], viewport, 1), () => `new-${++n}`);
+    expect(copies.map((c) => c.id)).toEqual(["new-1", "new-2"]);
+    expect(copies[1]?.node).toMatchObject({
+      startBinding: { nodeId: "new-1", side: "right" },
+      endBinding: null,
+    });
+    void other;
   });
 });

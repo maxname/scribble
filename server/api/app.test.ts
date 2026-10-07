@@ -175,7 +175,7 @@ describe("validation and errors", () => {
     expect(await response.json()).toEqual({
       error: {
         code: "validation",
-        message: "name must be 1-120 characters",
+        message: "Название должно содержать от 1 до 120 символов",
         details: { field: "name" },
       },
     });
@@ -266,6 +266,7 @@ describe("style presets", () => {
     shadow: true,
     startArrow: "none",
     endArrow: "triangle",
+    routing: "straight",
     fontFamily: "sans",
     fontSize: 14,
     bold: false,

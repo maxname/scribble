@@ -12,6 +12,7 @@ import {
   MAX_STROKE_WIDTH,
   MIN_FONT_SIZE,
   MIN_STROKE_WIDTH,
+  ROUTINGS,
   STROKE_STYLES,
   TEXT_ALIGNS,
   VERTICAL_ALIGNS,
@@ -27,6 +28,7 @@ export {
   MAX_STROKE_WIDTH,
   MIN_FONT_SIZE,
   MIN_STROKE_WIDTH,
+  ROUTINGS,
   STROKE_STYLES,
   TEXT_ALIGNS,
   VERTICAL_ALIGNS,
@@ -36,6 +38,7 @@ export type StrokeStyle = (typeof STROKE_STYLES)[number];
 export type FillStyle = (typeof FILL_STYLES)[number];
 export type GradientDirection = (typeof GRADIENT_DIRECTIONS)[number];
 export type ArrowHead = (typeof ARROW_HEADS)[number];
+export type Routing = (typeof ROUTINGS)[number];
 export type FontFamily = (typeof FONT_FAMILIES)[number];
 export type TextAlign = (typeof TEXT_ALIGNS)[number];
 export type VerticalAlign = (typeof VERTICAL_ALIGNS)[number];
@@ -61,6 +64,8 @@ export interface NodeStyle {
   radius: number;
   shadow: boolean;
   // Line ends.
+  // Lines: manual bends or an automatic right-angle route.
+  routing: Routing;
   startArrow: ArrowHead;
   endArrow: ArrowHead;
   // Label (shapes): applies to the whole text.
@@ -84,6 +89,7 @@ export const DEFAULT_STYLE: NodeStyle = {
   gradientDirection: "south",
   radius: 0,
   shadow: false,
+  routing: "straight",
   startArrow: "none",
   endArrow: "none",
   fontFamily: "sans",
@@ -113,22 +119,22 @@ export interface Swatch {
 // Soft diagram colors: muted strokes on the first row, the matching pastel
 // fills on the second (the same hues as the built-in presets).
 export const PALETTE: readonly Swatch[] = [
-  { value: "ink", name: "Black" },
-  { value: "#a1a1aa", name: "Gray" },
-  { value: "#8fb0d9", name: "Blue" },
-  { value: "#94c4a0", name: "Green" },
-  { value: "#e8b27d", name: "Orange" },
-  { value: "#dcc274", name: "Yellow" },
-  { value: "#e39d9d", name: "Red" },
-  { value: "#b9a3d6", name: "Purple" },
-  { value: "paper", name: "White" },
-  { value: "#f4f4f5", name: "Light gray" },
-  { value: "#eaf2fd", name: "Light blue" },
-  { value: "#edf7ef", name: "Light green" },
-  { value: "#fdf3e7", name: "Light orange" },
-  { value: "#fefae8", name: "Light yellow" },
-  { value: "#fdeeee", name: "Light red" },
-  { value: "#f4eefb", name: "Light purple" },
+  { value: "ink", name: "Чёрный" },
+  { value: "#a1a1aa", name: "Серый" },
+  { value: "#8fb0d9", name: "Синий" },
+  { value: "#94c4a0", name: "Зелёный" },
+  { value: "#e8b27d", name: "Оранжевый" },
+  { value: "#dcc274", name: "Жёлтый" },
+  { value: "#e39d9d", name: "Красный" },
+  { value: "#b9a3d6", name: "Фиолетовый" },
+  { value: "paper", name: "Белый" },
+  { value: "#f4f4f5", name: "Светло-серый" },
+  { value: "#eaf2fd", name: "Голубой" },
+  { value: "#edf7ef", name: "Светло-зелёный" },
+  { value: "#fdf3e7", name: "Персиковый" },
+  { value: "#fefae8", name: "Кремовый" },
+  { value: "#fdeeee", name: "Розовый" },
+  { value: "#f4eefb", name: "Лавандовый" },
 ];
 
 export interface StylePreset {
@@ -137,29 +143,29 @@ export interface StylePreset {
   style: Partial<NodeStyle>;
 }
 
-// [name, stroke, fill, gradient end]. Pastel fills with a muted stroke of the
+// [id slug, name, stroke, fill, gradient end]. Pastel fills with a muted stroke of the
 // same hue; gradients only drift to a slightly deeper tint of the fill.
-const PRESET_COLORS: [string, string, string, string][] = [
-  ["Default", "ink", "paper", "#f4f4f5"],
-  ["Gray", "#a1a1aa", "#f4f4f5", "#e4e4e7"],
-  ["Blue", "#8fb0d9", "#eaf2fd", "#d6e5fa"],
-  ["Green", "#94c4a0", "#edf7ef", "#d9efdf"],
-  ["Orange", "#e8b27d", "#fdf3e7", "#fae3cb"],
-  ["Yellow", "#dcc274", "#fefae8", "#fbf1c8"],
-  ["Red", "#e39d9d", "#fdeeee", "#f8dada"],
-  ["Purple", "#b9a3d6", "#f4eefb", "#e7dcf6"],
+const PRESET_COLORS: [string, string, string, string, string][] = [
+  ["default", "Обычный", "ink", "paper", "#f4f4f5"],
+  ["gray", "Серый", "#a1a1aa", "#f4f4f5", "#e4e4e7"],
+  ["blue", "Синий", "#8fb0d9", "#eaf2fd", "#d6e5fa"],
+  ["green", "Зелёный", "#94c4a0", "#edf7ef", "#d9efdf"],
+  ["orange", "Оранжевый", "#e8b27d", "#fdf3e7", "#fae3cb"],
+  ["yellow", "Жёлтый", "#dcc274", "#fefae8", "#fbf1c8"],
+  ["red", "Красный", "#e39d9d", "#fdeeee", "#f8dada"],
+  ["purple", "Фиолетовый", "#b9a3d6", "#f4eefb", "#e7dcf6"],
 ];
 
 // Like draw.io's style palette: one click sets stroke and fill together.
 export const BUILT_IN_PRESETS: readonly StylePreset[] = [
-  ...PRESET_COLORS.map(([name, strokeColor, fillColor]) => ({
-    id: `solid-${name.toLowerCase()}`,
+  ...PRESET_COLORS.map(([slug, name, strokeColor, fillColor]) => ({
+    id: `solid-${slug}`,
     name,
     style: { strokeColor, fillColor, fillStyle: "solid" as const },
   })),
-  ...PRESET_COLORS.map(([name, strokeColor, fillColor, gradientColor]) => ({
-    id: `gradient-${name.toLowerCase()}`,
-    name: `${name} gradient`,
+  ...PRESET_COLORS.map(([slug, name, strokeColor, fillColor, gradientColor]) => ({
+    id: `gradient-${slug}`,
+    name: `${name}, градиент`,
     style: {
       strokeColor,
       fillColor,
@@ -257,6 +263,7 @@ const isStrokeStyle = oneOf(STROKE_STYLES);
 const isFillStyle = oneOf(FILL_STYLES);
 const isDirection = oneOf(GRADIENT_DIRECTIONS);
 const isArrowHead = oneOf(ARROW_HEADS);
+const isRouting = oneOf(ROUTINGS);
 const isFontFamily = oneOf(FONT_FAMILIES);
 const isTextAlign = oneOf(TEXT_ALIGNS);
 const isVerticalAlign = oneOf(VERTICAL_ALIGNS);
@@ -283,6 +290,7 @@ export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
     gradientDirection: field("gradientDirection", isDirection),
     radius: finite(radius) ? clamp(radius, 0, MAX_RADIUS) : DEFAULT_STYLE.radius,
     shadow: field("shadow", isBoolean),
+    routing: field("routing", isRouting),
     startArrow: field("startArrow", isArrowHead),
     endArrow: field("endArrow", isArrowHead),
     fontFamily: field("fontFamily", isFontFamily),

@@ -60,6 +60,7 @@ import {
   MAX_STROKE_WIDTH,
   MIN_STROKE_WIDTH,
   type NodeStyle,
+  type Routing,
   resolveGradientEnd,
   type StrokeStyle,
   type StylePreset,
@@ -74,42 +75,42 @@ export type StyleTarget = CanvasNode["type"] | "any";
 
 // SVG dash arrays for the stroke style previews (in a 2px-wide sample).
 const STROKE_ITEMS: { value: StrokeStyle; label: string; dash: string | null }[] = [
-  { value: "solid", label: "Solid", dash: "" },
-  { value: "dashed", label: "Dashed", dash: "6 4" },
-  { value: "longdash", label: "Long dash", dash: "12 5" },
-  { value: "dotted", label: "Dotted", dash: "0.1 4" },
-  { value: "dashdot", label: "Dash-dot", dash: "8 3 0.1 3" },
-  { value: "none", label: "No border", dash: null },
+  { value: "solid", label: "Сплошная", dash: "" },
+  { value: "dashed", label: "Пунктир", dash: "6 4" },
+  { value: "longdash", label: "Длинный пунктир", dash: "12 5" },
+  { value: "dotted", label: "Точки", dash: "0.1 4" },
+  { value: "dashdot", label: "Штрих-пунктир", dash: "8 3 0.1 3" },
+  { value: "none", label: "Без границы", dash: null },
 ];
 
 const FILL_ITEMS: { value: FillStyle; label: string }[] = [
-  { value: "none", label: "None" },
-  { value: "solid", label: "Solid" },
-  { value: "gradient", label: "Gradient" },
-  { value: "hatch", label: "Hatch" },
-  { value: "crosshatch", label: "Cross-hatch" },
-  { value: "dots", label: "Dots" },
+  { value: "none", label: "Нет" },
+  { value: "solid", label: "Сплошная" },
+  { value: "gradient", label: "Градиент" },
+  { value: "hatch", label: "Штриховка" },
+  { value: "crosshatch", label: "Сетка" },
+  { value: "dots", label: "Точки" },
 ];
 
 const DIRECTION_ITEMS: { value: GradientDirection; label: string; icon: typeof IconArrowDown }[] = [
-  { value: "south", label: "Towards bottom", icon: IconArrowDown },
-  { value: "north", label: "Towards top", icon: IconArrowUp },
-  { value: "east", label: "Towards right", icon: IconArrowRight },
-  { value: "west", label: "Towards left", icon: IconArrowLeft },
+  { value: "south", label: "Вниз", icon: IconArrowDown },
+  { value: "north", label: "Вверх", icon: IconArrowUp },
+  { value: "east", label: "Вправо", icon: IconArrowRight },
+  { value: "west", label: "Влево", icon: IconArrowLeft },
 ];
 
 const ARROW_ITEMS: { value: ArrowHead; label: string }[] = [
-  { value: "none", label: "None" },
-  { value: "arrow", label: "Arrow" },
-  { value: "triangle", label: "Triangle" },
-  { value: "circle", label: "Circle" },
-  { value: "diamond", label: "Diamond" },
+  { value: "none", label: "Нет" },
+  { value: "arrow", label: "Стрелка" },
+  { value: "triangle", label: "Треугольник" },
+  { value: "circle", label: "Круг" },
+  { value: "diamond", label: "Ромб" },
 ];
 
 const FONT_ITEMS: { value: FontFamily; label: string }[] = [
-  { value: "sans", label: "Sans" },
-  { value: "mono", label: "Mono" },
-  { value: "serif", label: "Serif" },
+  { value: "sans", label: "Без засечек" },
+  { value: "mono", label: "Моноширинный" },
+  { value: "serif", label: "С засечками" },
 ];
 
 const FONT_SIZES = [10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96];
@@ -117,37 +118,37 @@ const FONT_SIZES = [10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96];
 type IconType = typeof IconBold;
 
 const TEXT_ALIGN_ITEMS: { value: TextAlign; label: string; icon: IconType }[] = [
-  { value: "left", label: "Align left", icon: IconAlignLeft },
-  { value: "center", label: "Align center", icon: IconAlignCenter },
-  { value: "right", label: "Align right", icon: IconAlignRight },
+  { value: "left", label: "По левому краю", icon: IconAlignLeft },
+  { value: "center", label: "По центру", icon: IconAlignCenter },
+  { value: "right", label: "По правому краю", icon: IconAlignRight },
 ];
 
 const VERTICAL_ALIGN_ITEMS: { value: VerticalAlign; label: string; icon: IconType }[] = [
-  { value: "top", label: "Align top", icon: IconLayoutAlignTop },
-  { value: "middle", label: "Align middle", icon: IconLayoutAlignMiddle },
-  { value: "bottom", label: "Align bottom", icon: IconLayoutAlignBottom },
+  { value: "top", label: "По верхнему краю", icon: IconLayoutAlignTop },
+  { value: "middle", label: "По середине", icon: IconLayoutAlignMiddle },
+  { value: "bottom", label: "По нижнему краю", icon: IconLayoutAlignBottom },
 ];
 
 const EMPHASIS_ITEMS: { value: "bold" | "italic" | "underline"; label: string; icon: IconType }[] =
   [
-    { value: "bold", label: "Bold", icon: IconBold },
-    { value: "italic", label: "Italic", icon: IconItalic },
-    { value: "underline", label: "Underline", icon: IconUnderline },
+    { value: "bold", label: "Жирный", icon: IconBold },
+    { value: "italic", label: "Курсив", icon: IconItalic },
+    { value: "underline", label: "Подчёркнутый", icon: IconUnderline },
   ];
 
 const ARRANGE_ITEMS: { op: ArrangeOp; label: string; shortcut: string; icon: IconType }[] = [
-  { op: "front", label: "Bring to front", shortcut: "⌥⌘]", icon: IconStackFront },
-  { op: "forward", label: "Bring forward", shortcut: "⌘]", icon: IconStackForward },
-  { op: "backward", label: "Send backward", shortcut: "⌘[", icon: IconStackBackward },
-  { op: "back", label: "Send to back", shortcut: "⌥⌘[", icon: IconStackBack },
+  { op: "front", label: "На передний план", shortcut: "⌥⌘]", icon: IconStackFront },
+  { op: "forward", label: "Вперёд", shortcut: "⌘]", icon: IconStackForward },
+  { op: "backward", label: "Назад", shortcut: "⌘[", icon: IconStackBackward },
+  { op: "back", label: "На задний план", shortcut: "⌥⌘[", icon: IconStackBack },
 ];
 
 const TITLES: Record<StyleTarget, string> = {
-  any: "New shapes",
-  rect: "Rectangle",
-  ellipse: "Ellipse",
-  triangle: "Triangle",
-  line: "Line",
+  any: "Новые фигуры",
+  rect: "Прямоугольник",
+  ellipse: "Эллипс",
+  triangle: "Треугольник",
+  line: "Линия",
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -192,7 +193,7 @@ function previewCss(partial: Partial<NodeStyle>, dark: boolean): CSSProperties {
 
 export interface StylePanelProps {
   target: StyleTarget;
-  // Overrides the heading (e.g. "3 selected").
+  // Overrides the heading (e.g. "Выбрано: 3").
   title?: string;
   // Z-order actions; shown only when something is selected.
   onArrange?(op: ArrangeOp): void;
@@ -225,7 +226,7 @@ export function StylePanel({
 
   return (
     <aside
-      aria-label="Properties"
+      aria-label="Свойства"
       className="flex h-full w-60 shrink-0 flex-col border-l bg-background"
     >
       <div className="flex h-10 shrink-0 items-center border-b px-3 text-sm font-semibold">
@@ -233,7 +234,7 @@ export function StylePanel({
       </div>
       <ScrollArea className="min-h-0 flex-1">
         {onArrange && (
-          <Section title="Arrange">
+          <Section title="Порядок">
             <div className="grid grid-cols-4 gap-1">
               {ARRANGE_ITEMS.map((item) => (
                 <Tooltip key={item.op}>
@@ -259,23 +260,23 @@ export function StylePanel({
             </div>
           </Section>
         )}
-        <Section title="Styles">
+        <Section title="Стили">
           <PresetGrid
-            label="Built-in styles"
+            label="Встроенные стили"
             presets={BUILT_IN_PRESETS}
             dark={dark}
             disabled={disabled}
             onApply={(preset) => onChange(preset.style)}
           />
           <div className="flex items-center justify-between">
-            <h3 className="text-xs text-muted-foreground">Project styles</h3>
+            <h3 className="text-xs text-muted-foreground">Стили проекта</h3>
             <Tooltip>
               <TooltipTrigger
                 render={
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    aria-label="Save current style"
+                    aria-label="Сохранить текущий стиль"
                     disabled={disabled}
                     onClick={onSavePreset}
                   />
@@ -283,12 +284,12 @@ export function StylePanel({
               >
                 <Icon icon={IconPlus} />
               </TooltipTrigger>
-              <TooltipContent>Save current style</TooltipContent>
+              <TooltipContent>Сохранить текущий стиль</TooltipContent>
             </Tooltip>
           </div>
           {projectPresets.length > 0 ? (
             <PresetGrid
-              label="Project styles"
+              label="Стили проекта"
               presets={projectPresets}
               dark={dark}
               disabled={disabled}
@@ -297,20 +298,20 @@ export function StylePanel({
             />
           ) : (
             <p className="text-xs text-muted-foreground">
-              Save a style to reuse it across the project.
+              Сохраните стиль, чтобы использовать его во всём проекте.
             </p>
           )}
         </Section>
 
-        <Section title="Border">
+        <Section title="Граница">
           <ColorPicker
-            label="Border color"
+            label="Цвет границы"
             value={style.strokeColor}
             disabled={disabled}
             onChange={(strokeColor) => onChange({ strokeColor })}
           />
           <ChoiceSelect
-            label="Border style"
+            label="Тип границы"
             items={strokeItems}
             value={style.strokeStyle}
             disabled={disabled}
@@ -323,7 +324,7 @@ export function StylePanel({
             )}
           />
           <SliderRow
-            label="Width"
+            label="Толщина"
             value={style.strokeWidth}
             unit="px"
             min={MIN_STROKE_WIDTH}
@@ -335,9 +336,9 @@ export function StylePanel({
         </Section>
 
         {!isLine && (
-          <Section title="Fill">
+          <Section title="Заливка">
             <ColorPicker
-              label="Fill color"
+              label="Цвет заливки"
               value={style.fillColor}
               disabled={disabled}
               // Picking a color for an unfilled shape means "fill it".
@@ -348,7 +349,7 @@ export function StylePanel({
               }
             />
             <ChoiceSelect
-              label="Fill style"
+              label="Тип заливки"
               items={FILL_ITEMS}
               value={style.fillStyle}
               disabled={disabled}
@@ -357,14 +358,14 @@ export function StylePanel({
             {style.fillStyle === "gradient" && (
               <>
                 <ColorPicker
-                  label="Gradient color"
+                  label="Цвет градиента"
                   value={style.gradientColor}
                   autoCss={toCss(resolveGradientEnd({ ...style, gradientColor: "auto" }, dark))}
                   disabled={disabled}
                   onChange={(gradientColor) => onChange({ gradientColor })}
                 />
                 <ToggleGroup
-                  aria-label="Gradient direction"
+                  aria-label="Направление градиента"
                   variant="outline"
                   className="w-full"
                   value={[style.gradientDirection]}
@@ -399,11 +400,11 @@ export function StylePanel({
         )}
 
         {!isLine && (
-          <Section title="Text">
+          <Section title="Текст">
             <div className="flex gap-2">
               <div className="min-w-0 flex-1">
                 <ChoiceSelect
-                  label="Font"
+                  label="Шрифт"
                   items={FONT_ITEMS}
                   value={style.fontFamily}
                   disabled={disabled}
@@ -415,7 +416,7 @@ export function StylePanel({
               </div>
               <div className="w-20">
                 <ChoiceSelect
-                  label="Font size"
+                  label="Размер шрифта"
                   items={sizeItems(style.fontSize)}
                   value={String(style.fontSize)}
                   disabled={disabled}
@@ -425,7 +426,7 @@ export function StylePanel({
             </div>
             <div className="flex gap-2">
               <ToggleGroup
-                aria-label="Emphasis"
+                aria-label="Начертание"
                 variant="outline"
                 className="min-w-0 flex-1"
                 multiple
@@ -445,7 +446,7 @@ export function StylePanel({
               </ToggleGroup>
               <div className="min-w-0 flex-1">
                 <ColorPicker
-                  label="Text color"
+                  label="Цвет текста"
                   value={style.textColor}
                   disabled={disabled}
                   onChange={(textColor) => onChange({ textColor })}
@@ -454,7 +455,7 @@ export function StylePanel({
             </div>
             <div className="flex justify-between gap-2">
               <ToggleGroup
-                aria-label="Horizontal alignment"
+                aria-label="Выравнивание по горизонтали"
                 variant="outline"
                 className="min-w-0 flex-1"
                 value={[style.textAlign]}
@@ -471,7 +472,7 @@ export function StylePanel({
                 ))}
               </ToggleGroup>
               <ToggleGroup
-                aria-label="Vertical alignment"
+                aria-label="Выравнивание по вертикали"
                 variant="outline"
                 className="min-w-0 flex-1"
                 value={[style.verticalAlign]}
@@ -492,9 +493,9 @@ export function StylePanel({
         )}
 
         {hasCorners && (
-          <Section title="Corners">
+          <Section title="Углы">
             <SliderRow
-              label="Radius"
+              label="Радиус"
               value={style.radius}
               unit="px"
               min={0}
@@ -507,10 +508,35 @@ export function StylePanel({
         )}
 
         {hasArrows && (
-          <Section title="Arrows">
+          <Section title="Маршрут">
+            <ToggleGroup
+              aria-label="Маршрут линии"
+              variant="outline"
+              className="w-full"
+              value={[style.routing]}
+              disabled={disabled}
+              onValueChange={(value: string[]) => {
+                const routing = value[0] as Routing | undefined;
+                if (routing) {
+                  onChange({ routing });
+                }
+              }}
+            >
+              <ToggleGroupItem value="straight" className="flex-1">
+                Прямая
+              </ToggleGroupItem>
+              <ToggleGroupItem value="orthogonal" className="flex-1">
+                Под углом
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </Section>
+        )}
+
+        {hasArrows && (
+          <Section title="Стрелки">
             <div className="grid grid-cols-2 gap-2">
               <ChoiceSelect
-                label="Start"
+                label="Начало"
                 showLabel
                 items={ARROW_ITEMS}
                 value={style.startArrow}
@@ -518,7 +544,7 @@ export function StylePanel({
                 onChange={(startArrow) => onChange({ startArrow })}
               />
               <ChoiceSelect
-                label="End"
+                label="Конец"
                 showLabel
                 items={ARROW_ITEMS}
                 value={style.endArrow}
@@ -529,9 +555,9 @@ export function StylePanel({
           </Section>
         )}
 
-        <Section title="Effects">
+        <Section title="Эффекты">
           <Label className="justify-between font-normal">
-            Shadow
+            Тень
             <Switch
               checked={style.shadow}
               disabled={disabled}
@@ -578,7 +604,7 @@ function PresetGrid({
             />
             <TooltipContent>
               {preset.name}
-              {onDelete && <span className="text-muted-foreground"> · right-click to delete</span>}
+              {onDelete && <span className="text-muted-foreground"> · ПКМ — удалить</span>}
             </TooltipContent>
           </Tooltip>
         );
@@ -591,7 +617,7 @@ function PresetGrid({
             <ContextMenuContent>
               <ContextMenuItem variant="destructive" onClick={() => onDelete(preset)}>
                 <Icon icon={IconTrash} />
-                Delete “{preset.name}”
+                Удалить «{preset.name}»
               </ContextMenuItem>
             </ContextMenuContent>
           </ContextMenu>
@@ -732,7 +758,14 @@ function ChoiceSelect<T extends string, I extends { value: T; label: string }>({
           aria-labelledby={showLabel ? id : undefined}
           className="w-full"
         >
-          <SelectValue />
+          {/* Russian labels can be long for the 240px panel: truncate the value. */}
+          <SelectValue className="min-w-0">
+            {(current: T) => (
+              <span className="truncate">
+                {items.find((item) => item.value === current)?.label ?? current}
+              </span>
+            )}
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>

@@ -79,7 +79,7 @@ describe("projects", () => {
     const { project, firstPage } = await newProject(owner);
 
     expect(project).toMatchObject({ name: "Board", role: "owner" });
-    expect(firstPage).toMatchObject({ projectId: project.id, name: "Page 1", position: 0 });
+    expect(firstPage).toMatchObject({ projectId: project.id, name: "Страница 1", position: 0 });
     expect(await getProjectRole(pool, project.id, owner.id)).toBe("owner");
     expect(await listPages(pool, project.id)).toHaveLength(1);
   });
@@ -230,7 +230,7 @@ describe("pages", () => {
 
     const pages = await listPages(pool, project.id);
     expect(pages.map((p) => p.position)).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(pages[0]?.name).toBe("Page 1");
+    expect(pages[0]?.name).toBe("Страница 1");
   });
 
   it("renames a page only within its own project", async () => {
@@ -254,7 +254,7 @@ describe("pages", () => {
     const reordered = await reorderPages(pool, project.id, [third.id, firstPage.id, second.id]);
     expect(reordered.map((p) => [p.name, p.position])).toEqual([
       ["Third", 0],
-      ["Page 1", 1],
+      ["Страница 1", 1],
       ["Second", 2],
     ]);
 
@@ -377,6 +377,7 @@ describe("style presets", () => {
     shadow: false,
     startArrow: "none",
     endArrow: "none",
+    routing: "straight",
     fontFamily: "sans",
     fontSize: 14,
     bold: false,
