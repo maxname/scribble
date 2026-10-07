@@ -10,6 +10,7 @@ import {
   parseStyleObject,
   resolveColor,
   resolveGradientEnd,
+  resolveTextColor,
 } from "./style";
 
 describe("colors", () => {
@@ -95,5 +96,20 @@ describe("presets", () => {
 
   it("keeps the client defaults valid for the API schema", () => {
     expect(nodeStyleSchema.safeParse(DEFAULT_STYLE).success).toBe(true);
+  });
+});
+
+describe("resolveTextColor", () => {
+  const pastel = { ...DEFAULT_STYLE, fillStyle: "solid" as const, fillColor: "#eaf2fd" };
+
+  it("keeps default text readable on light fills in both themes", () => {
+    expect(resolveTextColor(pastel, false)).toBe(0x000000);
+    expect(resolveTextColor(pastel, true)).toBe(0x000000);
+    expect(resolveTextColor({ ...pastel, fillColor: "#333333" }, false)).toBe(0xfafafa);
+  });
+
+  it("follows the theme without a fill and respects explicit colors", () => {
+    expect(resolveTextColor(DEFAULT_STYLE, true)).toBe(0xfafafa);
+    expect(resolveTextColor({ ...pastel, textColor: "#b85450" }, true)).toBe(0xb85450);
   });
 });

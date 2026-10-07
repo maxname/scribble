@@ -9,6 +9,7 @@ import {
   type StyledNode,
   updateNode,
   updateNodeStyle,
+  updateNodeText,
 } from "./doc";
 import {
   BOX_HANDLE_CURSORS,
@@ -27,8 +28,9 @@ import {
   type ShapeType,
   topmostAt,
 } from "./geometry";
-import { NodeView } from "./render";
-import { canvasBackground, type NodeStyle } from "./style";
+import { LABEL_FONTS, NodeView } from "./render";
+import { canvasBackground, FONT_STACKS, type NodeStyle, resolveTextColor, toCss } from "./style";
+import { LINE_HEIGHT, textBox, textResolution } from "./text";
 import {
   type Camera,
   panBy,
@@ -112,6 +114,9 @@ export class CanvasEditor {
   private destroyed = false;
   private stopObserving: (() => void) | null = null;
   private lastEmitted = "";
+  // Label being edited in an HTML textarea laid over the shape.
+  private editingId: string | null = null;
+  private textarea: HTMLTextAreaElement | null = null;
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -152,6 +157,7 @@ export class CanvasEditor {
     canvas.addEventListener("pointercancel", this.onPointerUp);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
     canvas.addEventListener("contextmenu", this.onContextMenu);
+    canvas.addEventListener("dblclick", this.onDoubleClick);
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
@@ -160,7 +166,24 @@ export class CanvasEditor {
     this.stopObserving = observeNodes(this.doc, this.sync);
     this.sync();
     this.emit();
+
+    // Labels are rasterized on a canvas, which neither waits for nor triggers
+    // web font loading: load the faces, then redraw with the real metrics.
+    void Promise.allSettled(LABEL_FONTS.map((font) => document.fonts.load(font))).then(() =>
+      this.redrawAll(),
+    );
+    document.fonts.addEventListener("loadingdone", this.redrawAll);
   }
+
+  private readonly redrawAll = (): void => {
+    if (this.destroyed) {
+      return;
+    }
+    for (const view of this.shapes.values()) {
+      view.invalidate();
+    }
+    this.render();
+  };
 
   destroy(): void {
     this.destroyed = true;
@@ -169,6 +192,8 @@ export class CanvasEditor {
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
+    document.fonts.removeEventListener("loadingdone", this.redrawAll);
+    this.textarea?.remove();
     for (const view of this.shapes.values()) {
       view.destroy();
     }
@@ -253,6 +278,9 @@ export class CanvasEditor {
     if (this.selectedId && !this.nodes.some((node) => node.id === this.selectedId)) {
       this.selectedId = null; // deleted by someone else
     }
+    if (this.editingId && !this.nodes.some((node) => node.id === this.editingId)) {
+      this.finishEditing();
+    }
     this.render();
     this.emit(); // the selected node's style may have changed remotely
   };
@@ -278,6 +306,7 @@ export class CanvasEditor {
       return;
     }
     const { dark } = this.options;
+    const resolution = textResolution(this.camera.zoom, window.devicePixelRatio || 1);
     this.world.position.set(this.camera.x, this.camera.y);
     this.world.scale.set(this.camera.zoom);
 
@@ -290,7 +319,10 @@ export class CanvasEditor {
         this.shapes.set(node.id, view);
       }
       this.shapeLayer.addChildAt(view.root, Math.min(index, this.shapeLayer.children.length));
-      view.draw(node, dark);
+      view.draw(node, dark, {
+        textResolution: resolution,
+        hideLabel: node.id === this.editingId,
+      });
     });
     for (const [id, view] of this.shapes) {
       if (!alive.has(id)) {
@@ -301,13 +333,111 @@ export class CanvasEditor {
 
     this.renderPreview();
     this.renderSelection();
+    this.positionTextarea();
+  }
+
+  // --- label editing ---
+
+  private startEditing(id: string): void {
+    const node = this.nodes.find((candidate) => candidate.id === id);
+    if (!node || node.type === "line" || this.options.readOnly) {
+      return;
+    }
+    this.finishEditing();
+    this.cancelInteraction();
+    this.selectedId = id;
+    this.editingId = id;
+    const textarea = document.createElement("textarea");
+    textarea.setAttribute("aria-label", "Shape text");
+    textarea.spellcheck = false;
+    textarea.value = node.text;
+    Object.assign(textarea.style, {
+      position: "absolute",
+      margin: "0",
+      padding: "0",
+      border: "none",
+      outline: "none",
+      background: "transparent",
+      resize: "none",
+      overflow: "hidden",
+      whiteSpace: "pre-wrap",
+      overflowWrap: "anywhere",
+      zIndex: "1",
+    });
+    textarea.addEventListener("input", () => {
+      updateNodeText(this.doc, id, textarea.value);
+      this.positionTextarea();
+    });
+    textarea.addEventListener("keydown", (event) => {
+      // Esc or ⌘/Ctrl+Enter leaves editing; plain Enter is a new line.
+      if (event.key === "Escape" || (event.key === "Enter" && (event.metaKey || event.ctrlKey))) {
+        event.preventDefault();
+        this.finishEditing();
+      }
+    });
+    textarea.addEventListener("blur", () => this.finishEditing());
+    this.textarea = textarea;
+    this.host.appendChild(textarea);
+    this.render();
+    this.emit();
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }
+
+  private finishEditing(): void {
+    if (!this.textarea) {
+      return;
+    }
+    const textarea = this.textarea;
+    this.textarea = null;
+    this.editingId = null;
+    textarea.remove();
+    this.render();
+    this.emit();
+  }
+
+  // Keeps the textarea over the label: same box, font and alignment, scaled
+  // with the zoom, grown to fit its content.
+  private positionTextarea(): void {
+    const textarea = this.textarea;
+    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    if (!textarea || !node || node.type === "line") {
+      return;
+    }
+    const { style } = node;
+    const zoom = this.camera.zoom;
+    const box = textBox(node);
+    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+    Object.assign(textarea.style, {
+      left: `${topLeft.x}px`,
+      width: `${box.width * zoom}px`,
+      fontFamily: FONT_STACKS[style.fontFamily],
+      fontSize: `${style.fontSize * zoom}px`,
+      lineHeight: String(LINE_HEIGHT),
+      fontWeight: style.bold ? "600" : "400",
+      fontStyle: style.italic ? "italic" : "normal",
+      textDecoration: style.underline ? "underline" : "none",
+      textAlign: style.textAlign,
+      color: toCss(resolveTextColor(style, this.options.dark)),
+      height: "auto",
+    });
+    const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);
+    const boxHeight = box.height * zoom;
+    const offset =
+      style.verticalAlign === "top"
+        ? 0
+        : style.verticalAlign === "bottom"
+          ? boxHeight - height
+          : (boxHeight - height) / 2;
+    textarea.style.height = `${height}px`;
+    textarea.style.top = `${topLeft.y + offset}px`;
   }
 
   private renderPreview(): void {
     const interaction = this.interaction;
     this.preview.root.visible = interaction.kind === "draw";
     if (interaction.kind === "draw") {
-      this.preview.draw(this.draftNode(interaction), this.options.dark, 0.6);
+      this.preview.draw(this.draftNode(interaction), this.options.dark, { alpha: 0.6 });
     }
   }
 
@@ -360,6 +490,7 @@ export class CanvasEditor {
         type: "line",
         ...lineFromDrag(draw.start, draw.current, { constrain: this.shiftDown }),
         style,
+        text: "",
       };
     }
     return {
@@ -367,10 +498,11 @@ export class CanvasEditor {
       type: draw.tool,
       ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
       style,
+      text: "",
     };
   }
 
-  private localPoint(event: PointerEvent | WheelEvent): Point {
+  private localPoint(event: MouseEvent): Point {
     const rect = this.app.canvas.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
@@ -590,6 +722,16 @@ export class CanvasEditor {
     this.render();
   };
 
+  private readonly onDoubleClick = (event: MouseEvent): void => {
+    if (this.options.readOnly || this.tool !== "select") {
+      return;
+    }
+    const node = this.nodeAt(this.localPoint(event));
+    if (node && node.type !== "line") {
+      this.startEditing(node.id);
+    }
+  };
+
   private readonly onContextMenu = (event: MouseEvent): void => {
     event.preventDefault();
   };
@@ -623,6 +765,11 @@ export class CanvasEditor {
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
       this.deleteSelection();
+      return;
+    }
+    if (event.key === "Enter" && this.selectedId) {
+      event.preventDefault();
+      this.startEditing(this.selectedId);
       return;
     }
     const tool = TOOL_KEYS[event.key.toLowerCase()];

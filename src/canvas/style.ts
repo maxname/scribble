@@ -5,27 +5,47 @@
 import {
   ARROW_HEADS,
   FILL_STYLES,
+  FONT_FAMILIES,
   GRADIENT_DIRECTIONS,
+  MAX_FONT_SIZE,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
+  MIN_FONT_SIZE,
   MIN_STROKE_WIDTH,
   STROKE_STYLES,
+  TEXT_ALIGNS,
+  VERTICAL_ALIGNS,
 } from "@shared/schemas";
 
 export {
   ARROW_HEADS,
   FILL_STYLES,
+  FONT_FAMILIES,
   GRADIENT_DIRECTIONS,
+  MAX_FONT_SIZE,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
+  MIN_FONT_SIZE,
   MIN_STROKE_WIDTH,
   STROKE_STYLES,
+  TEXT_ALIGNS,
+  VERTICAL_ALIGNS,
 };
 
 export type StrokeStyle = (typeof STROKE_STYLES)[number];
 export type FillStyle = (typeof FILL_STYLES)[number];
 export type GradientDirection = (typeof GRADIENT_DIRECTIONS)[number];
 export type ArrowHead = (typeof ARROW_HEADS)[number];
+export type FontFamily = (typeof FONT_FAMILIES)[number];
+export type TextAlign = (typeof TEXT_ALIGNS)[number];
+export type VerticalAlign = (typeof VERTICAL_ALIGNS)[number];
+
+// CSS font stacks (the faces are loaded with the canvas chunk, see render.ts).
+export const FONT_STACKS: Record<FontFamily, string> = {
+  sans: '"IBM Plex Sans Variable", sans-serif',
+  mono: '"IBM Plex Mono", monospace',
+  serif: '"IBM Plex Serif", serif',
+};
 
 export interface NodeStyle {
   // A palette token ("ink", "paper") or "#rrggbb".
@@ -43,6 +63,15 @@ export interface NodeStyle {
   // Line ends.
   startArrow: ArrowHead;
   endArrow: ArrowHead;
+  // Label (shapes): applies to the whole text.
+  fontFamily: FontFamily;
+  fontSize: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  textColor: string;
+  textAlign: TextAlign;
+  verticalAlign: VerticalAlign;
 }
 
 export const DEFAULT_STYLE: NodeStyle = {
@@ -57,6 +86,14 @@ export const DEFAULT_STYLE: NodeStyle = {
   shadow: false,
   startArrow: "none",
   endArrow: "none",
+  fontFamily: "sans",
+  fontSize: 14,
+  bold: false,
+  italic: false,
+  underline: false,
+  textColor: "ink",
+  textAlign: "center",
+  verticalAlign: "middle",
 };
 
 export const STYLE_KEYS = Object.keys(DEFAULT_STYLE) as (keyof NodeStyle)[];
@@ -195,6 +232,19 @@ export function resolveGradientEnd(style: NodeStyle, dark: boolean): number {
   return luminance(fill) > 0.6 ? mixColors(fill, 0x000000, 0.06) : mixColors(fill, 0xffffff, 0.25);
 }
 
+// Label color. The default "ink" means "readable": on an opaque fill it picks
+// dark or light text by the fill's luminance (so pastel fills keep dark text in
+// the dark theme); without a fill it follows the theme like any "ink".
+export function resolveTextColor(style: NodeStyle, dark: boolean): number {
+  if (style.textColor !== "ink") {
+    return resolveColor(style.textColor, dark);
+  }
+  if (style.fillStyle === "solid" || style.fillStyle === "gradient") {
+    return luminance(resolveColor(style.fillColor, dark)) > 0.5 ? 0x000000 : 0xfafafa;
+  }
+  return resolveColor("ink", dark);
+}
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
@@ -207,6 +257,10 @@ const isStrokeStyle = oneOf(STROKE_STYLES);
 const isFillStyle = oneOf(FILL_STYLES);
 const isDirection = oneOf(GRADIENT_DIRECTIONS);
 const isArrowHead = oneOf(ARROW_HEADS);
+const isFontFamily = oneOf(FONT_FAMILIES);
+const isTextAlign = oneOf(TEXT_ALIGNS);
+const isVerticalAlign = oneOf(VERTICAL_ALIGNS);
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
 
 // Reads a style from untrusted data (remote document, localStorage, API).
 export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
@@ -216,6 +270,7 @@ export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
   };
   const strokeWidth = get("strokeWidth");
   const radius = get("radius");
+  const fontSize = get("fontSize");
   return {
     strokeColor: field("strokeColor", isColor),
     strokeWidth: finite(strokeWidth)
@@ -227,9 +282,19 @@ export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
     gradientColor: field("gradientColor", isGradientColor),
     gradientDirection: field("gradientDirection", isDirection),
     radius: finite(radius) ? clamp(radius, 0, MAX_RADIUS) : DEFAULT_STYLE.radius,
-    shadow: field("shadow", (value): value is boolean => typeof value === "boolean"),
+    shadow: field("shadow", isBoolean),
     startArrow: field("startArrow", isArrowHead),
     endArrow: field("endArrow", isArrowHead),
+    fontFamily: field("fontFamily", isFontFamily),
+    fontSize: finite(fontSize)
+      ? clamp(fontSize, MIN_FONT_SIZE, MAX_FONT_SIZE)
+      : DEFAULT_STYLE.fontSize,
+    bold: field("bold", isBoolean),
+    italic: field("italic", isBoolean),
+    underline: field("underline", isBoolean),
+    textColor: field("textColor", isColor),
+    textAlign: field("textAlign", isTextAlign),
+    verticalAlign: field("verticalAlign", isVerticalAlign),
   };
 }
 

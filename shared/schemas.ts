@@ -62,6 +62,11 @@ export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as
 export const MIN_STROKE_WIDTH = 1;
 export const MAX_STROKE_WIDTH = 16;
 export const MAX_RADIUS = 64;
+export const FONT_FAMILIES = ["sans", "mono", "serif"] as const;
+export const TEXT_ALIGNS = ["left", "center", "right"] as const;
+export const VERTICAL_ALIGNS = ["top", "middle", "bottom"] as const;
+export const MIN_FONT_SIZE = 8;
+export const MAX_FONT_SIZE = 96;
 
 // "ink"/"paper" follow the theme; "auto" (gradients only) is derived from the fill.
 export const colorSchema = z
@@ -81,6 +86,14 @@ export const nodeStyleSchema = z.object({
   shadow: z.boolean(),
   startArrow: z.enum(ARROW_HEADS),
   endArrow: z.enum(ARROW_HEADS),
+  fontFamily: z.enum(FONT_FAMILIES),
+  fontSize: z.number().min(MIN_FONT_SIZE).max(MAX_FONT_SIZE),
+  bold: z.boolean(),
+  italic: z.boolean(),
+  underline: z.boolean(),
+  textColor: colorSchema,
+  textAlign: z.enum(TEXT_ALIGNS),
+  verticalAlign: z.enum(VERTICAL_ALIGNS),
 });
 export type NodeStyleInput = z.infer<typeof nodeStyleSchema>;
 

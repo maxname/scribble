@@ -377,6 +377,14 @@ describe("style presets", () => {
     shadow: false,
     startArrow: "none",
     endArrow: "none",
+    fontFamily: "sans",
+    fontSize: 14,
+    bold: false,
+    italic: false,
+    underline: false,
+    textColor: "ink",
+    textAlign: "center",
+    verticalAlign: "middle",
   } as const;
 
   it("creates, lists and deletes presets per project", async () => {

@@ -1,10 +1,19 @@
 import {
+  IconAlignCenter,
+  IconAlignLeft,
+  IconAlignRight,
   IconArrowDown,
   IconArrowLeft,
   IconArrowRight,
   IconArrowUp,
+  IconBold,
+  IconItalic,
+  IconLayoutAlignBottom,
+  IconLayoutAlignMiddle,
+  IconLayoutAlignTop,
   IconPlus,
   IconTrash,
+  IconUnderline,
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { type CSSProperties, type ReactNode, useId } from "react";
@@ -38,6 +47,8 @@ import {
   colorToCss,
   DEFAULT_STYLE,
   type FillStyle,
+  FONT_STACKS,
+  type FontFamily,
   type GradientDirection,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
@@ -46,7 +57,9 @@ import {
   resolveGradientEnd,
   type StrokeStyle,
   type StylePreset,
+  type TextAlign,
   toCss,
+  type VerticalAlign,
 } from "./style";
 
 // What the panel edits: the selected node's type, or "any" for the defaults
@@ -86,6 +99,35 @@ const ARROW_ITEMS: { value: ArrowHead; label: string }[] = [
   { value: "circle", label: "Circle" },
   { value: "diamond", label: "Diamond" },
 ];
+
+const FONT_ITEMS: { value: FontFamily; label: string }[] = [
+  { value: "sans", label: "Sans" },
+  { value: "mono", label: "Mono" },
+  { value: "serif", label: "Serif" },
+];
+
+const FONT_SIZES = [10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96];
+
+type IconType = typeof IconBold;
+
+const TEXT_ALIGN_ITEMS: { value: TextAlign; label: string; icon: IconType }[] = [
+  { value: "left", label: "Align left", icon: IconAlignLeft },
+  { value: "center", label: "Align center", icon: IconAlignCenter },
+  { value: "right", label: "Align right", icon: IconAlignRight },
+];
+
+const VERTICAL_ALIGN_ITEMS: { value: VerticalAlign; label: string; icon: IconType }[] = [
+  { value: "top", label: "Align top", icon: IconLayoutAlignTop },
+  { value: "middle", label: "Align middle", icon: IconLayoutAlignMiddle },
+  { value: "bottom", label: "Align bottom", icon: IconLayoutAlignBottom },
+];
+
+const EMPHASIS_ITEMS: { value: "bold" | "italic" | "underline"; label: string; icon: IconType }[] =
+  [
+    { value: "bold", label: "Bold", icon: IconBold },
+    { value: "italic", label: "Italic", icon: IconItalic },
+    { value: "underline", label: "Underline", icon: IconUnderline },
+  ];
 
 const TITLES: Record<StyleTarget, string> = {
   any: "New shapes",
@@ -309,6 +351,99 @@ export function StylePanel({
           </Section>
         )}
 
+        {!isLine && (
+          <Section title="Text">
+            <div className="flex gap-2">
+              <div className="min-w-0 flex-1">
+                <ChoiceSelect
+                  label="Font"
+                  items={FONT_ITEMS}
+                  value={style.fontFamily}
+                  disabled={disabled}
+                  onChange={(fontFamily) => onChange({ fontFamily })}
+                  renderItem={(item) => (
+                    <span style={{ fontFamily: FONT_STACKS[item.value] }}>{item.label}</span>
+                  )}
+                />
+              </div>
+              <div className="w-20">
+                <ChoiceSelect
+                  label="Font size"
+                  items={sizeItems(style.fontSize)}
+                  value={String(style.fontSize)}
+                  disabled={disabled}
+                  onChange={(size) => onChange({ fontSize: Number(size) })}
+                />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <ToggleGroup
+                aria-label="Emphasis"
+                variant="outline"
+                className="min-w-0 flex-1"
+                multiple
+                value={EMPHASIS_ITEMS.filter((item) => style[item.value]).map((item) => item.value)}
+                disabled={disabled}
+                onValueChange={(value: string[]) =>
+                  onChange({
+                    bold: value.includes("bold"),
+                    italic: value.includes("italic"),
+                    underline: value.includes("underline"),
+                  })
+                }
+              >
+                {EMPHASIS_ITEMS.map((item) => (
+                  <IconToggle key={item.value} {...item} />
+                ))}
+              </ToggleGroup>
+              <div className="min-w-0 flex-1">
+                <ColorPicker
+                  label="Text color"
+                  value={style.textColor}
+                  disabled={disabled}
+                  onChange={(textColor) => onChange({ textColor })}
+                />
+              </div>
+            </div>
+            <div className="flex justify-between gap-2">
+              <ToggleGroup
+                aria-label="Horizontal alignment"
+                variant="outline"
+                className="min-w-0 flex-1"
+                value={[style.textAlign]}
+                disabled={disabled}
+                onValueChange={(value: string[]) => {
+                  const textAlign = value[0] as TextAlign | undefined;
+                  if (textAlign) {
+                    onChange({ textAlign });
+                  }
+                }}
+              >
+                {TEXT_ALIGN_ITEMS.map((item) => (
+                  <IconToggle key={item.value} {...item} />
+                ))}
+              </ToggleGroup>
+              <ToggleGroup
+                aria-label="Vertical alignment"
+                variant="outline"
+                className="min-w-0 flex-1"
+                value={[style.verticalAlign]}
+                disabled={disabled}
+                onValueChange={(value: string[]) => {
+                  const verticalAlign = value[0] as VerticalAlign | undefined;
+                  if (verticalAlign) {
+                    onChange({ verticalAlign });
+                  }
+                }}
+              >
+                {VERTICAL_ALIGN_ITEMS.map((item) => (
+                  <IconToggle key={item.value} {...item} />
+                ))}
+              </ToggleGroup>
+            </div>
+          </Section>
+        )}
+
         {hasCorners && (
           <Section title="Corners">
             <SliderRow
@@ -416,6 +551,30 @@ function PresetGrid({
         );
       })}
     </fieldset>
+  );
+}
+
+// Sizes offered in the font size list; a size set elsewhere (a preset, another
+// client) is listed too so the select can show it.
+function sizeItems(current: number): { value: string; label: string }[] {
+  const sizes = FONT_SIZES.includes(current)
+    ? FONT_SIZES
+    : [...FONT_SIZES, current].sort((a, b) => a - b);
+  return sizes.map((size) => ({ value: String(size), label: String(size) }));
+}
+
+function IconToggle({ value, label, icon }: { value: string; label: string; icon: IconType }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ToggleGroupItem value={value} aria-label={label} className="min-w-0 flex-1 px-0" />
+        }
+      >
+        <Icon icon={icon} />
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   );
 }
 

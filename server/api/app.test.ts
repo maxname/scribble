@@ -266,6 +266,14 @@ describe("style presets", () => {
     shadow: true,
     startArrow: "none",
     endArrow: "triangle",
+    fontFamily: "sans",
+    fontSize: 14,
+    bold: false,
+    italic: false,
+    underline: false,
+    textColor: "ink",
+    textAlign: "center",
+    verticalAlign: "middle",
   };
 
   it("lets editors save a validated preset", async () => {

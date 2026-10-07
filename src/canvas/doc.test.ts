@@ -3,12 +3,14 @@ import * as Y from "yjs";
 import {
   addNode,
   deleteNode,
+  MAX_TEXT_LENGTH,
   NODES,
   ORDER,
   observeNodes,
   readNodes,
   updateNode,
   updateNodeStyle,
+  updateNodeText,
 } from "./doc";
 import { DEFAULT_STYLE } from "./style";
 
@@ -20,8 +22,8 @@ describe("canvas document", () => {
     const a = addNode(doc, square, "a");
     const b = addNode(doc, { type: "line", x1: 0, y1: 0, x2: 64, y2: 0 }, "b");
     expect(readNodes(doc)).toEqual([
-      { id: a, ...square, style: DEFAULT_STYLE },
-      { id: b, type: "line", x1: 0, y1: 0, x2: 64, y2: 0, style: DEFAULT_STYLE },
+      { id: a, ...square, style: DEFAULT_STYLE, text: "" },
+      { id: b, type: "line", x1: 0, y1: 0, x2: 64, y2: 0, style: DEFAULT_STYLE, text: "" },
     ]);
   });
 
@@ -112,5 +114,15 @@ describe("canvas document", () => {
     const [old, bad] = readNodes(doc);
     expect(old?.style).toEqual(DEFAULT_STYLE);
     expect(bad?.style).toMatchObject({ strokeColor: "ink", strokeWidth: 16 });
+  });
+
+  it("stores labels, caps their length and tolerates bad values", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { ...square, text: "API gateway" }, "a");
+    expect(readNodes(doc)[0]?.text).toBe("API gateway");
+    updateNodeText(doc, "a", "x".repeat(MAX_TEXT_LENGTH + 10));
+    expect(readNodes(doc)[0]?.text).toHaveLength(MAX_TEXT_LENGTH);
+    doc.getMap<Y.Map<unknown>>(NODES).get("a")?.set("text", 42);
+    expect(readNodes(doc)[0]?.text).toBe("");
   });
 });

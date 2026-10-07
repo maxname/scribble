@@ -11,10 +11,16 @@ import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 export const NODES = "nodes";
 export const ORDER = "order";
 
-export type StyledNode = CanvasNode & { style: NodeStyle };
+// `text` is the shape's label ("" when none; lines have no label yet).
+export type StyledNode = CanvasNode & { style: NodeStyle; text: string };
 export type NewNode = (Omit<ShapeNode, "id"> | Omit<LineNode, "id">) & {
   style?: Partial<NodeStyle>;
+  text?: string;
 };
+
+// Labels are short; the cap keeps a pasted novel from bloating the document.
+export const MAX_TEXT_LENGTH = 5000;
+const TEXT = "text";
 export type GeometryPatch =
   | Partial<Omit<ShapeNode, "id" | "type">>
   | Partial<Omit<LineNode, "id" | "type">>;
@@ -33,7 +39,14 @@ const finite = (value: unknown): value is number =>
 // Remote data is untrusted: anything malformed is skipped rather than drawn.
 function parseNode(id: string, map: Y.Map<unknown>): StyledNode | null {
   const geometry = parseGeometry(id, map);
-  return geometry && { ...geometry, style: parseStyle((key) => map.get(key)) };
+  const text = map.get(TEXT);
+  return (
+    geometry && {
+      ...geometry,
+      style: parseStyle((key) => map.get(key)),
+      text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
+    }
+  );
 }
 
 function parseGeometry(id: string, map: Y.Map<unknown>): CanvasNode | null {
@@ -80,8 +93,13 @@ export function readNodes(doc: Y.Doc): StyledNode[] {
 }
 
 export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUID()): string {
-  const { style, ...geometry } = node;
-  const fields = { ...geometry, ...DEFAULT_STYLE, ...style };
+  const { style, text = "", ...geometry } = node;
+  const fields = {
+    ...geometry,
+    ...DEFAULT_STYLE,
+    ...style,
+    [TEXT]: text.slice(0, MAX_TEXT_LENGTH),
+  };
   doc.transact(() => {
     nodesMap(doc).set(id, new Y.Map<unknown>(Object.entries(fields)));
     orderArray(doc).push([id]);
@@ -99,6 +117,10 @@ export function updateNodeStyle(doc: Y.Doc, id: string, patch: Partial<NodeStyle
     STYLE_KEYS.includes(key as keyof NodeStyle),
   );
   writeFields(doc, id, Object.fromEntries(known));
+}
+
+export function updateNodeText(doc: Y.Doc, id: string, text: string): void {
+  writeFields(doc, id, { [TEXT]: text.slice(0, MAX_TEXT_LENGTH) });
 }
 
 function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): void {

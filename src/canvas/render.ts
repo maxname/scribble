@@ -1,4 +1,21 @@
-import { BlurFilter, Container, FillGradient, Graphics } from "pixi.js";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/400-italic.css";
+import "@fontsource/ibm-plex-mono/600.css";
+import "@fontsource/ibm-plex-mono/600-italic.css";
+import "@fontsource/ibm-plex-serif/400.css";
+import "@fontsource/ibm-plex-serif/400-italic.css";
+import "@fontsource/ibm-plex-serif/600.css";
+import "@fontsource/ibm-plex-serif/600-italic.css";
+import "@fontsource-variable/ibm-plex-sans/standard-italic.css";
+import {
+  BlurFilter,
+  CanvasTextMetrics,
+  Container,
+  FillGradient,
+  Graphics,
+  Text,
+  TextStyle,
+} from "pixi.js";
 import type { StyledNode } from "./doc";
 import { nodeBounds, type Point } from "./geometry";
 import {
@@ -15,7 +32,31 @@ import {
   type Outline,
   PATTERN_SPACING,
 } from "./outline";
-import { type GradientDirection, type NodeStyle, resolveColor, resolveGradientEnd } from "./style";
+import {
+  FONT_STACKS,
+  type GradientDirection,
+  type NodeStyle,
+  resolveColor,
+  resolveGradientEnd,
+  resolveTextColor,
+} from "./style";
+import { blockOrigin, LINE_HEIGHT, textBox, underlineSegments } from "./text";
+
+// Font faces a label may use. Canvas text does not trigger font loading, so
+// the editor loads these explicitly and redraws once they are ready.
+export const LABEL_FONTS = (["sans", "mono", "serif"] as const).flatMap((family) =>
+  ["400", "600"].flatMap((weight) =>
+    ["normal", "italic"].map((style) => `${style} ${weight} 16px ${FONT_STACKS[family]}`),
+  ),
+);
+
+export interface DrawOptions {
+  alpha?: number;
+  // Label texture resolution (see textResolution).
+  textResolution?: number;
+  // The label is being edited in an HTML overlay.
+  hideLabel?: boolean;
+}
 
 // A subtle "lifted" look suitable for diagrams, not a dramatic drop shadow.
 const SHADOW_OFFSET = 1.5; // world px
@@ -58,15 +99,98 @@ export class NodeView {
   private readonly pattern = new Graphics();
   private readonly patternMask = new Graphics();
   private readonly stroke = new Graphics();
+  private readonly label = new Text({ text: "" });
+  private readonly underline = new Graphics();
   private blur: BlurFilter | null = null;
   private gradient: FillGradient | null = null;
+  // What was drawn last: rendering runs on every pan/zoom frame, redrawing
+  // (and re-rasterizing text) only when something visible changed.
+  private shapeKey = "";
+  private labelKey = "";
 
   constructor() {
     this.shadow.position.set(SHADOW_OFFSET, SHADOW_OFFSET);
-    this.root.addChild(this.shadow, this.fill, this.pattern, this.patternMask, this.stroke);
+    this.root.addChild(
+      this.shadow,
+      this.fill,
+      this.pattern,
+      this.patternMask,
+      this.stroke,
+      this.underline,
+      this.label,
+    );
   }
 
-  draw(node: StyledNode, dark: boolean, alpha = 1): void {
+  // Forces the next draw to redo everything (e.g. after fonts loaded).
+  invalidate(): void {
+    this.shapeKey = "";
+    this.labelKey = "";
+  }
+
+  draw(node: StyledNode, dark: boolean, options: DrawOptions = {}): void {
+    const { alpha = 1, textResolution = 1, hideLabel = false } = options;
+    this.root.alpha = alpha;
+    const { text: _text, ...shape } = node;
+    const shapeKey = JSON.stringify([shape, dark]);
+    if (shapeKey !== this.shapeKey) {
+      this.shapeKey = shapeKey;
+      this.drawShape(node, dark);
+    }
+    const labelKey = JSON.stringify([node, dark, textResolution, hideLabel]);
+    if (labelKey !== this.labelKey) {
+      this.labelKey = labelKey;
+      this.drawLabel(node, dark, textResolution, hideLabel);
+    }
+  }
+
+  private drawLabel(node: StyledNode, dark: boolean, resolution: number, hidden: boolean): void {
+    this.underline.clear();
+    if (node.type === "line" || node.text.trim() === "" || hidden) {
+      this.label.visible = false;
+      return;
+    }
+    this.label.visible = true;
+    const { style } = node;
+    const box = textBox(node);
+    const color = resolveTextColor(style, dark);
+    const textStyle = new TextStyle({
+      fontFamily: FONT_STACKS[style.fontFamily],
+      fontSize: style.fontSize,
+      fontWeight: style.bold ? "600" : "400",
+      fontStyle: style.italic ? "italic" : "normal",
+      fill: color,
+      align: style.textAlign,
+      lineHeight: style.fontSize * LINE_HEIGHT,
+      wordWrap: true,
+      wordWrapWidth: box.width,
+      breakWords: true,
+    });
+    this.label.style = textStyle;
+    this.label.text = node.text;
+    this.label.resolution = resolution;
+    const metrics = CanvasTextMetrics.measureText(node.text, textStyle);
+    const origin = blockOrigin(
+      box,
+      metrics.width,
+      metrics.height,
+      style.textAlign,
+      style.verticalAlign,
+    );
+    this.label.position.set(origin.x, origin.y);
+    if (style.underline) {
+      for (const [a, b] of underlineSegments(
+        origin,
+        metrics.lineWidths,
+        style.fontSize,
+        style.textAlign,
+      )) {
+        this.underline.moveTo(a.x, a.y).lineTo(b.x, b.y);
+      }
+      this.underline.stroke({ width: Math.max(1, style.fontSize / 14), color });
+    }
+  }
+
+  private drawShape(node: StyledNode, dark: boolean): void {
     const { style } = node;
     const strokeColor = resolveColor(style.strokeColor, dark);
     const fillColor = resolveColor(style.fillColor, dark);
@@ -75,7 +199,6 @@ export class NodeView {
     }
     this.gradient?.destroy();
     this.gradient = null;
-    this.root.alpha = alpha;
 
     const outline = nodeOutline(node, style.radius);
     const isLine = node.type === "line";
