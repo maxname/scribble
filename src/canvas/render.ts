@@ -195,9 +195,18 @@ export class NodeView {
     this.labelRect = { x: origin.x, y: origin.y, width: metrics.width, height: metrics.height };
     if (isLine) {
       // A patch of canvas colour, so the line does not strike through the text.
+      // Line height adds leading above and below the glyphs, and the font box
+      // keeps room for ascenders/descenders most labels do not use; trim both
+      // so the padding looks the same on all four sides.
       const pad = LINE_LABEL_PADDING;
+      const leading = (style.fontSize * (LINE_HEIGHT - 1)) / 2 + style.fontSize * 0.12;
       this.labelBackground
-        .rect(origin.x - pad, origin.y - pad, metrics.width + 2 * pad, metrics.height + 2 * pad)
+        .rect(
+          origin.x - pad,
+          origin.y + leading - pad,
+          metrics.width + 2 * pad,
+          metrics.height - 2 * leading + 2 * pad,
+        )
         .fill(canvasBackground(dark));
     }
     if (style.underline) {
