@@ -1,9 +1,17 @@
 import { Application, Container, Graphics } from "pixi.js";
 import type * as Y from "yjs";
 import {
+  CLIPBOARD_TYPE,
+  clipboardText,
+  parseClipboard,
+  placeCopies,
+  serializeNodes,
+} from "./clipboard";
+import {
   addNode,
   deleteNode,
   type GeometryPatch,
+  type NewNode,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -14,6 +22,7 @@ import {
 import {
   BOX_HANDLE_CURSORS,
   BOX_HANDLES,
+  type Box,
   type BoxHandle,
   boxFromDrag,
   boxHandlePoint,
@@ -116,6 +125,9 @@ export class CanvasEditor {
   private lastEmitted = "";
   // Label being edited in an HTML textarea laid over the shape.
   private editingId: string | null = null;
+  // Repeated pastes of the same data cascade by one more grid step each.
+  private lastPaste = "";
+  private pasteStep = 0;
   private textarea: HTMLTextAreaElement | null = null;
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
@@ -161,6 +173,9 @@ export class CanvasEditor {
     window.addEventListener("keydown", this.onKeyDown);
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
+    document.addEventListener("copy", this.onCopy);
+    document.addEventListener("cut", this.onCut);
+    document.addEventListener("paste", this.onPaste);
 
     this.resizeObserver.observe(this.host);
     this.stopObserving = observeNodes(this.doc, this.sync);
@@ -192,6 +207,9 @@ export class CanvasEditor {
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
+    document.removeEventListener("copy", this.onCopy);
+    document.removeEventListener("cut", this.onCut);
+    document.removeEventListener("paste", this.onPaste);
     document.fonts.removeEventListener("loadingdone", this.redrawAll);
     this.textarea?.remove();
     for (const view of this.shapes.values()) {
@@ -259,6 +277,14 @@ export class CanvasEditor {
   applyStyle(patch: Partial<NodeStyle>): void {
     if (this.selectedId && !this.options.readOnly) {
       updateNodeStyle(this.doc, this.selectedId, patch);
+    }
+  }
+
+  // Copies the selection next to it and selects the copy (⌘/Ctrl+D).
+  duplicateSelection(): void {
+    const node = this.selectedNode();
+    if (node && !this.options.readOnly) {
+      this.addCopies(placeCopies([node], this.visibleWorld(), 1));
     }
   }
 
@@ -334,6 +360,74 @@ export class CanvasEditor {
     this.renderPreview();
     this.renderSelection();
     this.positionTextarea();
+  }
+
+  // --- clipboard ---
+
+  // Clipboard shortcuts belong to the canvas only when nothing else (a text
+  // field, a dialog or menu) has the focus.
+  private ownsClipboard(): boolean {
+    return this.ready && !this.destroyed && !isTypingTarget(document.activeElement);
+  }
+
+  private readonly onCopy = (event: ClipboardEvent): void => {
+    const node = this.selectedNode();
+    if (!node || !event.clipboardData || !this.ownsClipboard()) {
+      return;
+    }
+    event.preventDefault();
+    const data = serializeNodes([node]);
+    event.clipboardData.setData(CLIPBOARD_TYPE, data);
+    event.clipboardData.setData("text/plain", clipboardText([node]));
+    this.lastPaste = data;
+    this.pasteStep = 0;
+  };
+
+  private readonly onCut = (event: ClipboardEvent): void => {
+    this.onCopy(event);
+    if (event.defaultPrevented) {
+      this.deleteSelection();
+    }
+  };
+
+  private readonly onPaste = (event: ClipboardEvent): void => {
+    const data = event.clipboardData?.getData(CLIPBOARD_TYPE);
+    if (!data || this.options.readOnly || !this.ownsClipboard()) {
+      return;
+    }
+    event.preventDefault();
+    const nodes = parseClipboard(data);
+    this.pasteStep = data === this.lastPaste ? this.pasteStep + 1 : 1;
+    this.lastPaste = data;
+    this.addCopies(placeCopies(nodes, this.visibleWorld(), this.pasteStep));
+  };
+
+  private addCopies(copies: NewNode[]): void {
+    let last: string | null = null;
+    this.doc.transact(() => {
+      for (const copy of copies) {
+        last = addNode(this.doc, copy);
+      }
+    });
+    if (last) {
+      this.selectedId = last;
+      this.tool = "select";
+      this.render();
+      this.emit();
+    }
+  }
+
+  // The part of the world currently on screen.
+  private visibleWorld(): Box {
+    const { width, height } = this.host.getBoundingClientRect();
+    const topLeft = screenToWorld(this.camera, { x: 0, y: 0 });
+    const bottomRight = screenToWorld(this.camera, { x: width, y: height });
+    return {
+      x: topLeft.x,
+      y: topLeft.y,
+      width: bottomRight.x - topLeft.x,
+      height: bottomRight.y - topLeft.y,
+    };
   }
 
   // --- label editing ---
@@ -737,7 +831,21 @@ export class CanvasEditor {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
+    if (isTypingTarget(event.target)) {
+      return;
+    }
+    // ⌘/Ctrl+D duplicates (and keeps the browser from bookmarking the page).
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      event.key.toLowerCase() === "d" &&
+      this.selectedId
+    ) {
+      event.preventDefault();
+      this.duplicateSelection();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
     this.shiftDown = event.shiftKey;

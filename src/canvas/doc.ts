@@ -37,28 +37,33 @@ const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
 // Remote data is untrusted: anything malformed is skipped rather than drawn.
-function parseNode(id: string, map: Y.Map<unknown>): StyledNode | null {
-  const geometry = parseGeometry(id, map);
-  const text = map.get(TEXT);
+// Reads one node from untrusted fields (a remote Y.Map, a clipboard payload).
+export function parseNodeFields(id: string, get: (key: string) => unknown): StyledNode | null {
+  const geometry = parseGeometry(id, get);
+  const text = get(TEXT);
   return (
     geometry && {
       ...geometry,
-      style: parseStyle((key) => map.get(key)),
+      style: parseStyle(get),
       text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
     }
   );
 }
 
-function parseGeometry(id: string, map: Y.Map<unknown>): CanvasNode | null {
-  const type = map.get("type");
+function parseNode(id: string, map: Y.Map<unknown>): StyledNode | null {
+  return parseNodeFields(id, (key) => map.get(key));
+}
+
+function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {
+  const type = get("type");
   if (type === "line") {
-    const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((key) => map.get(key));
+    const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(get);
     return finite(x1) && finite(y1) && finite(x2) && finite(y2)
       ? { id, type, x1, y1, x2, y2 }
       : null;
   }
   if (type === "rect" || type === "ellipse" || type === "triangle") {
-    const [x, y, width, height] = ["x", "y", "width", "height"].map((key) => map.get(key));
+    const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     return finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0
       ? { id, type, x, y, width, height }
       : null;
