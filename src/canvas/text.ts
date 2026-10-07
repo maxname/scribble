@@ -98,3 +98,33 @@ export function textResolution(zoom: number, devicePixelRatio: number): number {
   const wanted = Math.max(1, zoom * devicePixelRatio);
   return Math.min(16, 2 ** Math.ceil(Math.log2(wanted)));
 }
+
+// Line labels: centred on the middle of the path (by length), wrapping at
+// this width, on a patch of canvas colour so the line does not strike through.
+export const LINE_LABEL_WIDTH = 200;
+export const LINE_LABEL_PADDING = 3;
+
+export function pathMidpoint(path: readonly Point[]): Point {
+  const lengths = path.slice(1).map((b, i) => {
+    const a = path[i] as Point;
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  });
+  let remaining = lengths.reduce((sum, l) => sum + l, 0) / 2;
+  for (let i = 0; i < lengths.length; i++) {
+    const l = lengths[i] as number;
+    if (remaining <= l && l > 0) {
+      const a = path[i] as Point;
+      const b = path[i + 1] as Point;
+      const t = remaining / l;
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    }
+    remaining -= l;
+  }
+  return path[0] ?? { x: 0, y: 0 };
+}
+
+// The (zero-height) box a line's label centres in.
+export function lineLabelBox(path: readonly Point[]): Box {
+  const m = pathMidpoint(path);
+  return { x: m.x - LINE_LABEL_WIDTH / 2, y: m.y, width: LINE_LABEL_WIDTH, height: 0 };
+}

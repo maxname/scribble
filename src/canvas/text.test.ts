@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { ShapeNode } from "./geometry";
-import { blockOrigin, TEXT_PADDING, textBox, textResolution, underlineSegments } from "./text";
+import {
+  blockOrigin,
+  lineLabelBox,
+  pathMidpoint,
+  TEXT_PADDING,
+  textBox,
+  textResolution,
+  underlineSegments,
+} from "./text";
 
 const shape = (type: ShapeNode["type"]): ShapeNode => ({
   id: "s",
@@ -68,5 +76,18 @@ describe("textResolution", () => {
     expect(textResolution(1, 2)).toBe(2);
     expect(textResolution(1.5, 2)).toBe(4);
     expect(textResolution(100, 2)).toBe(16);
+  });
+});
+
+describe("line labels", () => {
+  it("centres on the middle of the path by length", () => {
+    const elbow = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 300 },
+    ];
+    expect(pathMidpoint(elbow)).toEqual({ x: 100, y: 100 });
+    const box = lineLabelBox(elbow);
+    expect(blockOrigin(box, 40, 20, "center", "middle")).toEqual({ x: 80, y: 90 });
   });
 });

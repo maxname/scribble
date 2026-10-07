@@ -57,18 +57,10 @@ import {
   type ShapeType,
   SIDES,
   type Side,
-  snapPoint,
   topmostAt,
 } from "./geometry";
 import { History } from "./history";
-import {
-  insertBend,
-  moveBend,
-  removeBend,
-  segmentAt,
-  segmentMidpoints,
-  simplifyBends,
-} from "./polyline";
+import { insertBend, moveBend, removeBend, segmentMidpoints, simplifyBends } from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
 import {
   groupDelta,
@@ -78,8 +70,15 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
-import { canvasBackground, FONT_STACKS, type NodeStyle, resolveTextColor, toCss } from "./style";
-import { LINE_HEIGHT, textBox, textResolution } from "./text";
+import {
+  canvasBackground,
+  FONT_STACKS,
+  type NodeStyle,
+  resolveColor,
+  resolveTextColor,
+  toCss,
+} from "./style";
+import { LINE_HEIGHT, lineLabelBox, textBox, textResolution } from "./text";
 import {
   type Camera,
   panBy,
@@ -618,7 +617,7 @@ export class CanvasEditor {
 
   private startEditing(id: string): void {
     const node = this.nodes.find((candidate) => candidate.id === id);
-    if (!node || node.type === "line" || this.options.readOnly) {
+    if (!node || this.options.readOnly) {
       return;
     }
     this.finishEditing();
@@ -681,12 +680,15 @@ export class CanvasEditor {
   private positionTextarea(): void {
     const textarea = this.textarea;
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
-    if (!textarea || !node || node.type === "line") {
+    if (!textarea || !node) {
       return;
     }
     const { style } = node;
     const zoom = this.camera.zoom;
-    const box = textBox(node);
+    const isLine = node.type === "line";
+    // Same placement as the rendered label (render.ts).
+    const box = isLine ? lineLabelBox(linePath(node)) : textBox(node);
+    const verticalAlign = isLine ? "middle" : style.verticalAlign;
     const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     Object.assign(textarea.style, {
       left: `${topLeft.x}px`,
@@ -697,16 +699,22 @@ export class CanvasEditor {
       fontWeight: style.bold ? "600" : "400",
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
-      textAlign: style.textAlign,
-      color: toCss(resolveTextColor(style, this.options.dark)),
+      textAlign: isLine ? "center" : style.textAlign,
+      color: toCss(
+        isLine
+          ? resolveColor(style.textColor, this.options.dark)
+          : resolveTextColor(style, this.options.dark),
+      ),
+      // A line's label edits on a patch of canvas colour, like it renders.
+      background: isLine ? toCss(canvasBackground(this.options.dark)) : "transparent",
       height: "auto",
     });
     const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);
     const boxHeight = box.height * zoom;
     const offset =
-      style.verticalAlign === "top"
+      verticalAlign === "top"
         ? 0
-        : style.verticalAlign === "bottom"
+        : verticalAlign === "bottom"
           ? boxHeight - height
           : (boxHeight - height) / 2;
     textarea.style.height = `${height}px`;
@@ -1376,38 +1384,35 @@ export class CanvasEditor {
     }
     const screen = this.localPoint(event);
     const node = this.nodeAt(screen);
-    if (node?.type === "line") {
-      if (node.style.routing !== "orthogonal") {
-        this.toggleBendAt(node, screen);
-      }
-    } else if (node) {
+    // On a bend: remove it; anywhere else on a node: edit its label (lines too).
+    if (
+      node?.type === "line" &&
+      node.style.routing !== "orthogonal" &&
+      this.removeBendAt(node, screen)
+    ) {
+      return;
+    }
+    if (node) {
       this.startEditing(node.id);
     }
   };
 
-  // Double-click on a bend removes it; elsewhere on a line adds one there.
-  private toggleBendAt(line: LineNode, screen: Point): void {
+  // Removes the bend under `screen` (double-click); false when there is none.
+  private removeBendAt(line: LineNode, screen: Point): boolean {
     const world = screenToWorld(this.camera, screen);
     const reach = HANDLE_SIZE / this.camera.zoom;
     const bend = (line.points ?? []).findIndex(
       (p) => Math.hypot(p.x - world.x, p.y - world.y) <= reach,
     );
-    let next: LineNode | null = null;
-    if (bend !== -1) {
-      next = removeBend(line, bend);
-    } else {
-      const segment = segmentAt(line, world, HIT_TOLERANCE / this.camera.zoom);
-      if (segment !== -1) {
-        next = insertBend(line, segment, snapPoint(world));
-      }
+    if (bend === -1) {
+      return false;
     }
-    if (next) {
-      this.history?.step();
-      updateNode(this.doc, line.id, { points: next.points ?? [] });
-      this.selectedIds = [line.id];
-      this.render();
-      this.emit();
-    }
+    this.history?.step();
+    updateNode(this.doc, line.id, { points: removeBend(line, bend).points ?? [] });
+    this.selectedIds = [line.id];
+    this.render();
+    this.emit();
+    return true;
   }
 
   private readonly onContextMenu = (event: MouseEvent): void => {

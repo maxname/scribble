@@ -17,7 +17,7 @@ import {
   TextStyle,
 } from "pixi.js";
 import type { StyledNode } from "./doc";
-import { nodeBounds, type Point } from "./geometry";
+import { linePath, nodeBounds, type Point } from "./geometry";
 import {
   arrowHead,
   dashPattern,
@@ -34,6 +34,7 @@ import {
   roundedPolyline,
 } from "./outline";
 import {
+  canvasBackground,
   FONT_STACKS,
   type GradientDirection,
   type NodeStyle,
@@ -41,7 +42,14 @@ import {
   resolveGradientEnd,
   resolveTextColor,
 } from "./style";
-import { blockOrigin, LINE_HEIGHT, textBox, underlineSegments } from "./text";
+import {
+  blockOrigin,
+  LINE_HEIGHT,
+  LINE_LABEL_PADDING,
+  lineLabelBox,
+  textBox,
+  underlineSegments,
+} from "./text";
 
 // Font faces a label may use. Canvas text does not trigger font loading, so
 // the editor loads these explicitly and redraws once they are ready.
@@ -102,6 +110,7 @@ export class NodeView {
   private readonly stroke = new Graphics();
   private readonly label = new Text({ text: "" });
   private readonly underline = new Graphics();
+  private readonly labelBackground = new Graphics();
   private blur: BlurFilter | null = null;
   private gradient: FillGradient | null = null;
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
@@ -117,6 +126,7 @@ export class NodeView {
       this.pattern,
       this.patternMask,
       this.stroke,
+      this.labelBackground,
       this.underline,
       this.label,
     );
@@ -146,21 +156,26 @@ export class NodeView {
 
   private drawLabel(node: StyledNode, dark: boolean, resolution: number, hidden: boolean): void {
     this.underline.clear();
-    if (node.type === "line" || node.text.trim() === "" || hidden) {
+    this.labelBackground.clear();
+    if (node.text.trim() === "" || hidden) {
       this.label.visible = false;
       return;
     }
     this.label.visible = true;
     const { style } = node;
-    const box = textBox(node);
-    const color = resolveTextColor(style, dark);
+    const isLine = node.type === "line";
+    // Lines: centred on the path's middle; shapes: in their text box.
+    const box = isLine ? lineLabelBox(linePath(node)) : textBox(node);
+    const align = isLine ? "center" : style.textAlign;
+    const vertical = isLine ? "middle" : style.verticalAlign;
+    const color = isLine ? resolveColor(style.textColor, dark) : resolveTextColor(style, dark);
     const textStyle = new TextStyle({
       fontFamily: FONT_STACKS[style.fontFamily],
       fontSize: style.fontSize,
       fontWeight: style.bold ? "600" : "400",
       fontStyle: style.italic ? "italic" : "normal",
       fill: color,
-      align: style.textAlign,
+      align,
       lineHeight: style.fontSize * LINE_HEIGHT,
       wordWrap: true,
       wordWrapWidth: box.width,
@@ -170,21 +185,17 @@ export class NodeView {
     this.label.text = node.text;
     this.label.resolution = resolution;
     const metrics = CanvasTextMetrics.measureText(node.text, textStyle);
-    const origin = blockOrigin(
-      box,
-      metrics.width,
-      metrics.height,
-      style.textAlign,
-      style.verticalAlign,
-    );
+    const origin = blockOrigin(box, metrics.width, metrics.height, align, vertical);
     this.label.position.set(origin.x, origin.y);
+    if (isLine) {
+      // A patch of canvas colour, so the line does not strike through the text.
+      const pad = LINE_LABEL_PADDING;
+      this.labelBackground
+        .rect(origin.x - pad, origin.y - pad, metrics.width + 2 * pad, metrics.height + 2 * pad)
+        .fill(canvasBackground(dark));
+    }
     if (style.underline) {
-      for (const [a, b] of underlineSegments(
-        origin,
-        metrics.lineWidths,
-        style.fontSize,
-        style.textAlign,
-      )) {
+      for (const [a, b] of underlineSegments(origin, metrics.lineWidths, style.fontSize, align)) {
         this.underline.moveTo(a.x, a.y).lineTo(b.x, b.y);
       }
       this.underline.stroke({ width: Math.max(1, style.fontSize / 14), color });

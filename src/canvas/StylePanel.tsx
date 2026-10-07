@@ -399,60 +399,61 @@ export function StylePanel({
           </Section>
         )}
 
-        {!isLine && (
-          <Section title="Текст">
-            <div className="flex gap-2">
-              <div className="min-w-0 flex-1">
-                <ChoiceSelect
-                  label="Шрифт"
-                  items={FONT_ITEMS}
-                  value={style.fontFamily}
-                  disabled={disabled}
-                  onChange={(fontFamily) => onChange({ fontFamily })}
-                  renderItem={(item) => (
-                    <span style={{ fontFamily: FONT_STACKS[item.value] }}>{item.label}</span>
-                  )}
-                />
-              </div>
-              <div className="w-20">
-                <ChoiceSelect
-                  label="Размер шрифта"
-                  items={sizeItems(style.fontSize)}
-                  value={String(style.fontSize)}
-                  disabled={disabled}
-                  onChange={(size) => onChange({ fontSize: Number(size) })}
-                />
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <ToggleGroup
-                aria-label="Начертание"
-                variant="outline"
-                className="min-w-0 flex-1"
-                multiple
-                value={EMPHASIS_ITEMS.filter((item) => style[item.value]).map((item) => item.value)}
+        <Section title="Текст">
+          <div className="flex gap-2">
+            <div className="min-w-0 flex-1">
+              <ChoiceSelect
+                label="Шрифт"
+                items={FONT_ITEMS}
+                value={style.fontFamily}
                 disabled={disabled}
-                onValueChange={(value: string[]) =>
-                  onChange({
-                    bold: value.includes("bold"),
-                    italic: value.includes("italic"),
-                    underline: value.includes("underline"),
-                  })
-                }
-              >
-                {EMPHASIS_ITEMS.map((item) => (
-                  <IconToggle key={item.value} {...item} />
-                ))}
-              </ToggleGroup>
-              <div className="min-w-0 flex-1">
-                <ColorPicker
-                  label="Цвет текста"
-                  value={style.textColor}
-                  disabled={disabled}
-                  onChange={(textColor) => onChange({ textColor })}
-                />
-              </div>
+                onChange={(fontFamily) => onChange({ fontFamily })}
+                renderItem={(item) => (
+                  <span style={{ fontFamily: FONT_STACKS[item.value] }}>{item.label}</span>
+                )}
+              />
             </div>
+            <div className="w-20">
+              <ChoiceSelect
+                label="Размер шрифта"
+                items={sizeItems(style.fontSize)}
+                value={String(style.fontSize)}
+                disabled={disabled}
+                onChange={(size) => onChange({ fontSize: Number(size) })}
+              />
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <ToggleGroup
+              aria-label="Начертание"
+              variant="outline"
+              className="min-w-0 flex-1"
+              multiple
+              value={EMPHASIS_ITEMS.filter((item) => style[item.value]).map((item) => item.value)}
+              disabled={disabled}
+              onValueChange={(value: string[]) =>
+                onChange({
+                  bold: value.includes("bold"),
+                  italic: value.includes("italic"),
+                  underline: value.includes("underline"),
+                })
+              }
+            >
+              {EMPHASIS_ITEMS.map((item) => (
+                <IconToggle key={item.value} {...item} />
+              ))}
+            </ToggleGroup>
+            <div className="min-w-0 flex-1">
+              <ColorPicker
+                label="Цвет текста"
+                value={style.textColor}
+                disabled={disabled}
+                onChange={(textColor) => onChange({ textColor })}
+              />
+            </div>
+          </div>
+          {/* A line's label sits centred on the line: no alignment. */}
+          {!isLine && (
             <div className="flex justify-between gap-2">
               <ToggleGroup
                 aria-label="Выравнивание по горизонтали"
@@ -489,8 +490,8 @@ export function StylePanel({
                 ))}
               </ToggleGroup>
             </div>
-          </Section>
-        )}
+          )}
+        </Section>
 
         {hasCorners && (
           <Section title="Углы">
