@@ -460,6 +460,56 @@ export class CanvasEditor {
     }
   }
 
+  // Puts the selected lines back under automatic control: ends re-attached
+  // (a detached end to the shape it lies on or next to), sides automatic,
+  // hand order on sides and manual bends dropped. The label stays where it is.
+  resetConnectors(): void {
+    const lines = this.selectedNodes().filter((node): node is StyledLine => node.type === "line");
+    if (lines.length === 0 || this.options.readOnly) {
+      return;
+    }
+    const reattach = (binding: Binding | null | undefined, end: Point, other?: string) => {
+      if (binding && this.shapeById(binding.nodeId)) {
+        return { nodeId: binding.nodeId, side: null };
+      }
+      const shape = this.shapeNear(end, other);
+      return shape ? { nodeId: shape.id, side: null } : null;
+    };
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const line of lines) {
+        const startBinding = reattach(line.startBinding, { x: line.x1, y: line.y1 });
+        const endBinding = reattach(
+          line.endBinding,
+          { x: line.x2, y: line.y2 },
+          startBinding?.nodeId,
+        );
+        updateNode(this.doc, line.id, { startBinding, endBinding, points: [] });
+      }
+    });
+  }
+
+  // The topmost shape whose box (grown by a few px) holds `point`.
+  private shapeNear(point: Point, exclude?: string): StyledShape | undefined {
+    const reach = ANCHOR_REACH;
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (node.type === "line" || node.id === exclude) {
+        continue;
+      }
+      const b = nodeBounds(node);
+      if (
+        point.x >= b.x - reach &&
+        point.x <= b.x + b.width + reach &&
+        point.y >= b.y - reach &&
+        point.y <= b.y + b.height + reach
+      ) {
+        return node;
+      }
+    }
+    return undefined;
+  }
+
   selectAll(): void {
     if (this.options.readOnly) {
       return;
@@ -1306,23 +1356,15 @@ export class CanvasEditor {
         if (delta.x === 0 && delta.y === 0) {
           return;
         }
-        // A connector moved without the shape it is attached to lets go of it.
-        const moving = new Set(interaction.originals.map((node) => node.id));
-        const keep = (binding: Binding | null | undefined) =>
-          binding && moving.has(binding.nodeId) ? binding : null;
+        // A connector dragged on its own stays attached: its bound ends keep
+        // following their shapes, only its bends and free ends move. (Ends
+        // are detached by dragging the end itself.)
         this.doc.transact(() => {
           for (const original of interaction.originals) {
-            const patch = withoutIdentity(translateNode(original, delta.x, delta.y));
             updateNode(
               this.doc,
               original.id,
-              original.type === "line"
-                ? {
-                    ...patch,
-                    startBinding: keep(original.startBinding),
-                    endBinding: keep(original.endBinding),
-                  }
-                : patch,
+              withoutIdentity(translateNode(original, delta.x, delta.y)),
             );
           }
         });

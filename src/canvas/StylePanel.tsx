@@ -20,6 +20,7 @@ import {
   IconStackFront,
   IconTrash,
   IconUnderline,
+  IconWand,
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { type CSSProperties, type ReactNode, useId } from "react";
@@ -199,6 +200,8 @@ export interface StylePanelProps {
   title?: string;
   // Z-order actions; shown only when something is selected.
   onArrange?(op: ArrangeOp): void;
+  // Puts selected lines back under automatic routing; shown when lines are selected.
+  onResetRouting?(): void;
   style: NodeStyle;
   disabled: boolean;
   onChange(patch: Partial<NodeStyle>): void;
@@ -212,6 +215,7 @@ export function StylePanel({
   target,
   title,
   onArrange,
+  onResetRouting,
   style,
   disabled,
   onChange,
@@ -537,6 +541,27 @@ export function StylePanel({
                 Прямыми углами
               </ToggleGroupItem>
             </ToggleGroup>
+            {onResetRouting && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      className="w-full justify-start"
+                      disabled={disabled}
+                      onClick={onResetRouting}
+                    />
+                  }
+                >
+                  <Icon icon={IconWand} data-icon="inline-start" />
+                  Сбросить в авто
+                </TooltipTrigger>
+                <TooltipContent className="max-w-56">
+                  Заново прицепить концы к фигурам, вернуть автоматические стороны и порядок, убрать
+                  ручные изломы
+                </TooltipContent>
+              </Tooltip>
+            )}
           </Section>
         )}
 

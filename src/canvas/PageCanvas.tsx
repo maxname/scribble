@@ -282,6 +282,11 @@ export function PageCanvas({
         <ProjectStylePanel
           projectId={projectId}
           target={panelTarget(state)}
+          onResetRouting={
+            state.selection?.types.includes("line")
+              ? () => editorRef.current?.resetConnectors()
+              : undefined
+          }
           onArrange={state.selection ? (op) => editorRef.current?.arrangeSelection(op) : undefined}
           title={
             state.selection && state.selection.ids.length > 1
