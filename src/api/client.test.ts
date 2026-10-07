@@ -41,6 +41,28 @@ describe("createApiClient", () => {
     expect(call(0)[1].headers).toEqual({ Authorization: "Bearer t1" });
   });
 
+  it("uploads a file as the raw body with its type", async () => {
+    const { api, call } = setup([respond(201, { id: "a1" })]);
+    const file = new Blob(["<svg/>"], { type: "image/svg+xml" });
+    await expect(api.upload("/projects/p1/assets?name=x.svg", file)).resolves.toEqual({ id: "a1" });
+    const [, init] = call(0);
+    expect(init.body).toBe(file);
+    expect(init.headers).toEqual({ Authorization: "Bearer t1", "Content-Type": "image/svg+xml" });
+  });
+
+  it("returns binary responses as a blob, errors as ApiError", async () => {
+    const { api } = setup([
+      new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      respond(404, { error: { code: "not_found", message: "asset not found" } }),
+    ]);
+    const blob = await api.getBlob("/projects/p1/assets/a1");
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+    await expect(api.getBlob("/projects/p1/assets/a2")).rejects.toMatchObject({
+      status: 404,
+      message: "Картинка не найдена.",
+    });
+  });
+
   it("returns undefined for 204", async () => {
     const { api } = setup([respond(204)]);
     await expect(api.delete("/projects/p1")).resolves.toBeUndefined();

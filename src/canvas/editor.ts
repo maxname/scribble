@@ -64,6 +64,7 @@ import {
   topmostAt,
 } from "./geometry";
 import { History } from "./history";
+import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import { insertBend, moveBend, removeBend, segmentMidpoints, simplifyBends } from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
@@ -85,10 +86,10 @@ import {
 } from "./style";
 import {
   LINE_HEIGHT,
+  labelBox,
   lineLabelBox,
   pathLength,
   projectOnPath,
-  textBox,
   textResolution,
 } from "./text";
 import {
@@ -126,6 +127,9 @@ export interface EditorOptions {
   onChange(state: EditorState): void;
   // ⇧⌘E: the page saves a PNG (it knows the file name).
   onExport?(): void;
+  // The bytes of a library image (icons in shapes); without it icons are not
+  // drawn.
+  loadAsset?(id: string): Promise<Blob>;
 }
 
 // PNG export: pixels per world px and the longest side allowed (keeps within
@@ -204,6 +208,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 // document edits. Pure math lives in geometry.ts / viewport.ts.
 export class CanvasEditor {
   private readonly app = new Application();
+  // Library images for shapes' icons (null: icons are not drawn).
+  private readonly images: ImageCache | null;
   private readonly world = new Container();
   private readonly shapeLayer = new Container();
   private readonly preview = new NodeView();
@@ -244,6 +250,7 @@ export class CanvasEditor {
     this.host = host;
     this.doc = doc;
     this.options = options;
+    this.images = options.loadAsset ? new ImageCache(options.loadAsset, () => this.render()) : null;
   }
 
   async mount(): Promise<void> {
@@ -316,6 +323,7 @@ export class CanvasEditor {
 
   destroy(): void {
     this.destroyed = true;
+    this.images?.destroy();
     this.stopObserving?.();
     this.resizeObserver.disconnect();
     window.removeEventListener("keydown", this.onKeyDown);
@@ -546,12 +554,19 @@ export class CanvasEditor {
     if (nodes.length === 0) {
       return null;
     }
+    // Every icon loaded first, so none is missing from the picture.
+    const icons = nodes.flatMap((node) => (node.type === "line" ? [] : (node.icons ?? [])));
+    await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
     const layer = new Container();
     const views = nodes.map((node) => {
       const view = new NodeView();
       layer.addChild(view.root);
-      view.draw(node, false, { textResolution: EXPORT_SCALE, gaps: gaps.get(node.id) });
+      view.draw(node, false, {
+        textResolution: EXPORT_SCALE,
+        gaps: gaps.get(node.id),
+        image: this.image,
+      });
       return view;
     });
     try {
@@ -645,6 +660,8 @@ export class CanvasEditor {
     }
   }
 
+  private readonly image = (id: string) => this.images?.get(id) ?? null;
+
   private render(): void {
     if (!this.ready) {
       return;
@@ -667,6 +684,7 @@ export class CanvasEditor {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
+        image: this.image,
       });
     });
     for (const [id, view] of this.shapes) {
@@ -827,7 +845,7 @@ export class CanvasEditor {
     // Same placement as the rendered label (render.ts).
     const box = isLine
       ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : textBox(node);
+      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner);
     const verticalAlign = isLine ? "middle" : style.verticalAlign;
     const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     Object.assign(textarea.style, {

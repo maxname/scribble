@@ -22,6 +22,9 @@ export type ShapeType = "rect" | "ellipse" | "triangle";
 export interface ShapeNode extends Box {
   id: string;
   type: ShapeType;
+  // Images from the project library shown inside (asset ids, in order from
+  // the icon corner).
+  icons?: string[];
 }
 
 export interface LineNode {

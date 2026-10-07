@@ -174,4 +174,16 @@ describe("canvas document", () => {
     doc.getMap<Y.Map<unknown>>(NODES).get("l")?.set("channels", { x: "a" });
     expect(readNodes(doc)[0]).not.toHaveProperty("channels");
   });
+
+  it("stores a shape's icons: asset ids, no repeats, capped", () => {
+    const doc = new Y.Doc();
+    const a = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const b = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 96, height: 64, icons: [a, b] }, "r");
+    expect(readNodes(doc)[0]).toMatchObject({ icons: [a, b] });
+    updateNode(doc, "r", { icons: [a, a, "nope", 7, b] as string[] });
+    expect(readNodes(doc)[0]).toMatchObject({ icons: [a, b] });
+    updateNode(doc, "r", { icons: [] });
+    expect(readNodes(doc)[0]).not.toHaveProperty("icons");
+  });
 });

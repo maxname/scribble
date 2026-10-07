@@ -14,8 +14,10 @@ import {
   Container,
   FillGradient,
   Graphics,
+  Sprite,
   Text,
   TextStyle,
+  type Texture,
 } from "pixi.js";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point } from "./geometry";
@@ -48,10 +50,11 @@ import {
 } from "./style";
 import {
   blockOrigin,
+  iconBoxes,
   LINE_HEIGHT,
   LINE_LABEL_PADDING,
+  labelBox,
   lineLabelBox,
-  textBox,
   underlineSegments,
 } from "./text";
 
@@ -71,6 +74,8 @@ export interface DrawOptions {
   hideLabel?: boolean;
   // Lines: where to break the stroke for lines crossing over it (`jumps.ts`).
   gaps?: readonly Gap[];
+  // Shapes' icons: the library image for an asset id (null while loading).
+  image?: (id: string) => Texture | null;
 }
 
 // A subtle "lifted" look suitable for diagrams, not a dramatic drop shadow.
@@ -117,6 +122,7 @@ export class NodeView {
   private readonly label = new Text({ text: "" });
   private readonly underline = new Graphics();
   private readonly labelBackground = new Graphics();
+  private readonly icons = new Container();
   private blur: BlurFilter | null = null;
   private gradient: FillGradient | null = null;
   // Gradients of line fades under crossing lines (freed on redraw).
@@ -127,6 +133,7 @@ export class NodeView {
   // Where the label was drawn (world), for hit testing; null without one.
   labelRect: Box | null = null;
   private labelKey = "";
+  private iconKey = "";
 
   constructor() {
     this.shadow.position.set(SHADOW_OFFSET, SHADOW_OFFSET);
@@ -139,6 +146,7 @@ export class NodeView {
       this.labelBackground,
       this.underline,
       this.label,
+      this.icons,
     );
   }
 
@@ -146,10 +154,11 @@ export class NodeView {
   invalidate(): void {
     this.shapeKey = "";
     this.labelKey = "";
+    this.iconKey = "";
   }
 
   draw(node: StyledNode, dark: boolean, options: DrawOptions = {}): void {
-    const { alpha = 1, textResolution = 1, hideLabel = false, gaps = [] } = options;
+    const { alpha = 1, textResolution = 1, hideLabel = false, gaps = [], image } = options;
     this.root.alpha = alpha;
     const { text: _text, ...shape } = node;
     const shapeKey = JSON.stringify([shape, dark, gaps]);
@@ -161,6 +170,49 @@ export class NodeView {
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
       this.drawLabel(node, dark, textResolution, hideLabel);
+    }
+    this.drawIcons(node, image);
+  }
+
+  // A shape's icons: a row of sprites from the icon corner (iconBoxes), each
+  // image fitted into its square keeping its proportions.
+  private drawIcons(node: StyledNode, image: DrawOptions["image"]): void {
+    if (node.type === "line" || !node.icons || !image) {
+      if (this.iconKey !== "") {
+        this.iconKey = "";
+        this.clearIcons();
+      }
+      return;
+    }
+    const { iconSize, iconCorner } = node.style;
+    const boxes = iconBoxes(node, node.icons.length, iconSize, iconCorner);
+    const textures = boxes.map((_, i) => image(node.icons?.[i] ?? ""));
+    const key = JSON.stringify([boxes, textures.map((texture) => texture?.uid ?? null)]);
+    if (key === this.iconKey) {
+      return;
+    }
+    this.iconKey = key;
+    this.clearIcons();
+    boxes.forEach((box, i) => {
+      const texture = textures[i];
+      if (!texture) {
+        return;
+      }
+      const sprite = new Sprite(texture);
+      const scale = Math.min(box.width / texture.width, box.height / texture.height);
+      sprite.scale.set(scale);
+      sprite.position.set(
+        box.x + (box.width - texture.width * scale) / 2,
+        box.y + (box.height - texture.height * scale) / 2,
+      );
+      this.icons.addChild(sprite);
+    });
+  }
+
+  // Sprites only: the textures belong to the image cache.
+  private clearIcons(): void {
+    for (const sprite of this.icons.removeChildren()) {
+      sprite.destroy();
     }
   }
 
@@ -178,7 +230,7 @@ export class NodeView {
     // Lines: centred on the path's middle; shapes: in their text box.
     const box = isLine
       ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : textBox(node);
+      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner);
     const align = isLine ? "center" : style.textAlign;
     const vertical = isLine ? "middle" : style.verticalAlign;
     const color = isLine ? resolveColor(style.textColor, dark) : resolveTextColor(style, dark);

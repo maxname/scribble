@@ -1,6 +1,6 @@
 // Pure layout math for shape labels, in world px.
 import type { Box, Point, ShapeNode } from "./geometry";
-import type { TextAlign, VerticalAlign } from "./style";
+import type { IconCorner, TextAlign, VerticalAlign } from "./style";
 
 export const TEXT_PADDING = 8;
 export const LINE_HEIGHT = 1.25; // × font size
@@ -38,6 +38,49 @@ export function textBox(node: ShapeNode): Box {
     y: box.y + pad,
     width: Math.max(1, box.width - 2 * pad),
     height: Math.max(1, box.height - 2 * pad),
+  };
+}
+
+// Gap between icons in a row, and between the row and the text.
+export const ICON_GAP = 4;
+
+// Where a shape's icons go: a row starting at `corner` of the text area and
+// running inwards along that edge (bottom-right: right to left). Icons that do
+// not fit the width are left out.
+export function iconBoxes(node: ShapeNode, count: number, size: number, corner: IconCorner): Box[] {
+  const area = textBox(node);
+  const fits = Math.max(0, Math.floor((area.width + ICON_GAP) / (size + ICON_GAP)));
+  const n = Math.min(count, size <= area.height ? fits : 0);
+  const fromRight = corner.endsWith("right");
+  const y = corner.startsWith("top") ? area.y : area.y + area.height - size;
+  return Array.from({ length: n }, (_, i) => ({
+    x: fromRight
+      ? area.x + area.width - size - i * (size + ICON_GAP)
+      : area.x + i * (size + ICON_GAP),
+    y,
+    width: size,
+    height: size,
+  }));
+}
+
+// The area a shape's label wraps in, leaving room for its icon row (on the
+// edge the icons are on).
+export function labelBox(
+  node: ShapeNode,
+  iconCount: number,
+  size: number,
+  corner: IconCorner,
+): Box {
+  const area = textBox(node);
+  if (iconBoxes(node, iconCount, size, corner).length === 0) {
+    return area;
+  }
+  const room = Math.min(area.height - 1, size + ICON_GAP);
+  return {
+    x: area.x,
+    y: corner.startsWith("top") ? area.y + room : area.y,
+    width: area.width,
+    height: area.height - room,
   };
 }
 

@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ShapeNode } from "./geometry";
 import {
   blockOrigin,
+  ICON_GAP,
+  iconBoxes,
+  labelBox,
   lineLabelBox,
   pathMidpoint,
   pointAlongPath,
@@ -117,5 +120,37 @@ describe("dragging line labels", () => {
     const box = lineLabelBox(path, 0.25, 20);
     expect(box.x + box.width / 2).toBe(50);
     expect(box.y).toBe(20);
+  });
+});
+
+describe("icons in shapes", () => {
+  // Text area 8..192 × 8..112 (padding 8).
+  const rect: ShapeNode = { id: "r", type: "rect", x: 0, y: 0, width: 200, height: 120 };
+
+  it("puts the row in the chosen corner, running inwards", () => {
+    const right = iconBoxes(rect, 3, 24, "bottom-right");
+    expect(right.map((b) => [b.x, b.y])).toEqual([
+      [168, 88],
+      [168 - 24 - ICON_GAP, 88],
+      [168 - 2 * (24 + ICON_GAP), 88],
+    ]);
+    const topLeft = iconBoxes(rect, 2, 16, "top-left");
+    expect(topLeft.map((b) => [b.x, b.y])).toEqual([
+      [8, 8],
+      [8 + 16 + ICON_GAP, 8],
+    ]);
+  });
+
+  it("leaves out icons that do not fit", () => {
+    // 184 wide: (184 + 4) / (32 + 4) = 5 icons of 32.
+    expect(iconBoxes(rect, 12, 32, "bottom-left")).toHaveLength(5);
+    const flat: ShapeNode = { ...rect, height: 30 }; // text area 14 high
+    expect(iconBoxes(flat, 2, 24, "bottom-right")).toEqual([]);
+  });
+
+  it("moves the label off the icon row's edge", () => {
+    expect(labelBox(rect, 0, 24, "bottom-right")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
+    expect(labelBox(rect, 2, 24, "bottom-right")).toEqual({ x: 8, y: 8, width: 184, height: 76 });
+    expect(labelBox(rect, 2, 24, "top-left")).toEqual({ x: 8, y: 36, width: 184, height: 76 });
   });
 });

@@ -1,3 +1,4 @@
+import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import {
   type Binding,
@@ -90,6 +91,18 @@ function parseBinding(value: unknown): Binding | null {
   return finite(order) ? { ...binding, order } : binding;
 }
 
+// At most this many icons per shape.
+export const MAX_ICONS = 12;
+
+// Asset ids (uuids), no repeats.
+function parseIcons(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const ids = value.filter((id): id is string => typeof id === "string" && isUuid(id));
+  return [...new Set(ids)].slice(0, MAX_ICONS);
+}
+
 // Fractions of the frame between two shapes; a little beyond it is fine
 // (a run outside both shapes), far beyond is not.
 function parseChannels(value: unknown): Channels | null {
@@ -135,9 +148,11 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
   }
   if (type === "rect" || type === "ellipse" || type === "triangle") {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
-    return finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0
-      ? { id, type, x, y, width, height }
-      : null;
+    if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
+      return null;
+    }
+    const icons = parseIcons(get("icons"));
+    return { id, type, x, y, width, height, ...(icons.length > 0 && { icons }) };
   }
   return null;
 }

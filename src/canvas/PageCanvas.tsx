@@ -14,6 +14,7 @@ import {
 import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useApi } from "@/api/ApiProvider";
 import { usePage } from "@/api/queries";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
 import { Icon } from "@/components/icon";
@@ -82,6 +83,7 @@ export function PageCanvas({
 }) {
   const { doc, status, readOnly } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
   const pageName = usePage(projectId, pageId).data?.name;
+  const api = useApi();
   const dark = useTheme().resolvedTheme === "dark";
   // Editing waits for authentication: until then we don't know whether the
   // connection is read-only, and the server would drop a viewer's edits anyway.
@@ -105,6 +107,8 @@ export function PageCanvas({
   // The editor's ⇧⌘E handler is set up once; it calls the latest savePng.
   const savePngRef = useRef(savePng);
   savePngRef.current = savePng;
+  const loadAsset = useRef((id: string) => api.getBlob(`/projects/${projectId}/assets/${id}`));
+  loadAsset.current = (id: string) => api.getBlob(`/projects/${projectId}/assets/${id}`);
   const initial = useRef({ locked, dark, defaultStyle });
   initial.current = { locked, dark, defaultStyle };
   const [state, setState] = useState<EditorState>({
@@ -132,6 +136,7 @@ export function PageCanvas({
         defaultStyle: initial.current.defaultStyle,
         onChange: setState,
         onExport: () => void savePngRef.current(),
+        loadAsset: (id) => loadAsset.current(id),
       });
       editorRef.current = editor;
       void editor.mount();

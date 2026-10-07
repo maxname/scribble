@@ -11,6 +11,8 @@ const CODE_MESSAGES: Record<string, string> = {
   order_mismatch: "Список страниц изменился. Обновите страницу и попробуйте снова.",
   email_taken: "Этот email уже используется другим аккаунтом.",
   preset_limit: "Достигнут лимит стилей в проекте.",
+  asset_limit: "Достигнут лимит картинок в проекте (500).",
+  too_large: "Файл больше 512 КБ.",
   user_not_found:
     "Пользователь с таким email не зарегистрирован. Ему нужно хотя бы раз войти в scribble.",
   internal: "Внутренняя ошибка сервера. Попробуйте позже.",
@@ -23,6 +25,7 @@ const NOT_FOUND_MESSAGES: Record<string, string> = {
   component: "Компонент не найден.",
   member: "Участник не найден.",
   preset: "Стиль не найден.",
+  asset: "Картинка не найдена.",
 };
 
 export function localizeApiError(status: number, code: string, message: string): string {
@@ -31,6 +34,10 @@ export function localizeApiError(status: number, code: string, message: string):
   }
   if (code === "validation") {
     return message;
+  }
+  if (code === "invalid_image") {
+    // The server's reason is already in Russian (server/assets.ts).
+    return `Не удалось загрузить картинку: ${message}.`;
   }
   if (code === "http_error") {
     return status >= 500
@@ -79,15 +86,23 @@ export function createApiClient({
   refreshToken,
   fetch: fetchImpl = globalThis.fetch,
 }: ApiClientOptions) {
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // `file`: sent as the raw body; `blob`: the response body is returned as is.
+  async function request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options: { file?: Blob; blob?: boolean } = {},
+  ): Promise<T> {
+    const { file, blob } = options;
     const send = (token: string | undefined) =>
       fetchImpl(`${baseUrl}/api${path}`, {
         method,
         headers: {
           ...(token && { Authorization: `Bearer ${token}` }),
           ...(body !== undefined && { "Content-Type": "application/json" }),
+          ...(file && { "Content-Type": file.type || "application/octet-stream" }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
       });
 
     let response = await send(getToken());
@@ -100,6 +115,9 @@ export function createApiClient({
 
     if (response.status === 204) {
       return undefined as T;
+    }
+    if (blob && response.ok) {
+      return (await response.blob()) as T;
     }
     const text = await response.text();
     let data: unknown = null;
@@ -126,5 +144,9 @@ export function createApiClient({
     patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
     put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
     delete: (path: string) => request<void>("DELETE", path),
+    // A binary response (images).
+    getBlob: (path: string) => request<Blob>("GET", path, undefined, { blob: true }),
+    // A file as the raw request body.
+    upload: <T>(path: string, file: Blob) => request<T>("POST", path, undefined, { file }),
   };
 }

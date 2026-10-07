@@ -71,6 +71,10 @@ export const TEXT_ALIGNS = ["left", "center", "right"] as const;
 export const VERTICAL_ALIGNS = ["top", "middle", "bottom"] as const;
 export const MIN_FONT_SIZE = 8;
 export const MAX_FONT_SIZE = 96;
+// Icons inside shapes (images from the project library): size in world px and
+// the corner their row starts from (it runs inwards along the edge).
+export const ICON_SIZES = [16, 24, 32] as const;
+export const ICON_CORNERS = ["bottom-right", "bottom-left", "top-right", "top-left"] as const;
 
 // "ink"/"paper" follow the theme; "auto" (gradients only) is derived from the fill.
 export const colorSchema = z
@@ -99,6 +103,11 @@ export const nodeStyleSchema = z.object({
   textColor: colorSchema,
   textAlign: z.enum(TEXT_ALIGNS),
   verticalAlign: z.enum(VERTICAL_ALIGNS),
+  // Optional: presets saved before icons existed lack them.
+  iconSize: z
+    .union([z.literal(ICON_SIZES[0]), z.literal(ICON_SIZES[1]), z.literal(ICON_SIZES[2])])
+    .optional(),
+  iconCorner: z.enum(ICON_CORNERS).optional(),
 });
 export type NodeStyleInput = z.infer<typeof nodeStyleSchema>;
 

@@ -113,3 +113,24 @@ describe("resolveTextColor", () => {
     expect(resolveTextColor({ ...pastel, textColor: "#b85450" }, true)).toBe(0xb85450);
   });
 });
+
+describe("icon style", () => {
+  it("defaults to 24px from the bottom-right corner and drops bad values", () => {
+    expect(parseStyleObject({})).toMatchObject({ iconSize: 24, iconCorner: "bottom-right" });
+    expect(parseStyleObject({ iconSize: 16, iconCorner: "top-left" })).toMatchObject({
+      iconSize: 16,
+      iconCorner: "top-left",
+    });
+    expect(parseStyleObject({ iconSize: 20, iconCorner: "middle" })).toMatchObject({
+      iconSize: 24,
+      iconCorner: "bottom-right",
+    });
+  });
+
+  it("accepts presets with or without icon settings", () => {
+    const { iconSize: _s, iconCorner: _c, ...older } = DEFAULT_STYLE;
+    expect(nodeStyleSchema.safeParse(older).success).toBe(true);
+    expect(nodeStyleSchema.safeParse(DEFAULT_STYLE).success).toBe(true);
+    expect(nodeStyleSchema.safeParse({ ...DEFAULT_STYLE, iconSize: 20 }).success).toBe(false);
+  });
+});
