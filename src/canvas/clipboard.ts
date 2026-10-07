@@ -100,6 +100,8 @@ export function assignCopyIds(
     node:
       node.type === "line"
         ? { ...node, startBinding: remap(node.startBinding), endBinding: remap(node.endBinding) }
-        : node,
+        : // Inside a copied frame: in its copy. Otherwise the frame it was in
+          // is kept (the editor checks it still holds the copy).
+          { ...node, ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }) },
   }));
 }

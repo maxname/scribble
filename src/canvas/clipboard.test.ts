@@ -88,4 +88,17 @@ describe("assignCopyIds", () => {
     });
     void other;
   });
+
+  it("puts copied content into the copy of its frame, keeps other frames for the editor", () => {
+    const frame: StyledNode = { ...box, id: "f", type: "frame", width: 400, height: 300 };
+    const child: StyledNode = { ...box, id: "c", parent: "f" };
+    const elsewhere: StyledNode = { ...box, id: "e", parent: "other-frame" };
+    let n = 0;
+    const copies = assignCopyIds(
+      placeCopies([frame, child, elsewhere], viewport, 1),
+      () => `new-${++n}`,
+    );
+    expect(copies[1]?.node).toMatchObject({ parent: "new-1" });
+    expect(copies[2]?.node).toMatchObject({ parent: "other-frame" });
+  });
 });

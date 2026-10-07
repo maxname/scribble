@@ -218,6 +218,18 @@ export function updateNode(doc: Y.Doc, id: string, patch: GeometryPatch): void {
   writeFields(doc, id, patch);
 }
 
+// Turns a rectangle into a frame (same geometry, style and text — the text
+// becomes the frame's name).
+export function makeFrame(doc: Y.Doc, id: string): void {
+  const map = nodesMap(doc).get(id);
+  if (map instanceof Y.Map && map.get("type") === "rect") {
+    doc.transact(() => {
+      map.set("type", "frame");
+      map.delete("icons");
+    });
+  }
+}
+
 export function updateNodeStyle(doc: Y.Doc, id: string, patch: Partial<NodeStyle>): void {
   const known = Object.entries(patch).filter(([key]) =>
     STYLE_KEYS.includes(key as keyof NodeStyle),

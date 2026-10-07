@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Rectangle } from "pixi.js";
+import { Application, Container, Graphics, Rectangle, Text, TextStyle } from "pixi.js";
 import type * as Y from "yjs";
 import { type ArrangeOp, arrange } from "./arrange";
 import {
@@ -30,6 +30,7 @@ import {
   addNode,
   deleteNode,
   type GeometryPatch,
+  makeFrame,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -38,6 +39,16 @@ import {
   updateNodeStyle,
   updateNodeText,
 } from "./doc";
+import {
+  ancestors,
+  descendants,
+  drawOrder,
+  type FrameTree,
+  frameAt,
+  frameTree,
+  outermost,
+  visibleAt,
+} from "./frames";
 import {
   type Binding,
   BOX_HANDLE_CURSORS,
@@ -61,11 +72,11 @@ import {
   type Side,
   snap,
   snapPoint,
-  topmostAt,
 } from "./geometry";
 import { History } from "./history";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
+import { nodeOutline } from "./outline";
 import { insertBend, moveBend, removeBend, segmentMidpoints, simplifyBends } from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
 import {
@@ -78,6 +89,7 @@ import {
 } from "./selection";
 import {
   canvasBackground,
+  DEFAULT_STYLE,
   FONT_STACKS,
   type NodeStyle,
   resolveColor,
@@ -111,6 +123,8 @@ export interface Selection {
   style: NodeStyle;
   // The topmost selected shape's icons (asset ids); empty for lines.
   icons: string[];
+  // The topmost selected frame cuts off its content.
+  clip: boolean;
 }
 
 export interface EditorState {
@@ -153,12 +167,25 @@ const ANCHOR_REACH = 12; // screen px
 // A label dropped this close to its line snaps back onto it.
 const LABEL_SNAP = 6; // screen px
 const SELECTION = 0x3b82f6;
+// Frame names above frames (screen px).
+const FRAME_LABEL_SIZE = 12;
+const FRAME_LABEL_GAP = 4;
+// New frames: a white sheet with a light border (like Figma), whatever the
+// default style of new shapes is.
+const FRAME_STYLE: NodeStyle = {
+  ...DEFAULT_STYLE,
+  strokeColor: "#d4d4d8",
+  strokeWidth: 1,
+  fillStyle: "solid",
+  fillColor: "paper",
+};
 
 const TOOL_KEYS: Record<string, Tool> = {
   v: "select",
   r: "rect",
   o: "ellipse",
   t: "triangle",
+  f: "frame",
   l: "line",
 };
 
@@ -185,7 +212,11 @@ type Interaction =
       start: Point;
       // The node under the pointer snaps to the grid; the rest follow it.
       grabbed: CanvasNode;
+      // The selection and everything inside selected frames.
       originals: CanvasNode[];
+      // The frame the moved nodes would be dropped into (null: the page);
+      // undefined until the pointer moves.
+      target?: string | null;
     }
   | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
   // Dragging bend `index` of a line (`original` already contains it when the
@@ -220,6 +251,15 @@ export class CanvasEditor {
   private readonly preview = new NodeView();
   private readonly overlay = new Graphics();
   private readonly shapes = new Map<string, NodeView>();
+  // Which frame each node is in (frames.ts), and per frame the container its
+  // content is drawn in (masked when the frame clips).
+  private tree: FrameTree = { parent: new Map(), children: new Map() };
+  private readonly frameGroups = new Map<string, FrameGroup>();
+  // Names above top-level frames, in screen space (constant size), and where
+  // they are (screen) for hit tests.
+  private readonly frameLabels = new Container();
+  private readonly frameLabelTexts = new Map<string, Text>();
+  private frameLabelRects = new Map<string, Box>();
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
   private nodes: StyledNode[] = [];
@@ -277,7 +317,7 @@ export class CanvasEditor {
     this.host.appendChild(canvas);
 
     this.world.addChild(this.shapeLayer, this.preview.root);
-    this.app.stage.addChild(this.world, this.overlay);
+    this.app.stage.addChild(this.world, this.frameLabels, this.overlay);
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -418,7 +458,7 @@ export class CanvasEditor {
 
   // Copies the selection next to itself and selects the copies (⌘/Ctrl+D).
   duplicateSelection(): void {
-    const nodes = this.selectedNodes();
+    const nodes = this.withContent(this.selectedIds);
     if (nodes.length > 0 && !this.options.readOnly) {
       this.addCopies(placeCopies(nodes, this.visibleWorld(), 1));
     }
@@ -429,7 +469,8 @@ export class CanvasEditor {
       return;
     }
     this.history?.step();
-    const deleted = new Set(this.selectedIds);
+    // A frame goes with everything in it.
+    const deleted = new Set([...this.selectedIds, ...descendants(this.tree, this.selectedIds)]);
     this.doc.transact(() => {
       // Connectors attached to deleted shapes stay where they are now.
       // Orthogonal ones keep the side they entered by, so the route keeps its shape.
@@ -454,7 +495,7 @@ export class CanvasEditor {
           endBinding: freeze(line.endBinding, sides.end),
         });
       }
-      for (const id of this.selectedIds) {
+      for (const id of deleted) {
         deleteNode(this.doc, id);
       }
     });
@@ -555,7 +596,8 @@ export class CanvasEditor {
     if (!this.ready) {
       return null;
     }
-    const nodes = this.selectedIds.length > 0 ? this.selectedNodes() : this.nodes;
+    // A selected frame comes with its content.
+    const nodes = this.selectedIds.length > 0 ? this.withContent(this.selectedIds) : this.nodes;
     if (nodes.length === 0) {
       return null;
     }
@@ -564,20 +606,34 @@ export class CanvasEditor {
     await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
     const layer = new Container();
-    const views = nodes.map((node) => {
+    const views = new Map<string, NodeView>();
+    for (const node of nodes) {
       const view = new NodeView();
-      layer.addChild(view.root);
       view.draw(node, false, {
         textResolution: EXPORT_SCALE,
         gaps: gaps.get(node.id),
         image: this.image,
       });
-      return view;
-    });
+      views.set(node.id, view);
+    }
+    // Frames as on the canvas: content in their (clipping) groups.
+    const groups = new Map<string, FrameGroup>();
+    placeViews(nodes, this.tree, views, layer, groups);
+    // What a clipping frame in the picture holds does not reach past it.
+    const exported = new Set(nodes.map((node) => node.id));
+    const clippedAway = (id: string) =>
+      ancestors(this.tree, id).some((up) => {
+        const frame = this.nodes.find((node) => node.id === up);
+        return exported.has(up) && frame?.type === "frame" && frame.clip !== false;
+      });
     try {
       // Tight round what is drawn (Pixi's own bounds would count the hidden,
       // empty labels sitting at the origin).
-      const bounds = unionBounds(views.flatMap((view) => view.contentBounds() ?? []));
+      const bounds = unionBounds(
+        nodes.flatMap((node) =>
+          clippedAway(node.id) ? [] : (views.get(node.id)?.contentBounds() ?? []),
+        ),
+      );
       if (!bounds) {
         return null;
       }
@@ -605,11 +661,94 @@ export class CanvasEditor {
       }) as HTMLCanvasElement;
       return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     } finally {
-      for (const view of views) {
+      for (const view of views.values()) {
         view.destroy();
+      }
+      for (const { group, mask, content } of groups.values()) {
+        mask.destroy();
+        content.destroy();
+        group.destroy();
       }
       layer.destroy();
     }
+  }
+
+  // Whether the selected frames cut off their content.
+  setClip(clip: boolean): void {
+    const frames = this.selectedNodes().filter((node) => node.type === "frame");
+    if (frames.length === 0 || this.options.readOnly) {
+      return;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const frame of frames) {
+        updateNode(this.doc, frame.id, { clip });
+      }
+    });
+  }
+
+  // Turns the selected rectangles into frames holding what lies on them: the
+  // shapes and frames fully inside, drawn above it, on the same level.
+  convertToFrames(): void {
+    const rects = this.selectedNodes().filter((node) => node.type === "rect");
+    if (rects.length === 0 || this.options.readOnly) {
+      return;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const rect of rects) {
+        const box = nodeBounds(rect);
+        const level = this.tree.parent.get(rect.id);
+        const index = this.nodes.indexOf(rect);
+        makeFrame(this.doc, rect.id);
+        this.nodes.forEach((node, i) => {
+          if (
+            i > index &&
+            node.type !== "line" &&
+            node.id !== rect.id &&
+            this.tree.parent.get(node.id) === level &&
+            node.x >= box.x &&
+            node.y >= box.y &&
+            node.x + node.width <= box.x + box.width &&
+            node.y + node.height <= box.y + box.height
+          ) {
+            updateNode(this.doc, node.id, { parent: rect.id });
+          }
+        });
+      }
+    });
+    this.render();
+    this.emit();
+  }
+
+  // The nodes with these ids and everything inside those that are frames,
+  // each once (moving them moves it all).
+  private withContent(ids: readonly string[]): StyledNode[] {
+    const all = new Set([...ids, ...descendants(this.tree, ids)]);
+    return this.nodes.filter((node) => all.has(node.id));
+  }
+
+  // After a move: the moved nodes (the outermost of the selection; lines
+  // follow their ends) go into `target`, or onto the page (null). A node that
+  // changes frame comes to the front of its new siblings.
+  private dropInto(target: string | null): void {
+    const moved = outermost(this.tree, this.selectedIds).filter((id) => {
+      const node = this.nodes.find((candidate) => candidate.id === id);
+      return node && node.type !== "line" && (this.tree.parent.get(id) ?? null) !== target;
+    });
+    if (moved.length === 0) {
+      return;
+    }
+    const front = new Set(moved);
+    this.doc.transact(() => {
+      for (const id of moved) {
+        updateNode(this.doc, id, { parent: target });
+      }
+      setOrder(this.doc, [
+        ...this.nodes.map((node) => node.id).filter((id) => !front.has(id)),
+        ...moved,
+      ]);
+    });
   }
 
   // Sets the icons of the selected shapes (lines are skipped).
@@ -677,7 +816,11 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    this.nodes = resolveConnectors(readNodes(this.doc));
+    const resolved = resolveConnectors(readNodes(this.doc));
+    this.tree = frameTree(resolved);
+    // Drawing order: each frame's content right after it (hit tests go
+    // backwards through it).
+    this.nodes = drawOrder(resolved, this.tree);
     this.gaps = lineGaps(this.nodes);
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
@@ -705,6 +848,7 @@ export class CanvasEditor {
             types: [...types],
             style: top.style,
             icons: top.type === "line" ? [] : (top.icons ?? []),
+            clip: top.type === "frame" && top.clip !== false,
           }
         : null,
       zoom: this.camera.zoom,
@@ -730,27 +874,28 @@ export class CanvasEditor {
     this.world.scale.set(this.camera.zoom);
 
     const alive = new Set<string>();
-    this.nodes.forEach((node, index) => {
+    for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
       }
-      this.shapeLayer.addChildAt(view.root, Math.min(index, this.shapeLayer.children.length));
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
         image: this.image,
       });
-    });
+    }
+    placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
       if (!alive.has(id)) {
         view.destroy();
         this.shapes.delete(id);
       }
     }
+    this.renderFrameLabels();
 
     this.renderPreview();
     this.renderSelection();
@@ -766,7 +911,8 @@ export class CanvasEditor {
   }
 
   private readonly onCopy = (event: ClipboardEvent): void => {
-    const nodes = this.selectedNodes();
+    // A frame is copied with its content.
+    const nodes = this.withContent(this.selectedIds);
     if (nodes.length === 0 || !event.clipboardData || !this.ownsClipboard()) {
       return;
     }
@@ -820,9 +966,27 @@ export class CanvasEditor {
     }
     const ids: string[] = [];
     this.history?.step();
+    const assigned = assignCopyIds(copies);
+    const fresh = new Set(assigned.map(({ id }) => id));
     this.doc.transact(() => {
-      for (const { id, node } of assignCopyIds(copies)) {
-        ids.push(addNode(this.doc, node, id));
+      for (const { id, node } of assigned) {
+        // A copy stays in the original's frame only when it lands inside it.
+        let placed = node;
+        if (node.type !== "line" && node.parent && !fresh.has(node.parent)) {
+          const frame = this.nodes.find((candidate) => candidate.id === node.parent);
+          const centre = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
+          const box = frame && frame.type === "frame" ? nodeBounds(frame) : null;
+          const inside =
+            box &&
+            centre.x >= box.x &&
+            centre.x <= box.x + box.width &&
+            centre.y >= box.y &&
+            centre.y <= box.y + box.height;
+          if (!inside) {
+            placed = { ...node, parent: null };
+          }
+        }
+        ids.push(addNode(this.doc, placed, id));
       }
     });
     this.selectedIds = ids;
@@ -914,6 +1078,27 @@ export class CanvasEditor {
     if (!textarea || !node) {
       return;
     }
+    if (node.type === "frame") {
+      // A frame's name: over its label above the frame, screen-sized.
+      const corner = worldToScreen(this.camera, { x: node.x, y: node.y });
+      const height = FRAME_LABEL_SIZE * LINE_HEIGHT;
+      Object.assign(textarea.style, {
+        left: `${corner.x}px`,
+        top: `${corner.y - height - FRAME_LABEL_GAP}px`,
+        width: `${Math.max(120, node.width * this.camera.zoom)}px`,
+        height: `${height}px`,
+        fontFamily: FONT_STACKS.sans,
+        fontSize: `${FRAME_LABEL_SIZE}px`,
+        lineHeight: String(LINE_HEIGHT),
+        fontWeight: "400",
+        fontStyle: "normal",
+        textDecoration: "none",
+        textAlign: "left",
+        color: toCss(SELECTION),
+        background: toCss(canvasBackground(this.options.dark)),
+      });
+      return;
+    }
     const { style } = node;
     const zoom = this.camera.zoom;
     const isLine = node.type === "line";
@@ -968,8 +1153,64 @@ export class CanvasEditor {
 
   // Selection outlines, handles and the marquee are drawn in screen space so
   // they keep their size at any zoom. Handles only for a single node.
+  // Names above top-level frames: screen-sized text at the frame's top-left
+  // corner (blue when the frame is selected), hidden while being renamed.
+  private renderFrameLabels(): void {
+    const { dark } = this.options;
+    const frames = this.nodes.filter(
+      (node): node is StyledShape => node.type === "frame" && !this.tree.parent.has(node.id),
+    );
+    const alive = new Set(frames.map((frame) => frame.id));
+    for (const [id, text] of this.frameLabelTexts) {
+      if (!alive.has(id)) {
+        text.destroy();
+        this.frameLabelTexts.delete(id);
+      }
+    }
+    const rects = new Map<string, Box>();
+    for (const frame of frames) {
+      let text = this.frameLabelTexts.get(frame.id);
+      if (!text) {
+        text = new Text({ text: "" });
+        this.frameLabelTexts.set(frame.id, text);
+        this.frameLabels.addChild(text);
+      }
+      const selected = this.selectedIds.includes(frame.id);
+      const fill = selected ? SELECTION : dark ? 0xa1a1aa : 0x71717a;
+      const name = frame.text.trim().split("\n")[0] || "Фрейм";
+      if (text.text !== name) text.text = name;
+      if (text.style.fill !== fill) {
+        text.style = new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: FRAME_LABEL_SIZE,
+          fill,
+        });
+      }
+      text.resolution = window.devicePixelRatio || 1;
+      const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
+      text.position.set(corner.x, corner.y - text.height - FRAME_LABEL_GAP);
+      text.visible = frame.id !== this.editingId;
+      if (text.visible) {
+        rects.set(frame.id, { x: text.x, y: text.y, width: text.width, height: text.height });
+      }
+    }
+    this.frameLabelRects = rects;
+  }
+
   private renderSelection(): void {
     this.overlay.clear();
+    // While moving: the frame the nodes would be dropped into.
+    const moving = this.interaction;
+    if (moving.kind === "move" && moving.target) {
+      const frame = this.nodes.find((node) => node.id === moving.target);
+      if (frame) {
+        const box = nodeBounds(frame);
+        const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+        this.overlay
+          .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
+          .stroke({ width: 2, color: SELECTION });
+      }
+    }
     const nodes = this.selectedNodes();
     const single = nodes.length === 1;
     for (const node of nodes) {
@@ -1300,6 +1541,16 @@ export class CanvasEditor {
         text: "",
       };
     }
+    if (draw.tool === "frame") {
+      const count = this.nodes.filter((node) => node.type === "frame").length;
+      return {
+        id: "draft",
+        type: "frame",
+        ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
+        style: FRAME_STYLE,
+        text: `Фрейм ${count + 1}`,
+      };
+    }
     return {
       id: "draft",
       type: draw.tool,
@@ -1368,12 +1619,39 @@ export class CanvasEditor {
     return undefined;
   }
 
+  // The node under `screen`: a top-level frame by its name; otherwise the
+  // topmost node drawn there that its clipping frames let through. A top-level
+  // frame with content is picked only by its edge (inside, a drag selects with
+  // a marquee, as in Figma); other frames anywhere inside.
   private nodeAt(screen: Point): StyledNode | undefined {
-    return topmostAt(
-      this.nodes,
-      screenToWorld(this.camera, screen),
-      HIT_TOLERANCE / this.camera.zoom,
-    );
+    for (const [id, rect] of this.frameLabelRects) {
+      if (
+        screen.x >= rect.x &&
+        screen.x <= rect.x + rect.width &&
+        screen.y >= rect.y &&
+        screen.y <= rect.y + rect.height
+      ) {
+        return this.nodes.find((node) => node.id === id);
+      }
+    }
+    const world = screenToWorld(this.camera, screen);
+    const tolerance = HIT_TOLERANCE / this.camera.zoom;
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (!hitTest(node, world, tolerance) || !visibleAt(this.nodes, this.tree, node.id, world)) {
+        continue;
+      }
+      if (
+        node.type === "frame" &&
+        !this.tree.parent.has(node.id) &&
+        this.tree.children.has(node.id) &&
+        !onEdge(nodeBounds(node), world, tolerance)
+      ) {
+        continue;
+      }
+      return node;
+    }
+    return undefined;
   }
 
   private setCursor(cursor: string): void {
@@ -1511,7 +1789,7 @@ export class CanvasEditor {
             pointerId: event.pointerId,
             start: world,
             grabbed: hit,
-            originals: this.selectedNodes(),
+            originals: this.withContent(this.selectedIds),
           };
         }
         this.emit();
@@ -1586,6 +1864,13 @@ export class CanvasEditor {
         if (delta.x === 0 && delta.y === 0) {
           return;
         }
+        // Where the moved nodes would land: the frame under the pointer.
+        interaction.target = frameAt(
+          this.nodes,
+          this.tree,
+          world,
+          new Set(interaction.originals.map((node) => node.id)),
+        );
         // A connector dragged on its own stays attached: its bound ends keep
         // following their shapes, only its bends and free ends move. (Ends
         // are detached by dragging the end itself.)
@@ -1642,7 +1927,8 @@ export class CanvasEditor {
             ids.push(node.id);
           }
         }
-        this.selectedIds = ids;
+        // A frame and its content: the frame alone (it takes its content along).
+        this.selectedIds = outermost(this.tree, ids);
         this.render();
         this.emit();
         return;
@@ -1707,10 +1993,17 @@ export class CanvasEditor {
         }
       }
     }
+    if (interaction.kind === "move" && interaction.target !== undefined) {
+      this.dropInto(interaction.target);
+    }
     if (interaction.kind === "draw" && event.type === "pointerup") {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));
       this.shiftDown = event.shiftKey;
-      const { id: _draft, ...node } = this.draftNode(interaction);
+      const { id: _draft, ...drafted } = this.draftNode(interaction);
+      // A shape or frame drawn inside a frame goes into it.
+      const into =
+        drafted.type === "line" ? null : frameAt(this.nodes, this.tree, interaction.start);
+      const node = into ? { ...drafted, parent: into } : drafted;
       this.doc.transact(() => {
         for (const [target, end] of [
           [interaction.startBinding, "start"],
@@ -1940,4 +2233,88 @@ function nearestOnSide(shape: StyledShape, side: Side, p: Point): { t: number; d
     previous = { t, point };
   }
   return best;
+}
+
+// A frame's drawing: its own view, then its content in a container that the
+// mask (the frame's outline) cuts off when the frame clips.
+interface FrameGroup {
+  group: Container;
+  mask: Graphics;
+  content: Container;
+}
+
+// Puts node views into their containers: the page layer, or the content of
+// the frame they are in; in drawing order (each frame before its content).
+// Frames that are gone lose their group; stale children are taken out.
+function placeViews(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  views: ReadonlyMap<string, NodeView>,
+  root: Container,
+  groups: Map<string, FrameGroup>,
+): void {
+  const counts = new Map<Container, number>();
+  const place = (container: Container, child: Container) => {
+    const index = counts.get(container) ?? 0;
+    container.addChildAt(child, Math.min(index, container.children.length));
+    counts.set(container, index + 1);
+  };
+  const frames = new Set<string>();
+  for (const node of nodes) {
+    const view = views.get(node.id);
+    if (!view) continue;
+    const up = tree.parent.get(node.id);
+    const container = (up && groups.get(up)?.content) || root;
+    if (node.type !== "frame") {
+      place(container, view.root);
+      continue;
+    }
+    frames.add(node.id);
+    let frame = groups.get(node.id);
+    if (!frame) {
+      frame = { group: new Container(), mask: new Graphics(), content: new Container() };
+      groups.set(node.id, frame);
+    }
+    frame.group.addChildAt(view.root, 0);
+    frame.group.addChildAt(frame.mask, Math.min(1, frame.group.children.length));
+    frame.group.addChildAt(frame.content, Math.min(2, frame.group.children.length));
+    const clip = node.clip !== false;
+    frame.mask.clear();
+    if (clip) {
+      const { points } = nodeOutline(node, node.style.radius);
+      frame.mask.poly(points.flatMap((p) => [p.x, p.y])).fill(0xffffff);
+    }
+    frame.mask.visible = clip;
+    frame.content.mask = clip ? frame.mask : null;
+    place(container, frame.group);
+  }
+  // Whatever was not placed this time (moved elsewhere already, or deleted).
+  // (Pixi throws when asked to remove an empty range.)
+  const trim = (container: Container) => {
+    const keep = counts.get(container) ?? 0;
+    if (container.children.length > keep) container.removeChildren(keep);
+  };
+  trim(root);
+  for (const [id, frame] of groups) {
+    trim(frame.content);
+    if (!frames.has(id)) {
+      frame.group.removeChildren();
+      frame.content.removeChildren();
+      frame.group.removeFromParent();
+      frame.mask.destroy();
+      frame.content.destroy();
+      frame.group.destroy();
+      groups.delete(id);
+    }
+  }
+}
+
+// Within `tolerance` of the box's outline.
+function onEdge(box: Box, p: Point, tolerance: number): boolean {
+  const inside = (grow: number) =>
+    p.x >= box.x - grow &&
+    p.x <= box.x + box.width + grow &&
+    p.y >= box.y - grow &&
+    p.y <= box.y + box.height + grow;
+  return inside(tolerance) && !inside(-tolerance);
 }

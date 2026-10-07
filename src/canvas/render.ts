@@ -220,7 +220,8 @@ export class NodeView {
     this.underline.clear();
     this.labelBackground.clear();
     this.labelRect = null;
-    if (node.text.trim() === "" || hidden) {
+    // A frame's text is its name, drawn above it by the editor (screen size).
+    if (node.text.trim() === "" || hidden || node.type === "frame") {
       this.label.visible = false;
       return;
     }

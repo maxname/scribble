@@ -2,6 +2,7 @@ import {
   IconArrowBackUp,
   IconArrowForwardUp,
   IconCircle,
+  IconFrame,
   IconLine,
   IconLock,
   IconPhotoDown,
@@ -52,6 +53,7 @@ const STATUS: Record<Exclude<CollabStatus, "unauthorized">, string> = {
 
 const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPointer }[] = [
   { tool: "select", label: "Выделение", shortcut: "V", icon: IconPointer },
+  { tool: "frame", label: "Фрейм", shortcut: "F", icon: IconFrame },
   { tool: "rect", label: "Прямоугольник", shortcut: "R", icon: IconSquare },
   { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: IconCircle },
   { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle },
@@ -380,8 +382,21 @@ export function PageCanvas({
               : undefined
           }
           onArrange={state.selection ? (op) => editorRef.current?.arrangeSelection(op) : undefined}
+          frame={
+            state.selection?.types.every((type) => type === "frame")
+              ? {
+                  clip: state.selection.clip,
+                  onClip: (clip) => editorRef.current?.setClip(clip),
+                }
+              : undefined
+          }
+          onConvertToFrame={
+            state.selection?.types.every((type) => type === "rect")
+              ? () => editorRef.current?.convertToFrames()
+              : undefined
+          }
           icons={
-            state.selection?.types.some((type) => type !== "line")
+            state.selection?.types.some((type) => type !== "line" && type !== "frame")
               ? {
                   ids: state.selection.icons,
                   onChange: (ids) => editorRef.current?.setIcons(ids),
