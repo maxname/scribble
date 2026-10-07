@@ -174,6 +174,18 @@ describe("orthogonalRoute", () => {
     expect(points[0]).toEqual({ x: 316, y: 30 }); // leaves rightwards first
   });
 
+  it("brackets round when both sides face the same way", () => {
+    // Left side of a lower box to the left side of an upper box, slightly
+    // further right: out left, straight up, back in — no step half way.
+    const start = { x: 445, y: 900 };
+    const end = { x: 477, y: 470 };
+    const points = orthogonalRoute(start, "left", end, "left");
+    expect(points).toEqual([
+      { x: 429, y: 900 },
+      { x: 429, y: 470 },
+    ]);
+  });
+
   it("handles free ends", () => {
     const start = { x: 0, y: 0 };
     const end = { x: 200, y: 100 };

@@ -215,6 +215,22 @@ function elbow(
     const limit = Math.max(0, Math.abs(span) / 2 - CHANNEL_GAP);
     return Math.max(-limit, Math.min(limit, shift));
   };
+  // Both sides face the same way (left & left…): a bracket — out, along
+  // the outermost of the two stub ends, and back in. No detour in between.
+  if (startHorizontal && endHorizontal && sd.x === ed.x) {
+    const x = sd.x < 0 ? Math.min(p1.x, p2.x) : Math.max(p1.x, p2.x);
+    return [
+      { x, y: p1.y },
+      { x, y: p2.y },
+    ];
+  }
+  if (!startHorizontal && !endHorizontal && sd.y === ed.y) {
+    const y = sd.y < 0 ? Math.min(p1.y, p2.y) : Math.max(p1.y, p2.y);
+    return [
+      { x: p1.x, y },
+      { x: p2.x, y },
+    ];
+  }
   if (startHorizontal && endHorizontal) {
     // Heading away from the target: go round via a horizontal middle run.
     if (dot(delta, sd) < 0) {
