@@ -81,11 +81,12 @@ function parseBinding(value: unknown): Binding | null {
   if (typeof value !== "object" || value === null) {
     return null;
   }
-  const { nodeId, side } = value as { nodeId?: unknown; side?: unknown };
+  const { nodeId, side, order } = value as { nodeId?: unknown; side?: unknown; order?: unknown };
   if (typeof nodeId !== "string" || nodeId.length === 0 || nodeId.length > 100) {
     return null;
   }
-  return { nodeId, side: SIDES.includes(side as Side) ? (side as Side) : null };
+  const binding: Binding = { nodeId, side: SIDES.includes(side as Side) ? (side as Side) : null };
+  return finite(order) ? { ...binding, order } : binding;
 }
 
 function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {

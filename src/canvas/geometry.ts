@@ -48,6 +48,9 @@ export const SIDES: readonly Side[] = ["top", "right", "bottom", "left"];
 export interface Binding {
   nodeId: string;
   side: Side | null;
+  // Position among the line ends on the same side, once set by hand (lower
+  // first); without it ends are ordered automatically (see connectors.ts).
+  order?: number;
 }
 
 // All vertices of a line: start, bends, end.

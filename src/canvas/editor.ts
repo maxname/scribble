@@ -13,11 +13,16 @@ import {
 import {
   anchorPoint,
   anchorPoints,
+  type LineEnd,
   lineSides,
   linesBoundTo,
+  portFraction,
+  portGroups,
+  portKey,
   resolveConnectors,
   type StyledLine,
   type StyledShape,
+  sidePoint,
 } from "./connectors";
 import {
   addNode,
@@ -128,6 +133,10 @@ const TOOL_KEYS: Record<string, Tool> = {
   l: "line",
 };
 
+// Where a line end would attach: a shape, optionally a side and the slot on
+// it (`slot`/`count`: the end's position among the side's ends).
+type ConnectTarget = Binding & { t?: number; slot?: number; count?: number };
+
 type Interaction =
   | { kind: "idle" }
   | { kind: "pan"; pointerId: number; start: Point; camera: Camera }
@@ -138,8 +147,8 @@ type Interaction =
       start: Point;
       current: Point;
       // Lines: shapes the ends attach to.
-      startBinding: Binding | null;
-      endBinding: Binding | null;
+      startBinding: ConnectTarget | null;
+      endBinding: ConnectTarget | null;
     }
   | {
       kind: "move";
@@ -197,7 +206,7 @@ export class CanvasEditor {
   private textarea: HTMLTextAreaElement | null = null;
   private history: History | null = null;
   // Shape a line end would attach to (highlighted while drawing/dragging ends).
-  private connectTarget: Binding | null = null;
+  private connectTarget: ConnectTarget | null = null;
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -772,6 +781,21 @@ export class CanvasEditor {
     this.strokeScreenBox(nodeBounds(shape), 2);
     const anchors = anchorPoints(shape);
     for (const side of SIDES) {
+      if (side === target.side && target.count) {
+        // The side's slots, the one this end would take filled.
+        for (let i = 0; i < target.count; i++) {
+          const p = worldToScreen(
+            this.camera,
+            sidePoint(shape, side, portFraction(i, target.count)),
+          );
+          const chosen = i === target.slot;
+          this.overlay
+            .circle(p.x, p.y, chosen ? 5 : 3.5)
+            .fill({ color: chosen ? SELECTION : 0xffffff })
+            .stroke({ width: 1, color: SELECTION });
+        }
+        continue;
+      }
       const p = worldToScreen(this.camera, anchors[side]);
       const chosen = target.side === side;
       this.overlay
@@ -788,20 +812,33 @@ export class CanvasEditor {
 
   // The shape (and side) a line end at `screen` would attach to: near a side
   // anchor → that side, over the shape → floating. Topmost shape first.
-  private connectionAt(screen: Point, exclude?: string): Binding | null {
+  private connectionAt(screen: Point, exclude?: string): ConnectTarget | null {
     const world = screenToWorld(this.camera, screen);
+    const reach = ANCHOR_REACH / this.camera.zoom;
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
       if (node.type === "line" || node.id === exclude) {
         continue;
       }
-      const anchors = anchorPoints(node);
-      const side = SIDES.find((candidate) => {
-        const p = worldToScreen(this.camera, anchors[candidate]);
-        return Math.hypot(p.x - screen.x, p.y - screen.y) <= ANCHOR_REACH;
-      });
-      if (side) {
-        return { nodeId: node.id, side };
+      const box = nodeBounds(node);
+      if (
+        world.x < box.x - reach ||
+        world.x > box.x + box.width + reach ||
+        world.y < box.y - reach ||
+        world.y > box.y + box.height + reach
+      ) {
+        continue;
+      }
+      // Near a side (anywhere along it): attach to that side, at `t`.
+      let best: { side: Side; t: number; distance: number } | null = null;
+      for (const side of SIDES) {
+        const hit = nearestOnSide(node, side, world);
+        if (hit.distance <= reach && (!best || hit.distance < best.distance)) {
+          best = { side, t: hit.t, distance: hit.distance };
+        }
+      }
+      if (best) {
+        return { nodeId: node.id, side: best.side, t: best.t };
       }
       if (hitTest(node, world, HIT_TOLERANCE / this.camera.zoom)) {
         return { nodeId: node.id, side: null };
@@ -810,10 +847,64 @@ export class CanvasEditor {
     return null;
   }
 
+  // For a side target: the slot the end takes among the side's other ends
+  // (by the pointer's position along the side), and the orders to write so
+  // that the side keeps this arrangement (hand order from now on).
+  private placeOnSide(
+    target: ConnectTarget,
+    lineId: string | null,
+    end: LineEnd,
+  ): { target: ConnectTarget; others: { lineId: string; end: LineEnd; order: number }[] } {
+    if (!target.side || target.t === undefined) {
+      return { target, others: [] };
+    }
+    const list = (portGroups(this.nodes).get(portKey(target.nodeId, target.side)) ?? []).filter(
+      (port) => !(port.lineId === lineId && port.end === end),
+    );
+    const t = target.t;
+    const slot = list.filter((_, i) => portFraction(i, list.length) < t).length;
+    return {
+      target: { ...target, slot, count: list.length + 1 },
+      others: list.map((port, i) => ({
+        lineId: port.lineId,
+        end: port.end,
+        order: i < slot ? i : i + 1,
+      })),
+    };
+  }
+
+  // Writes hand orders for a side's other ends (only where they change).
+  private writeSideOrders(others: { lineId: string; end: LineEnd; order: number }[]): void {
+    for (const { lineId, end, order } of others) {
+      const line = this.nodes.find((node) => node.id === lineId);
+      const binding =
+        line?.type === "line" ? (end === "start" ? line.startBinding : line.endBinding) : null;
+      if (binding && binding.order !== order) {
+        updateNode(this.doc, lineId, {
+          [end === "start" ? "startBinding" : "endBinding"]: { ...binding, order },
+        });
+      }
+    }
+  }
+
+  // The binding stored for a target (its slot becomes the end's order).
+  private bindingFor(target: ConnectTarget | null): Binding | null {
+    if (!target) {
+      return null;
+    }
+    const binding: Binding = { nodeId: target.nodeId, side: target.side };
+    return target.slot !== undefined ? { ...binding, order: target.slot } : binding;
+  }
+
   // Where a line end attached by `binding` sits for now (stored as fallback).
-  private bindingPoint(binding: Binding | null, fallback: Point): Point {
+  private bindingPoint(binding: ConnectTarget | null, fallback: Point): Point {
     const shape = binding && this.shapeById(binding.nodeId);
-    return shape && binding?.side ? anchorPoint(shape, binding.side) : fallback;
+    if (!shape || !binding?.side) {
+      return fallback;
+    }
+    return binding.slot !== undefined && binding.count
+      ? sidePoint(shape, binding.side, portFraction(binding.slot, binding.count))
+      : anchorPoint(shape, binding.side);
   }
 
   // A world box outlined on screen, optionally grown by `pad` screen px.
@@ -914,8 +1005,8 @@ export class CanvasEditor {
         y1: start.y,
         x2: end.x,
         y2: end.y,
-        startBinding: draw.startBinding,
-        endBinding: draw.endBinding,
+        startBinding: this.bindingFor(draw.startBinding),
+        endBinding: this.bindingFor(draw.endBinding),
         style,
         text: "",
       };
@@ -1021,7 +1112,8 @@ export class CanvasEditor {
         camera: this.camera,
       };
     } else if (this.tool !== "select") {
-      const startBinding = this.tool === "line" ? this.connectionAt(screen) : null;
+      const startTarget = this.tool === "line" ? this.connectionAt(screen) : null;
+      const startBinding = startTarget && this.placeOnSide(startTarget, null, "start").target;
       this.connectTarget = startBinding;
       this.interaction = {
         kind: "draw",
@@ -1104,7 +1196,8 @@ export class CanvasEditor {
     switch (interaction.kind) {
       case "idle": {
         this.updateCursor(screen);
-        const target = this.tool === "line" ? this.connectionAt(screen) : null;
+        const found = this.tool === "line" ? this.connectionAt(screen) : null;
+        const target = found && this.placeOnSide(found, null, "start").target;
         if (JSON.stringify(target) !== JSON.stringify(this.connectTarget)) {
           this.connectTarget = target;
           this.render();
@@ -1123,8 +1216,8 @@ export class CanvasEditor {
         interaction.current = world;
         if (interaction.tool === "line") {
           const target = this.connectionAt(screen, interaction.startBinding?.nodeId);
-          interaction.endBinding = target;
-          this.connectTarget = target;
+          interaction.endBinding = target && this.placeOnSide(target, null, "end").target;
+          this.connectTarget = interaction.endBinding;
         }
         this.render();
         return;
@@ -1185,20 +1278,30 @@ export class CanvasEditor {
         if (original.type === "line") {
           const handle = interaction.handle as "start" | "end";
           // Over a shape the end attaches to it (a side anchor, or floating).
-          const target = this.connectionAt(screen);
+          const found = this.connectionAt(screen);
+          // On a side the end takes the slot under the pointer; the side's
+          // other ends shift to make room (dragging along a side reorders).
+          const placed = found ? this.placeOnSide(found, original.id, handle) : null;
+          const target = placed?.target ?? null;
           this.connectTarget = target;
           const moved = moveLineEnd(original, handle, world, { constrain: event.shiftKey });
           const point = this.bindingPoint(
             target,
             handle === "start" ? { x: moved.x1, y: moved.y1 } : { x: moved.x2, y: moved.y2 },
           );
-          updateNode(
-            this.doc,
-            interaction.id,
-            handle === "start"
-              ? { x1: point.x, y1: point.y, startBinding: target }
-              : { x2: point.x, y2: point.y, endBinding: target },
-          );
+          const binding = this.bindingFor(target);
+          this.doc.transact(() => {
+            if (placed) {
+              this.writeSideOrders(placed.others);
+            }
+            updateNode(
+              this.doc,
+              interaction.id,
+              handle === "start"
+                ? { x1: point.x, y1: point.y, startBinding: binding }
+                : { x2: point.x, y2: point.y, endBinding: binding },
+            );
+          });
           this.render();
         } else {
           updateNode(
@@ -1234,7 +1337,17 @@ export class CanvasEditor {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));
       this.shiftDown = event.shiftKey;
       const { id: _draft, ...node } = this.draftNode(interaction);
-      this.selectedIds = [addNode(this.doc, node)];
+      this.doc.transact(() => {
+        for (const [target, end] of [
+          [interaction.startBinding, "start"],
+          [interaction.endBinding, "end"],
+        ] as const) {
+          if (target) {
+            this.writeSideOrders(this.placeOnSide(target, null, end).others);
+          }
+        }
+        this.selectedIds = [addNode(this.doc, node)];
+      });
       this.tool = "select"; // like Figma: back to selection after drawing
     }
     this.connectTarget = null;
@@ -1422,4 +1535,32 @@ function withoutIdentity(node: CanvasNode): GeometryPatch {
 // The ends of a (resolved) line, to freeze it where it is drawn now.
 function lineEnds(line: LineNode) {
   return { x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2 };
+}
+
+// The point of a shape's side nearest to `p` (sampled along the side's
+// outline) and its position `t` along the side.
+function nearestOnSide(shape: StyledShape, side: Side, p: Point): { t: number; distance: number } {
+  const SAMPLES = 12;
+  let best = { t: 0.5, distance: Number.POSITIVE_INFINITY };
+  let previous: { t: number; point: Point } | null = null;
+  for (let k = 0; k <= SAMPLES; k++) {
+    const t = 0.04 + (0.92 * k) / SAMPLES;
+    const point = sidePoint(shape, side, t);
+    if (previous) {
+      const a = previous.point;
+      const dx = point.x - a.x;
+      const dy = point.y - a.y;
+      const lengthSq = dx * dx + dy * dy;
+      const u =
+        lengthSq === 0
+          ? 0
+          : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq));
+      const distance = Math.hypot(p.x - (a.x + u * dx), p.y - (a.y + u * dy));
+      if (distance < best.distance) {
+        best = { t: previous.t + (t - previous.t) * u, distance };
+      }
+    }
+    previous = { t, point };
+  }
+  return best;
 }

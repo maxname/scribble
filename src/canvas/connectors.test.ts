@@ -5,6 +5,7 @@ import {
   facingSide,
   linesBoundTo,
   orthogonalRoute,
+  portGroups,
   resolveConnectors,
   type StyledLine,
   type StyledShape,
@@ -178,5 +179,135 @@ describe("orthogonalRoute", () => {
     const end = { x: 200, y: 100 };
     const points = orthogonalRoute(start, null, end, null);
     expect(axisAligned([start, ...points, end])).toBe(true);
+  });
+});
+
+describe("ports", () => {
+  const hub = shape("hub", 0, 0); // right side x = 100, y 0..60
+  const up = shape("up", 300, -200);
+  const down = shape("down", 300, 200);
+  const toHub = (id: string, target: string, side: "right" | null, order?: number): StyledLine =>
+    line({
+      id,
+      style: orthogonal,
+      startBinding: { nodeId: "hub", side, ...(order !== undefined && { order }) },
+      endBinding: { nodeId: target, side: "left" },
+    });
+
+  it("puts a single connector in the middle of its side", () => {
+    const resolved = resolveConnectors([hub, up, toHub("a", "up", "right")])[2] as StyledLine;
+    expect(resolved).toMatchObject({ x1: 100, y1: 30 });
+  });
+
+  it("spreads two connectors at 1/3 and 2/3, ordered by their targets", () => {
+    const nodes: StyledNode[] = [
+      hub,
+      up,
+      down,
+      toHub("toDown", "down", "right"),
+      toHub("toUp", "up", "right"),
+    ];
+    const resolved = resolveConnectors(nodes);
+    expect(resolved[4]).toMatchObject({ x1: 100, y1: 20 }); // to the upper target: upper slot
+    expect(resolved[3]).toMatchObject({ x1: 100, y1: 40 });
+  });
+
+  it("follows a hand-set order over the automatic one", () => {
+    const nodes: StyledNode[] = [
+      hub,
+      up,
+      down,
+      toHub("toDown", "down", "right", 0),
+      toHub("toUp", "up", "right", 1),
+    ];
+    const resolved = resolveConnectors(nodes);
+    expect(resolved[3]).toMatchObject({ y1: 20 });
+    expect(resolved[4]).toMatchObject({ y1: 40 });
+    const group = portGroups(nodes).get("hub|right");
+    expect(group?.map((p) => p.lineId)).toEqual(["toDown", "toUp"]);
+  });
+
+  it("counts floating orthogonal ends on the side they use", () => {
+    const nearUp = shape("up", 300, -40);
+    const nearDown = shape("down", 300, 100);
+    const nodes: StyledNode[] = [
+      hub,
+      nearUp,
+      nearDown,
+      toHub("x", "down", null),
+      toHub("y", "up", null),
+    ];
+    // Both targets are clearly to the right: both float onto hub's right side.
+    expect(portGroups(nodes).get("hub|right")?.length).toBe(2);
+  });
+});
+
+describe("channels", () => {
+  it("staggers where connectors from one side turn, so they do not overlap", () => {
+    const hub = shape("hub", 0, 0);
+    const near = shape("near", 300, 150);
+    const far = shape("far", 300, 300);
+    const to = (id: string, target: string): StyledLine =>
+      line({
+        id,
+        style: orthogonal,
+        startBinding: { nodeId: "hub", side: "right" },
+        endBinding: { nodeId: target, side: "left" },
+      });
+    const resolved = resolveConnectors([hub, near, far, to("a", "near"), to("b", "far")]);
+    const turnX = (l: StyledNode) => ((l as StyledLine).points ?? [])[0]?.x ?? 0;
+    // Both head down; the upper port (to the nearer target) turns later.
+    expect(turnX(resolved[3] as StyledNode)).not.toBe(turnX(resolved[4] as StyledNode));
+    expect(turnX(resolved[3] as StyledNode)).toBeGreaterThan(turnX(resolved[4] as StyledNode));
+  });
+});
+
+describe("obstacle avoidance", () => {
+  const left = shape("left", 0, 0);
+  const right = shape("right", 400, 0);
+  const blocker = shape("blocker", 200, -20); // between them, across y = 30
+
+  const connector = line({
+    style: orthogonal,
+    startBinding: { nodeId: "left", side: "right" },
+    endBinding: { nodeId: "right", side: "left" },
+  });
+  const pathOf = (l: StyledLine) => [
+    { x: l.x1, y: l.y1 },
+    ...(l.points ?? []),
+    { x: l.x2, y: l.y2 },
+  ];
+
+  it("keeps the straight route when nothing is in the way", () => {
+    const resolved = resolveConnectors([left, right, connector])[2] as StyledLine;
+    expect(resolved.points).toEqual([]);
+  });
+
+  it("routes round a shape in the way", () => {
+    const resolved = resolveConnectors([left, right, blocker, connector])[3] as StyledLine;
+    const box = { x: blocker.x, y: blocker.y, width: blocker.width, height: blocker.height };
+    const path = pathOf(resolved);
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1] as { x: number; y: number };
+      const b = path[i] as { x: number; y: number };
+      const crosses =
+        a.y === b.y
+          ? a.y > box.y &&
+            a.y < box.y + box.height &&
+            Math.max(a.x, b.x) > box.x &&
+            Math.min(a.x, b.x) < box.x + box.width
+          : a.x > box.x &&
+            a.x < box.x + box.width &&
+            Math.max(a.y, b.y) > box.y &&
+            Math.min(a.y, b.y) < box.y + box.height;
+      expect(crosses).toBe(false);
+    }
+    expect((resolved.points ?? []).length).toBeGreaterThan(0);
+  });
+
+  it("does not treat a zone holding an end as an obstacle", () => {
+    const zone = { ...shape("zone", -50, -50), width: 250, height: 200 }; // holds `left`, reaches x = 200
+    const resolved = resolveConnectors([zone, left, right, connector])[3] as StyledLine;
+    expect(resolved.points).toEqual([]); // straight out through the zone's border
   });
 });

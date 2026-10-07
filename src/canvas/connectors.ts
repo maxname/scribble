@@ -1,27 +1,37 @@
-// Lines attached to shapes, and orthogonal routing (pure, world coordinates).
+// Lines attached to shapes, port distribution and orthogonal routing (pure,
+// world coordinates).
 //
 // A bound end's position is derived from its shape every time nodes are read,
 // so moving a shape moves its connectors without extra document writes, and
 // undo / collaboration need no special handling.
+//
+// Ports: line ends sitting on the same side of a shape share it evenly — one
+// in the middle, two at 1/3 and 2/3, and so on. They are ordered by where
+// their other ends are (so they do not cross) until someone orders them by
+// hand (Binding.order).
 import type { StyledNode } from "./doc";
 import {
   type Binding,
   type Box,
   GRID,
   type LineNode,
+  linePath,
   nodeBounds,
   type Point,
   type ShapeNode,
   SIDES,
   type Side,
 } from "./geometry";
+import { nudgePaths } from "./nudge";
 import { nodeOutline } from "./outline";
 import { simplifyBends } from "./polyline";
+import { CLEARANCE, findRouteCached, inflate, pathCrosses } from "./routing";
 
 export type StyledShape = Extract<StyledNode, ShapeNode>;
 export type StyledLine = Extract<StyledNode, LineNode>;
+export type LineEnd = "start" | "end";
 
-const SIDE_DIRECTION: Record<Side, Point> = {
+export const SIDE_DIRECTION: Record<Side, Point> = {
   top: { x: 0, y: -1 },
   right: { x: 1, y: 0 },
   bottom: { x: 0, y: 1 },
@@ -35,29 +45,29 @@ export function boxCenter(box: Box): Point {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
-// Where the ray from the shape's centre towards `target` leaves its outline
-// (rounded corners, ellipse and triangle included).
-export function boundaryPoint(shape: StyledShape, target: Point): Point {
+// Where the ray from `origin` along `direction` first crosses the shape's
+// outline (rounded corners, ellipse and triangle included), or null.
+function rayExit(shape: StyledShape, origin: Point, direction: Point): Point | null {
   const bounds = nodeBounds(shape);
-  const c = boxCenter(bounds);
-  const dx = target.x - c.x;
-  const dy = target.y - c.y;
-  const len = Math.hypot(dx, dy);
+  const len = Math.hypot(direction.x, direction.y);
   if (len === 0) {
-    return c;
+    return null;
   }
   const reach = (bounds.width + bounds.height) * 2 + 1;
-  const far = { x: c.x + (dx / len) * reach, y: c.y + (dy / len) * reach };
+  const far = {
+    x: origin.x + (direction.x / len) * reach,
+    y: origin.y + (direction.y / len) * reach,
+  };
   const outline = nodeOutline(shape, shape.style.radius).points;
-  let best: Point = c;
+  let best: Point | null = null;
   let bestT = Number.POSITIVE_INFINITY;
   for (let i = 0; i < outline.length; i++) {
     const a = outline[i] as Point;
     const b = outline[(i + 1) % outline.length] as Point;
-    const t = rayHit(c, far, a, b);
+    const t = rayHit(origin, far, a, b);
     if (t !== null && t < bestT) {
       bestT = t;
-      best = { x: c.x + (far.x - c.x) * t, y: c.y + (far.y - c.y) * t };
+      best = { x: origin.x + (far.x - origin.x) * t, y: origin.y + (far.y - origin.y) * t };
     }
   }
   return best;
@@ -76,11 +86,40 @@ function rayHit(p: Point, q: Point, a: Point, b: Point): number | null {
   return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? t : null;
 }
 
+// Where the ray from the shape's centre towards `target` leaves its outline.
+export function boundaryPoint(shape: StyledShape, target: Point): Point {
+  const c = boxCenter(nodeBounds(shape));
+  return rayExit(shape, c, { x: target.x - c.x, y: target.y - c.y }) ?? c;
+}
+
+// The point `t` (0..1) along a side, on the outline: cast outwards from the
+// shape's middle line at that position.
+export function sidePoint(shape: StyledShape, side: Side, t: number): Point {
+  const b = nodeBounds(shape);
+  const c = boxCenter(b);
+  const horizontalSide = side === "top" || side === "bottom";
+  const origin = horizontalSide
+    ? { x: b.x + b.width * t, y: c.y }
+    : { x: c.x, y: b.y + b.height * t };
+  return rayExit(shape, origin, SIDE_DIRECTION[side]) ?? boxSidePoint(b, side, t);
+}
+
+export function boxSidePoint(b: Box, side: Side, t: number): Point {
+  switch (side) {
+    case "top":
+      return { x: b.x + b.width * t, y: b.y };
+    case "bottom":
+      return { x: b.x + b.width * t, y: b.y + b.height };
+    case "left":
+      return { x: b.x, y: b.y + b.height * t };
+    case "right":
+      return { x: b.x + b.width, y: b.y + b.height * t };
+  }
+}
+
 // The connection point in the middle of a side (on the outline).
 export function anchorPoint(shape: StyledShape, side: Side): Point {
-  const c = boxCenter(nodeBounds(shape));
-  const d = SIDE_DIRECTION[side];
-  return boundaryPoint(shape, { x: c.x + d.x, y: c.y + d.y });
+  return sidePoint(shape, side, 0.5);
 }
 
 export function anchorPoints(shape: StyledShape): Record<Side, Point> {
@@ -88,6 +127,11 @@ export function anchorPoints(shape: StyledShape): Record<Side, Point> {
     Side,
     Point
   >;
+}
+
+// Fraction along a side for port `index` of `count`: evenly spread.
+export function portFraction(index: number, count: number): number {
+  return (index + 1) / (count + 1);
 }
 
 // The side of a shape facing `target` (relative to the shape's proportions).
@@ -115,60 +159,101 @@ const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y;
 
 // Interior points of an axis-aligned route from `start` to `end`. A bound end
 // leaves its side straight for STUB first; a free end heads along the
-// dominant axis towards the other end.
+// dominant axis towards the other end. With `obstacles` (shape boxes) the
+// route goes round the ones in its way.
+// Gap between parallel channels of connectors leaving the same side.
+export const CHANNEL_GAP = 8;
+
 export function orthogonalRoute(
   start: Point,
   startSide: Side | null,
   end: Point,
   endSide: Side | null,
+  obstacles: readonly Box[] = [],
+  // The start's place among the ends on its side: staggers where the route
+  // turns, so connectors fanning out of one side do not run on top of each other.
+  channel?: { index: number; count: number },
 ): Point[] {
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
   const p2 = endSide ? { x: end.x + ed.x * STUB, y: end.y + ed.y * STUB } : end;
+  let middle = elbow(p1, sd, p2, ed, channel);
+  if (obstacles.length > 0) {
+    // Slightly less than the stub, so the stub ends sit just outside.
+    const inflated = obstacles.map((box) => inflate(box, CLEARANCE - 0.5));
+    if (pathCrosses([p1, ...middle, p2], inflated)) {
+      const around = findRouteCached(p1, sd, p2, ed, inflated);
+      if (around) {
+        middle = around.slice(1, -1);
+      }
+    }
+  }
+  return simplify(start, [p1, ...middle, p2], end);
+}
+
+// The simple route between the stub ends: one or two turns.
+function elbow(
+  p1: Point,
+  sd: Point,
+  p2: Point,
+  ed: Point,
+  channel?: { index: number; count: number },
+): Point[] {
   const startHorizontal = sd.x !== 0;
   const endHorizontal = ed.x !== 0;
   const delta = { x: p2.x - p1.x, y: p2.y - p1.y };
-  let middle: Point[];
+  // Shift of the middle run along the start direction: a route heading
+  // towards the side's far end (down for a right side's lower slots…) turns
+  // later than the ones it passes, so it never crosses their stubs.
+  const stagger = (span: number, towardsLater: number) => {
+    if (!channel || channel.count < 2) {
+      return 0;
+    }
+    const centred = channel.index - (channel.count - 1) / 2;
+    const shift = (towardsLater >= 0 ? -centred : centred) * CHANNEL_GAP;
+    const limit = Math.max(0, Math.abs(span) / 2 - CHANNEL_GAP);
+    return Math.max(-limit, Math.min(limit, shift));
+  };
   if (startHorizontal && endHorizontal) {
     // Heading away from the target: go round via a horizontal middle run.
     if (dot(delta, sd) < 0) {
       const my = (p1.y + p2.y) / 2;
-      middle = [
+      return [
         { x: p1.x, y: my },
         { x: p2.x, y: my },
       ];
-    } else {
-      const mx = (p1.x + p2.x) / 2;
-      middle = [
-        { x: mx, y: p1.y },
-        { x: mx, y: p2.y },
-      ];
     }
-  } else if (!startHorizontal && !endHorizontal) {
+    const mx = (p1.x + p2.x) / 2 + sd.x * stagger(delta.x, delta.y);
+    return [
+      { x: mx, y: p1.y },
+      { x: mx, y: p2.y },
+    ];
+  }
+  if (!startHorizontal && !endHorizontal) {
     if (dot(delta, sd) < 0) {
       const mx = (p1.x + p2.x) / 2;
-      middle = [
+      return [
         { x: mx, y: p1.y },
         { x: mx, y: p2.y },
       ];
-    } else {
-      const my = (p1.y + p2.y) / 2;
-      middle = [
-        { x: p1.x, y: my },
-        { x: p2.x, y: my },
-      ];
     }
-  } else {
-    // One turn; take the other corner when the first would double back.
-    const corner = startHorizontal ? { x: p2.x, y: p1.y } : { x: p1.x, y: p2.y };
-    const alternative = startHorizontal ? { x: p1.x, y: p2.y } : { x: p2.x, y: p1.y };
-    const backwards =
-      dot({ x: corner.x - p1.x, y: corner.y - p1.y }, sd) < 0 ||
-      dot({ x: corner.x - p2.x, y: corner.y - p2.y }, ed) < 0;
-    middle = [backwards ? alternative : corner];
+    const my = (p1.y + p2.y) / 2 + sd.y * stagger(delta.y, delta.x);
+    return [
+      { x: p1.x, y: my },
+      { x: p2.x, y: my },
+    ];
   }
-  const raw = [p1, ...middle, p2];
+  // One turn; take the other corner when the first would double back.
+  const corner = startHorizontal ? { x: p2.x, y: p1.y } : { x: p1.x, y: p2.y };
+  const alternative = startHorizontal ? { x: p1.x, y: p2.y } : { x: p2.x, y: p1.y };
+  const backwards =
+    dot({ x: corner.x - p1.x, y: corner.y - p1.y }, sd) < 0 ||
+    dot({ x: corner.x - p2.x, y: corner.y - p2.y }, ed) < 0;
+  return [backwards ? alternative : corner];
+}
+
+function simplify(start: Point, points: Point[], end: Point): Point[] {
   const line: LineNode = {
     id: "route",
     type: "line",
@@ -176,7 +261,7 @@ export function orthogonalRoute(
     y1: start.y,
     x2: end.x,
     y2: end.y,
-    points: raw,
+    points,
   };
   return simplifyBends(line).points ?? [];
 }
@@ -209,27 +294,187 @@ export function lineSides(
   };
 }
 
+// --- ports ---
+
+export interface Port {
+  lineId: string;
+  end: LineEnd;
+  shapeId: string;
+  side: Side;
+  order?: number;
+  // Where the line's other end is: the automatic order follows it.
+  aim: Point;
+}
+
+export function portKey(shapeId: string, side: Side): string {
+  return `${shapeId}|${side}`;
+}
+
+export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape> {
+  const shapes = new Map<string, StyledShape>();
+  for (const node of nodes) {
+    if (node.type !== "line") {
+      shapes.set(node.id, node);
+    }
+  }
+  return shapes;
+}
+
+// Line ends sitting on shape sides, grouped by side and ordered: fixed-side
+// ends of any line, and every bound end of an orthogonal line.
+export function portGroups(
+  nodes: readonly StyledNode[],
+  shapes: ReadonlyMap<string, StyledShape> = shapeMap(nodes),
+): Map<string, Port[]> {
+  const groups = new Map<string, Port[]>();
+  for (const line of nodes) {
+    if (line.type !== "line") {
+      continue;
+    }
+    const sides = line.style.routing === "orthogonal" ? lineSides(line, shapes) : null;
+    const ends: [LineEnd, Binding | null | undefined, LineEnd][] = [
+      ["start", line.startBinding, "end"],
+      ["end", line.endBinding, "start"],
+    ];
+    for (const [end, binding, other] of ends) {
+      const shape = boundShape(binding, shapes);
+      const side = sides ? sides[end] : (binding?.side ?? null);
+      if (!binding || !shape || !side) {
+        continue;
+      }
+      const otherShape = boundShape(
+        other === "start" ? line.startBinding : line.endBinding,
+        shapes,
+      );
+      const aim = otherShape
+        ? boxCenter(nodeBounds(otherShape))
+        : other === "start"
+          ? { x: line.x1, y: line.y1 }
+          : { x: line.x2, y: line.y2 };
+      const key = portKey(shape.id, side);
+      const list = groups.get(key) ?? [];
+      list.push({
+        lineId: line.id,
+        end,
+        shapeId: shape.id,
+        side,
+        aim,
+        ...(binding.order !== undefined && { order: binding.order }),
+      });
+      groups.set(key, list);
+    }
+  }
+  for (const list of groups.values()) {
+    list.sort(comparePorts);
+  }
+  return groups;
+}
+
+// Hand-ordered ports first (by their order), then the rest by where their
+// other ends are along the side (so connectors do not cross); stable.
+function comparePorts(a: Port, b: Port): number {
+  const ao = a.order ?? Number.POSITIVE_INFINITY;
+  const bo = b.order ?? Number.POSITIVE_INFINITY;
+  if (ao !== bo) {
+    return ao - bo;
+  }
+  const along = a.side === "top" || a.side === "bottom" ? "x" : "y";
+  if (a.aim[along] !== b.aim[along]) {
+    return a.aim[along] - b.aim[along];
+  }
+  return `${a.lineId}${a.end}`.localeCompare(`${b.lineId}${b.end}`);
+}
+
+// --- resolution ---
+
+function contains(outer: Box, inner: Box): boolean {
+  return (
+    outer.x <= inner.x &&
+    outer.y <= inner.y &&
+    outer.x + outer.width >= inner.x + inner.width &&
+    outer.y + outer.height >= inner.y + inner.height
+  );
+}
+
+// Shapes an orthogonal route goes round: all of them except zones that hold
+// one of its ends (a line from inside a container just crosses its border).
+function obstaclesFor(
+  start: Point,
+  end: Point,
+  startShape: StyledShape | undefined,
+  endShape: StyledShape | undefined,
+  shapes: ReadonlyMap<string, StyledShape>,
+): Box[] {
+  const startBox = startShape ? nodeBounds(startShape) : { ...start, width: 0, height: 0 };
+  const endBox = endShape ? nodeBounds(endShape) : { ...end, width: 0, height: 0 };
+  const boxes: Box[] = [];
+  for (const shape of shapes.values()) {
+    const box = nodeBounds(shape);
+    const holdsStart = shape.id !== startShape?.id && contains(box, startBox);
+    const holdsEnd = shape.id !== endShape?.id && contains(box, endBox);
+    if (!holdsStart && !holdsEnd) {
+      boxes.push(box);
+    }
+  }
+  return boxes;
+}
+
+const portPointKey = (lineId: string, end: LineEnd) => `${lineId}|${end}`;
+
+export interface PortPlacement {
+  point: Point;
+  index: number;
+  count: number;
+}
+
+// Where each port sits on its side: evenly spread in group order.
+export function portPoints(
+  groups: ReadonlyMap<string, Port[]>,
+  shapes: ReadonlyMap<string, StyledShape>,
+): Map<string, PortPlacement> {
+  const points = new Map<string, PortPlacement>();
+  for (const list of groups.values()) {
+    list.forEach((port, index) => {
+      const shape = shapes.get(port.shapeId);
+      if (shape) {
+        points.set(portPointKey(port.lineId, port.end), {
+          point: sidePoint(shape, port.side, portFraction(index, list.length)),
+          index,
+          count: list.length,
+        });
+      }
+    });
+  }
+  return points;
+}
+
 // A line with its bound ends (and, when orthogonal, its route) resolved.
 export function resolveLine(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
+  ports: ReadonlyMap<string, PortPlacement> = new Map(),
 ): StyledLine {
   const startShape = boundShape(line.startBinding, shapes);
   const endShape = boundShape(line.endBinding, shapes);
   const rawStart = { x: line.x1, y: line.y1 };
   const rawEnd = { x: line.x2, y: line.y2 };
+  const startPlacement = startShape ? ports.get(portPointKey(line.id, "start")) : undefined;
+  const startPort = startPlacement?.point;
+  const endPort = endShape ? ports.get(portPointKey(line.id, "end"))?.point : undefined;
 
   if (line.style.routing === "orthogonal") {
     const { start: startSide, end: endSide } = lineSides(line, shapes);
-    const start = startShape && startSide ? anchorPoint(startShape, startSide) : rawStart;
-    const end = endShape && endSide ? anchorPoint(endShape, endSide) : rawEnd;
+    const start =
+      startPort ?? (startShape && startSide ? anchorPoint(startShape, startSide) : rawStart);
+    const end = endPort ?? (endShape && endSide ? anchorPoint(endShape, endSide) : rawEnd);
+    const obstacles = obstaclesFor(start, end, startShape, endShape, shapes);
     return {
       ...line,
       x1: start.x,
       y1: start.y,
       x2: end.x,
       y2: end.y,
-      points: orthogonalRoute(start, startSide, end, endSide),
+      points: orthogonalRoute(start, startSide, end, endSide, obstacles, startPlacement),
     };
   }
 
@@ -237,11 +482,15 @@ export function resolveLine(
     return line;
   }
   const bends = line.points ?? [];
-  // What each end aims at: the nearest bend, else the other end.
-  const fixedEnd = (shape: StyledShape | undefined, binding: Binding | null | undefined) =>
-    shape && binding?.side ? anchorPoint(shape, binding.side) : undefined;
-  const startFixed = fixedEnd(startShape, line.startBinding);
-  const endFixed = fixedEnd(endShape, line.endBinding);
+  // Fixed-side ends sit on their port; floating ends aim at the nearest bend,
+  // else at the other end.
+  const fixed = (
+    shape: StyledShape | undefined,
+    binding: Binding | null | undefined,
+    port?: Point,
+  ) => (shape && binding?.side ? (port ?? anchorPoint(shape, binding.side)) : undefined);
+  const startFixed = fixed(startShape, line.startBinding, startPort);
+  const endFixed = fixed(endShape, line.endBinding, endPort);
   const startAim = bends[0] ?? endFixed ?? (endShape ? boxCenter(nodeBounds(endShape)) : rawEnd);
   const endAim =
     bends.at(-1) ?? startFixed ?? (startShape ? boxCenter(nodeBounds(startShape)) : rawStart);
@@ -252,13 +501,24 @@ export function resolveLine(
 
 // Resolves every line in a node list (z-order unchanged).
 export function resolveConnectors(nodes: readonly StyledNode[]): StyledNode[] {
-  const shapes = new Map<string, StyledShape>();
-  for (const node of nodes) {
-    if (node.type !== "line") {
-      shapes.set(node.id, node);
-    }
+  const shapes = shapeMap(nodes);
+  const ports = portPoints(portGroups(nodes, shapes), shapes);
+  const resolved = nodes.map((node) =>
+    node.type === "line" ? resolveLine(node, shapes, ports) : node,
+  );
+  // Orthogonal connectors sharing a track are spread apart.
+  const orthogonal = resolved.flatMap((node, index) =>
+    node.type === "line" && node.style.routing === "orthogonal" ? [index] : [],
+  );
+  if (orthogonal.length < 2) {
+    return resolved;
   }
-  return nodes.map((node) => (node.type === "line" ? resolveLine(node, shapes) : node));
+  const nudged = nudgePaths(orthogonal.map((index) => linePath(resolved[index] as StyledLine)));
+  orthogonal.forEach((index, i) => {
+    const line = resolved[index] as StyledLine;
+    resolved[index] = { ...line, points: (nudged[i] as Point[]).slice(1, -1) };
+  });
+  return resolved;
 }
 
 // Lines in `nodes` attached to any of `ids`.
