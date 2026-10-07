@@ -162,4 +162,16 @@ describe("canvas document", () => {
     updateNode(doc, "l", { labelT: 7 });
     expect(readNodes(doc)[0]).toMatchObject({ labelT: 1 });
   });
+
+  it("stores placed runs of a line (channels), dropping bad values", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "line", x1: 0, y1: 0, x2: 96, y2: 0, channels: { x: 0.3 } }, "l");
+    expect(readNodes(doc)[0]).toMatchObject({ channels: { x: 0.3 } });
+    updateNode(doc, "l", { channels: { x: 99, y: 0.5 } });
+    expect(readNodes(doc)[0]).toMatchObject({ channels: { x: 5, y: 0.5 } });
+    updateNode(doc, "l", { channels: null });
+    expect(readNodes(doc)[0]).not.toHaveProperty("channels");
+    doc.getMap<Y.Map<unknown>>(NODES).get("l")?.set("channels", { x: "a" });
+    expect(readNodes(doc)[0]).not.toHaveProperty("channels");
+  });
 });

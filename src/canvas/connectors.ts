@@ -30,6 +30,7 @@ import {
   countCrossings,
   findRouteCached,
   inflate,
+  type Preferred,
   pathCrosses,
   routeCost,
   type Segment,
@@ -183,19 +184,24 @@ export function orthogonalRoute(
   channel?: { index: number; count: number },
   // Lines routed before this one: crossing them is avoided when cheap.
   others: readonly Segment[] = [],
+  // Where the user put the middle runs (see LineNode.channels).
+  preferred: Preferred = {},
 ): Point[] {
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
   const p2 = endSide ? { x: end.x + ed.x * STUB, y: end.y + ed.y * STUB } : end;
-  let middle = elbow(p1, sd, p2, ed, channel);
+  let middle = elbow(p1, sd, p2, ed, channel, preferred);
+  // A run placed by hand stays unless it runs into a shape: no detours round
+  // other lines then.
+  const placed = preferred.x !== undefined || preferred.y !== undefined;
   // Slightly less than the stub, so the stub ends sit just outside.
   const inflated = obstacles.map((box) => inflate(box, CLEARANCE - 0.5));
   const full = (inner: Point[]) => [start, p1, ...inner, p2, end];
   const blocked = inflated.length > 0 && pathCrosses([p1, ...middle, p2], inflated);
-  const crossing = others.length > 0 && countCrossings(full(middle), others) > 0;
+  const crossing = !placed && others.length > 0 && countCrossings(full(middle), others) > 0;
   if (blocked || crossing) {
-    const around = findRouteCached(p1, sd, p2, ed, inflated, others);
+    const around = findRouteCached(p1, sd, p2, ed, inflated, others, preferred);
     // A detour round other lines only when it is cheaper than crossing them.
     if (
       around &&
@@ -214,8 +220,13 @@ function elbow(
   p2: Point,
   ed: Point,
   channel?: { index: number; count: number },
+  preferred: Preferred = {},
 ): Point[] {
   const startHorizontal = sd.x !== 0;
+  // A middle run placed by hand, kept between the stub ends (beyond them the
+  // route would double back over itself).
+  const between = (v: number | undefined, a: number, b: number) =>
+    v === undefined ? undefined : Math.max(Math.min(a, b), Math.min(Math.max(a, b), v));
   const endHorizontal = ed.x !== 0;
   const delta = { x: p2.x - p1.x, y: p2.y - p1.y };
   // Shift of the middle run along the start direction: a route heading
@@ -233,14 +244,21 @@ function elbow(
   // Both sides face the same way (left & left…): a bracket — out, along
   // the outermost of the two stub ends, and back in. No detour in between.
   if (startHorizontal && endHorizontal && sd.x === ed.x) {
-    const x = sd.x < 0 ? Math.min(p1.x, p2.x) : Math.max(p1.x, p2.x);
+    // A placed bracket may go further out, not in.
+    const x =
+      sd.x < 0
+        ? Math.min(p1.x, p2.x, preferred.x ?? Number.POSITIVE_INFINITY)
+        : Math.max(p1.x, p2.x, preferred.x ?? Number.NEGATIVE_INFINITY);
     return [
       { x, y: p1.y },
       { x, y: p2.y },
     ];
   }
   if (!startHorizontal && !endHorizontal && sd.y === ed.y) {
-    const y = sd.y < 0 ? Math.min(p1.y, p2.y) : Math.max(p1.y, p2.y);
+    const y =
+      sd.y < 0
+        ? Math.min(p1.y, p2.y, preferred.y ?? Number.POSITIVE_INFINITY)
+        : Math.max(p1.y, p2.y, preferred.y ?? Number.NEGATIVE_INFINITY);
     return [
       { x: p1.x, y },
       { x: p2.x, y },
@@ -249,13 +267,14 @@ function elbow(
   if (startHorizontal && endHorizontal) {
     // Heading away from the target: go round via a horizontal middle run.
     if (dot(delta, sd) < 0) {
-      const my = (p1.y + p2.y) / 2;
+      const my = preferred.y ?? (p1.y + p2.y) / 2;
       return [
         { x: p1.x, y: my },
         { x: p2.x, y: my },
       ];
     }
-    const mx = (p1.x + p2.x) / 2 + sd.x * stagger(delta.x, delta.y);
+    const mx =
+      between(preferred.x, p1.x, p2.x) ?? (p1.x + p2.x) / 2 + sd.x * stagger(delta.x, delta.y);
     return [
       { x: mx, y: p1.y },
       { x: mx, y: p2.y },
@@ -263,13 +282,14 @@ function elbow(
   }
   if (!startHorizontal && !endHorizontal) {
     if (dot(delta, sd) < 0) {
-      const mx = (p1.x + p2.x) / 2;
+      const mx = preferred.x ?? (p1.x + p2.x) / 2;
       return [
         { x: mx, y: p1.y },
         { x: mx, y: p2.y },
       ];
     }
-    const my = (p1.y + p2.y) / 2 + sd.y * stagger(delta.y, delta.x);
+    const my =
+      between(preferred.y, p1.y, p2.y) ?? (p1.y + p2.y) / 2 + sd.y * stagger(delta.y, delta.x);
     return [
       { x: p1.x, y: my },
       { x: p2.x, y: my },
@@ -608,6 +628,54 @@ export function alignFacingPorts(
   }
 }
 
+// The frame a line's channels are fractions of: the box round both connected
+// shapes (a free end counts as a point), per axis.
+export function channelFrame(
+  line: StyledLine,
+  shapes: ReadonlyMap<string, StyledShape>,
+): { x: [number, number]; y: [number, number] } {
+  const box = (binding: Binding | null | undefined, x: number, y: number): Box => {
+    const shape = boundShape(binding, shapes);
+    return shape ? nodeBounds(shape) : { x, y, width: 0, height: 0 };
+  };
+  const a = box(line.startBinding, line.x1, line.y1);
+  const b = box(line.endBinding, line.x2, line.y2);
+  const span = (lo: number, hi: number): [number, number] =>
+    hi - lo < 1 ? [lo - 0.5, lo + 0.5] : [lo, hi];
+  return {
+    x: span(Math.min(a.x, b.x), Math.max(a.x + a.width, b.x + b.width)),
+    y: span(Math.min(a.y, b.y), Math.max(a.y + a.height, b.y + b.height)),
+  };
+}
+
+// Where a line's placed runs are now (world), from its channel fractions.
+export function channelPositions(
+  line: StyledLine,
+  shapes: ReadonlyMap<string, StyledShape>,
+): Preferred {
+  const { channels } = line;
+  if (!channels) {
+    return {};
+  }
+  const frame = channelFrame(line, shapes);
+  const at = ([lo, hi]: [number, number], t: number) => lo + t * (hi - lo);
+  return {
+    ...(channels.x !== undefined && { x: at(frame.x, channels.x) }),
+    ...(channels.y !== undefined && { y: at(frame.y, channels.y) }),
+  };
+}
+
+// The fraction of the frame a placed run at `value` (world) is at.
+export function channelFraction(
+  line: StyledLine,
+  shapes: ReadonlyMap<string, StyledShape>,
+  axis: "x" | "y",
+  value: number,
+): number {
+  const [lo, hi] = channelFrame(line, shapes)[axis];
+  return (value - lo) / (hi - lo);
+}
+
 // A line with its bound ends (and, when orthogonal, its route) resolved.
 export function resolveLine(
   line: StyledLine,
@@ -638,7 +706,16 @@ export function resolveLine(
       y1: start.y,
       x2: end.x,
       y2: end.y,
-      points: orthogonalRoute(start, startSide, end, endSide, obstacles, startPlacement, others),
+      points: orthogonalRoute(
+        start,
+        startSide,
+        end,
+        endSide,
+        obstacles,
+        startPlacement,
+        others,
+        channelPositions(line, shapes),
+      ),
     };
   }
 

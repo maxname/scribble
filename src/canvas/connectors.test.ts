@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   anchorPoint,
   boundaryPoint,
+  channelFraction,
+  channelFrame,
+  channelPositions,
   facingSide,
   linesBoundTo,
   orthogonalRoute,
@@ -9,6 +12,7 @@ import {
   resolveConnectors,
   type StyledLine,
   type StyledShape,
+  shapeMap,
 } from "./connectors";
 import type { StyledNode } from "./doc";
 import { countCrossings } from "./routing";
@@ -448,5 +452,82 @@ describe("obstacle avoidance", () => {
     const zone = { ...shape("zone", -50, -50), width: 250, height: 200 }; // holds `left`, reaches x = 200
     const resolved = resolveConnectors([zone, left, right, connector])[3] as StyledLine;
     expect(resolved.points).toEqual([]); // straight out through the zone's border
+  });
+});
+
+describe("placed runs (channels)", () => {
+  // a at x 0..100, b at x 300..400 lower down: a Z route right → left.
+  const a = shape("a", 0, 0);
+  const b = shape("b", 300, 200);
+  const z = (channels?: { x?: number; y?: number }) =>
+    line({
+      style: orthogonal,
+      startBinding: { nodeId: "a", side: "right" },
+      endBinding: { nodeId: "b", side: "left" },
+      ...(channels && { channels }),
+    });
+  const verticalX = (resolved: StyledLine) => {
+    const path = [
+      { x: resolved.x1, y: resolved.y1 },
+      ...(resolved.points ?? []),
+      { x: resolved.x2, y: resolved.y2 },
+    ];
+    const run = path
+      .slice(1)
+      .findIndex(
+        (p, i) => p.x === (path[i] as { x: number }).x && p.y !== (path[i] as { y: number }).y,
+      );
+    return (path[run] as { x: number }).x;
+  };
+
+  it("measures channels against the box round both shapes", () => {
+    const shapes = shapeMap([a, b]);
+    expect(channelFrame(z(), shapes)).toEqual({ x: [0, 400], y: [0, 260] });
+    expect(channelFraction(z(), shapes, "x", 160)).toBe(0.4);
+    expect(channelPositions(z({ x: 0.4 }), shapes)).toEqual({ x: 160 });
+  });
+
+  it("puts the middle run where it was placed instead of halfway", () => {
+    expect(verticalX(resolveConnectors([a, b, z()])[2] as StyledLine)).toBe(200);
+    expect(verticalX(resolveConnectors([a, b, z({ x: 0.4 })])[2] as StyledLine)).toBe(160);
+  });
+
+  it("keeps the run's place relative to the shapes when they move", () => {
+    const farther = { ...b, x: 700 }; // frame 0..800: 0.4 → 320
+    expect(verticalX(resolveConnectors([a, farther, z({ x: 0.4 })])[2] as StyledLine)).toBe(320);
+  });
+
+  it("keeps a placed run between the stub ends (no doubling back)", () => {
+    // 0.1 → x 40, inside a: clamped to the start's stub end (102 + 16).
+    expect(verticalX(resolveConnectors([a, b, z({ x: 0.1 })])[2] as StyledLine)).toBe(118);
+  });
+
+  it("lets a bracket go further out but not in", () => {
+    const below = shape("b", 0, 200);
+    const bracket = (channels?: { x?: number }) =>
+      line({
+        style: orthogonal,
+        startBinding: { nodeId: "a", side: "right" },
+        endBinding: { nodeId: "b", side: "right" },
+        ...(channels && { channels }),
+      });
+    const plain = verticalX(resolveConnectors([a, below, bracket()])[2] as StyledLine);
+    // Frame x 0..100: 1.5 → 150, further out than the plain 118.
+    expect(verticalX(resolveConnectors([a, below, bracket({ x: 1.5 })])[2] as StyledLine)).toBe(
+      150,
+    );
+    expect(verticalX(resolveConnectors([a, below, bracket({ x: 0.5 })])[2] as StyledLine)).toBe(
+      plain,
+    );
+  });
+
+  it("keeps a placed run even where it crosses another line", () => {
+    const other = { x: 160, y: -1000 };
+    const wall = [other, { x: 160, y: 1000 }] as const;
+    const start = { x: 102, y: 30 };
+    const end = { x: 298, y: 230 };
+    // At x = 240 the run is right of the wall; the horizontals cross it anyway.
+    const placed = orthogonalRoute(start, "right", end, "left", [], undefined, [wall], { x: 240 });
+    expect(placed.some((p) => p.x === 240)).toBe(true);
   });
 });

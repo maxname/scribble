@@ -13,6 +13,15 @@ export const CLEARANCE = 16;
 export const BEND_COST = 48;
 // Crossing another line costs this much extra length.
 export const CROSSING_COST = 2 * BEND_COST;
+// Running along a preferred channel (a run the user dragged) costs this
+// share of its length, so routes round obstacles keep to it where they can.
+const PREFERRED = 0.5;
+
+// Preferred coordinates for the middle runs: x for vertical, y for horizontal.
+export interface Preferred {
+  x?: number;
+  y?: number;
+}
 // Obstacles farther than this from the endpoints' box are ignored.
 const SEARCH_MARGIN = 400;
 // Safety valve for huge diagrams.
@@ -140,6 +149,7 @@ export function findRoute(
   toDir: Direction,
   obstacles: readonly Box[],
   others: readonly Segment[] = [],
+  preferred: Preferred = {},
 ): Point[] | null {
   const area = {
     x: Math.min(from.x, to.x) - SEARCH_MARGIN,
@@ -156,8 +166,19 @@ export function findRoute(
   );
   // Candidate lines: the endpoints, every obstacle edge, and the corridors
   // between neighbouring edges (routes look better centred in gaps).
-  let xs = uniqueSorted([from.x, to.x, ...near.flatMap((b) => [b.x, b.x + b.width])]);
-  let ys = uniqueSorted([from.y, to.y, ...near.flatMap((b) => [b.y, b.y + b.height])]);
+  const own = (v: number | undefined) => (v === undefined ? [] : [v]);
+  let xs = uniqueSorted([
+    from.x,
+    to.x,
+    ...own(preferred.x),
+    ...near.flatMap((b) => [b.x, b.x + b.width]),
+  ]);
+  let ys = uniqueSorted([
+    from.y,
+    to.y,
+    ...own(preferred.y),
+    ...near.flatMap((b) => [b.y, b.y + b.height]),
+  ]);
   const withMidpoints = (values: number[]) =>
     uniqueSorted([...values, ...values.slice(1).map((v, i) => (v + (values[i] as number)) / 2)]);
   if (xs.length * 2 <= MAX_GRID) xs = withMidpoints(xs);
@@ -276,10 +297,11 @@ export function findRoute(
       if (ni < 0 || nj < 0 || ni >= xs.length || nj >= ys.length) continue;
       const next = { x: xs[ni] as number, y: ys[nj] as number };
       if (blocked(next) || near.some((b) => segmentCrosses(here, next, b))) continue;
+      const vertical = next.x === here.x;
+      const along = vertical ? preferred.x === here.x : preferred.y === here.y;
       const g =
         s.g +
-        Math.abs(next.x - here.x) +
-        Math.abs(next.y - here.y) +
+        (Math.abs(next.x - here.x) + Math.abs(next.y - here.y)) * (along ? PREFERRED : 1) +
         (d === s.d ? 0 : BEND_COST) +
         crossingsOf(s.i, s.j, ni, nj) * CROSSING_COST;
       const k = key(ni, nj) * 4 + d;
@@ -309,6 +331,7 @@ export function findRouteCached(
   toDir: Direction,
   obstacles: readonly Box[],
   others: readonly Segment[] = [],
+  preferred: Preferred = {},
 ): Point[] | null {
   // Only lines near the endpoints can matter (and keep the key short).
   const x1 = Math.min(from.x, to.x) - SEARCH_MARGIN;
@@ -322,12 +345,12 @@ export function findRouteCached(
       Math.max(a.y, b.y) >= y1 &&
       Math.min(a.y, b.y) <= y2,
   );
-  const k = JSON.stringify([from, fromDir, to, toDir, obstacles, nearby]);
+  const k = JSON.stringify([from, fromDir, to, toDir, obstacles, nearby, preferred]);
   const hit = cache.get(k);
   if (hit !== undefined) {
     return hit;
   }
-  const route = findRoute(from, fromDir, to, toDir, obstacles, nearby);
+  const route = findRoute(from, fromDir, to, toDir, obstacles, nearby, preferred);
   if (cache.size >= CACHE_LIMIT) {
     cache.delete(cache.keys().next().value as string);
   }

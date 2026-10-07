@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import {
   type Binding,
   type CanvasNode,
+  type Channels,
   type LineNode,
   type Point,
   type ShapeNode,
@@ -89,6 +90,21 @@ function parseBinding(value: unknown): Binding | null {
   return finite(order) ? { ...binding, order } : binding;
 }
 
+// Fractions of the frame between two shapes; a little beyond it is fine
+// (a run outside both shapes), far beyond is not.
+function parseChannels(value: unknown): Channels | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const { x, y } = value as { x?: unknown; y?: unknown };
+  const clamp = (v: number) => Math.max(-4, Math.min(5, v));
+  const channels: Channels = {
+    ...(finite(x) && { x: clamp(x) }),
+    ...(finite(y) && { y: clamp(y) }),
+  };
+  return channels.x === undefined && channels.y === undefined ? null : channels;
+}
+
 function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {
   const type = get("type");
   if (type === "line") {
@@ -101,6 +117,7 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
     const labelOffset = get("labelOffset");
     const startBinding = parseBinding(get("startBinding"));
     const endBinding = parseBinding(get("endBinding"));
+    const channels = parseChannels(get("channels"));
     return {
       id,
       type,
@@ -113,6 +130,7 @@ function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | 
       ...(endBinding && { endBinding }),
       ...(finite(labelT) && { labelT: Math.max(0, Math.min(1, labelT)) }),
       ...(finite(labelOffset) && { labelOffset: Math.max(-1000, Math.min(1000, labelOffset)) }),
+      ...(channels && { channels }),
     };
   }
   if (type === "rect" || type === "ellipse" || type === "triangle") {

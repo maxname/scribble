@@ -13,6 +13,7 @@ import {
 import {
   anchorPoint,
   anchorPoints,
+  channelFraction,
   type LineEnd,
   lineSides,
   linesBoundTo,
@@ -22,6 +23,7 @@ import {
   resolveConnectors,
   type StyledLine,
   type StyledShape,
+  shapeMap,
   sidePoint,
 } from "./connectors";
 import {
@@ -57,6 +59,7 @@ import {
   type ShapeType,
   SIDES,
   type Side,
+  snap,
   snapPoint,
   topmostAt,
 } from "./geometry";
@@ -179,6 +182,8 @@ type Interaction =
   // Dragging bend `index` of a line (`original` already contains it when the
   // bend was just pulled out of a segment midpoint).
   | { kind: "bend"; pointerId: number; id: string; index: number; original: LineNode }
+  // Dragging a middle run of an orthogonal line across (its channel on `axis`).
+  | { kind: "channel"; pointerId: number; id: string; axis: "x" | "y" }
   // Dragging a line's label along (and beside) the line's resolved path.
   | { kind: "label"; pointerId: number; id: string; path: Point[] }
   | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode };
@@ -480,7 +485,8 @@ export class CanvasEditor {
 
   // Puts the selected lines back under automatic control: ends re-attached
   // (a detached end to the shape it lies on or next to), sides automatic,
-  // hand order on sides and manual bends dropped. The label stays where it is.
+  // hand order on sides, manual bends and placed runs dropped. The label
+  // stays where it is.
   resetConnectors(): void {
     const lines = this.selectedNodes().filter((node): node is StyledLine => node.type === "line");
     if (lines.length === 0 || this.options.readOnly) {
@@ -502,7 +508,7 @@ export class CanvasEditor {
           { x: line.x2, y: line.y2 },
           startBinding?.nodeId,
         );
-        updateNode(this.doc, line.id, { startBinding, endBinding, points: [] });
+        updateNode(this.doc, line.id, { startBinding, endBinding, points: [], channels: null });
       }
     });
   }
@@ -1066,7 +1072,11 @@ export class CanvasEditor {
   // pull out a new bend).
   private drawLineHandles(line: StyledLine, path: Point[]): void {
     if (line.style.routing === "orthogonal") {
-      // The route is automatic: only the ends can be dragged.
+      // The route is automatic; its middle runs can be dragged across.
+      for (const run of this.movableRuns(line)) {
+        const p = worldToScreen(this.camera, run.mid);
+        this.overlay.circle(p.x, p.y, MIDPOINT_RADIUS).fill({ color: SELECTION, alpha: 0.45 });
+      }
       this.drawHandle(path[0] as Point);
       this.drawHandle(path.at(-1) as Point);
       return;
@@ -1090,6 +1100,43 @@ export class CanvasEditor {
     }
     this.drawHandle(path[0] as Point);
     this.drawHandle(path.at(-1) as Point);
+  }
+
+  // The middle runs of an orthogonal line (not the ones leaving its ends),
+  // long enough on screen and not under the label: they get a handle.
+  private movableRuns(line: StyledLine): { mid: Point; axis: "x" | "y" }[] {
+    const path = linePath(line);
+    const runs: { mid: Point; axis: "x" | "y" }[] = [];
+    for (let i = 1; i + 2 < path.length; i++) {
+      const a = path[i] as Point;
+      const b = path[i + 1] as Point;
+      const vertical = a.x === b.x;
+      if (!vertical && a.y !== b.y) continue;
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      if (
+        Math.hypot(b.x - a.x, b.y - a.y) * this.camera.zoom >= MIN_SEGMENT_FOR_MIDPOINT &&
+        !this.underLabel(line.id, mid)
+      ) {
+        runs.push({ mid, axis: vertical ? "x" : "y" });
+      }
+    }
+    return runs;
+  }
+
+  // The handle of a middle run of the single selected orthogonal line under
+  // `screen`.
+  private runAt(screen: Point): { line: StyledLine; axis: "x" | "y" } | null {
+    const line = this.selectedNode();
+    if (line?.type !== "line" || this.options.readOnly || line.style.routing !== "orthogonal") {
+      return null;
+    }
+    for (const run of this.movableRuns(line)) {
+      const p = worldToScreen(this.camera, run.mid);
+      if (Math.hypot(p.x - screen.x, p.y - screen.y) <= HANDLE_SIZE) {
+        return { line, axis: run.axis };
+      }
+    }
+    return null;
   }
 
   // The bend (or segment midpoint) of the single selected line under `screen`.
@@ -1254,10 +1301,14 @@ export class CanvasEditor {
     if (interaction.kind === "move") return "move";
     if (interaction.kind === "marquee") return "default";
     if (interaction.kind === "bend" || interaction.kind === "label") return "move";
+    if (interaction.kind === "channel")
+      return interaction.axis === "x" ? "col-resize" : "row-resize";
     if (interaction.kind === "resize") return handleCursor(interaction.handle);
     if (!screen || this.options.readOnly) return "default";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
+    const run = this.runAt(screen);
+    if (run) return run.axis === "x" ? "col-resize" : "row-resize";
     if (this.bendAt(screen) || this.labelAt(screen)) return "move";
     return this.nodeAt(screen) ? "move" : "default";
   }
@@ -1314,6 +1365,7 @@ export class CanvasEditor {
       // A label sits over its segment's midpoint handle: the label wins.
       const labelled = handle ? undefined : this.labelAt(screen);
       const bend = handle || labelled ? null : this.bendAt(screen);
+      const run = handle || labelled ? null : this.runAt(screen);
       if (labelled) {
         if (event.shiftKey) {
           this.selectedIds = toggled(this.selectedIds, labelled.id);
@@ -1327,6 +1379,13 @@ export class CanvasEditor {
           };
         }
         this.emit();
+      } else if (run) {
+        this.interaction = {
+          kind: "channel",
+          pointerId: event.pointerId,
+          id: run.line.id,
+          axis: run.axis,
+        };
       } else if (bend) {
         this.interaction = {
           kind: "bend",
@@ -1462,6 +1521,16 @@ export class CanvasEditor {
           labelT: t,
           labelOffset: onLine ? 0 : snapped.offset,
         });
+        return;
+      }
+      case "channel": {
+        // The run goes to the grid line under the pointer; stored relative to
+        // the connected shapes, so it keeps its place when they move.
+        const line = this.nodes.find((node) => node.id === interaction.id);
+        if (line?.type !== "line") return;
+        const { axis } = interaction;
+        const t = channelFraction(line, shapeMap(this.nodes), axis, snap(world[axis]));
+        updateNode(this.doc, line.id, { channels: { ...line.channels, [axis]: t } });
         return;
       }
       case "bend": {

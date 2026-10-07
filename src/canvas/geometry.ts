@@ -42,6 +42,16 @@ export interface LineNode {
   // it (along the segment's normal); default the middle, on the line.
   labelT?: number;
   labelOffset?: number;
+  // Orthogonal lines: where the middle runs go, once dragged — per axis (x:
+  // a vertical run, y: a horizontal one), as a fraction of the frame spanned
+  // by the two connected shapes (connectors.ts `channelFrame`), so it keeps
+  // its place relative to them when they move. Absent: automatic.
+  channels?: Channels | null;
+}
+
+export interface Channels {
+  x?: number;
+  y?: number;
 }
 
 export type Side = "top" | "right" | "bottom" | "left";
