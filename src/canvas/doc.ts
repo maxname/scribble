@@ -1,0 +1,113 @@
+import * as Y from "yjs";
+import type { CanvasNode, LineNode, ShapeNode } from "./geometry";
+
+// Page document layout (shared by everyone on the page):
+//   nodes: Y.Map<id, Y.Map<field, value>>  one Y.Map per shape, so concurrent
+//                                          edits to different fields merge
+//   order: Y.Array<id>                     z-order, last is on top
+export const NODES = "nodes";
+export const ORDER = "order";
+
+export type NewNode = Omit<ShapeNode, "id"> | Omit<LineNode, "id">;
+type NodePatch = Partial<Omit<ShapeNode, "id" | "type">> | Partial<Omit<LineNode, "id" | "type">>;
+
+function nodesMap(doc: Y.Doc) {
+  return doc.getMap<Y.Map<unknown>>(NODES);
+}
+
+function orderArray(doc: Y.Doc) {
+  return doc.getArray<string>(ORDER);
+}
+
+const finite = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+// Remote data is untrusted: anything malformed is skipped rather than drawn.
+function parseNode(id: string, map: Y.Map<unknown>): CanvasNode | null {
+  const type = map.get("type");
+  if (type === "line") {
+    const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map((key) => map.get(key));
+    return finite(x1) && finite(y1) && finite(x2) && finite(y2)
+      ? { id, type, x1, y1, x2, y2 }
+      : null;
+  }
+  if (type === "rect" || type === "ellipse" || type === "triangle") {
+    const [x, y, width, height] = ["x", "y", "width", "height"].map((key) => map.get(key));
+    return finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0
+      ? { id, type, x, y, width, height }
+      : null;
+  }
+  return null;
+}
+
+// Nodes in z-order. Nodes missing from `order` (concurrent edits) go on top
+// instead of disappearing; order entries without a node are ignored.
+export function readNodes(doc: Y.Doc): CanvasNode[] {
+  const nodes = nodesMap(doc);
+  const seen = new Set<string>();
+  const result: CanvasNode[] = [];
+  const add = (id: string) => {
+    const map = nodes.get(id);
+    if (seen.has(id) || !(map instanceof Y.Map)) {
+      return;
+    }
+    seen.add(id);
+    const node = parseNode(id, map);
+    if (node) {
+      result.push(node);
+    }
+  };
+  for (const id of orderArray(doc).toArray()) {
+    add(id);
+  }
+  for (const id of nodes.keys()) {
+    add(id);
+  }
+  return result;
+}
+
+export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUID()): string {
+  doc.transact(() => {
+    nodesMap(doc).set(id, new Y.Map<unknown>(Object.entries(node)));
+    orderArray(doc).push([id]);
+  });
+  return id;
+}
+
+// Writes only the fields that changed, so drags don't flood the document.
+export function updateNode(doc: Y.Doc, id: string, patch: NodePatch): void {
+  const map = nodesMap(doc).get(id);
+  if (!(map instanceof Y.Map)) {
+    return;
+  }
+  doc.transact(() => {
+    for (const [key, value] of Object.entries(patch)) {
+      if (map.get(key) !== value) {
+        map.set(key, value);
+      }
+    }
+  });
+}
+
+export function deleteNode(doc: Y.Doc, id: string): void {
+  doc.transact(() => {
+    nodesMap(doc).delete(id);
+    const order = orderArray(doc);
+    const index = order.toArray().indexOf(id);
+    if (index !== -1) {
+      order.delete(index, 1);
+    }
+  });
+}
+
+// Calls `listener` after any change to the canvas content; returns an unsubscribe.
+export function observeNodes(doc: Y.Doc, listener: () => void): () => void {
+  const nodes = nodesMap(doc);
+  const order = orderArray(doc);
+  nodes.observeDeep(listener);
+  order.observe(listener);
+  return () => {
+    nodes.unobserveDeep(listener);
+    order.unobserve(listener);
+  };
+}

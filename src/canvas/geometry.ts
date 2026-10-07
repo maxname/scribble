@@ -1,0 +1,282 @@
+// Pure canvas geometry in world coordinates. Everything a user creates or
+// edits lands on the 16px grid.
+
+export const GRID = 16;
+// Size of a shape created by a click (no drag).
+export const DEFAULT_SIZE = GRID * 6;
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type ShapeType = "rect" | "ellipse" | "triangle";
+
+export interface ShapeNode extends Box {
+  id: string;
+  type: ShapeType;
+}
+
+export interface LineNode {
+  id: string;
+  type: "line";
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export type CanvasNode = ShapeNode | LineNode;
+
+export type BoxHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+export type LineHandle = "start" | "end";
+export type Handle = BoxHandle | LineHandle;
+
+export const BOX_HANDLES: readonly BoxHandle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+export function snap(value: number, grid = GRID): number {
+  // `+ 0` turns -0 into 0 so results compare cleanly.
+  return Math.round(value / grid) * grid + 0;
+}
+
+export function snapPoint(point: Point): Point {
+  return { x: snap(point.x), y: snap(point.y) };
+}
+
+// Positive width/height regardless of drag direction.
+export function normalizeBox(x1: number, y1: number, x2: number, y2: number): Box {
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.abs(x2 - x1),
+    height: Math.abs(y2 - y1),
+  };
+}
+
+// Box spanned by a drag. `square` (Shift) makes both sides equal, growing
+// toward the pointer. A click without drag gets a default-size box.
+export function boxFromDrag(from: Point, to: Point, { square = false } = {}): Box {
+  const a = snapPoint(from);
+  const b = snapPoint(to);
+  let dx = b.x - a.x;
+  let dy = b.y - a.y;
+  if (dx === 0 && dy === 0) {
+    return { x: a.x, y: a.y, width: DEFAULT_SIZE, height: DEFAULT_SIZE };
+  }
+  if (square) {
+    const size = Math.max(Math.abs(dx), Math.abs(dy));
+    dx = (dx < 0 ? -1 : 1) * size;
+    dy = (dy < 0 ? -1 : 1) * size;
+  }
+  const box = normalizeBox(a.x, a.y, a.x + dx, a.y + dy);
+  // A drag along one axis still needs some size on the other.
+  return { ...box, width: box.width || GRID, height: box.height || GRID };
+}
+
+// Keeps `to` at a 0/45/90° angle from `from` (Shift while drawing lines).
+export function constrainAngle(from: Point, to: Point): Point {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (Math.abs(dx) > 2 * Math.abs(dy)) {
+    return { x: to.x, y: from.y };
+  }
+  if (Math.abs(dy) > 2 * Math.abs(dx)) {
+    return { x: from.x, y: to.y };
+  }
+  const size = Math.max(Math.abs(dx), Math.abs(dy));
+  return { x: from.x + Math.sign(dx || 1) * size, y: from.y + Math.sign(dy || 1) * size };
+}
+
+export function lineFromDrag(from: Point, to: Point, { constrain = false } = {}) {
+  const a = snapPoint(from);
+  let b = snapPoint(to);
+  if (constrain) {
+    b = snapPoint(constrainAngle(a, b));
+  }
+  if (a.x === b.x && a.y === b.y) {
+    b = { x: a.x + DEFAULT_SIZE, y: a.y };
+  }
+  return { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+}
+
+// Isosceles triangle inscribed in the box: apex at the top centre.
+export function trianglePoints(box: Box): [Point, Point, Point] {
+  return [
+    { x: box.x + box.width / 2, y: box.y },
+    { x: box.x + box.width, y: box.y + box.height },
+    { x: box.x, y: box.y + box.height },
+  ];
+}
+
+export function nodeBounds(node: CanvasNode): Box {
+  return node.type === "line"
+    ? normalizeBox(node.x1, node.y1, node.x2, node.y2)
+    : { x: node.x, y: node.y, width: node.width, height: node.height };
+}
+
+export function distanceToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lengthSq = dx * dx + dy * dy;
+  const t =
+    lengthSq === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function insideTriangle(p: Point, [a, b, c]: [Point, Point, Point]): boolean {
+  const sign = (p1: Point, p2: Point, p3: Point) =>
+    (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+  const d1 = sign(p, a, b);
+  const d2 = sign(p, b, c);
+  const d3 = sign(p, c, a);
+  const hasNegative = d1 < 0 || d2 < 0 || d3 < 0;
+  const hasPositive = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(hasNegative && hasPositive);
+}
+
+// Closed shapes are picked anywhere inside (they have no fill yet, so their
+// outline alone would be a tiny target); lines within `tolerance` of the segment.
+export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean {
+  switch (node.type) {
+    case "line":
+      return (
+        distanceToSegment(p, { x: node.x1, y: node.y1 }, { x: node.x2, y: node.y2 }) <= tolerance
+      );
+    case "rect":
+      return (
+        p.x >= node.x - tolerance &&
+        p.x <= node.x + node.width + tolerance &&
+        p.y >= node.y - tolerance &&
+        p.y <= node.y + node.height + tolerance
+      );
+    case "ellipse": {
+      const rx = node.width / 2 + tolerance;
+      const ry = node.height / 2 + tolerance;
+      const nx = (p.x - (node.x + node.width / 2)) / rx;
+      const ny = (p.y - (node.y + node.height / 2)) / ry;
+      return nx * nx + ny * ny <= 1;
+    }
+    case "triangle": {
+      const points = trianglePoints(node);
+      return (
+        insideTriangle(p, points) ||
+        points.some((a, i) => distanceToSegment(p, a, points[(i + 1) % 3] as Point) <= tolerance)
+      );
+    }
+  }
+}
+
+// `nodes` are in z-order (last drawn on top).
+export function topmostAt(nodes: readonly CanvasNode[], p: Point, tolerance: number) {
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i] as CanvasNode;
+    if (hitTest(node, p, tolerance)) {
+      return node;
+    }
+  }
+  return undefined;
+}
+
+// Moves by the drag delta, keeping the node on the grid.
+export function moveNode<T extends CanvasNode>(original: T, dx: number, dy: number): T {
+  if (original.type === "line") {
+    const x = snap(original.x1 + dx) - original.x1;
+    const y = snap(original.y1 + dy) - original.y1;
+    return {
+      ...original,
+      x1: original.x1 + x,
+      y1: original.y1 + y,
+      x2: original.x2 + x,
+      y2: original.y2 + y,
+    };
+  }
+  return { ...original, x: snap(original.x + dx), y: snap(original.y + dy) };
+}
+
+export function boxHandlePoint(box: Box, handle: BoxHandle): Point {
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  const right = box.x + box.width;
+  const bottom = box.y + box.height;
+  const points: Record<BoxHandle, Point> = {
+    nw: { x: box.x, y: box.y },
+    n: { x: cx, y: box.y },
+    ne: { x: right, y: box.y },
+    e: { x: right, y: cy },
+    se: { x: right, y: bottom },
+    s: { x: cx, y: bottom },
+    sw: { x: box.x, y: bottom },
+    w: { x: box.x, y: cy },
+  };
+  return points[handle];
+}
+
+// Drags one handle of a box to `pointer`; the opposite side stays put. Crossing
+// over flips the box. `square` (Shift) keeps sides equal for corner handles.
+export function resizeBox(
+  box: Box,
+  handle: BoxHandle,
+  pointer: Point,
+  { square = false } = {},
+): Box {
+  const p = snapPoint(pointer);
+  let left = box.x;
+  let top = box.y;
+  let right = box.x + box.width;
+  let bottom = box.y + box.height;
+  if (handle.includes("w")) left = p.x;
+  if (handle.includes("e")) right = p.x;
+  if (handle.includes("n")) top = p.y;
+  if (handle.includes("s")) bottom = p.y;
+
+  if (square && handle.length === 2) {
+    // Anchor = the corner opposite the dragged one.
+    const anchorX = handle.includes("w") ? right : left;
+    const anchorY = handle.includes("n") ? bottom : top;
+    const movingX = handle.includes("w") ? left : right;
+    const movingY = handle.includes("n") ? top : bottom;
+    const size = Math.max(Math.abs(movingX - anchorX), Math.abs(movingY - anchorY));
+    const signX = Math.sign(movingX - anchorX) || (handle.includes("w") ? -1 : 1);
+    const signY = Math.sign(movingY - anchorY) || (handle.includes("n") ? -1 : 1);
+    const result = normalizeBox(anchorX, anchorY, anchorX + signX * size, anchorY + signY * size);
+    return { ...result, width: result.width || GRID, height: result.height || GRID };
+  }
+
+  const result = normalizeBox(left, top, right, bottom);
+  return { ...result, width: result.width || GRID, height: result.height || GRID };
+}
+
+// Moves one end of a line to `pointer` (Shift: 0/45/90° from the other end).
+export function moveLineEnd(
+  line: LineNode,
+  end: LineHandle,
+  pointer: Point,
+  { constrain = false } = {},
+) {
+  const fixed = end === "start" ? { x: line.x2, y: line.y2 } : { x: line.x1, y: line.y1 };
+  let moved = snapPoint(pointer);
+  if (constrain) {
+    moved = snapPoint(constrainAngle(fixed, moved));
+  }
+  return end === "start"
+    ? { ...line, x1: moved.x, y1: moved.y }
+    : { ...line, x2: moved.x, y2: moved.y };
+}
+
+export const BOX_HANDLE_CURSORS: Record<BoxHandle, string> = {
+  nw: "nwse-resize",
+  se: "nwse-resize",
+  ne: "nesw-resize",
+  sw: "nesw-resize",
+  n: "ns-resize",
+  s: "ns-resize",
+  e: "ew-resize",
+  w: "ew-resize",
+};

@@ -22,6 +22,7 @@ import {
   useRenameProject,
 } from "@/api/queries";
 import type { Project } from "@/api/types";
+import { PageCanvas } from "@/canvas/PageCanvas";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
 import { NameDialog } from "@/components/name-dialog";
@@ -52,7 +53,6 @@ import { toastError } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
-import { CanvasPlaceholder } from "./CanvasPlaceholder";
 import { PagesSidebar } from "./PagesSidebar";
 import { ShareDialog } from "./ShareDialog";
 
@@ -267,11 +267,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <ResizableHandle />
         <ResizablePanel id="canvas" minSize={320}>
           {activePage ? (
-            <CanvasPlaceholder
-              key={activePage.id}
-              pageId={activePage.id}
-              pageName={activePage.name}
-            />
+            <PageCanvas key={activePage.id} pageId={activePage.id} />
           ) : (
             <div className="flex h-full items-center justify-center">
               <Spinner />

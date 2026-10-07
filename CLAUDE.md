@@ -1,11 +1,11 @@
 # scribble
 
 Collaborative diagramming app (draw.io-like) with a Figma-like structure: **project → pages**.
-A page is an infinite canvas (canvas content not built yet). Each project has a component
+A page is an infinite canvas (Pixi.js; basic shapes so far). Each project has a component
 registry; permissions are per project: **owner / editor / viewer**.
 
 ## Stack
-- Frontend: React 19, TypeScript 7 (native/Go compiler), react-router, TanStack Query (server state), Zustand (UI state), shadcn/ui on Base UI + Tailwind v4, Zod + react-hook-form, Pixi.js (canvas, upcoming)
+- Frontend: React 19, TypeScript 7 (native/Go compiler), react-router, TanStack Query (server state), Zustand (UI state), shadcn/ui on Base UI + Tailwind v4, Zod + react-hook-form, Pixi.js 8 (canvas)
 - Realtime: Yjs + Hocuspocus
 - Backend: Node 24, Hono (REST), Hocuspocus (WebSocket) — one process
 - Data: PostgreSQL (plain SQL migrations), Redis
@@ -36,7 +36,8 @@ registry; permissions are per project: **owner / editor / viewer**.
 - Server code runs TypeScript natively on Node 24 (type stripping): relative imports in `server/` and `scripts/` need the `.ts` extension; no enums/namespaces.
 - Validation: request schemas live in `shared/schemas.ts` (Zod) and are used by the API (`parseInput`) and the forms (`zodResolver`). The client imports `@shared/schemas`; server code imports it by relative path.
 - Frontend data: `src/api/client.ts` (fetch + bearer token, `ApiError`), `src/api/queries.ts` (TanStack Query hooks; invalidations are exact on purpose), `src/auth/AuthGate.tsx` (deep links survive sign-in via `safeReturnTo`), `src/collab/useCollabDoc.ts` (opens a page/component document, exposes `readOnly`).
-- UI shell: browser-like tabs. Home is pinned; each open project is a tab; tabs shrink to fit (down to an icon) instead of scrolling. The **active tab is derived from the URL** (`/` or `/projects/:id[/pages/:pageId]`, see `src/shell/tabs-routing.ts`); the Zustand store (`src/tabs/store.ts`, pure logic in `src/tabs/model.ts`) only keeps open tabs (with the page last shown) and recents, persisted per user in localStorage. Project tab = resizable sidebar (pages, components) + canvas placeholder + Share dialog.
+- UI shell: browser-like tabs. Home is pinned; each open project is a tab; tabs shrink to fit (down to an icon) instead of scrolling. The **active tab is derived from the URL** (`/` or `/projects/:id[/pages/:pageId]`, see `src/shell/tabs-routing.ts`); the Zustand store (`src/tabs/store.ts`, pure logic in `src/tabs/model.ts`) only keeps open tabs (with the page last shown) and recents, persisted per user in localStorage. Project tab = resizable sidebar (pages, components) + page canvas + Share dialog.
+- Canvas (`src/canvas/`): `PageCanvas.tsx` (React: collab doc, floating bottom toolbar, lazy-loads the editor so Pixi gets its own chunk) → `editor.ts` (`CanvasEditor`, imperative Pixi app: pan/zoom camera, draw/select/move/resize/delete, hotkeys V R O T L, Esc, Delete, Space-drag) on top of pure, unit-tested `geometry.ts` (16px grid `GRID`, snapping, hit tests, resize) and `viewport.ts` (camera math). Page doc layout (`doc.ts`): `nodes: Y.Map<id, Y.Map>` (rect/ellipse/triangle `x,y,width,height`; line `x1,y1,x2,y2`, world px) + `order: Y.Array<id>` (z-order); `readNodes` validates remote data. Every created/edited coordinate is snapped to the grid (the grid is not drawn). Shift = square/circle or 0/45/90° lines. Dark theme inverts the canvas. Read-only (viewer, or not yet synced) = pan/zoom only.
 
 ## UI conventions (shadcn/ui)
 - Components are in `src/components/ui` (generated, `base-nova` style on **Base UI**): custom triggers use `render={<Button …/>}` (not `asChild`), `nativeButton={false}` when rendering a link, `Select` needs `items`, `ToggleGroup` values are arrays. Add components with `pnpm dlx shadcn@latest add <name>`; check docs with `pnpm dlx shadcn@latest docs <name>`.
