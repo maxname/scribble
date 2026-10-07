@@ -2,19 +2,89 @@
 //
 // Fast path: the simple elbow route, when it hits nothing. Otherwise a
 // shortest path with few bends on a sparse grid made from the obstacles'
-// edges (an orthogonal visibility graph), found with A*.
+// edges (an orthogonal visibility graph), found with A*. Lines already routed
+// can be passed in: crossing one costs like two bends, so a route takes a
+// short detour rather than cross (diagrams are read on paper too).
 import type { Box, Point } from "./geometry";
 
 // Clearance kept between a route and the shapes it passes.
 export const CLEARANCE = 16;
 // One bend costs as much as this much extra length (prefers simple routes).
-const BEND_COST = 48;
+export const BEND_COST = 48;
+// Crossing another line costs this much extra length.
+export const CROSSING_COST = 2 * BEND_COST;
 // Obstacles farther than this from the endpoints' box are ignored.
 const SEARCH_MARGIN = 400;
 // Safety valve for huge diagrams.
 const MAX_GRID = 160;
 
 export type Direction = Point; // a unit axis vector
+// A segment of another line; only axis-aligned ones are taken into account.
+export type Segment = readonly [Point, Point];
+
+const EPS = 1e-6;
+
+// Whether axis-aligned segments a–b and c–d properly cross (not touching at an
+// end, not running along each other).
+function segmentsCross(a: Point, b: Point, c: Point, d: Point): boolean {
+  const abVertical = a.x === b.x;
+  const cdVertical = c.x === d.x;
+  if (abVertical === cdVertical) {
+    return false;
+  }
+  const [v1, v2, h1, h2] = abVertical ? [a, b, c, d] : [c, d, a, b];
+  if (h1.y !== h2.y) {
+    return false;
+  }
+  const x = v1.x;
+  const y = h1.y;
+  return (
+    x > Math.min(h1.x, h2.x) + EPS &&
+    x < Math.max(h1.x, h2.x) - EPS &&
+    y > Math.min(v1.y, v2.y) + EPS &&
+    y < Math.max(v1.y, v2.y) - EPS
+  );
+}
+
+// How many times `path` crosses `others`.
+export function countCrossings(path: readonly Point[], others: readonly Segment[]): number {
+  let count = 0;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1] as Point;
+    const b = path[i] as Point;
+    for (const [c, d] of others) {
+      if (segmentsCross(a, b, c, d)) count++;
+    }
+  }
+  return count;
+}
+
+// What the router minimises: length, bends and crossings.
+export function routeCost(path: readonly Point[], others: readonly Segment[] = []): number {
+  let cost = countCrossings(path, others) * CROSSING_COST;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1] as Point;
+    const b = path[i] as Point;
+    cost += Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+    const c = path[i + 1];
+    if (c && (a.x === b.x) !== (b.x === c.x)) cost += BEND_COST;
+  }
+  return cost;
+}
+
+// Index of the gap between consecutive sorted values that `v` lies strictly
+// inside; a value on a grid line counts for the gap ending there.
+function gapIndex(values: readonly number[], v: number): number {
+  let lo = 0;
+  let hi = values.length - 1;
+  if (v <= (values[0] as number) || v > (values[hi] as number)) return -1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if ((values[mid] as number) < v) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
 
 export function inflate(box: Box, by: number): Box {
   return { x: box.x - by, y: box.y - by, width: box.width + 2 * by, height: box.height + 2 * by };
@@ -69,6 +139,7 @@ export function findRoute(
   to: Point,
   toDir: Direction,
   obstacles: readonly Box[],
+  others: readonly Segment[] = [],
 ): Point[] | null {
   const area = {
     x: Math.min(from.x, to.x) - SEARCH_MARGIN,
@@ -97,6 +168,33 @@ export function findRoute(
 
   const blocked = (p: Point) => near.some((b) => inside(p, b));
   const key = (i: number, j: number) => i * ys.length + j;
+
+  // Crossings per grid edge: horizontal edge (i → i+1 on row j) is crossed by
+  // vertical segments of other lines, vertical edge (j → j+1 on column i) by
+  // horizontal ones.
+  const crossH = new Map<number, number>();
+  const crossV = new Map<number, number>();
+  for (const [a, b] of others) {
+    if (a.x === b.x && a.y !== b.y) {
+      const i = gapIndex(xs, a.x);
+      if (i < 0) continue;
+      const [y1, y2] = a.y < b.y ? [a.y, b.y] : [b.y, a.y];
+      ys.forEach((y, j) => {
+        if (y > y1 + EPS && y < y2 - EPS) crossH.set(key(i, j), (crossH.get(key(i, j)) ?? 0) + 1);
+      });
+    } else if (a.y === b.y && a.x !== b.x) {
+      const j = gapIndex(ys, a.y);
+      if (j < 0) continue;
+      const [x1, x2] = a.x < b.x ? [a.x, b.x] : [b.x, a.x];
+      xs.forEach((x, i) => {
+        if (x > x1 + EPS && x < x2 - EPS) crossV.set(key(i, j), (crossV.get(key(i, j)) ?? 0) + 1);
+      });
+    }
+  }
+  const crossingsOf = (i: number, j: number, ni: number, nj: number) =>
+    nj === j
+      ? (crossH.get(key(Math.min(i, ni), j)) ?? 0)
+      : (crossV.get(key(i, Math.min(j, nj))) ?? 0);
   const startI = xs.indexOf(from.x);
   const startJ = ys.indexOf(from.y);
   const goalI = xs.indexOf(to.x);
@@ -179,7 +277,11 @@ export function findRoute(
       const next = { x: xs[ni] as number, y: ys[nj] as number };
       if (blocked(next) || near.some((b) => segmentCrosses(here, next, b))) continue;
       const g =
-        s.g + Math.abs(next.x - here.x) + Math.abs(next.y - here.y) + (d === s.d ? 0 : BEND_COST);
+        s.g +
+        Math.abs(next.x - here.x) +
+        Math.abs(next.y - here.y) +
+        (d === s.d ? 0 : BEND_COST) +
+        crossingsOf(s.i, s.j, ni, nj) * CROSSING_COST;
       const k = key(ni, nj) * 4 + d;
       if (g >= (best.get(k) ?? Number.POSITIVE_INFINITY)) continue;
       best.set(k, g);
@@ -206,13 +308,26 @@ export function findRouteCached(
   to: Point,
   toDir: Direction,
   obstacles: readonly Box[],
+  others: readonly Segment[] = [],
 ): Point[] | null {
-  const k = JSON.stringify([from, fromDir, to, toDir, obstacles]);
+  // Only lines near the endpoints can matter (and keep the key short).
+  const x1 = Math.min(from.x, to.x) - SEARCH_MARGIN;
+  const x2 = Math.max(from.x, to.x) + SEARCH_MARGIN;
+  const y1 = Math.min(from.y, to.y) - SEARCH_MARGIN;
+  const y2 = Math.max(from.y, to.y) + SEARCH_MARGIN;
+  const nearby = others.filter(
+    ([a, b]) =>
+      Math.max(a.x, b.x) >= x1 &&
+      Math.min(a.x, b.x) <= x2 &&
+      Math.max(a.y, b.y) >= y1 &&
+      Math.min(a.y, b.y) <= y2,
+  );
+  const k = JSON.stringify([from, fromDir, to, toDir, obstacles, nearby]);
   const hit = cache.get(k);
   if (hit !== undefined) {
     return hit;
   }
-  const route = findRoute(from, fromDir, to, toDir, obstacles);
+  const route = findRoute(from, fromDir, to, toDir, obstacles, nearby);
   if (cache.size >= CACHE_LIMIT) {
     cache.delete(cache.keys().next().value as string);
   }

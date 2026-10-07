@@ -125,4 +125,26 @@ describe("nudgePaths", () => {
     const xs = [(c[2] as Point).x, (b[1] as Point).x, (a[1] as Point).x];
     expect(xs).toEqual([184 - 2 * NUDGE_GAP, 184 - NUDGE_GAP, 184]);
   });
+
+  it("orders a shared track by where the lines turn off it, so they do not cross", () => {
+    // Two lines climb the same track x = 100 from below and both turn right
+    // at the top: the one going higher must be on the left (outside the
+    // turn), whatever order they came in.
+    const higher: Point[] = [
+      { x: 140, y: 400 },
+      { x: 140, y: 384 },
+      { x: 100, y: 384 },
+      { x: 100, y: 0 },
+      { x: 300, y: 0 },
+    ];
+    const lower: Point[] = [
+      { x: 60, y: 400 },
+      { x: 60, y: 384 },
+      { x: 100, y: 384 },
+      { x: 100, y: 100 },
+      { x: 300, y: 100 },
+    ];
+    const [h, l] = nudgePaths([higher, lower]) as [Point[], Point[]];
+    expect((h[2] as Point).x).toBeLessThan((l[2] as Point).x);
+  });
 });

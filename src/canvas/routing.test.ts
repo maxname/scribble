@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findRoute, pathCrosses, segmentCrosses } from "./routing";
+import { countCrossings, findRoute, pathCrosses, type Segment, segmentCrosses } from "./routing";
 
 const box = { x: 100, y: -50, width: 100, height: 100 }; // straddles y = 0
 
@@ -38,5 +38,52 @@ describe("findRoute", () => {
     expect(
       findRoute({ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 500, y: 0 }, { x: -1, y: 0 }, walls),
     ).toBeNull();
+  });
+});
+
+describe("crossings with other lines", () => {
+  const wall: Segment = [
+    { x: 150, y: -1000 },
+    { x: 150, y: 1000 },
+  ];
+
+  it("counts proper crossings only (not touching ends or running along)", () => {
+    const path = [
+      { x: 0, y: 0 },
+      { x: 300, y: 0 },
+    ];
+    expect(countCrossings(path, [wall])).toBe(1);
+    expect(
+      countCrossings(path, [
+        [
+          { x: 150, y: 0 },
+          { x: 150, y: 100 },
+        ],
+      ]),
+    ).toBe(0);
+    expect(
+      countCrossings(path, [
+        [
+          { x: 100, y: 0 },
+          { x: 200, y: 0 },
+        ],
+      ]),
+    ).toBe(0);
+  });
+
+  it("crosses when there is no way round", () => {
+    const route = findRoute(
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 300, y: 0 },
+      { x: -1, y: 0 },
+      [],
+      [wall],
+    );
+    expect(route).toEqual([
+      { x: 0, y: 0 },
+      { x: 150, y: 0 },
+      { x: 300, y: 0 },
+    ]);
   });
 });

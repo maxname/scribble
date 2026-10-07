@@ -11,6 +11,7 @@ import {
   type StyledShape,
 } from "./connectors";
 import type { StyledNode } from "./doc";
+import { countCrossings } from "./routing";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -269,6 +270,34 @@ describe("orthogonalRoute", () => {
       { x: 429, y: 900 },
       { x: 429, y: 470 },
     ]);
+  });
+
+  it("goes round another line when that is cheaper than crossing it", () => {
+    // The plain route turns down halfway, across a short line at y = 50; going
+    // down at the far end crosses nothing for a little more length.
+    const other = [
+      { x: 100, y: 50 },
+      { x: 200, y: 50 },
+    ] as const;
+    const start = { x: 0, y: 0 };
+    const end = { x: 300, y: 100 };
+    const full = (points: { x: number; y: number }[]) => [start, ...points, end];
+    const plain = orthogonalRoute(start, "right", end, "left");
+    const avoiding = orthogonalRoute(start, "right", end, "left", [], undefined, [other]);
+    expect(countCrossings(full(plain), [other])).toBe(1);
+    expect(countCrossings(full(avoiding), [other])).toBe(0);
+  });
+
+  it("keeps the plain route when going round would cost more than a crossing", () => {
+    const long = [
+      { x: 100, y: -400 },
+      { x: 100, y: 500 },
+    ] as const;
+    const start = { x: 0, y: 0 };
+    const end = { x: 300, y: 100 };
+    expect(orthogonalRoute(start, "right", end, "left", [], undefined, [long])).toEqual(
+      orthogonalRoute(start, "right", end, "left"),
+    );
   });
 
   it("handles free ends", () => {

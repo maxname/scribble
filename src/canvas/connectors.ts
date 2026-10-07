@@ -25,7 +25,15 @@ import {
 import { nudgePaths } from "./nudge";
 import { nodeOutline } from "./outline";
 import { simplifyBends } from "./polyline";
-import { CLEARANCE, findRouteCached, inflate, pathCrosses } from "./routing";
+import {
+  CLEARANCE,
+  countCrossings,
+  findRouteCached,
+  inflate,
+  pathCrosses,
+  routeCost,
+  type Segment,
+} from "./routing";
 
 export type StyledShape = Extract<StyledNode, ShapeNode>;
 export type StyledLine = Extract<StyledNode, LineNode>;
@@ -173,20 +181,27 @@ export function orthogonalRoute(
   // The start's place among the ends on its side: staggers where the route
   // turns, so connectors fanning out of one side do not run on top of each other.
   channel?: { index: number; count: number },
+  // Lines routed before this one: crossing them is avoided when cheap.
+  others: readonly Segment[] = [],
 ): Point[] {
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
   const p2 = endSide ? { x: end.x + ed.x * STUB, y: end.y + ed.y * STUB } : end;
   let middle = elbow(p1, sd, p2, ed, channel);
-  if (obstacles.length > 0) {
-    // Slightly less than the stub, so the stub ends sit just outside.
-    const inflated = obstacles.map((box) => inflate(box, CLEARANCE - 0.5));
-    if (pathCrosses([p1, ...middle, p2], inflated)) {
-      const around = findRouteCached(p1, sd, p2, ed, inflated);
-      if (around) {
-        middle = around.slice(1, -1);
-      }
+  // Slightly less than the stub, so the stub ends sit just outside.
+  const inflated = obstacles.map((box) => inflate(box, CLEARANCE - 0.5));
+  const full = (inner: Point[]) => [start, p1, ...inner, p2, end];
+  const blocked = inflated.length > 0 && pathCrosses([p1, ...middle, p2], inflated);
+  const crossing = others.length > 0 && countCrossings(full(middle), others) > 0;
+  if (blocked || crossing) {
+    const around = findRouteCached(p1, sd, p2, ed, inflated, others);
+    // A detour round other lines only when it is cheaper than crossing them.
+    if (
+      around &&
+      (blocked || routeCost(full(around.slice(1, -1)), others) < routeCost(full(middle), others))
+    ) {
+      middle = around.slice(1, -1);
     }
   }
   return simplify(start, [p1, ...middle, p2], end);
@@ -598,6 +613,7 @@ export function resolveLine(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
   ports: ReadonlyMap<string, PortPlacement> = new Map(),
+  others: readonly Segment[] = [],
 ): StyledLine {
   const startShape = boundShape(line.startBinding, shapes);
   const endShape = boundShape(line.endBinding, shapes);
@@ -622,7 +638,7 @@ export function resolveLine(
       y1: start.y,
       x2: end.x,
       y2: end.y,
-      points: orthogonalRoute(start, startSide, end, endSide, obstacles, startPlacement),
+      points: orthogonalRoute(start, startSide, end, endSide, obstacles, startPlacement, others),
     };
   }
 
@@ -689,6 +705,7 @@ function straightenEnds(
   groups: ReadonlyMap<string, Port[]>,
   shapes: ReadonlyMap<string, StyledShape>,
   points: Map<string, PortPlacement>,
+  others: readonly Segment[],
 ): StyledLine {
   if (line.style.routing !== "orthogonal") {
     return routed;
@@ -729,7 +746,7 @@ function straightenEnds(
       continue;
     }
     move(line.id, end, shape.id, side, to);
-    const again = resolveLine(line, shapes, points);
+    const again = resolveLine(line, shapes, points, others);
     if ((again.points?.length ?? 0) < (best.points?.length ?? 0)) {
       best = again;
     } else {
@@ -745,11 +762,30 @@ export function resolveConnectors(nodes: readonly StyledNode[]): StyledNode[] {
   const groups = portGroups(nodes, shapes);
   const ports = portPoints(groups, shapes);
   alignFacingPorts(nodes, groups, shapes, ports);
-  const resolved = nodes.map((node) =>
-    node.type === "line"
-      ? straightenEnds(node, resolveLine(node, shapes, ports), groups, shapes, ports)
-      : node,
-  );
+  // In z-order: each orthogonal route knows the ones routed before it and
+  // avoids crossing them where a short detour does. (Routing everything once
+  // more against all the others crossed more: pairs dodged each other.)
+  const routed: Segment[] = [];
+  const resolved = nodes.map((node) => {
+    if (node.type !== "line") {
+      return node;
+    }
+    const line = straightenEnds(
+      node,
+      resolveLine(node, shapes, ports, routed),
+      groups,
+      shapes,
+      ports,
+      routed,
+    );
+    if (line.style.routing === "orthogonal") {
+      const path = linePath(line);
+      for (let k = 1; k < path.length; k++) {
+        routed.push([path[k - 1] as Point, path[k] as Point]);
+      }
+    }
+    return line;
+  });
   // Orthogonal connectors sharing a track are spread apart.
   const orthogonal = resolved.flatMap((node, index) =>
     node.type === "line" && node.style.routing === "orthogonal" ? [index] : [],

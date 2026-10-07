@@ -29,6 +29,10 @@ interface Run {
   to: number; // range along the run
   key: number; // sort key within a shared track
   flip: boolean; // incoming from the far side: offsets mirror
+  // Where the path turns at the run's low / high end (by coordinate along
+  // the run): -1 / +1 across, towards smaller / larger coordinates.
+  turnLow: number;
+  turnHigh: number;
   // Brackets only: the side both neighbours are on (+1/-1); the run may
   // only move away from it.
   opens: number;
@@ -74,10 +78,10 @@ export function nudgePaths(paths: readonly Point[][]): Point[][] {
   for (const list of byTrack.values()) {
     for (const bundle of clusters(list, EPS)) {
       if (new Set(bundle.map((r) => r.path)).size < 2) continue;
-      bundle.sort((a, b) => a.key - b.key || a.path - b.path);
-      bundle.forEach((run, i) => {
-        const shift = (i - (bundle.length - 1) / 2) * NUDGE_GAP;
-        targets.set(`${run.path}:${run.k}`, run.coord + (run.flip ? -shift : shift));
+      const ordered = orderBundle(bundle);
+      ordered.forEach((run, i) => {
+        const shift = (i - (ordered.length - 1) / 2) * NUDGE_GAP;
+        targets.set(`${run.path}:${run.k}`, run.coord + shift);
       });
     }
   }
@@ -163,6 +167,7 @@ function collectRuns(paths: readonly Point[][]): Run[] {
       const forward = b[along] > a[along];
       const sideBefore = Math.sign(before[across] - a[across]);
       const sideAfter = Math.sign(after[across] - b[across]);
+      const [turnLow, turnHigh] = forward ? [sideBefore, sideAfter] : [sideAfter, sideBefore];
       runs.push({
         path: p,
         k,
@@ -174,10 +179,61 @@ function collectRuns(paths: readonly Point[][]): Run[] {
         key: forward ? -a[along] : a[along],
         flip: before[across] > a[across],
         opens: sideBefore !== 0 && sideBefore === sideAfter ? sideBefore : 0,
+        turnLow,
+        turnHigh,
       });
     }
   });
   return runs;
+}
+
+// Which of two runs on one track goes on the smaller-coordinate side so they
+// do not cross: where both turn the same way at an end, the one reaching
+// further along goes on the outside of that turn. -1: a first, 1: b first,
+// 0: no preference.
+function turnOrder(a: Run, b: Run): number {
+  const atLow =
+    a.turnLow !== 0 && a.turnLow === b.turnLow && a.from !== b.from
+      ? // Reaching lower = outside: on the side away from the turn.
+        a.from < b.from
+        ? -a.turnLow
+        : a.turnLow
+      : a.turnLow !== b.turnLow && a.turnLow !== 0 && b.turnLow !== 0
+        ? // Turning opposite ways: each on the side it turns to.
+          a.turnLow < b.turnLow
+          ? -1
+          : 1
+        : 0;
+  const atHigh =
+    a.turnHigh !== 0 && a.turnHigh === b.turnHigh && a.to !== b.to
+      ? a.to > b.to
+        ? -a.turnHigh
+        : a.turnHigh
+      : a.turnHigh !== b.turnHigh && a.turnHigh !== 0 && b.turnHigh !== 0
+        ? a.turnHigh < b.turnHigh
+          ? -1
+          : 1
+        : 0;
+  return atLow || atHigh;
+}
+
+// Orders a bundle of runs sharing one track (smaller coordinate first) so
+// that as few as possible cross: by where they turn at their ends; where
+// that says nothing, by where they join the track.
+function orderBundle(bundle: readonly Run[]): Run[] {
+  const fallback = (a: Run, b: Run) => {
+    const ka = a.flip ? -a.key : a.key;
+    const kb = b.flip ? -b.key : b.key;
+    return ka - kb || a.path - b.path;
+  };
+  // Insertion by pairwise preference (the comparison need not be transitive).
+  const ordered: Run[] = [];
+  for (const run of [...bundle].sort(fallback)) {
+    let at = ordered.length;
+    while (at > 0 && turnOrder(ordered[at - 1] as Run, run) > 0) at--;
+    ordered.splice(at, 0, run);
+  }
+  return ordered;
 }
 
 // Different lines running side by side closer than a gap.
