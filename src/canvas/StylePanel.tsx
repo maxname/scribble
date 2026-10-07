@@ -12,6 +12,10 @@ import {
   IconLayoutAlignMiddle,
   IconLayoutAlignTop,
   IconPlus,
+  IconStackBack,
+  IconStackBackward,
+  IconStackForward,
+  IconStackFront,
   IconTrash,
   IconUnderline,
 } from "@tabler/icons-react";
@@ -25,6 +29,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { Kbd } from "@/components/ui/kbd";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -39,6 +44,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { ArrangeOp } from "./arrange";
 import { ColorPicker } from "./ColorPicker";
 import type { CanvasNode } from "./geometry";
 import {
@@ -129,6 +135,13 @@ const EMPHASIS_ITEMS: { value: "bold" | "italic" | "underline"; label: string; i
     { value: "underline", label: "Underline", icon: IconUnderline },
   ];
 
+const ARRANGE_ITEMS: { op: ArrangeOp; label: string; shortcut: string; icon: IconType }[] = [
+  { op: "front", label: "Bring to front", shortcut: "⌥⌘]", icon: IconStackFront },
+  { op: "forward", label: "Bring forward", shortcut: "⌘]", icon: IconStackForward },
+  { op: "backward", label: "Send backward", shortcut: "⌘[", icon: IconStackBackward },
+  { op: "back", label: "Send to back", shortcut: "⌥⌘[", icon: IconStackBack },
+];
+
 const TITLES: Record<StyleTarget, string> = {
   any: "New shapes",
   rect: "Rectangle",
@@ -181,6 +194,8 @@ export interface StylePanelProps {
   target: StyleTarget;
   // Overrides the heading (e.g. "3 selected").
   title?: string;
+  // Z-order actions; shown only when something is selected.
+  onArrange?(op: ArrangeOp): void;
   style: NodeStyle;
   disabled: boolean;
   onChange(patch: Partial<NodeStyle>): void;
@@ -193,6 +208,7 @@ export interface StylePanelProps {
 export function StylePanel({
   target,
   title,
+  onArrange,
   style,
   disabled,
   onChange,
@@ -215,6 +231,33 @@ export function StylePanel({
         {title ?? TITLES[target]}
       </div>
       <ScrollArea className="min-h-0 flex-1">
+        {onArrange && (
+          <Section title="Arrange">
+            <div className="grid grid-cols-4 gap-1">
+              {ARRANGE_ITEMS.map((item) => (
+                <Tooltip key={item.op}>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        className="w-full"
+                        aria-label={item.label}
+                        disabled={disabled}
+                        onClick={() => onArrange(item.op)}
+                      />
+                    }
+                  >
+                    <Icon icon={item.icon} />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {item.label} <Kbd>{item.shortcut}</Kbd>
+                  </TooltipContent>
+                </Tooltip>
+              ))}
+            </div>
+          </Section>
+        )}
         <Section title="Styles">
           <PresetGrid
             label="Built-in styles"

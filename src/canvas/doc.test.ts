@@ -8,6 +8,7 @@ import {
   ORDER,
   observeNodes,
   readNodes,
+  setOrder,
   updateNode,
   updateNodeStyle,
   updateNodeText,
@@ -124,5 +125,15 @@ describe("canvas document", () => {
     expect(readNodes(doc)[0]?.text).toHaveLength(MAX_TEXT_LENGTH);
     doc.getMap<Y.Map<unknown>>(NODES).get("a")?.set("text", 42);
     expect(readNodes(doc)[0]?.text).toBe("");
+  });
+
+  it("rewrites the z-order and drops stale entries", () => {
+    const doc = new Y.Doc();
+    addNode(doc, square, "a");
+    addNode(doc, square, "b");
+    doc.getArray<string>(ORDER).push(["ghost", "a"]);
+    setOrder(doc, ["b", "a"]);
+    expect(readNodes(doc).map((n) => n.id)).toEqual(["b", "a"]);
+    expect(doc.getArray(ORDER).toArray()).toEqual(["b", "a"]);
   });
 });

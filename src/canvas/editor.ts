@@ -1,5 +1,6 @@
 import { Application, Container, Graphics } from "pixi.js";
 import type * as Y from "yjs";
+import { type ArrangeOp, arrange } from "./arrange";
 import {
   CLIPBOARD_TYPE,
   clipboardText,
@@ -15,6 +16,7 @@ import {
   observeNodes,
   readNodes,
   type StyledNode,
+  setOrder,
   updateNode,
   updateNodeStyle,
   updateNodeText,
@@ -323,6 +325,17 @@ export class CanvasEditor {
     this.selectedIds = [];
     this.render();
     this.emit();
+  }
+
+  // Z-order of the selection (front, forward, backward, back).
+  arrangeSelection(op: ArrangeOp): void {
+    if (this.selectedIds.length === 0 || this.options.readOnly) {
+      return;
+    }
+    const next = arrange(this.nodes, new Set(this.selectedIds), op);
+    if (next.some((id, index) => id !== this.nodes[index]?.id)) {
+      setOrder(this.doc, next);
+    }
   }
 
   selectAll(): void {
@@ -960,6 +973,17 @@ export class CanvasEditor {
     ) {
       event.preventDefault();
       this.duplicateSelection();
+      return;
+    }
+    // ⌘] / ⌘[ forward / backward; with ⌥ to front / back. Matched by physical
+    // key, since ⌥ changes event.key on macOS.
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      (event.code === "BracketRight" || event.code === "BracketLeft")
+    ) {
+      event.preventDefault();
+      const up = event.code === "BracketRight";
+      this.arrangeSelection(event.altKey ? (up ? "front" : "back") : up ? "forward" : "backward");
       return;
     }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {

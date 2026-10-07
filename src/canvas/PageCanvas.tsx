@@ -236,6 +236,7 @@ export function PageCanvas({
         <ProjectStylePanel
           projectId={projectId}
           target={panelTarget(state)}
+          onArrange={state.selection ? (op) => editorRef.current?.arrangeSelection(op) : undefined}
           title={
             state.selection && state.selection.ids.length > 1
               ? `${state.selection.ids.length} selected`

@@ -142,6 +142,17 @@ function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): vo
   });
 }
 
+// Rewrites the z-order. Starting from the effective order (see readNodes) also
+// drops stale entries; concurrent rewrites can leave duplicates, which
+// readNodes ignores and the next rewrite removes.
+export function setOrder(doc: Y.Doc, ids: readonly string[]): void {
+  const order = orderArray(doc);
+  doc.transact(() => {
+    order.delete(0, order.length);
+    order.insert(0, [...ids]);
+  });
+}
+
 export function deleteNode(doc: Y.Doc, id: string): void {
   doc.transact(() => {
     nodesMap(doc).delete(id);
