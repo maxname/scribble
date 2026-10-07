@@ -249,14 +249,18 @@ export function arrowHead(
         },
         inset: 0,
       };
-    case "triangle":
+    case "triangle": {
+      // Half the size of the other heads: a filled triangle reads heavier.
+      const half = size / 2;
+      const base = sub(tip, scale(u, half));
       return {
         shape: {
           kind: "filled",
-          points: [tip, add(back, scale(n, size / 2)), sub(back, scale(n, size / 2))],
+          points: [tip, add(base, scale(n, half / 2)), sub(base, scale(n, half / 2))],
         },
-        inset: size / 2,
+        inset: half / 2,
       };
+    }
     case "diamond": {
       const middle = sub(tip, scale(u, size / 2));
       return {

@@ -127,6 +127,18 @@ describe("arrowheads", () => {
     expect(arrowHead("none", tip, from, 2)).toEqual({ shape: null, inset: 0 });
   });
 
+  it("draws the filled triangle at half the size of the open arrow", () => {
+    const tip = { x: 100, y: 0 };
+    const from = { x: 0, y: 0 };
+    const depth = (head: ReturnType<typeof arrowHead>) =>
+      head.shape && head.shape.kind !== "circle"
+        ? 100 - Math.min(...head.shape.points.map((p) => p.x))
+        : 0;
+    expect(depth(arrowHead("triangle", tip, from, 2))).toBeCloseTo(
+      depth(arrowHead("arrow", tip, from, 2)) / 2,
+    );
+  });
+
   it("shortens a segment unless the insets would swallow it", () => {
     const a = { x: 0, y: 0 };
     const b = { x: 100, y: 0 };
