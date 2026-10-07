@@ -129,6 +129,13 @@ export function pointAlongPath(path: readonly Point[], t: number): { point: Poin
   return { point: path[0] ?? { x: 0, y: 0 }, normal: { x: 0, y: -1 } };
 }
 
+export function pathLength(path: readonly Point[]): number {
+  return path.slice(1).reduce((sum, b, i) => {
+    const a = path[i] as Point;
+    return sum + Math.hypot(b.x - a.x, b.y - a.y);
+  }, 0);
+}
+
 export function pathMidpoint(path: readonly Point[]): Point {
   return pointAlongPath(path, 0.5).point;
 }

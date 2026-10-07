@@ -79,7 +79,14 @@ import {
   resolveTextColor,
   toCss,
 } from "./style";
-import { LINE_HEIGHT, lineLabelBox, projectOnPath, textBox, textResolution } from "./text";
+import {
+  LINE_HEIGHT,
+  lineLabelBox,
+  pathLength,
+  projectOnPath,
+  textBox,
+  textResolution,
+} from "./text";
 import {
   type Camera,
   panBy,
@@ -1372,10 +1379,19 @@ export class CanvasEditor {
         return;
       }
       case "label": {
-        // The label's centre goes to the grid point under the pointer.
-        const { t, offset } = projectOnPath(interaction.path, snapPoint(world));
-        const onLine = Math.abs(offset) * this.camera.zoom < LABEL_SNAP;
-        updateNode(this.doc, interaction.id, { labelT: t, labelOffset: onLine ? 0 : offset });
+        // The label's centre goes to the grid point under the pointer, but the
+        // middle of the line attracts it (it is rarely on the grid), and it
+        // snaps back onto the line nearby. ⌥/Alt drags freely.
+        const free = projectOnPath(interaction.path, world);
+        const snapped = event.altKey ? free : projectOnPath(interaction.path, snapPoint(world));
+        const towardsMiddle =
+          Math.abs(free.t - 0.5) * pathLength(interaction.path) * this.camera.zoom < LABEL_SNAP + 2;
+        const t = !event.altKey && towardsMiddle ? 0.5 : snapped.t;
+        const onLine = Math.abs(free.offset) * this.camera.zoom < LABEL_SNAP;
+        updateNode(this.doc, interaction.id, {
+          labelT: t,
+          labelOffset: onLine ? 0 : snapped.offset,
+        });
         return;
       }
       case "bend": {
