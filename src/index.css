@@ -2,12 +2,27 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
 
 @custom-variant dark (&:is(.dark *));
 
+/* Theme: the Routing Console design system — warm neutral chrome, violet
+   accent only for selection and active states. Headings stay IBM Plex Sans
+   (Space Grotesk has no Cyrillic); `font-display` (Space Grotesk) is for the
+   wordmark and numerals only. */
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: "IBM Plex Sans Variable", sans-serif;
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+  --font-display: "Space Grotesk Variable", var(--font-sans);
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+  --shadow-panel: var(--panel-shadow);
+  --shadow-control: var(--control-shadow);
+  --inset-shadow-field: var(--field-inset);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -39,6 +54,8 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
+  /* The canvas: half a tone darker than the chrome. */
+  --color-canvas: color-mix(in oklab, var(--background), var(--foreground) 4.5%);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -49,72 +66,95 @@
 }
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.21 0.006 285.885);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
-  --accent: oklch(0.967 0.001 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.92 0.004 286.32);
-  --ring: oklch(0.705 0.015 286.067);
-  --chart-1: oklch(0.871 0.006 286.286);
-  --chart-2: oklch(0.552 0.016 285.938);
-  --chart-3: oklch(0.442 0.017 285.786);
-  --chart-4: oklch(0.37 0.013 285.805);
-  --chart-5: oklch(0.274 0.006 286.033);
+  color-scheme: light;
+  --background: #fdf8f5;
+  --foreground: #28211d;
+  --card: #fffcf9;
+  --card-foreground: #28211d;
+  --popover: #fffcf9;
+  --popover-foreground: #28211d;
+  --primary: #6d28d9;
+  --primary-foreground: #ffffff;
+  --secondary: #efeae7;
+  --secondary-foreground: #3b3430;
+  --muted: #f2edea;
+  --muted-foreground: #706762;
+  --accent: #efeae7;
+  --accent-foreground: #3b3430;
+  --destructive: #b33832;
+  --success: #065f46;
+  --warning: #735600;
+  --info: #1d4ed8;
+  --border: #e3dedc;
+  --input: #d6d1ce;
+  --ring: #6d28d9;
+  --chart-1: #6d28d9;
+  --chart-2: #2c8c86;
+  --chart-3: #2fa757;
+  --chart-4: #c08a16;
+  --chart-5: #7e726a;
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.141 0.005 285.823);
-  --sidebar-primary: oklch(0.21 0.006 285.885);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.967 0.001 286.375);
-  --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
-  --sidebar-border: oklch(0.92 0.004 286.32);
-  --sidebar-ring: oklch(0.705 0.015 286.067);
+  --sidebar: #f9f4f1;
+  --sidebar-foreground: #28211d;
+  --sidebar-primary: #6d28d9;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #eae5e2;
+  --sidebar-accent-foreground: #3b3430;
+  --sidebar-border: #e8e3e0;
+  --sidebar-ring: #6d28d9;
+  --panel-shadow: 0 1px 2px -1px rgb(40 33 29 / 0.09), 0 2px 6px -2px rgb(40 33 29 / 0.06);
+  --control-shadow: 0 1px 2px 0 rgb(40 33 29 / 0.12);
+  --field-inset: inset 0 1px 2px rgb(40 33 29 / 0.05), inset 0 -2px 3px rgb(255 255 255 / 0.2);
+  /* Floating layers (popovers, toolbar, dialogs) on top of --panel-shadow. */
+  --float-shadow: 0 16px 40px -16px rgb(40 33 29 / 0.3);
 }
 
 .dark {
-  --background: oklch(0.141 0.005 285.823);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.21 0.006 285.885);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.21 0.006 285.885);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.92 0.004 286.32);
-  --primary-foreground: oklch(0.21 0.006 285.885);
-  --secondary: oklch(0.274 0.006 286.033);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.274 0.006 286.033);
-  --muted-foreground: oklch(0.705 0.015 286.067);
-  --accent: oklch(0.274 0.006 286.033);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.552 0.016 285.938);
-  --chart-1: oklch(0.871 0.006 286.286);
-  --chart-2: oklch(0.552 0.016 285.938);
-  --chart-3: oklch(0.442 0.017 285.786);
-  --chart-4: oklch(0.37 0.013 285.805);
-  --chart-5: oklch(0.274 0.006 286.033);
-  --sidebar: oklch(0.21 0.006 285.885);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.274 0.006 286.033);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.552 0.016 285.938);
+  color-scheme: dark;
+  --background: #140f0c;
+  --foreground: #ece6e3;
+  --card: #221d19;
+  --card-foreground: #ece6e3;
+  --popover: #292320;
+  --popover-foreground: #ece6e3;
+  --primary: #7c3aed;
+  --primary-foreground: #ffffff;
+  --secondary: #322b27;
+  --secondary-foreground: #ece6e3;
+  --muted: #2a2420;
+  --muted-foreground: #a59d98;
+  --accent: #322b27;
+  --accent-foreground: #ece6e3;
+  --destructive: #fa897d;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --info: #93c5fd;
+  --border: #3b3430;
+  --input: #463f3b;
+  --ring: #8b5cf6;
+  --chart-1: #8b5cf6;
+  --chart-2: #57c4b4;
+  --chart-3: #49c46b;
+  --chart-4: #e4b443;
+  --chart-5: #a3958d;
+  --sidebar: #1b1613;
+  --sidebar-foreground: #ece6e3;
+  --sidebar-primary: #7c3aed;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #322b27;
+  --sidebar-accent-foreground: #ece6e3;
+  --sidebar-border: #332c28;
+  --sidebar-ring: #8b5cf6;
+  --panel-shadow:
+    0 1px 2px 0 rgb(0 0 0 / 0.4), 0 4px 12px -4px rgb(0 0 0 / 0.3),
+    inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --control-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.07);
+  --field-inset: inset 0 1px 2px rgb(0 0 0 / 0.22), inset 0 -2px 3px rgb(255 255 255 / 0.028);
+  --float-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.6);
+}
+
+@utility shadow-float {
+  box-shadow: var(--panel-shadow), var(--float-shadow);
 }
 
 @layer base {
