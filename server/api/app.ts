@@ -6,6 +6,7 @@ import { StoreError } from "../db/errors.ts";
 import type { CollabNotifier, Env } from "./context.ts";
 import { type ErrorBody, HttpError, STORE_ERROR_STATUS, unauthorized } from "./errors.ts";
 import { registerAssetRoutes } from "./routes/assets.ts";
+import { registerColorRoutes } from "./routes/colors.ts";
 import { registerComponentRoutes } from "./routes/components.ts";
 import { registerMemberRoutes } from "./routes/members.ts";
 import { registerPageRoutes } from "./routes/pages.ts";
@@ -73,6 +74,7 @@ export function createApp({ verifyToken, store, notifier, corsOrigins }: AppDeps
   registerPageRoutes(app, deps);
   registerComponentRoutes(app, deps);
   registerPresetRoutes(app, deps);
+  registerColorRoutes(app, deps);
   registerAssetRoutes(app, deps);
 
   app.notFound((c) =>

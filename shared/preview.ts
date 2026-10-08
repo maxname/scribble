@@ -10,7 +10,7 @@ export interface PreviewShape {
   y: number;
   w: number;
   h: number;
-  // #rrggbb, or null for none
+  // #rrggbb / #rrggbbaa, or null for none
   fill: string | null;
   stroke: string | null;
 }
@@ -32,7 +32,7 @@ const KINDS: Record<string, PreviewShape["k"]> = {
   triangle: "t",
   frame: "f",
 };
-const HEX = /^#[0-9a-f]{6}$/i;
+const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 // The canvas' "ink" and "paper" (style.ts), light theme.
 const THEME: Record<string, string> = { ink: "#28211d", paper: "#ffffff" };
 

@@ -8,6 +8,7 @@ import type {
   Member,
   Page,
   Project,
+  ProjectColorRecord,
   Role,
   StylePresetRecord,
 } from "./types";
@@ -20,6 +21,7 @@ export const keys = {
   members: (projectId: string) => ["projects", projectId, "members"] as const,
   components: (projectId: string) => ["projects", projectId, "components"] as const,
   presets: (projectId: string) => ["projects", projectId, "presets"] as const,
+  colors: (projectId: string) => ["projects", projectId, "colors"] as const,
   assets: (projectId: string) => ["projects", projectId, "assets"] as const,
   assetFile: (projectId: string, assetId: string) =>
     ["projects", projectId, "assets", assetId, "file"] as const,
@@ -204,6 +206,32 @@ export function useDeletePreset(projectId: string) {
   return useApiMutation(
     (presetId: string) => api.delete(`/projects/${projectId}/presets/${presetId}`),
     () => [keys.presets(projectId)],
+  );
+}
+
+// --- project colours (colour picker) ---
+
+export function useProjectColors(projectId: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.colors(projectId),
+    queryFn: () => api.get<ProjectColorRecord[]>(`/projects/${projectId}/colors`),
+  });
+}
+
+export function useCreateProjectColor(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (color: string) => api.post<ProjectColorRecord>(`/projects/${projectId}/colors`, { color }),
+    () => [keys.colors(projectId)],
+  );
+}
+
+export function useDeleteProjectColor(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (colorId: string) => api.delete(`/projects/${projectId}/colors/${colorId}`),
+    () => [keys.colors(projectId)],
   );
 }
 

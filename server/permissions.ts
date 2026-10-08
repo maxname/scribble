@@ -25,6 +25,9 @@ export type Action =
   | "preset:read"
   | "preset:create"
   | "preset:delete"
+  | "color:read"
+  | "color:create"
+  | "color:delete"
   | "asset:read"
   | "asset:create"
   | "asset:delete";
@@ -58,6 +61,9 @@ const MATRIX: Record<Action, readonly Role[]> = {
   "preset:read": EVERYONE,
   "preset:create": EDITORS,
   "preset:delete": EDITORS,
+  "color:read": EVERYONE,
+  "color:create": EDITORS,
+  "color:delete": EDITORS,
   "asset:read": EVERYONE,
   "asset:create": EDITORS,
   "asset:delete": EDITORS,

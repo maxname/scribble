@@ -41,6 +41,7 @@ import {
 } from "./outline";
 import {
   canvasBackground,
+  colorAlpha,
   FONT_STACKS,
   type GradientDirection,
   type NodeStyle,
@@ -299,6 +300,9 @@ export class NodeView {
         .fill(surface)
         .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 });
     }
+    // A translucent text colour fades the label as a whole.
+    this.label.alpha = colorAlpha(style.textColor);
+    this.underline.alpha = this.label.alpha;
     if (style.underline) {
       for (const [a, b] of underlineSegments(origin, metrics.lineWidths, style.fontSize, align)) {
         this.underline.moveTo(a.x, a.y).lineTo(b.x, b.y);
@@ -350,6 +354,12 @@ export class NodeView {
     }
     this.pattern.mask = patterned ? this.patternMask : null;
     this.patternMask.visible = patterned;
+    // Translucent colours (#rrggbbaa): the fill and the stroke (with its
+    // arrowheads and fades) as wholes, so overlaps inside them do not darken.
+    const fillAlpha = colorAlpha(style.fillColor);
+    this.fill.alpha = fillAlpha;
+    this.pattern.alpha = fillAlpha;
+    this.stroke.alpha = colorAlpha(style.strokeColor);
 
     this.shadow.visible = style.shadow;
     if (style.shadow) {

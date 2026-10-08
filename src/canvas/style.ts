@@ -199,7 +199,8 @@ export const BUILT_IN_PRESETS: readonly StylePreset[] = [
   })),
 ];
 
-const HEX = /^#[0-9a-f]{6}$/i;
+// #rrggbb, or #rrggbbaa with transparency.
+const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 
 export function isColor(value: unknown): value is string {
   return typeof value === "string" && (value in THEME_COLORS || HEX.test(value));
@@ -207,24 +208,43 @@ export function isColor(value: unknown): value is string {
 
 const isGradientColor = (value: unknown): value is string => value === "auto" || isColor(value);
 
-// Accepts user input like "3B82F6", "#3b82f6" or "#38f"; returns "#rrggbb" or null.
+// Accepts user input like "3B82F6", "#3b82f6", "#38f" or "#3b82f680";
+// returns "#rrggbb" / "#rrggbbaa" or null.
 export function normalizeHex(input: string): string | null {
   let hex = input.trim().replace(/^#/, "").toLowerCase();
   if (/^[0-9a-f]{3}$/.test(hex)) {
     hex = [...hex].map((c) => c + c).join("");
   }
-  return /^[0-9a-f]{6}$/.test(hex) ? `#${hex}` : null;
+  return /^[0-9a-f]{6}([0-9a-f]{2})?$/.test(hex) ? `#${hex}` : null;
+}
+
+// Opacity of a colour: 1 unless it is #rrggbbaa.
+export function colorAlpha(value: string): number {
+  return HEX.test(value) && value.length === 9 ? Number.parseInt(value.slice(7, 9), 16) / 255 : 1;
+}
+
+// "#rrggbb" with `alpha` (0..1) appended as "aa" when not opaque.
+export function withAlpha(hex: string, alpha: number): string {
+  const base = hex.slice(0, 7).toLowerCase();
+  const byte = Math.round(Math.min(1, Math.max(0, alpha)) * 255);
+  return byte >= 255 ? base : `${base}${byte.toString(16).padStart(2, "0")}`;
 }
 
 export function resolveColor(value: string, dark: boolean): number {
   if (value === "ink" || value === "paper") {
     return THEME_COLORS[value][dark ? "dark" : "light"];
   }
-  return HEX.test(value) ? Number.parseInt(value.slice(1), 16) : THEME_COLORS.ink.light;
+  return HEX.test(value) ? Number.parseInt(value.slice(1, 7), 16) : THEME_COLORS.ink.light;
 }
 
 export function colorToCss(value: string, dark: boolean): string {
-  return toCss(resolveColor(value, dark));
+  const alpha = colorAlpha(value);
+  const css = toCss(resolveColor(value, dark));
+  return alpha < 1
+    ? `${css}${Math.round(alpha * 255)
+        .toString(16)
+        .padStart(2, "0")}`
+    : css;
 }
 
 export function toCss(color: number): string {

@@ -6,7 +6,15 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!src/components/ui"]
+    "includes": [
+      "**",
+      "!src/components/ui",
+      "!src/components/visually-hidden-input.tsx",
+      "!src/hooks/use-as-ref.ts",
+      "!src/hooks/use-isomorphic-layout-effect.ts",
+      "!src/hooks/use-lazy-ref.ts",
+      "!src/lib/compose-refs.ts"
+    ]
   },
   "css": {
     "parser": {

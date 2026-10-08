@@ -44,6 +44,13 @@ export interface Component {
 }
 
 // `style` is validated by the API but parsed again before use (parseStyleObject).
+export interface ProjectColorRecord {
+  id: string;
+  projectId: string;
+  color: string;
+  createdAt: string;
+}
+
 export interface StylePresetRecord {
   id: string;
   projectId: string;

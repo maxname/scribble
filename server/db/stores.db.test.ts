@@ -6,6 +6,7 @@ import { formatDocumentName } from "../documents.ts";
 import { createDocumentStore } from "../storage.ts";
 import { getDocumentAccess, listProjectDocumentNames } from "./access.ts";
 import { createAsset, deleteAsset, getAssetFile, listAssets } from "./assets.ts";
+import { createColor, deleteColor, listColors } from "./colors.ts";
 import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
 import { StoreError } from "./errors.ts";
 import { changeMember, getProjectRole, listMembers } from "./members.ts";
@@ -370,6 +371,28 @@ describe("document store", () => {
     // A late, debounced store from a connection that was still open.
     await docs.store(name, new Uint8Array([3]));
     expect(await docs.fetch(name)).toBeNull();
+  });
+});
+
+describe("project colours", () => {
+  it("saves each colour once, lists and deletes them per project", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    const other = (await newProject(owner)).project;
+
+    const first = await createColor(pool, project.id, "#E6EEFB", owner.id);
+    expect(first.color).toBe("#e6eefb");
+    expect((await createColor(pool, project.id, "#e6eefb", owner.id)).id).toBe(first.id);
+    await createColor(pool, project.id, "#1e3a6e80", owner.id);
+    expect((await listColors(pool, project.id)).map((c) => c.color)).toEqual([
+      "#e6eefb",
+      "#1e3a6e80",
+    ]);
+    expect(await listColors(pool, other.id)).toEqual([]);
+
+    expect(await deleteColor(pool, other.id, first.id)).toBe(false);
+    expect(await deleteColor(pool, project.id, first.id)).toBe(true);
+    expect(await listColors(pool, project.id)).toHaveLength(1);
   });
 });
 

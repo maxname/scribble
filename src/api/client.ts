@@ -11,6 +11,7 @@ const CODE_MESSAGES: Record<string, string> = {
   order_mismatch: "Список страниц изменился. Обновите страницу и попробуйте снова.",
   email_taken: "Этот email уже используется другим аккаунтом.",
   preset_limit: "Достигнут лимит стилей в проекте.",
+  color_limit: "Достигнут лимит цветов в проекте.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
   too_large: "Файл больше 512 КБ.",
   user_not_found:
@@ -25,6 +26,7 @@ const NOT_FOUND_MESSAGES: Record<string, string> = {
   component: "Компонент не найден.",
   member: "Участник не найден.",
   preset: "Стиль не найден.",
+  color: "Цвет не найден.",
   asset: "Картинка не найдена.",
 };
 

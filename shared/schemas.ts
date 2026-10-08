@@ -76,10 +76,14 @@ export const MAX_FONT_SIZE = 96;
 export const ICON_SIZES = [16, 24, 32] as const;
 export const ICON_CORNERS = ["bottom-right", "bottom-left", "top-right", "top-left"] as const;
 
-// "ink"/"paper" follow the theme; "auto" (gradients only) is derived from the fill.
+// "ink"/"paper" are the canvas' black and white; "auto" (gradients only) is
+// derived from the fill; #rrggbbaa adds transparency.
 export const colorSchema = z
   .string({ error: "Цвет должен быть строкой" })
-  .regex(/^(ink|paper|#[0-9a-f]{6})$/i, "Цвет должен быть ink, paper или #rrggbb");
+  .regex(
+    /^(ink|paper|#[0-9a-f]{6}([0-9a-f]{2})?)$/i,
+    "Цвет должен быть ink, paper, #rrggbb или #rrggbbaa",
+  );
 export const gradientColorSchema = z.union([z.literal("auto"), colorSchema]);
 
 export const nodeStyleSchema = z.object({
@@ -116,3 +120,11 @@ export const createPresetSchema = z.object({ name: nameSchema, style: nodeStyleS
 // An uploaded image's name (its file name, shown in the library).
 export const assetNameSchema = nameSchema;
 export type CreatePreset = z.infer<typeof createPresetSchema>;
+
+// A project colour: a fixed colour, optionally with transparency.
+export const createColorSchema = z.object({
+  color: z
+    .string({ error: "Цвет должен быть строкой" })
+    .regex(/^#[0-9a-f]{6}([0-9a-f]{2})?$/i, "Цвет должен быть #rrggbb или #rrggbbaa"),
+});
+export type CreateColor = z.infer<typeof createColorSchema>;

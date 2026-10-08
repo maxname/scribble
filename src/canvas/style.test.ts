@@ -134,3 +134,17 @@ describe("icon style", () => {
     expect(nodeStyleSchema.safeParse({ ...DEFAULT_STYLE, iconSize: 20 }).success).toBe(false);
   });
 });
+
+describe("translucent colours", () => {
+  it("reads, writes and normalizes #rrggbbaa", async () => {
+    const { colorAlpha, withAlpha, normalizeHex, resolveColor, isColor } = await import("./style");
+    expect(isColor("#1e3a6e80")).toBe(true);
+    expect(colorAlpha("#1e3a6e80")).toBeCloseTo(128 / 255);
+    expect(colorAlpha("#1e3a6e")).toBe(1);
+    expect(colorAlpha("ink")).toBe(1);
+    expect(resolveColor("#1e3a6e80", false)).toBe(0x1e3a6e);
+    expect(withAlpha("#1e3a6e", 0.5)).toBe("#1e3a6e80");
+    expect(withAlpha("#1e3a6e40", 1)).toBe("#1e3a6e");
+    expect(normalizeHex("1E3A6E80")).toBe("#1e3a6e80");
+  });
+});

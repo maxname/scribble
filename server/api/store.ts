@@ -11,6 +11,7 @@ import {
   getAssetFile,
   listAssets,
 } from "../db/assets.ts";
+import { type ColorRecord, createColor, deleteColor, listColors } from "../db/colors.ts";
 import {
   type ComponentRecord,
   createComponent,
@@ -86,6 +87,10 @@ export interface ApiStore {
   ): Promise<PresetRecord>;
   deletePreset(projectId: string, presetId: string): Promise<boolean>;
 
+  listColors(projectId: string): Promise<ColorRecord[]>;
+  createColor(projectId: string, color: string, userId: string): Promise<ColorRecord>;
+  deleteColor(projectId: string, colorId: string): Promise<boolean>;
+
   listAssets(projectId: string): Promise<AssetRecord[]>;
   createAsset(
     projectId: string,
@@ -131,6 +136,10 @@ export function createPgStore(pool: Pool): ApiStore {
     createPreset: (projectId, name, style, userId) =>
       createPreset(pool, projectId, name, style, userId),
     deletePreset: (projectId, presetId) => deletePreset(pool, projectId, presetId),
+
+    listColors: (projectId) => listColors(pool, projectId),
+    createColor: (projectId, color, userId) => createColor(pool, projectId, color, userId),
+    deleteColor: (projectId, colorId) => deleteColor(pool, projectId, colorId),
 
     listAssets: (projectId) => listAssets(pool, projectId),
     createAsset: (projectId, name, mime, data, userId) =>

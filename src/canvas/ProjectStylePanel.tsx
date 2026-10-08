@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useCreatePreset, useDeletePreset, usePresets } from "@/api/queries";
 import { NameDialog } from "@/components/name-dialog";
 import { toastError } from "@/lib/notify";
+import { ColorProjectContext } from "./ColorPicker";
 import { ShapeIcons } from "./IconLibrary";
 import { StylePanel, type StylePanelProps } from "./StylePanel";
 import { parseStyleObject, type StylePreset } from "./style";
@@ -33,8 +34,11 @@ export function ProjectStylePanel({ projectId, icons, ...props }: Props) {
     [presets.data],
   );
 
+  const colorProject = useMemo(() => ({ projectId, canEdit: true }), [projectId]);
+
+  // The panel is only shown to editors: they may save project colours.
   return (
-    <>
+    <ColorProjectContext.Provider value={colorProject}>
       <StylePanel
         {...props}
         icons={
@@ -74,6 +78,6 @@ export function ProjectStylePanel({ projectId, icons, ...props }: Props) {
           )
         }
       />
-    </>
+    </ColorProjectContext.Provider>
   );
 }
