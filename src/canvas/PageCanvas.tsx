@@ -13,13 +13,12 @@ import {
   IconZoomOut,
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { usePage, useUploadAssets } from "@/api/queries";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
 import { Icon } from "@/components/icon";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
@@ -50,6 +49,15 @@ const STATUS: Record<Exclude<CollabStatus, "unauthorized">, string> = {
   synced: "Онлайн",
   disconnected: "Переподключение…",
 };
+
+// A small rounded chip on the canvas (connection status, read-only).
+function StatusPill({ children }: { children: ReactNode }) {
+  return (
+    <span className="flex h-6.5 items-center gap-1.75 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-control">
+      {children}
+    </span>
+  );
+}
 
 const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPointer }[] = [
   { tool: "select", label: "Выделение", shortcut: "V", icon: IconPointer },
@@ -225,18 +233,25 @@ export function PageCanvas({
           }}
         />
 
-        <div aria-live="polite" className="absolute top-2 right-2 flex items-center gap-1">
-          {readOnly && status === "synced" && <Badge variant="outline">Только просмотр</Badge>}
-          <Badge variant={status === "synced" ? "secondary" : "outline"}>
-            {status !== "synced" && <Spinner data-icon="inline-start" />}
+        <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
+          {readOnly && status === "synced" && <StatusPill>Только просмотр</StatusPill>}
+          <StatusPill>
+            {status === "synced" ? (
+              <span
+                aria-hidden
+                className="size-1.75 rounded-full bg-success shadow-[0_0_0_3px_color-mix(in_oklab,var(--success)_18%,transparent)]"
+              />
+            ) : (
+              <Spinner className="size-3" />
+            )}
             {STATUS[status]}
-          </Badge>
+          </StatusPill>
         </div>
 
-        <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+        <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-[12px] border bg-card p-1 text-secondary-foreground shadow-toolbar [&_button]:rounded-lg [&_button:disabled]:text-input [&_button:disabled]:opacity-100">
           <ToggleGroup
             aria-label="Инструменты"
-            spacing={1}
+            spacing={0.5}
             value={[state.tool]}
             onValueChange={(value: string[]) => {
               const tool = value[0] as Tool | undefined;
@@ -252,6 +267,7 @@ export function PageCanvas({
                     <ToggleGroupItem
                       value={tool}
                       aria-label={label}
+                      className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
                       disabled={locked && tool !== "select"}
                     />
                   }
@@ -264,7 +280,7 @@ export function PageCanvas({
               </Tooltip>
             ))}
           </ToggleGroup>
-          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Separator orientation="vertical" className="mx-1 h-5 self-center" />
           <Tooltip>
             <TooltipTrigger
               render={
@@ -301,7 +317,7 @@ export function PageCanvas({
               Повторить <Kbd>⇧⌘Z</Kbd>
             </TooltipContent>
           </Tooltip>
-          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Separator orientation="vertical" className="mx-1 h-5 self-center" />
           <Tooltip>
             <TooltipTrigger
               render={
@@ -324,7 +340,7 @@ export function PageCanvas({
               render={
                 <Button
                   variant="ghost"
-                  className="w-14 tabular-nums"
+                  className="min-w-12 px-1.5 font-display text-[13px] font-medium tabular-nums"
                   onClick={() => editorRef.current?.resetZoom()}
                 />
               }
@@ -350,20 +366,21 @@ export function PageCanvas({
               Приблизить <Kbd>⌘ + колесо</Kbd>
             </TooltipContent>
           </Tooltip>
-          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Separator orientation="vertical" className="mx-1 h-5 self-center" />
           <Tooltip>
             <TooltipTrigger
               render={
                 <Button
                   variant="ghost"
-                  size="icon"
                   aria-label="Сохранить в PNG"
+                  className="pr-2.5 pl-2 text-[13px] font-normal"
                   disabled={status !== "synced"}
                   onClick={() => void savePng()}
                 />
               }
             >
-              <Icon icon={IconPhotoDown} />
+              <Icon icon={IconPhotoDown} data-icon="inline-start" />
+              PNG
             </TooltipTrigger>
             <TooltipContent side="top">
               {state.selection ? "Сохранить выделенное в PNG" : "Сохранить страницу в PNG"}{" "}

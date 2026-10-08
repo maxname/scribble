@@ -107,6 +107,8 @@
   --field-inset: inset 0 1px 2px rgb(40 33 29 / 0.05), inset 0 -2px 3px rgb(255 255 255 / 0.2);
   /* Floating layers (popovers, toolbar, dialogs) on top of --panel-shadow. */
   --float-shadow: 0 16px 40px -16px rgb(40 33 29 / 0.3);
+  /* The floating canvas toolbar: a softer drop than popovers. */
+  --toolbar-shadow: 0 8px 24px -12px rgb(40 33 29 / 0.18);
 }
 
 .dark {
@@ -151,10 +153,15 @@
   --control-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.07);
   --field-inset: inset 0 1px 2px rgb(0 0 0 / 0.22), inset 0 -2px 3px rgb(255 255 255 / 0.028);
   --float-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.6);
+  --toolbar-shadow: 0 8px 24px -12px rgb(0 0 0 / 0.5);
 }
 
 @utility shadow-float {
   box-shadow: var(--panel-shadow), var(--float-shadow);
+}
+
+@utility shadow-toolbar {
+  box-shadow: var(--panel-shadow), var(--toolbar-shadow);
 }
 
 @layer base {
