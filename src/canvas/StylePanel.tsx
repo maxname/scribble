@@ -1001,7 +1001,14 @@ function FillSample({ fill }: { fill: FillStyle }) {
 
 function StrokeSample({ dash }: { dash: string }) {
   return (
-    <svg aria-hidden="true" width="22" height="8" className="shrink-0">
+    // Explicit size: toggles resize bare svgs to a 16px square.
+    <svg
+      aria-hidden="true"
+      width="22"
+      height="8"
+      style={{ width: 22, height: 8 }}
+      className="shrink-0"
+    >
       <line
         x1="2"
         y1="4"
