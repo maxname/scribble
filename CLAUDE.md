@@ -20,6 +20,9 @@ registry; permissions are per project: **owner / editor / viewer**.
 - Migrations: `pnpm migrate` (files in `server/migrations/NNNN_name.sql`; never edit an applied file — add a new one)
 - Tests: `pnpm test` (unit, no services needed) · `pnpm test:db` (`*.db.test.ts`, throwaway Postgres DB, needs docker compose) · `pnpm e2e` (live stack: compose + `pnpm start:server`; logs in as the test users)
 - Build / lint / format / typecheck: `pnpm build` · `pnpm lint` · `pnpm format` · `pnpm typecheck`
+- Images: `docker build --target server|web .` (one `Dockerfile`; web = nginx-unprivileged on 8080 with `/config.js` written at start from `SCRIBBLE_API_URL` / `SCRIBBLE_COLLAB_URL` / `SCRIBBLE_OIDC_AUTHORITY` / `SCRIBBLE_OIDC_CLIENT_ID` by `docker/web-config.sh`; the SPA reads it via `src/config.ts`, falling back to `VITE_*` and local defaults; server = Node 24 running the TS sources, `GET /api/health` for probes)
+- Helm: `deploy/helm/scribble` (web + server, ingress `/api` · `/collab` · `/`, PostgreSQL and Redis as Bitnami subcharts or external, Keycloak external); `helm dependency build` then `helm lint` / `helm template`
+- CI/CD (`.github/workflows`): `ci.yml` checks every PR/push (lint, types, tests incl. DB, build, chart, images); `release.yml` runs release-please on main (conventional commits → release PR with CHANGELOG, version bumped in `package.json` and `Chart.yaml` via `release-please-config.json`), and on a release publishes `ghcr.io/<owner>/scribble-server|web` and the chart to `oci://ghcr.io/<owner>/charts`
 
 ## Local services
 - Postgres `localhost:5432`, Redis `localhost:6379`, Keycloak `http://localhost:8080` (admin/admin, dev only)

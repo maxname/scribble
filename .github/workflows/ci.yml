@@ -1,0 +1,74 @@
+# Checks on every pull request and push to main: lint, types, unit and
+# database tests, the web build, the Helm chart and both Docker images.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: scribble
+          POSTGRES_PASSWORD: scribble
+          POSTGRES_DB: scribble
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U scribble"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      # *.db.test.ts create throwaway databases on the service above.
+      - run: pnpm test:db
+      - run: pnpm build
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+      - run: helm dependency build deploy/helm/scribble
+      - run: helm lint deploy/helm/scribble
+      - name: Render with bundled and with external services
+        run: |
+          helm template t deploy/helm/scribble > /dev/null
+          helm template t deploy/helm/scribble \
+            --set postgresql.enabled=false --set externalDatabase.url=postgres://u:p@db/x \
+            --set redis.enabled=false --set externalRedis.host=redis > /dev/null
+
+  docker:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [server, web]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
