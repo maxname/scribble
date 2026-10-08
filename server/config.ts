@@ -2,7 +2,7 @@ export interface ServerConfig {
   host: string;
   port: number;
   databaseUrl: string;
-  redis: { host: string; port: number };
+  redis: { host: string; port: number; password?: string };
   oidc: { issuer: string; clientId: string };
   api: { host: string; port: number; corsOrigins: string[] };
 }
@@ -36,15 +36,17 @@ export function loadConfig(env: Env): ServerConfig {
   const pgPassword = encodeURIComponent(env.POSTGRES_PASSWORD ?? "scribble");
   const pgDb = encodeURIComponent(env.POSTGRES_DB ?? "scribble");
   const pgPort = parsePort(env.POSTGRES_PORT, 5432, "POSTGRES_PORT");
+  const pgHost = env.POSTGRES_HOST ?? "localhost";
 
   return {
     host: env.HOCUSPOCUS_HOST ?? "127.0.0.1",
     port: parsePort(env.HOCUSPOCUS_PORT, 1234, "HOCUSPOCUS_PORT"),
     databaseUrl:
-      env.DATABASE_URL ?? `postgres://${pgUser}:${pgPassword}@localhost:${pgPort}/${pgDb}`,
+      env.DATABASE_URL ?? `postgres://${pgUser}:${pgPassword}@${pgHost}:${pgPort}/${pgDb}`,
     redis: {
       host: env.REDIS_HOST ?? "localhost",
       port: parsePort(env.REDIS_PORT, 6379, "REDIS_PORT"),
+      ...(env.REDIS_PASSWORD ? { password: env.REDIS_PASSWORD } : {}),
     },
     oidc: {
       issuer: env.OIDC_ISSUER ?? "http://localhost:8080/realms/scribble",

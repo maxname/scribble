@@ -52,7 +52,13 @@ export function createApp({ verifyToken, store, notifier, corsOrigins }: AppDeps
     }),
   );
 
+  // Liveness/readiness for orchestrators: no token, no database round trip.
+  app.get("/api/health", (c) => c.json({ status: "ok" }));
+
   app.use("/api/*", async (c, next) => {
+    if (c.req.path === "/api/health") {
+      return next();
+    }
     const token = /^Bearer (.+)$/i.exec(c.req.header("authorization") ?? "")?.[1];
     if (!token) {
       throw unauthorized("missing bearer token");

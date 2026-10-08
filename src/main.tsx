@@ -11,11 +11,12 @@ import { ApiProvider } from "./api/ApiProvider";
 import { ApiError } from "./api/client";
 import { buildOidcConfig } from "./auth/config";
 import { safeReturnTo } from "./auth/returnTo";
+import { config } from "./config";
 import "./index.css";
 
 const oidcConfig = buildOidcConfig({
-  authority: import.meta.env.VITE_OIDC_AUTHORITY ?? "http://localhost:8080/realms/scribble",
-  clientId: import.meta.env.VITE_OIDC_CLIENT_ID ?? "scribble-web",
+  authority: config.oidcAuthority,
+  clientId: config.oidcClientId,
   origin: window.location.origin,
 });
 

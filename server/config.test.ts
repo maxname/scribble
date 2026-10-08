@@ -53,6 +53,22 @@ describe("loadConfig", () => {
     expect(config.redis).toEqual({ host: "cache", port: 6380 });
   });
 
+  it("builds the database URL from its parts, password escaped", () => {
+    expect(
+      loadConfig({
+        POSTGRES_HOST: "db.svc",
+        POSTGRES_USER: "app",
+        POSTGRES_PASSWORD: "p@ss/word",
+        POSTGRES_DB: "scribble",
+      }).databaseUrl,
+    ).toBe("postgres://app:p%40ss%2Fword@db.svc:5432/scribble");
+  });
+
+  it("passes a Redis password when set", () => {
+    expect(loadConfig({ REDIS_PASSWORD: "s3cret" }).redis.password).toBe("s3cret");
+    expect(loadConfig({ REDIS_PASSWORD: "" }).redis).not.toHaveProperty("password");
+  });
+
   it("rejects invalid ports", () => {
     expect(() => loadConfig({ HOCUSPOCUS_PORT: "abc" })).toThrow(/HOCUSPOCUS_PORT/);
     expect(() => loadConfig({ REDIS_PORT: "70000" })).toThrow(/REDIS_PORT/);

@@ -1,8 +1,9 @@
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { useAuth } from "react-oidc-context";
+import { config } from "@/config";
 import { type ApiClient, createApiClient } from "./client";
 
-const API_URL = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:3000";
+const API_URL = config.apiUrl;
 
 const ApiContext = createContext<ApiClient | null>(null);
 

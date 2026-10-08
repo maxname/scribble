@@ -60,6 +60,13 @@ async function errorOf(response: Response) {
 }
 
 describe("authentication", () => {
+  it("answers the health check without a token", async () => {
+    const { request } = setup(stubStore());
+    const response = await request("GET", "/api/health", undefined, "");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok" });
+  });
+
   it("rejects requests without a bearer token", async () => {
     const { request } = setup(stubStore());
     const response = await request("GET", "/api/me", undefined, "");

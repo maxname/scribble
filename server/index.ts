@@ -43,7 +43,11 @@ const collabServer = new Server<CollabContext>({
   port: config.port,
   stopOnSignals: false, // shutdown below closes both listeners and the pool
   extensions: [
-    new Redis({ host: config.redis.host, port: config.redis.port }),
+    new Redis({
+      host: config.redis.host,
+      port: config.redis.port,
+      ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
+    }),
     new Database({
       fetch: ({ documentName }) => documents.fetch(documentName),
       store: ({ documentName, state, document }) =>
