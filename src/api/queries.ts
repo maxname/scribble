@@ -86,6 +86,25 @@ export function useSetProjectCover(projectId: string) {
   );
 }
 
+export interface ExportSummary {
+  pages: { id: string; name: string; bytes: number }[];
+  icons: { count: number; bytes: number };
+  presets: number;
+  colors: number;
+  documentBytes: number;
+}
+
+// What the export dialog shows (fetched when it opens).
+export function useExportSummary(projectId: string, enabled: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: ["projects", projectId, "export-summary"],
+    queryFn: () => api.get<ExportSummary>(`/projects/${projectId}/export/summary`),
+    enabled,
+    staleTime: 0,
+  });
+}
+
 export function useDeleteProject() {
   const api = useApi();
   return useApiMutation(

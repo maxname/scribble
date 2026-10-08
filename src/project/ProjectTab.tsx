@@ -1,5 +1,6 @@
 import {
   IconDots,
+  IconDownload,
   IconLayoutSidebar,
   IconLock,
   IconLogout,
@@ -115,7 +116,9 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const sidebar = usePanelRef();
   const [collapsed, setCollapsed] = useState(false);
   const presence = useProjectPresence(project.id, pageId);
-  const [dialog, setDialog] = useState<"share" | "rename" | "delete" | "leave" | null>(null);
+  const [dialog, setDialog] = useState<"share" | "rename" | "delete" | "leave" | "export" | null>(
+    null,
+  );
 
   const tab = useTabs((state) => state.tabs.find((item) => item.projectId === project.id));
   const isOwner = project.role === "owner";
@@ -211,6 +214,10 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
                     Переименовать проект
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuItem onClick={() => setDialog("export")}>
+                  <Icon icon={IconDownload} />
+                  Экспортировать проект…
+                </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => actions.close(project.id)}>
                   <Icon icon={IconX} />
                   Закрыть вкладку
@@ -279,6 +286,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
       <ProjectDialogs
         project={project}
         action={dialog === "share" ? null : dialog}
+        pageId={pageId}
         onClose={() => setDialog(null)}
       />
     </div>

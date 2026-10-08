@@ -10,6 +10,10 @@ describe("pngFileName", () => {
     expect(pngFileName('  DEV / TEST: "схема"\n v2 ')).toBe("DEV TEST схема v2.png");
   });
 
+  it("keeps words apart a slash separated", () => {
+    expect(pngFileName("пользователей/источников")).toBe("пользователей источников.png");
+  });
+
   it("falls back when there is no usable name", () => {
     expect(pngFileName(undefined)).toBe("scribble.png");
     expect(pngFileName(" /:* ")).toBe("scribble.png");

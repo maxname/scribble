@@ -562,6 +562,13 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // Frames on the page itself, in z-order, with their names.
+  topFrames(): { id: string; name: string }[] {
+    return this.nodes
+      .filter((node) => node.type === "frame" && !this.tree.parent.has(node.id))
+      .map((node) => ({ id: node.id, name: node.text.trim().split("\n")[0] || "Фрейм" }));
+  }
+
   hasNode(id: string): boolean {
     return this.ready && this.nodes.some((node) => node.id === id);
   }
@@ -866,12 +873,14 @@ export class CanvasEditor {
   // light theme on a transparent background, cropped to what is drawn, line
   // gaps only where exported lines cross, at EXPORT_SCALE. Null when there is
   // nothing to export.
-  async exportPng(): Promise<Blob | null> {
+  // `ids`: these nodes instead of the selection (the project's PNG archive).
+  async exportPng(ids?: readonly string[]): Promise<Blob | null> {
     if (!this.ready) {
       return null;
     }
     // A selected frame comes with its content.
-    const nodes = this.selectedIds.length > 0 ? this.withContent(this.selectedIds) : this.nodes;
+    const picked = ids ?? this.selectedIds;
+    const nodes = picked.length > 0 ? this.withContent([...picked]) : this.nodes;
     if (nodes.length === 0) {
       return null;
     }

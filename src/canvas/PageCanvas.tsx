@@ -30,6 +30,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { coverFrameId } from "@/home/thumbnails";
+import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
 import { useActivePage } from "./active-page";
@@ -67,15 +68,6 @@ const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPoi
 ];
 
 const ZOOM_STEP = 1.25;
-
-function download(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 // The page's infinite canvas: opens the page document with the user's
 // permissions and mounts the Pixi editor on it. `canEdit` (the project role)

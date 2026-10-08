@@ -18,6 +18,7 @@ const EXPECTED: Record<Action, Record<Role, boolean>> = {
   "project:rename": { owner: true, editor: false, viewer: false },
   "project:delete": { owner: true, editor: false, viewer: false },
   "project:cover": { owner: true, editor: true, viewer: false },
+  "project:export": { owner: true, editor: true, viewer: true },
   "member:list": { owner: true, editor: true, viewer: true },
   "member:add": { owner: true, editor: false, viewer: false },
   "member:update": { owner: true, editor: false, viewer: false },

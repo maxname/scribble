@@ -2,6 +2,7 @@ import {
   IconChevronDown,
   IconClock,
   IconDots,
+  IconDownload,
   IconLayoutGrid,
   IconList,
   IconLogout,
@@ -359,6 +360,10 @@ function ProjectMenu({
                 <Icon icon={IconPencil} />
                 Переименовать
               </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onAction(project, "export")}>
+                <Icon icon={IconDownload} />
+                Экспортировать…
+              </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
@@ -369,12 +374,21 @@ function ProjectMenu({
             </DropdownMenuGroup>
           </>
         ) : (
-          <DropdownMenuGroup>
-            <DropdownMenuItem variant="destructive" onClick={() => onAction(project, "leave")}>
-              <Icon icon={IconLogout} />
-              Покинуть проект
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
+          <>
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={() => onAction(project, "export")}>
+                <Icon icon={IconDownload} />
+                Экспортировать…
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem variant="destructive" onClick={() => onAction(project, "leave")}>
+                <Icon icon={IconLogout} />
+                Покинуть проект
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

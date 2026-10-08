@@ -1,8 +1,19 @@
 import type { Hono } from "hono";
-import { coverBodySchema, nameBodySchema } from "../../../shared/schemas.ts";
+import { projectFileName } from "../../../shared/project-file.ts";
+import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
+import { buildProjectFile } from "../../export.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { notFound } from "../errors.ts";
 import { parseInput } from "../validate.ts";
+
+// A uuid from the query string; anything else names nothing (404).
+function queryId(value: string): string {
+  const result = uuidSchema.safeParse(value);
+  if (!result.success) {
+    throw notFound("page");
+  }
+  return result.data;
+}
 
 export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: RouteDeps) {
   app.get("/api/me", (c) => c.json(c.get("user")));
@@ -42,6 +53,35 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
     const { frameId } = parseInput(coverBodySchema, await readBody(c));
     await store.setProjectCover(projectId, frameId);
     return c.body(null, 204);
+  });
+
+  app.get("/api/projects/:pid/export/summary", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "project:export");
+    return c.json(await store.getExportSummary(projectId));
+  });
+
+  // The .scribble file. ?page=<id> exports one page; ?icons=0 / ?styles=0
+  // leave the icons / project styles out.
+  app.get("/api/projects/:pid/export", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "project:export");
+    const page = c.req.query("page");
+    const data = await store.loadExport(projectId, {
+      pageId: page === undefined ? undefined : queryId(page),
+      icons: c.req.query("icons") !== "0",
+      styles: c.req.query("styles") !== "0",
+    });
+    if (!data) {
+      throw notFound(page === undefined ? "project" : "page");
+    }
+    const file = buildProjectFile(data);
+    const name = projectFileName(data.name);
+    return c.body(file as Uint8Array<ArrayBuffer>, 200, {
+      "content-type": "application/zip",
+      "content-disposition": `attachment; filename="project.scribble"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "cache-control": "no-store",
+    });
   });
 
   app.delete("/api/projects/:pid", async (c) => {

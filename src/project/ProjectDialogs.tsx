@@ -6,17 +6,21 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { NameDialog } from "@/components/name-dialog";
 import { toastError } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
+import { ExportDialog } from "./ExportDialog";
 
-export type ProjectAction = "rename" | "delete" | "leave";
+export type ProjectAction = "rename" | "delete" | "leave" | "export";
 
-// Rename, delete and leave a project: from its tab and from the Home list.
+// Rename, delete, leave and export a project: from its tab and from the
+// Home list. `pageId`: the page open in the project (export offers it alone).
 export function ProjectDialogs({
   project,
   action,
+  pageId,
   onClose,
 }: {
   project: Project;
   action: ProjectAction | null;
+  pageId?: string;
   onClose(): void;
 }) {
   const actions = useTabActions();
@@ -28,6 +32,12 @@ export function ProjectDialogs({
 
   return (
     <>
+      <ExportDialog
+        project={project}
+        pageId={pageId}
+        open={action === "export"}
+        onOpenChange={onOpenChange}
+      />
       <NameDialog
         open={action === "rename"}
         onOpenChange={onOpenChange}
