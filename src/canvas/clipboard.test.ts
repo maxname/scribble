@@ -3,6 +3,7 @@ import {
   assignCopyIds,
   clipboardText,
   parseClipboard,
+  placeBeside,
   placeCopies,
   serializeNodes,
 } from "./clipboard";
@@ -68,6 +69,33 @@ describe("placeCopies", () => {
     const far = { ...box, x: 5000, y: 5000 };
     const [copy] = placeCopies([far], viewport, 1);
     expect(copy).toMatchObject({ x: 352, y: 272 });
+  });
+});
+
+describe("placeBeside", () => {
+  const frame: StyledNode = { ...box, id: "f", type: "frame", x: 0, y: 0, width: 400, height: 288 };
+  const child: StyledNode = { ...box, id: "c", parent: "f" };
+
+  it("puts the copy to the right, a gap away, content along", () => {
+    const [f, c] = placeBeside([frame, child], []);
+    expect(f).toMatchObject({ x: 464, y: 0 });
+    expect(c).toMatchObject({ x: 32 + 464, y: 48 });
+  });
+
+  it("skips past what is in the way, or goes below when that is nearer", () => {
+    const right = { x: 464, y: 0, width: 400, height: 288 };
+    expect(placeBeside([frame], [right])[0]).toMatchObject({ x: 0, y: 352 });
+    const narrow = { x: 464, y: 0, width: 96, height: 96 };
+    const below = { x: 0, y: 352, width: 400, height: 288 };
+    expect(placeBeside([frame], [narrow, below])[0]).toMatchObject({ x: 624, y: 0 });
+  });
+
+  it("keeps the gap from neighbours", () => {
+    // Both spots next to it are a little short of room: below, the copy
+    // moves on just past the small block, a gap away from it.
+    const near = { x: 832, y: 192, width: 96, height: 96 };
+    const under = { x: 0, y: 352, width: 16, height: 16 };
+    expect(placeBeside([frame], [near, under])[0]).toMatchObject({ x: 0, y: 432 });
   });
 });
 

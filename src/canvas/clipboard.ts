@@ -3,6 +3,7 @@
 // text (the labels) for other apps. Pasted data is untrusted and re-validated.
 import { type NewNode, parseNodeFields, type StyledNode } from "./doc";
 import { type Binding, type Box, GRID, moveNode, nodeBounds } from "./geometry";
+import { unionBounds } from "./selection";
 
 export const CLIPBOARD_TYPE = "application/x-scribble+json";
 const VERSION = 1;
@@ -77,6 +78,52 @@ export function placeCopies(nodes: readonly StyledNode[], viewport: Box, step: n
         viewport.x + (viewport.width - group.width) / 2 - left,
         viewport.y + (viewport.height - group.height) / 2 - top,
       ];
+  return nodes.map((node) => {
+    const { id, ...moved } = moveNode(node, dx, dy);
+    return { ...moved, sourceId: id };
+  });
+}
+
+// The gap kept round a frame copy (room for the frame name above it, too).
+export const BESIDE_GAP = GRID * 4;
+
+// Where a duplicated frame lands: right next to the originals, or right
+// below them when that spot is taken, or else whichever free spot further
+// along is nearer — the copy kept `BESIDE_GAP` away from `obstacles` (the
+// nodes around it on the same level).
+export function placeBeside(nodes: readonly StyledNode[], obstacles: readonly Box[]): Copy[] {
+  const group = unionBounds(nodes.map(nodeBounds));
+  if (!group) {
+    return [];
+  }
+  const gap = BESIDE_GAP;
+  const blocking = (box: Box) =>
+    obstacles.filter((o) =>
+      intersects(box, {
+        x: o.x - gap,
+        y: o.y - gap,
+        width: o.width + 2 * gap,
+        height: o.height + 2 * gap,
+      }),
+    );
+  // Slides the copy along one axis until nothing is in the way.
+  const slide = (axis: "x" | "y") => {
+    const size = axis === "x" ? group.width : group.height;
+    let at = (axis === "x" ? group.x : group.y) + size + gap;
+    for (;;) {
+      const box = { ...group, [axis]: at };
+      const hits = blocking(box);
+      if (hits.length === 0) {
+        // On the grid, never closer than the gap.
+        return Math.ceil((at - (axis === "x" ? group.x : group.y)) / GRID) * GRID;
+      }
+      at = Math.max(...hits.map((o) => (axis === "x" ? o.x + o.width : o.y + o.height))) + gap;
+    }
+  };
+  // How much further each goes than the spot right next to the originals.
+  const right = slide("x");
+  const down = slide("y");
+  const [dx, dy] = right - group.width <= down - group.height ? [right, 0] : [0, down];
   return nodes.map((node) => {
     const { id, ...moved } = moveNode(node, dx, dy);
     return { ...moved, sourceId: id };

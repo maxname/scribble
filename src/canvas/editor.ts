@@ -8,6 +8,7 @@ import {
   type Copy,
   clipboardText,
   parseClipboard,
+  placeBeside,
   placeCopies,
   serializeNodes,
 } from "./clipboard";
@@ -746,11 +747,32 @@ export class CanvasEditor {
   }
 
   // Copies the selection next to itself and selects the copies (⌘/Ctrl+D).
+  // Frames go to the nearest free spot to the right or below (shown if that
+  // is out of view); other nodes a grid step down-right.
   duplicateSelection(): void {
     const nodes = this.withContent(this.selectedIds);
-    if (nodes.length > 0 && !this.options.readOnly) {
-      this.addCopies(placeCopies(nodes, this.visibleWorld(), 1));
+    if (nodes.length === 0 || this.options.readOnly) {
+      return;
     }
+    const frame = nodes.find((node) => node.type === "frame" && this.selectedIds.includes(node.id));
+    if (!frame) {
+      this.addCopies(placeCopies(nodes, this.visibleWorld(), 1));
+      return;
+    }
+    // In the way: what sits on the same level (inside the same frame, or on
+    // the page), lines left out.
+    const level = this.tree.parent.get(frame.id);
+    const copied = new Set(nodes.map((node) => node.id));
+    const obstacles = this.nodes
+      .filter(
+        (node) =>
+          node.type !== "line" && !copied.has(node.id) && this.tree.parent.get(node.id) === level,
+      )
+      .map(nodeBounds);
+    this.addCopies(placeBeside(nodes, obstacles));
+    this.reveal(this.selectedIds);
+    this.render();
+    this.emit();
   }
 
   deleteSelection(): void {
