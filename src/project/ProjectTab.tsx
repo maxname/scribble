@@ -264,7 +264,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
           collapsible
           collapsedSize={0}
           onResize={(size) => setCollapsed(size.inPixels === 0)}
-          className="bg-muted/20"
+          className="bg-sidebar"
         >
           <PagesSidebar
             projectId={project.id}

@@ -77,16 +77,18 @@ function LibraryGrid({
   onPick,
   draggable,
   onDelete,
+  compact,
 }: {
   projectId: string;
   assets: AssetRecord[];
+  compact?: boolean;
   picked?: readonly string[];
   onPick?(asset: AssetRecord): void;
   draggable?: boolean;
   onDelete?(asset: AssetRecord): void;
 }) {
   return (
-    <ul className="grid grid-cols-5 gap-1">
+    <ul className={cn("grid gap-1", compact ? "grid-cols-6" : "grid-cols-5")}>
       {assets.map((asset) => (
         <li key={asset.id} className="group/asset relative">
           <Tooltip>
@@ -103,14 +105,21 @@ function LibraryGrid({
                   }}
                   onClick={() => onPick?.(asset)}
                   className={cn(
-                    "flex aspect-square w-full items-center justify-center rounded-md border bg-background p-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/30",
+                    "flex w-full items-center justify-center border p-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
+                    compact
+                      ? "h-8.5 rounded-[7px] bg-card hover:border-input"
+                      : "aspect-square rounded-md bg-background hover:bg-muted",
                     picked.includes(asset.id) && "border-primary bg-muted",
                     draggable && "cursor-grab",
                   )}
                 />
               }
             >
-              <AssetImage projectId={projectId} assetId={asset.id} className="size-6" />
+              <AssetImage
+                projectId={projectId}
+                assetId={asset.id}
+                className={compact ? "size-5" : "size-6"}
+              />
             </TooltipTrigger>
             <TooltipContent>{asset.name}</TooltipContent>
           </Tooltip>
@@ -235,29 +244,30 @@ export function IconLibrarySection({
       {assets.isPending ? (
         <Skeleton className="my-1 h-8" />
       ) : assets.data?.length ? (
-        <div className="px-1 py-1">
+        <div className="px-1 pt-0.5">
           <LibraryGrid
             projectId={projectId}
             assets={assets.data}
+            compact
             draggable={canEdit}
             onDelete={canEdit ? setDeleting : undefined}
           />
         </div>
       ) : (
-        <p className="px-2 py-1 text-sm text-muted-foreground">
+        <p className="px-1 py-1 text-[13px] text-muted-foreground">
           Картинок пока нет. Загрузите PNG или SVG и перетащите на блок.
         </p>
       )}
       {canEdit && (
-        <Button
-          variant="ghost"
-          className="w-full justify-start text-muted-foreground"
+        <button
+          type="button"
           disabled={picker.pending}
           onClick={picker.open}
+          className="mx-1 mt-2 flex h-8 w-[calc(100%-0.5rem)] items-center justify-center gap-1.5 rounded-lg border border-input border-dashed text-[13px] text-muted-foreground outline-none transition-colors hover:border-ring/60 hover:bg-card hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
         >
-          <Icon icon={IconPhotoPlus} data-icon="inline-start" />
+          <Icon icon={IconPhotoPlus} className="size-4" />
           Загрузить
-        </Button>
+        </button>
       )}
       {picker.element}
       <ConfirmDialog

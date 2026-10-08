@@ -14,6 +14,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import {
+  useAssets,
   useComponents,
   useCreatePage,
   useDeletePage,
@@ -66,6 +67,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
   const deletePage = useDeletePage(projectId);
   const [renaming, setRenaming] = useState<Page | null>(null);
   const [deleting, setDeleting] = useState<Page | null>(null);
+  const assets = useAssets(projectId);
 
   const addPage = () => {
     const name = `Страница ${(pages?.length ?? 0) + 1}`;
@@ -96,9 +98,9 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
 
   return (
     <ScrollArea className="h-full">
-      <div className="flex flex-col gap-1 p-2">
+      <div className="flex flex-col p-2">
         <Collapsible defaultOpen>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center">
             <SectionTrigger>Страницы</SectionTrigger>
             {canEdit && (
               <Tooltip>
@@ -106,7 +108,8 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
                   render={
                     <Button
                       variant="ghost"
-                      size="icon-sm"
+                      size="icon-xs"
+                      className="rounded-md text-muted-foreground [&_svg]:size-3.5"
                       aria-label="Добавить страницу"
                       disabled={createPage.isPending}
                       onClick={addPage}
@@ -121,12 +124,12 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
           </div>
           <CollapsibleContent>
             {pages === undefined ? (
-              <div className="flex flex-col gap-1 py-1">
-                <Skeleton className="h-8" />
-                <Skeleton className="h-8" />
+              <div className="flex flex-col gap-px">
+                <Skeleton className="h-7.5" />
+                <Skeleton className="h-7.5" />
               </div>
             ) : (
-              <nav aria-label="Страницы" className="flex flex-col gap-px py-1">
+              <nav aria-label="Страницы" className="flex flex-col gap-px">
                 {pages.map((page, index) => (
                   <PageRow
                     key={page.id}
@@ -145,10 +148,12 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
           </CollapsibleContent>
         </Collapsible>
 
+        <SectionDivider />
         <ComponentsSection projectId={projectId} />
+        <SectionDivider />
 
         <Collapsible defaultOpen>
-          <SectionTrigger>Иконки проекта</SectionTrigger>
+          <SectionTrigger count={assets.data?.length}>Иконки проекта</SectionTrigger>
           <CollapsibleContent>
             <IconLibrarySection projectId={projectId} canEdit={canEdit} />
           </CollapsibleContent>
@@ -216,16 +221,18 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
   const row = (
     <div
       className={cn(
-        "group/page flex h-8 items-center gap-1 rounded-md pr-1 pl-2 text-sm",
-        active ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60",
+        "group/page flex h-7.5 items-center gap-1 rounded-[7px] pr-1 pl-2.5 text-[13px]",
+        active
+          ? "bg-sidebar-accent font-medium text-foreground"
+          : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
       )}
     >
       <Link
         to={projectPath(projectId, page.id)}
         aria-current={active ? "page" : undefined}
-        className="flex min-w-0 flex-1 items-center gap-1.5 outline-none focus-visible:underline"
+        className="flex min-w-0 flex-1 items-center gap-2 self-stretch outline-none focus-visible:underline"
       >
-        <Icon icon={IconFile} className="size-4 shrink-0" />
+        <Icon icon={IconFile} className={cn("size-3.5 shrink-0", active && "text-primary")} />
         <span className="truncate">{page.name}</span>
       </Link>
       {canEdit && (
@@ -234,9 +241,9 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
             render={
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={`Действия со страницей ${page.name}`}
-                className="opacity-0 group-hover/page:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+                className="rounded-md text-muted-foreground opacity-0 group-hover/page:opacity-100 hover:bg-card focus-visible:opacity-100 aria-expanded:bg-card aria-expanded:opacity-100 aria-expanded:shadow-control [&_svg]:size-3.5"
               />
             }
           >
@@ -318,24 +325,24 @@ function ComponentsSection({ projectId }: { projectId: string }) {
   const components = useComponents(projectId);
   return (
     <Collapsible defaultOpen>
-      <SectionTrigger>Компоненты</SectionTrigger>
+      <SectionTrigger count={components.data?.length}>Компоненты</SectionTrigger>
       <CollapsibleContent>
         {components.isPending ? (
-          <Skeleton className="my-1 h-8" />
+          <Skeleton className="h-7.5" />
         ) : components.data?.length ? (
-          <ul className="flex flex-col gap-px py-1">
+          <ul className="flex flex-col gap-px">
             {components.data.map((component) => (
               <li
                 key={component.id}
-                className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground"
+                className="flex h-7.5 items-center gap-2 rounded-[7px] px-2.5 text-[13px] text-muted-foreground"
               >
-                <Icon icon={IconComponents} className="size-4 shrink-0" />
+                <Icon icon={IconComponents} className="size-3.5 shrink-0" />
                 <span className="truncate">{component.name}</span>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-1 text-sm text-muted-foreground">
+          <p className="px-1 py-1 text-[13px] text-muted-foreground">
             Компонентов пока нет. Элементы холста можно превратить в компоненты для повторного
             использования.
           </p>
@@ -345,15 +352,21 @@ function ComponentsSection({ projectId }: { projectId: string }) {
   );
 }
 
-// Section header that folds its list; the chevron shows the state.
-function SectionTrigger({ children }: { children: string }) {
+// Section header that folds its list; the chevron shows the state, the
+// optional count sits on the right.
+function SectionTrigger({ children, count }: { children: string; count?: number }) {
   return (
-    <CollapsibleTrigger className="group/section flex h-7 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30">
+    <CollapsibleTrigger className="group/section flex h-7 w-full min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
       <Icon
         icon={IconChevronRight}
-        className="size-3.5 transition-transform group-aria-expanded/section:rotate-90"
+        className="size-3 transition-transform group-aria-expanded/section:rotate-90"
       />
-      {children}
+      <span className="flex-1 text-left text-foreground">{children}</span>
+      {count !== undefined && <span className="font-medium tabular-nums">{count}</span>}
     </CollapsibleTrigger>
   );
+}
+
+function SectionDivider() {
+  return <div aria-hidden className="mx-1 my-2 h-px bg-sidebar-border" />;
 }
