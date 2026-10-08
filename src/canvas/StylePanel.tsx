@@ -22,7 +22,6 @@ import {
   IconWand,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useTheme } from "next-themes";
 import { type CSSProperties, type ReactNode, useEffect, useId, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -259,7 +258,8 @@ export function StylePanel({
   frame,
   onConvertToFrame,
 }: StylePanelProps) {
-  const dark = useTheme().resolvedTheme === "dark";
+  // Swatches show the print colours the canvas draws in both themes.
+  const dark = false;
   const isLine = target === "line";
   const isFrame = target === "frame";
   const isBlock = target === "rect" || target === "ellipse" || target === "triangle";

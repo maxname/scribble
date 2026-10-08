@@ -15,9 +15,9 @@ import {
 
 describe("colors", () => {
   it("inverts only the theme colors in dark mode", () => {
-    expect(resolveColor("ink", false)).toBe(0x000000);
-    expect(resolveColor("ink", true)).toBe(0xfafafa);
-    expect(resolveColor("paper", true)).toBe(0x09090b);
+    expect(resolveColor("ink", false)).toBe(0x28211d);
+    expect(resolveColor("ink", true)).toBe(0xece6e3);
+    expect(resolveColor("paper", true)).toBe(0x140f0c);
     expect(resolveColor("#3b82f6", true)).toBe(0x3b82f6);
     expect(colorToCss("#3B82F6", false)).toBe("#3b82f6");
   });
@@ -103,13 +103,13 @@ describe("resolveTextColor", () => {
   const pastel = { ...DEFAULT_STYLE, fillStyle: "solid" as const, fillColor: "#eaf2fd" };
 
   it("keeps default text readable on light fills in both themes", () => {
-    expect(resolveTextColor(pastel, false)).toBe(0x000000);
-    expect(resolveTextColor(pastel, true)).toBe(0x000000);
-    expect(resolveTextColor({ ...pastel, fillColor: "#333333" }, false)).toBe(0xfafafa);
+    expect(resolveTextColor(pastel, false)).toBe(0x28211d);
+    expect(resolveTextColor(pastel, true)).toBe(0x28211d);
+    expect(resolveTextColor({ ...pastel, fillColor: "#333333" }, false)).toBe(0xece6e3);
   });
 
   it("follows the theme without a fill and respects explicit colors", () => {
-    expect(resolveTextColor(DEFAULT_STYLE, true)).toBe(0xfafafa);
+    expect(resolveTextColor(DEFAULT_STYLE, true)).toBe(0xece6e3);
     expect(resolveTextColor({ ...pastel, textColor: "#b85450" }, true)).toBe(0xb85450);
   });
 });

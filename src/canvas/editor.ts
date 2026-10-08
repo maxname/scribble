@@ -60,6 +60,7 @@ import {
   boxFromDrag,
   boxHandlePoint,
   type CanvasNode,
+  GRID,
   type Handle,
   hitTest,
   type LineNode,
@@ -165,14 +166,21 @@ const EXPORT_MAX_SIDE = 8192;
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
 const BEND_RADIUS = 4.5; // screen px
-const MIDPOINT_RADIUS = 3; // screen px
 // Segments shorter than this on screen get no midpoint handle.
 const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 // How close a line end must come to a side anchor to attach to it.
 const ANCHOR_REACH = 12; // screen px
 // A label dropped this close to its line snaps back onto it.
 const LABEL_SNAP = 6; // screen px
-const SELECTION = 0x3b82f6;
+// Selection and handles: the theme's ring (violet), on screen only.
+const RING = { light: 0x6d28d9, dark: 0x8b5cf6 };
+const SELECTION_WIDTH = 1.5; // screen px
+const END_HANDLE_SIZE = 9; // screen px
+// Under a selected shape: its size, in a small ring-coloured chip.
+const SIZE_CHIP_FONT = '500 10px "IBM Plex Mono"';
+const SIZE_CHIP_GAP = 7; // screen px
+// Frame names: muted, in the ring colour when selected.
+const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
 // Frame names above frames (screen px).
 const FRAME_LABEL_SIZE = 12;
 const FRAME_LABEL_GAP = 4;
@@ -180,7 +188,7 @@ const FRAME_LABEL_GAP = 4;
 // default style of new shapes is.
 const FRAME_STYLE: NodeStyle = {
   ...DEFAULT_STYLE,
-  strokeColor: "#d4d4d8",
+  strokeColor: "#ddd8d5",
   strokeWidth: 1,
   fillStyle: "solid",
   fillColor: "paper",
@@ -266,6 +274,21 @@ export class CanvasEditor {
   // they are (screen) for hit tests.
   private readonly frameLabels = new Container();
   private readonly frameLabelTexts = new Map<string, Text>();
+  // Behind the name of the frame nodes are being dropped into.
+  private readonly frameLabelChip = new Graphics();
+  private readonly sizeChip = new Container();
+  private readonly sizeChipBg = new Graphics();
+  private readonly sizeChipText = new Text({
+    text: "",
+    style: new TextStyle({
+      fontFamily: FONT_STACKS.mono,
+      fontSize: 10,
+      fontWeight: "500",
+      fill: 0xffffff,
+    }),
+  });
+  // The dot grid painted behind the (transparent) canvas: last CSS applied.
+  private backgroundCss = "";
   private frameLabelRects = new Map<string, Box>();
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
@@ -311,7 +334,8 @@ export class CanvasEditor {
       antialias: true,
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
-      background: canvasBackground(this.options.dark),
+      // The canvas tone and dot grid are CSS on the host (paintBackground).
+      backgroundAlpha: 0,
     });
     if (this.destroyed) {
       this.app.destroy(true, { children: true });
@@ -324,7 +348,9 @@ export class CanvasEditor {
     this.host.appendChild(canvas);
 
     this.world.addChild(this.shapeLayer, this.preview.root);
-    this.app.stage.addChild(this.world, this.frameLabels, this.overlay);
+    this.frameLabels.addChildAt(this.frameLabelChip, 0);
+    this.sizeChip.addChild(this.sizeChipBg, this.sizeChipText);
+    this.app.stage.addChild(this.world, this.frameLabels, this.overlay, this.sizeChip);
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -357,9 +383,9 @@ export class CanvasEditor {
 
     // Labels are rasterized on a canvas, which neither waits for nor triggers
     // web font loading: load the faces, then redraw with the real metrics.
-    void Promise.allSettled(LABEL_FONTS.map((font) => document.fonts.load(font))).then(() =>
-      this.redrawAll(),
-    );
+    void Promise.allSettled(
+      [...LABEL_FONTS, SIZE_CHIP_FONT].map((font) => document.fonts.load(font)),
+    ).then(() => this.redrawAll());
     document.fonts.addEventListener("loadingdone", this.redrawAll);
   }
 
@@ -425,10 +451,41 @@ export class CanvasEditor {
 
   setDark(dark: boolean): void {
     this.options = { ...this.options, dark };
-    if (this.ready) {
-      this.app.renderer.background.color = canvasBackground(dark);
-    }
     this.render();
+  }
+
+  private get ring(): number {
+    return this.options.dark ? RING.dark : RING.light;
+  }
+
+  // The canvas tone and a dot grid that pans and zooms with the camera (every
+  // 32 world px, coarser when zoomed out so dots stay 16+ screen px apart).
+  // CSS behind the transparent canvas: never part of an export.
+  private paintBackground(): void {
+    const { dark } = this.options;
+    let spacing = GRID * 2 * this.camera.zoom;
+    while (spacing < 16) {
+      spacing *= 2;
+    }
+    const x = (((this.camera.x % spacing) + spacing) % spacing) - spacing / 2;
+    const y = (((this.camera.y % spacing) + spacing) % spacing) - spacing / 2;
+    const dot = dark ? "rgb(236 230 227 / 0.13)" : "rgb(40 33 29 / 0.13)";
+    const css = [
+      toCss(canvasBackground(dark)),
+      `radial-gradient(${dot} 1px, transparent 1.2px)`,
+      `${spacing}px ${spacing}px`,
+      `${x}px ${y}px`,
+    ].join("|");
+    if (css === this.backgroundCss) {
+      return;
+    }
+    this.backgroundCss = css;
+    Object.assign(this.host.style, {
+      backgroundColor: toCss(canvasBackground(dark)),
+      backgroundImage: `radial-gradient(${dot} 1px, transparent 1.2px)`,
+      backgroundSize: `${spacing}px ${spacing}px`,
+      backgroundPosition: `${x}px ${y}px`,
+    });
   }
 
   zoomBy(factor: number): void {
@@ -904,10 +961,13 @@ export class CanvasEditor {
     if (!this.ready) {
       return;
     }
-    const { dark } = this.options;
+    // The diagram keeps its print colours in the dark theme (no inversion);
+    // only the canvas, frame names and selection follow the theme.
+    const dark = false;
     const resolution = textResolution(this.camera.zoom, window.devicePixelRatio || 1);
     this.world.position.set(this.camera.x, this.camera.y);
     this.world.scale.set(this.camera.zoom);
+    this.paintBackground();
 
     const alive = new Set<string>();
     for (const node of this.nodes) {
@@ -923,7 +983,7 @@ export class CanvasEditor {
         gaps: this.gaps.get(node.id),
         image: this.image,
         surface:
-          node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(dark)) : undefined,
+          node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(false)) : undefined,
       });
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
@@ -1128,11 +1188,11 @@ export class CanvasEditor {
         fontFamily: FONT_STACKS.sans,
         fontSize: `${FRAME_LABEL_SIZE}px`,
         lineHeight: String(LINE_HEIGHT),
-        fontWeight: "400",
+        fontWeight: "600",
         fontStyle: "normal",
         textDecoration: "none",
         textAlign: "left",
-        color: toCss(SELECTION),
+        color: toCss(this.ring),
         background: toCss(canvasBackground(this.options.dark)),
       });
       return;
@@ -1156,14 +1216,10 @@ export class CanvasEditor {
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
       textAlign: isLine ? "center" : style.textAlign,
-      color: toCss(
-        isLine
-          ? resolveColor(style.textColor, this.options.dark)
-          : resolveTextColor(style, this.options.dark),
-      ),
+      color: toCss(isLine ? resolveColor(style.textColor, false) : resolveTextColor(style, false)),
       // A line's label edits on a patch of canvas colour, like it renders.
       background: isLine
-        ? toCss(this.surfaceOf(node, this.options.dark, canvasBackground(this.options.dark)))
+        ? toCss(this.surfaceOf(node, false, canvasBackground(false)))
         : "transparent",
       borderRadius: isLine ? `${3 * zoom}px` : "0",
       height: "auto",
@@ -1187,7 +1243,7 @@ export class CanvasEditor {
       // Resolved like a real node, so attached ends and routes show while drawing.
       const draft = resolveConnectors([...this.nodes, this.draftNode(interaction)]).at(-1);
       if (draft) {
-        this.preview.draw(draft, this.options.dark, { alpha: 0.6 });
+        this.preview.draw(draft, false, { alpha: 0.6 });
       }
     }
   }
@@ -1208,6 +1264,11 @@ export class CanvasEditor {
         this.frameLabelTexts.delete(id);
       }
     }
+    // While moving nodes: the frame they would be dropped into gets its name
+    // on a ring-coloured chip.
+    const moving = this.interaction;
+    const dropTarget = moving.kind === "move" ? moving.target : null;
+    this.frameLabelChip.clear();
     const rects = new Map<string, Box>();
     for (const frame of frames) {
       let text = this.frameLabelTexts.get(frame.id);
@@ -1217,13 +1278,22 @@ export class CanvasEditor {
         this.frameLabels.addChild(text);
       }
       const selected = this.selectedIds.includes(frame.id);
-      const fill = selected ? SELECTION : dark ? 0xa1a1aa : 0x71717a;
+      const dropping = frame.id === dropTarget;
+      const fill = dropping
+        ? 0xffffff
+        : selected
+          ? this.ring
+          : dark
+            ? FRAME_LABEL_COLOR.dark
+            : FRAME_LABEL_COLOR.light;
+      const fontWeight = selected || dropping ? "600" : "500";
       const name = frame.text.trim().split("\n")[0] || "Фрейм";
       if (text.text !== name) text.text = name;
-      if (text.style.fill !== fill) {
+      if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
         text.style = new TextStyle({
           fontFamily: FONT_STACKS.sans,
           fontSize: FRAME_LABEL_SIZE,
+          fontWeight,
           fill,
         });
       }
@@ -1231,6 +1301,12 @@ export class CanvasEditor {
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
       text.position.set(corner.x, corner.y - text.height - FRAME_LABEL_GAP);
       text.visible = frame.id !== this.editingId;
+      if (dropping && text.visible) {
+        this.frameLabelChip
+          .roundRect(text.x - 8, text.y - (20 - text.height) / 2 - 2, text.width + 16, 20, 5)
+          .fill({ color: this.ring });
+        text.position.y -= 2;
+      }
       if (text.visible) {
         rects.set(frame.id, { x: text.x, y: text.y, width: text.width, height: text.height });
       }
@@ -1248,8 +1324,14 @@ export class CanvasEditor {
         const box = nodeBounds(frame);
         const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
         this.overlay
-          .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
-          .stroke({ width: 2, color: SELECTION });
+          .rect(
+            topLeft.x - 1,
+            topLeft.y - 1,
+            box.width * this.camera.zoom + 2,
+            box.height * this.camera.zoom + 2,
+          )
+          .fill({ color: this.ring, alpha: 0.04 })
+          .stroke({ width: 2, color: this.ring, alignment: 1 });
       }
     }
     const nodes = this.selectedNodes();
@@ -1262,12 +1344,12 @@ export class CanvasEditor {
             path.flatMap((p) => [p.x, p.y]),
             false,
           )
-          .stroke({ width: 1, color: SELECTION });
+          .stroke({ width: single ? 2 : SELECTION_WIDTH, color: this.ring, join: "round" });
         if (single && !this.options.readOnly) {
           this.drawLineHandles(node, path);
         }
       } else {
-        this.strokeScreenBox(nodeBounds(node));
+        this.strokeScreenBox(nodeBounds(node), 1, node.type === "frame" ? 0 : 5);
         if (single) {
           for (const handle of BOX_HANDLES) {
             this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));
@@ -1275,12 +1357,19 @@ export class CanvasEditor {
         }
       }
     }
+    const shapes = nodes.filter((node) => node.type !== "line");
     if (nodes.length > 1) {
       const group = unionBounds(nodes.map(nodeBounds));
       if (group) {
-        this.strokeScreenBox(group, 4);
+        this.strokeScreenBox(group, 4, 5);
       }
     }
+    this.renderSizeChip(
+      shapes.length === nodes.length && shapes.length > 0
+        ? unionBounds(shapes.map(nodeBounds))
+        : null,
+      nodes.length > 1 ? 4 : 1,
+    );
     this.renderConnectTarget();
     const interaction = this.interaction;
     if (interaction.kind === "marquee") {
@@ -1288,8 +1377,8 @@ export class CanvasEditor {
       const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
       this.overlay
         .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
-        .fill({ color: SELECTION, alpha: 0.08 })
-        .stroke({ width: 1, color: SELECTION });
+        .fill({ color: this.ring, alpha: 0.08 })
+        .stroke({ width: SELECTION_WIDTH, color: this.ring });
     }
   }
 
@@ -1301,7 +1390,7 @@ export class CanvasEditor {
     if (!target || !shape) {
       return;
     }
-    this.strokeScreenBox(nodeBounds(shape), 2);
+    this.strokeScreenBox(nodeBounds(shape), 2, 5);
     const anchors = anchorPoints(shape);
     for (const side of SIDES) {
       if (side === target.side && target.count) {
@@ -1314,8 +1403,8 @@ export class CanvasEditor {
           const chosen = i === target.slot;
           this.overlay
             .circle(p.x, p.y, chosen ? 5 : 3.5)
-            .fill({ color: chosen ? SELECTION : 0xffffff })
-            .stroke({ width: 1, color: SELECTION });
+            .fill({ color: chosen ? this.ring : 0xffffff })
+            .stroke({ width: SELECTION_WIDTH, color: this.ring });
         }
         continue;
       }
@@ -1323,8 +1412,8 @@ export class CanvasEditor {
       const chosen = target.side === side;
       this.overlay
         .circle(p.x, p.y, chosen ? 5 : 3.5)
-        .fill({ color: chosen ? SELECTION : 0xffffff })
-        .stroke({ width: 1, color: SELECTION });
+        .fill({ color: chosen ? this.ring : 0xffffff })
+        .stroke({ width: SELECTION_WIDTH, color: this.ring });
     }
   }
 
@@ -1430,51 +1519,113 @@ export class CanvasEditor {
       : anchorPoint(shape, binding.side);
   }
 
-  // A world box outlined on screen, optionally grown by `pad` screen px.
-  private strokeScreenBox(box: Box, pad = 0): void {
+  // A world box outlined on screen, optionally grown by `pad` screen px and
+  // with rounded corners.
+  private strokeScreenBox(box: Box, pad = 0, radius = 0): void {
     const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     this.overlay
-      .rect(
+      .roundRect(
         topLeft.x - pad,
         topLeft.y - pad,
         box.width * this.camera.zoom + 2 * pad,
         box.height * this.camera.zoom + 2 * pad,
+        radius,
       )
-      .stroke({ width: 1, color: SELECTION });
+      .stroke({ width: SELECTION_WIDTH, color: this.ring });
   }
 
-  // Ends (squares), bends (circles) and segment midpoints (faint dots that
-  // pull out a new bend).
-  private drawLineHandles(line: StyledLine, path: Point[]): void {
-    if (line.style.routing === "orthogonal") {
-      // The route is automatic; its middle runs can be dragged across.
-      for (const run of this.movableRuns(line)) {
-        const p = worldToScreen(this.camera, run.mid);
-        this.overlay.circle(p.x, p.y, MIDPOINT_RADIUS).fill({ color: SELECTION, alpha: 0.45 });
-      }
-      this.drawHandle(path[0] as Point);
-      this.drawHandle(path.at(-1) as Point);
+  // "W × H" (world px) centred under the selected shapes; hidden for lines.
+  private renderSizeChip(box: Box | null, pad: number): void {
+    this.sizeChip.visible = box !== null;
+    if (!box) {
       return;
     }
-    segmentMidpoints(line).forEach((mid, i) => {
-      const a = path[i] as Point;
-      const b = path[i + 1] as Point;
-      if (
-        Math.hypot(b.x - a.x, b.y - a.y) >= MIN_SEGMENT_FOR_MIDPOINT &&
-        !this.underLabel(line.id, mid)
-      ) {
-        const p = worldToScreen(this.camera, mid);
-        this.overlay.circle(p.x, p.y, MIDPOINT_RADIUS).fill({ color: SELECTION, alpha: 0.45 });
-      }
-    });
-    for (const p of path.slice(1, -1)) {
-      this.overlay
-        .circle(p.x, p.y, BEND_RADIUS)
-        .fill({ color: 0xffffff })
-        .stroke({ width: 1, color: SELECTION });
+    const label = `${Math.round(box.width)} × ${Math.round(box.height)}`;
+    if (this.sizeChipText.text !== label) {
+      this.sizeChipText.text = label;
     }
-    this.drawHandle(path[0] as Point);
-    this.drawHandle(path.at(-1) as Point);
+    this.sizeChipText.resolution = window.devicePixelRatio || 1;
+    const width = this.sizeChipText.width + 10;
+    const height = 16;
+    this.sizeChipBg.clear().roundRect(0, 0, width, height, 4).fill({ color: this.ring });
+    this.sizeChipText.position.set(5, (height - this.sizeChipText.height) / 2);
+    const bottom = worldToScreen(this.camera, {
+      x: box.x + box.width / 2,
+      y: box.y + box.height,
+    });
+    this.sizeChip.position.set(
+      Math.round(bottom.x - width / 2),
+      Math.round(bottom.y + pad + SIZE_CHIP_GAP),
+    );
+  }
+
+  // Ends (squares: filled when attached to a shape), bends (circles) and
+  // capsules on the segments that can be pulled (a new bend, or a middle run
+  // of an orthogonal line moved across).
+  private drawLineHandles(line: StyledLine, path: Point[]): void {
+    if (line.style.routing === "orthogonal") {
+      for (const run of this.movableRuns(line)) {
+        this.drawCapsule(
+          worldToScreen(this.camera, run.mid),
+          run.axis === "x" ? { x: 0, y: 1 } : { x: 1, y: 0 },
+        );
+      }
+    } else {
+      segmentMidpoints(line).forEach((mid, i) => {
+        const a = path[i] as Point;
+        const b = path[i + 1] as Point;
+        const length = Math.hypot(b.x - a.x, b.y - a.y);
+        if (length >= MIN_SEGMENT_FOR_MIDPOINT && !this.underLabel(line.id, mid)) {
+          this.drawCapsule(worldToScreen(this.camera, mid), {
+            x: (b.x - a.x) / length,
+            y: (b.y - a.y) / length,
+          });
+        }
+      });
+      for (const p of path.slice(1, -1)) {
+        this.overlay
+          .circle(p.x, p.y, BEND_RADIUS)
+          .fill({ color: 0xffffff })
+          .stroke({ width: SELECTION_WIDTH, color: this.ring });
+      }
+    }
+    this.drawEndHandle(path[0] as Point, Boolean(line.startBinding));
+    this.drawEndHandle(path.at(-1) as Point, Boolean(line.endBinding));
+  }
+
+  // A 14×6 pill along `direction` (a unit vector): a ring-coloured stroke
+  // with a white core.
+  private drawCapsule(p: Point, direction: Point): void {
+    const half = 4;
+    const from = { x: p.x - direction.x * half, y: p.y - direction.y * half };
+    const to = { x: p.x + direction.x * half, y: p.y + direction.y * half };
+    this.overlay
+      .moveTo(from.x, from.y)
+      .lineTo(to.x, to.y)
+      .stroke({ width: 6, color: this.ring, cap: "round" })
+      .moveTo(from.x, from.y)
+      .lineTo(to.x, to.y)
+      .stroke({ width: 3, color: 0xffffff, cap: "round" });
+  }
+
+  // A line end: attached ends are filled with the ring colour (with a white
+  // inner border), free ends are white.
+  private drawEndHandle(p: Point, attached: boolean): void {
+    const size = END_HANDLE_SIZE;
+    if (attached) {
+      this.overlay
+        .roundRect(p.x - size / 2 - 1, p.y - size / 2 - 1, size + 2, size + 2, 3)
+        .fill({ color: this.ring })
+        .roundRect(p.x - size / 2, p.y - size / 2, size, size, 2)
+        .fill({ color: 0xffffff })
+        .roundRect(p.x - size / 2 + 1.5, p.y - size / 2 + 1.5, size - 3, size - 3, 1)
+        .fill({ color: this.ring });
+      return;
+    }
+    this.overlay
+      .roundRect(p.x - size / 2, p.y - size / 2, size, size, 2)
+      .fill({ color: 0xffffff })
+      .stroke({ width: SELECTION_WIDTH, color: this.ring });
   }
 
   // The middle runs of an orthogonal line (not the ones leaving its ends),
@@ -1544,9 +1695,9 @@ export class CanvasEditor {
   private drawHandle(p: Point): void {
     const half = HANDLE_SIZE / 2;
     this.overlay
-      .rect(p.x - half, p.y - half, HANDLE_SIZE, HANDLE_SIZE)
+      .roundRect(p.x - half, p.y - half, HANDLE_SIZE, HANDLE_SIZE, 2)
       .fill({ color: 0xffffff })
-      .stroke({ width: 1, color: SELECTION });
+      .stroke({ width: SELECTION_WIDTH, color: this.ring });
   }
 
   // --- helpers ---

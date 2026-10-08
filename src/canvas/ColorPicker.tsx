@@ -1,20 +1,41 @@
 import { cn } from "cn";
-import { useTheme } from "next-themes";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { colorToCss, normalizeHex, PALETTE } from "./style";
 
+// Names of the previous palette's colours, still used by existing diagrams.
+const LEGACY_NAMES: Record<string, string> = {
+  "#a1a1aa": "Серый",
+  "#8fb0d9": "Синий",
+  "#94c4a0": "Зелёный",
+  "#e8b27d": "Оранжевый",
+  "#dcc274": "Жёлтый",
+  "#e39d9d": "Красный",
+  "#b9a3d6": "Фиолетовый",
+  "#f4f4f5": "Светло-серый",
+  "#eaf2fd": "Голубой",
+  "#edf7ef": "Светло-зелёный",
+  "#fdf3e7": "Персиковый",
+  "#fefae8": "Кремовый",
+  "#fdeeee": "Розовый",
+  "#f4eefb": "Лавандовый",
+};
+
 export function colorName(value: string): string {
   if (value === "auto") {
     return "Авто";
   }
-  return PALETTE.find((swatch) => swatch.value === value)?.name ?? value.toUpperCase();
+  return (
+    PALETTE.find((swatch) => swatch.value === value)?.name ??
+    LEGACY_NAMES[value.toLowerCase()] ??
+    value.toUpperCase()
+  );
 }
 
 const isCustom = (value: string) =>
-  value.startsWith("#") && !PALETTE.some((swatch) => swatch.value === value);
+  value.startsWith("#") && colorName(value) === value.toUpperCase();
 
 // Palette swatches (shown as they look in the current theme) plus a custom
 // color. With `autoCss`, an "Auto" choice (value "auto") is offered too; it
@@ -32,7 +53,8 @@ export function ColorPicker({
   disabled?: boolean;
   onChange(value: string): void;
 }) {
-  const dark = useTheme().resolvedTheme === "dark";
+  // Print colours, as the canvas draws them in both themes.
+  const dark = false;
   const css = value === "auto" && autoCss ? autoCss : colorToCss(value, dark);
   return (
     <Popover>

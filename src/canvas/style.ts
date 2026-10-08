@@ -115,11 +115,12 @@ export const DEFAULT_STYLE: NodeStyle = {
 
 export const STYLE_KEYS = Object.keys(DEFAULT_STYLE) as (keyof NodeStyle)[];
 
-// "ink" and "paper" follow the theme (the canvas inverts in dark mode); every
-// other color is drawn as is.
+// "ink" (a warm near-black) and "paper" (white). Diagrams are drawn in their
+// print colours in both themes, so the canvas passes `dark = false`; the dark
+// values serve UI that sits on dark chrome.
 const THEME_COLORS = {
-  ink: { light: 0x000000, dark: 0xfafafa },
-  paper: { light: 0xffffff, dark: 0x09090b },
+  ink: { light: 0x28211d, dark: 0xece6e3 },
+  paper: { light: 0xffffff, dark: 0x140f0c },
 } as const;
 
 export interface Swatch {
@@ -127,25 +128,34 @@ export interface Swatch {
   name: string;
 }
 
-// Soft diagram colors: muted strokes on the first row, the matching pastel
-// fills on the second (the same hues as the built-in presets).
+// Soft diagram colours, eight hues: borders on the first row, the matching
+// pastel fills on the second, deep text colours on the third (the same hues
+// as the built-in presets; chosen to print well).
 export const PALETTE: readonly Swatch[] = [
   { value: "ink", name: "Чёрный" },
-  { value: "#a1a1aa", name: "Серый" },
-  { value: "#8fb0d9", name: "Синий" },
-  { value: "#94c4a0", name: "Зелёный" },
-  { value: "#e8b27d", name: "Оранжевый" },
-  { value: "#dcc274", name: "Жёлтый" },
-  { value: "#e39d9d", name: "Красный" },
-  { value: "#b9a3d6", name: "Фиолетовый" },
+  { value: "#a8a09b", name: "Серый" },
+  { value: "#7fa0da", name: "Синий" },
+  { value: "#6fb08c", name: "Зелёный" },
+  { value: "#e39a62", name: "Оранжевый" },
+  { value: "#d2ae3c", name: "Жёлтый" },
+  { value: "#de8a84", name: "Красный" },
+  { value: "#a28ae0", name: "Фиолетовый" },
   { value: "paper", name: "Белый" },
-  { value: "#f4f4f5", name: "Светло-серый" },
-  { value: "#eaf2fd", name: "Голубой" },
-  { value: "#edf7ef", name: "Светло-зелёный" },
-  { value: "#fdf3e7", name: "Персиковый" },
-  { value: "#fefae8", name: "Кремовый" },
-  { value: "#fdeeee", name: "Розовый" },
-  { value: "#f4eefb", name: "Лавандовый" },
+  { value: "#f2efed", name: "Светло-серый" },
+  { value: "#e6eefb", name: "Голубой" },
+  { value: "#e3f2ea", name: "Светло-зелёный" },
+  { value: "#fdebdd", name: "Персиковый" },
+  { value: "#fcf3d2", name: "Кремовый" },
+  { value: "#fbe4e2", name: "Розовый" },
+  { value: "#eee7fb", name: "Лавандовый" },
+  { value: "#57504b", name: "Графит" },
+  { value: "#3b3430", name: "Тёмно-серый" },
+  { value: "#1e3a6e", name: "Тёмно-синий" },
+  { value: "#14532d", name: "Тёмно-зелёный" },
+  { value: "#7c3a0e", name: "Коричневый" },
+  { value: "#5c4500", name: "Оливковый" },
+  { value: "#7f1d1d", name: "Бордовый" },
+  { value: "#4c1d95", name: "Тёмно-фиолетовый" },
 ];
 
 export interface StylePreset {
@@ -154,27 +164,28 @@ export interface StylePreset {
   style: Partial<NodeStyle>;
 }
 
-// [id slug, name, stroke, fill, gradient end]. Pastel fills with a muted stroke of the
-// same hue; gradients only drift to a slightly deeper tint of the fill.
-const PRESET_COLORS: [string, string, string, string, string][] = [
-  ["default", "Обычный", "ink", "paper", "#f4f4f5"],
-  ["gray", "Серый", "#a1a1aa", "#f4f4f5", "#e4e4e7"],
-  ["blue", "Синий", "#8fb0d9", "#eaf2fd", "#d6e5fa"],
-  ["green", "Зелёный", "#94c4a0", "#edf7ef", "#d9efdf"],
-  ["orange", "Оранжевый", "#e8b27d", "#fdf3e7", "#fae3cb"],
-  ["yellow", "Жёлтый", "#dcc274", "#fefae8", "#fbf1c8"],
-  ["red", "Красный", "#e39d9d", "#fdeeee", "#f8dada"],
-  ["purple", "Фиолетовый", "#b9a3d6", "#f4eefb", "#e7dcf6"],
+// [id slug, name, stroke, fill, gradient end, text]. Pastel fills with a
+// muted stroke and a deep text colour of the same hue; gradients only drift
+// to a slightly deeper tint of the fill.
+const PRESET_COLORS: [string, string, string, string, string, string][] = [
+  ["default", "Обычный", "#57504b", "paper", "#f2efed", "ink"],
+  ["gray", "Серый", "#a8a09b", "#f2efed", "#e4dfdb", "#3b3430"],
+  ["blue", "Голубой", "#7fa0da", "#e6eefb", "#d3e0f7", "#1e3a6e"],
+  ["green", "Зелёный", "#6fb08c", "#e3f2ea", "#cfe8da", "#14532d"],
+  ["orange", "Оранжевый", "#e39a62", "#fdebdd", "#f9d9c0", "#7c3a0e"],
+  ["yellow", "Жёлтый", "#d2ae3c", "#fcf3d2", "#f7e7ae", "#5c4500"],
+  ["red", "Красный", "#de8a84", "#fbe4e2", "#f6cfcb", "#7f1d1d"],
+  ["purple", "Фиолетовый", "#a28ae0", "#eee7fb", "#ded2f7", "#4c1d95"],
 ];
 
-// Like draw.io's style palette: one click sets stroke and fill together.
+// Like draw.io's style palette: one click sets stroke, fill and text together.
 export const BUILT_IN_PRESETS: readonly StylePreset[] = [
-  ...PRESET_COLORS.map(([slug, name, strokeColor, fillColor]) => ({
+  ...PRESET_COLORS.map(([slug, name, strokeColor, fillColor, , textColor]) => ({
     id: `solid-${slug}`,
     name,
-    style: { strokeColor, fillColor, fillStyle: "solid" as const },
+    style: { strokeColor, fillColor, fillStyle: "solid" as const, textColor },
   })),
-  ...PRESET_COLORS.map(([slug, name, strokeColor, fillColor, gradientColor]) => ({
+  ...PRESET_COLORS.map(([slug, name, strokeColor, fillColor, gradientColor, textColor]) => ({
     id: `gradient-${slug}`,
     name: `${name}, градиент`,
     style: {
@@ -183,6 +194,7 @@ export const BUILT_IN_PRESETS: readonly StylePreset[] = [
       fillStyle: "gradient" as const,
       gradientColor,
       gradientDirection: "south" as const,
+      textColor,
     },
   })),
 ];
@@ -219,10 +231,11 @@ export function toCss(color: number): string {
   return `#${color.toString(16).padStart(6, "0")}`;
 }
 
-// The canvas: half a tone off "paper", so frames (white sheets by default)
-// stand out from it — zinc-100 in the light theme, zinc-900 in the dark one.
+// The canvas: half a tone off the app background (the theme's --background
+// mixed with 4.5% of --foreground, warm like the chrome), so frames (white
+// sheets by default) stand out from it.
 export function canvasBackground(dark: boolean): number {
-  return dark ? 0x18181b : 0xf4f4f5;
+  return dark ? 0x1e1916 : 0xf3eeeb;
 }
 
 function channels(color: number): [number, number, number] {
@@ -259,7 +272,9 @@ export function resolveTextColor(style: NodeStyle, dark: boolean): number {
     return resolveColor(style.textColor, dark);
   }
   if (style.fillStyle === "solid" || style.fillStyle === "gradient") {
-    return luminance(resolveColor(style.fillColor, dark)) > 0.5 ? 0x000000 : 0xfafafa;
+    return luminance(resolveColor(style.fillColor, dark)) > 0.5
+      ? THEME_COLORS.ink.light
+      : THEME_COLORS.ink.dark;
   }
   return resolveColor("ink", dark);
 }
