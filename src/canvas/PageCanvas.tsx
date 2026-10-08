@@ -40,9 +40,9 @@ import type { StyleTarget } from "./StylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 
-const STATUS: Record<Exclude<CollabStatus, "unauthorized">, string> = {
+// Shown only while the page is not synced (when it is, there is no pill).
+const STATUS: Record<"connecting" | "disconnected", string> = {
   connecting: "Подключение…",
-  synced: "Онлайн",
   disconnected: "Переподключение…",
 };
 
@@ -250,17 +250,13 @@ export function PageCanvas({
 
         <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
           {readOnly && status === "synced" && <StatusPill>Только просмотр</StatusPill>}
-          <StatusPill>
-            {status === "synced" ? (
-              <span
-                aria-hidden
-                className="size-1.75 rounded-full bg-success shadow-[0_0_0_3px_color-mix(in_oklab,var(--success)_18%,transparent)]"
-              />
-            ) : (
+          {/* All is well: nothing to show. Only connecting/reconnecting gets a pill. */}
+          {status !== "synced" && (
+            <StatusPill>
               <Spinner className="size-3" />
-            )}
-            {STATUS[status]}
-          </StatusPill>
+              {STATUS[status]}
+            </StatusPill>
+          )}
         </div>
 
         <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-[12px] border bg-card p-1 text-secondary-foreground shadow-toolbar [&_button]:rounded-lg [&_button:disabled]:text-input [&_button:disabled]:opacity-100">
