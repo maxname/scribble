@@ -8,6 +8,7 @@ export type StoreErrorCode =
   | "email_taken"
   | "preset_limit"
   | "color_limit"
+  | "bad_file"
   | "asset_limit";
 
 // Expected domain failures raised by the stores; the API maps codes to HTTP statuses.

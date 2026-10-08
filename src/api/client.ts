@@ -12,6 +12,7 @@ const CODE_MESSAGES: Record<string, string> = {
   email_taken: "Этот email уже используется другим аккаунтом.",
   preset_limit: "Достигнут лимит стилей в проекте.",
   color_limit: "Достигнут лимит цветов в проекте.",
+  bad_file: "Файл повреждён или создан в несовместимой версии scribble.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
   too_large: "Файл больше 512 КБ.",
   user_not_found:
@@ -82,20 +83,51 @@ interface ErrorPayload {
   error?: { code?: string; message?: string; details?: { field?: string } };
 }
 
+// Reads an NDJSON body line by line; returns the last line.
+async function readLines(body: ReadableStream<Uint8Array>, onLine: (line: unknown) => void) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+  let last: unknown = null;
+  const take = (text: string) => {
+    if (text.trim()) {
+      last = JSON.parse(text);
+      onLine(last);
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffered += decoder.decode(value, { stream: true });
+    const lines = buffered.split("\n");
+    buffered = lines.pop() ?? "";
+    for (const line of lines) take(line);
+  }
+  take(buffered);
+  return last;
+}
+
 export function createApiClient({
   baseUrl,
   getToken,
   refreshToken,
   fetch: fetchImpl = globalThis.fetch,
 }: ApiClientOptions) {
-  // `file`: sent as the raw body; `blob`: the response body is returned as is.
+  // `file`: sent as the raw body; `blob`: the response body is returned as is;
+  // `onLine`: the response is NDJSON, each line is handed over as it comes and
+  // the last one is returned; `signal` cancels the request.
   async function request<T>(
     method: string,
     path: string,
     body?: unknown,
-    options: { file?: Blob; blob?: boolean } = {},
+    options: {
+      file?: Blob;
+      blob?: boolean;
+      onLine?(line: unknown): void;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<T> {
-    const { file, blob } = options;
+    const { file, blob, onLine, signal } = options;
     const send = (token: string | undefined) =>
       fetchImpl(`${baseUrl}/api${path}`, {
         method,
@@ -105,6 +137,7 @@ export function createApiClient({
           ...(file && { "Content-Type": file.type || "application/octet-stream" }),
         },
         body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
+        signal,
       });
 
     let response = await send(getToken());
@@ -120,6 +153,9 @@ export function createApiClient({
     }
     if (blob && response.ok) {
       return (await response.blob()) as T;
+    }
+    if (onLine && response.ok && response.body) {
+      return (await readLines(response.body, onLine)) as T;
     }
     const text = await response.text();
     let data: unknown = null;
@@ -145,6 +181,13 @@ export function createApiClient({
     post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
     patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),
     put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
+    // A raw file posted, the NDJSON response read as it streams (progress).
+    postStream: <T>(
+      path: string,
+      file: Blob,
+      onLine: (line: unknown) => void,
+      signal?: AbortSignal,
+    ) => request<T>("POST", path, undefined, { file, onLine, signal }),
     delete: (path: string) => request<void>("DELETE", path),
     // A binary response (images).
     getBlob: (path: string) => request<Blob>("GET", path, undefined, { blob: true }),

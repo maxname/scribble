@@ -3,12 +3,16 @@ import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AuthUser } from "../auth.ts";
 import { formatDocumentName } from "../documents.ts";
+import { buildProjectFile } from "../export.ts";
+import { readProjectFile } from "../import.ts";
+import { stateNodes } from "../page-doc.ts";
 import { createDocumentStore } from "../storage.ts";
 import { getDocumentAccess, listProjectDocumentNames } from "./access.ts";
 import { createAsset, deleteAsset, getAssetFile, listAssets } from "./assets.ts";
 import { createColor, deleteColor, listColors } from "./colors.ts";
 import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
 import { StoreError } from "./errors.ts";
+import { ImportCancelled, importProject } from "./import.ts";
 import { changeMember, getProjectRole, listMembers } from "./members.ts";
 import { createPage, deletePage, getPage, listPages, renamePage, reorderPages } from "./pages.ts";
 import { createPreset, deletePreset, listPresets, MAX_PRESETS } from "./presets.ts";
@@ -371,6 +375,81 @@ describe("document store", () => {
     // A late, debounced store from a connection that was still open.
     await docs.store(name, new Uint8Array([3]));
     expect(await docs.fetch(name)).toBeNull();
+  });
+});
+
+describe("project import", () => {
+  const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const file = () =>
+    readProjectFile(
+      buildProjectFile({
+        name: "Q4",
+        pages: [
+          {
+            name: "Схема",
+            nodes: [
+              { id: "f", type: "frame", x: 0, y: 0, width: 200, height: 100 },
+              {
+                id: "a",
+                type: "rect",
+                x: 8,
+                y: 8,
+                width: 32,
+                height: 32,
+                parent: "f",
+                icons: ["i1", "lost"],
+              },
+            ],
+          },
+          { name: "Пусто", nodes: [] },
+        ],
+        assets: [{ id: "i1", name: "pg.svg", mime: "image/svg+xml", data: svg }],
+        presets: [{ name: "broken", style: { fillColor: 42 } }],
+        colors: ["#e6eefb"],
+      }),
+    );
+
+  it("creates the whole project with the importer as owner", async () => {
+    const owner = await newUser();
+    const events: string[] = [];
+    const result = await importProject(
+      pool,
+      owner.id,
+      file(),
+      "Q4 (импорт)",
+      (e) => events.push(e.stage),
+      () => false,
+    );
+    expect(result).toMatchObject({ pages: 2, frames: 1, icons: 1, iconsReplaced: 1 });
+    expect(events).toEqual(["icons", "pages", "pages", "styles"]);
+    expect(await getProjectRole(pool, result.projectId, owner.id)).toBe("owner");
+    const pages = await listPages(pool, result.projectId);
+    expect(pages.map((page) => page.name)).toEqual(["Схема", "Пусто"]);
+    const [asset] = await listAssets(pool, result.projectId);
+    const doc = await pool.query<{ data: Buffer }>("select data from documents where name = $1", [
+      `page:${pages[0]?.id}`,
+    ]);
+    const nodes = stateNodes(doc.rows[0]?.data as Buffer);
+    expect(nodes.find((node) => node.id === "a")?.icons).toEqual([asset?.id, "lost"]);
+    expect(await listPresets(pool, result.projectId)).toEqual([]);
+    expect((await listColors(pool, result.projectId)).map((c) => c.color)).toEqual(["#e6eefb"]);
+  });
+
+  it("leaves nothing behind when cancelled", async () => {
+    const owner = await newUser();
+    let calls = 0;
+    await expect(
+      importProject(
+        pool,
+        owner.id,
+        file(),
+        "Q4",
+        () => {},
+        () => ++calls > 2,
+      ),
+    ).rejects.toBeInstanceOf(ImportCancelled);
+    const { rows } = await pool.query("select 1 from projects where created_by = $1", [owner.id]);
+    expect(rows).toEqual([]);
   });
 });
 

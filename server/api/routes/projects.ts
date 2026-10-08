@@ -1,9 +1,13 @@
 import type { Hono } from "hono";
-import { projectFileName } from "../../../shared/project-file.ts";
+import { bodyLimit } from "hono/body-limit";
+import { stream } from "hono/streaming";
+import { MAX_PROJECT_FILE_BYTES, projectFileName } from "../../../shared/project-file.ts";
 import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
+import { ImportCancelled } from "../../db/import.ts";
 import { buildProjectFile } from "../../export.ts";
+import { readProjectFile } from "../../import.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
-import { notFound } from "../errors.ts";
+import { HttpError, notFound } from "../errors.ts";
 import { parseInput } from "../validate.ts";
 
 // A uuid from the query string; anything else names nothing (404).
@@ -54,6 +58,52 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
     await store.setProjectCover(projectId, frameId);
     return c.body(null, 204);
   });
+
+  // A new project from a .scribble file. The file is checked first (a broken
+  // one is a plain 400); then the import runs in one transaction and the
+  // response streams its progress as NDJSON lines, ending with the project
+  // or an error. Closing the request cancels and rolls back.
+  app.post(
+    "/api/projects/import",
+    bodyLimit({
+      maxSize: MAX_PROJECT_FILE_BYTES,
+      onError: () => {
+        throw new HttpError(413, "too_large", "project file is larger than 50 MB");
+      },
+    }),
+    async (c) => {
+      const user = c.get("user");
+      const file = readProjectFile(new Uint8Array(await c.req.arrayBuffer()));
+      const name = parseInput(nameBodySchema, {
+        name: c.req.query("name") ?? file.manifest.project.name,
+      }).name;
+      const signal = c.req.raw.signal;
+      c.header("content-type", "application/x-ndjson; charset=utf-8");
+      c.header("cache-control", "no-store");
+      return stream(c, async (out) => {
+        const send = (line: unknown) => out.write(`${JSON.stringify(line)}\n`);
+        await send({ stage: "check" });
+        try {
+          const result = await store.importProject(
+            user.id,
+            file,
+            name,
+            (event) => void send(event),
+            () => signal.aborted || out.aborted,
+          );
+          const project = await store.getProject(result.projectId, user.id);
+          await send({ done: true, project, ...result });
+        } catch (error) {
+          if (!(error instanceof ImportCancelled)) {
+            console.error("project import failed", error);
+            await send({
+              error: { code: "import_failed", message: "the project was not created" },
+            });
+          }
+        }
+      });
+    },
+  );
 
   app.get("/api/projects/:pid/export/summary", async (c) => {
     const projectId = pathId(c, "pid", "project");

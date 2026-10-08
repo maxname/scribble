@@ -25,6 +25,7 @@ import {
   getExportSummary,
   loadExport,
 } from "../db/export.ts";
+import { type ImportEvent, type ImportResult, importProject } from "../db/import.ts";
 import { changeMember, getProjectRole, listMembers, type MemberRecord } from "../db/members.ts";
 import {
   createPage,
@@ -47,6 +48,7 @@ import {
 } from "../db/projects.ts";
 import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
 import type { ExportData } from "../export.ts";
+import type { ProjectFile } from "../import.ts";
 import type { MemberChange, Role } from "../permissions.ts";
 
 // Everything the REST API needs from persistence. Routes depend on this
@@ -64,6 +66,13 @@ export interface ApiStore {
   setProjectCover(projectId: string, frameId: string | null): Promise<boolean>;
   getExportSummary(projectId: string): Promise<ExportSummary>;
   loadExport(projectId: string, options: ExportOptions): Promise<ExportData | null>;
+  importProject(
+    userId: string,
+    file: ProjectFile,
+    name: string,
+    onEvent: (event: ImportEvent) => void,
+    cancelled: () => boolean,
+  ): Promise<ImportResult>;
   deleteProject(projectId: string): Promise<string[]>;
 
   listMembers(projectId: string): Promise<MemberRecord[]>;
@@ -128,6 +137,8 @@ export function createPgStore(pool: Pool): ApiStore {
     setProjectCover: (projectId, frameId) => setProjectCover(pool, projectId, frameId),
     getExportSummary: (projectId) => getExportSummary(pool, projectId),
     loadExport: (projectId, options) => loadExport(pool, projectId, options),
+    importProject: (userId, file, name, onEvent, cancelled) =>
+      importProject(pool, userId, file, name, onEvent, cancelled),
     deleteProject: (projectId) => deleteProject(pool, projectId),
 
     listMembers: (projectId) => listMembers(pool, projectId),

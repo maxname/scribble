@@ -1,0 +1,137 @@
+import type { Pool } from "pg";
+import { buildPagePreview, type RawNode } from "../../shared/preview.ts";
+import { nodeStyleSchema } from "../../shared/schemas.ts";
+import { checkImage } from "../assets.ts";
+import type { ProjectFile } from "../import.ts";
+import { nodesState } from "../page-doc.ts";
+import { withTransaction } from "./tx.ts";
+
+export type ImportEvent =
+  | { stage: "icons"; done: number; total: number }
+  | { stage: "pages"; done: number; total: number }
+  | { stage: "styles" };
+
+export interface ImportResult {
+  projectId: string;
+  pages: number;
+  frames: number;
+  icons: number;
+  // Icons blocks use that the file lacks or that were refused (unsafe SVG,
+  // too big…): the blocks keep a placeholder.
+  iconsReplaced: number;
+}
+
+export class ImportCancelled extends Error {}
+
+// Creates a project from a checked .scribble file, all or nothing: the user
+// becomes its owner; icons are checked like uploads and get new ids (blocks
+// follow them); pages get their documents and thumbnails; project styles
+// that no longer validate are skipped. `cancelled` is polled between steps
+// (the client went away) and rolls everything back.
+export function importProject(
+  pool: Pool,
+  userId: string,
+  file: ProjectFile,
+  name: string,
+  onEvent: (event: ImportEvent) => void,
+  cancelled: () => boolean,
+): Promise<ImportResult> {
+  const check = () => {
+    if (cancelled()) throw new ImportCancelled("import cancelled");
+  };
+  return withTransaction(pool, async (client) => {
+    const project = await client.query<{ id: string }>(
+      "insert into projects (name, created_by) values ($1, $2) returning id",
+      [name, userId],
+    );
+    const projectId = project.rows[0]?.id as string;
+    await client.query(
+      `insert into project_members (project_id, user_id, role, added_by)
+       values ($1, $2, 'owner', $2)`,
+      [projectId, userId],
+    );
+
+    // Icons: new ids for those that pass the upload checks.
+    const assetIds = new Map<string, string>();
+    const assets = file.manifest.assets;
+    for (const [index, asset] of assets.entries()) {
+      check();
+      const bytes = file.assets.get(asset.id);
+      const image = bytes ? checkImage(bytes) : null;
+      if (bytes && image?.ok) {
+        const inserted = await client.query<{ id: string }>(
+          `insert into assets (project_id, name, mime, data, size, created_by)
+           values ($1, $2, $3, $4, $5, $6) returning id`,
+          [projectId, asset.name, image.mime, Buffer.from(bytes), bytes.length, userId],
+        );
+        assetIds.set(asset.id, inserted.rows[0]?.id as string);
+      }
+      onEvent({ stage: "icons", done: index + 1, total: assets.length });
+    }
+
+    // Pages, in order, with their documents and thumbnails.
+    let frames = 0;
+    const replaced = new Set<string>();
+    for (const [index, page] of file.pages.entries()) {
+      check();
+      const nodes: RawNode[] = page.nodes.map((node) => {
+        if (node.type === "frame") frames++;
+        if (!Array.isArray(node.icons)) return node;
+        return {
+          ...node,
+          icons: node.icons.map((id) => {
+            const mapped = typeof id === "string" ? assetIds.get(id) : undefined;
+            if (!mapped) replaced.add(String(id));
+            return mapped ?? id;
+          }),
+        };
+      });
+      const inserted = await client.query<{ id: string }>(
+        `insert into pages (project_id, name, position, created_by, preview)
+         values ($1, $2, $3, $4, $5::jsonb) returning id`,
+        [
+          projectId,
+          file.manifest.pages[index]?.name ?? `Страница ${index + 1}`,
+          index,
+          userId,
+          JSON.stringify(buildPagePreview(nodes)),
+        ],
+      );
+      const pageId = inserted.rows[0]?.id as string;
+      await client.query("insert into documents (name, data) values ($1, $2)", [
+        `page:${pageId}`,
+        Buffer.from(nodesState(nodes)),
+      ]);
+      onEvent({ stage: "pages", done: index + 1, total: file.pages.length });
+    }
+
+    // Project styles and colours.
+    check();
+    onEvent({ stage: "styles" });
+    for (const preset of file.manifest.presets) {
+      const style = nodeStyleSchema.safeParse(preset.style);
+      if (style.success) {
+        await client.query(
+          `insert into style_presets (project_id, name, style, created_by)
+           values ($1, $2, $3, $4)`,
+          [projectId, preset.name, JSON.stringify(style.data), userId],
+        );
+      }
+    }
+    for (const color of file.manifest.colors) {
+      await client.query(
+        `insert into project_colors (project_id, color, created_by) values ($1, $2, $3)
+         on conflict (project_id, color) do nothing`,
+        [projectId, color.toLowerCase(), userId],
+      );
+    }
+    check();
+    return {
+      projectId,
+      pages: file.pages.length,
+      frames,
+      icons: assetIds.size,
+      iconsReplaced: replaced.size,
+    };
+  });
+}

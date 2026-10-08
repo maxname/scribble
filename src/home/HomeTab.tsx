@@ -10,6 +10,7 @@ import {
   IconPlus,
   IconSearch,
   IconTrash,
+  IconUpload,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type ReactNode, useMemo, useState } from "react";
@@ -52,6 +53,7 @@ import {
   type ProjectFilter,
   type ProjectSort,
 } from "./filter";
+import { ImportDialog } from "./ImportDialog";
 import { FrameOverlay, ProjectPreview } from "./ProjectPreview";
 import { type ProjectView, useHomePrefs } from "./prefs";
 import { cardThumbs, zoneAt } from "./thumbnails";
@@ -88,6 +90,7 @@ export function HomeTab() {
   const { view, filter, sort, set } = useHomePrefs();
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [acting, setActing] = useState<{ project: Project; action: ProjectAction } | null>(null);
 
   const list = projects.data ?? [];
@@ -207,6 +210,10 @@ export function HomeTab() {
               </Tooltip>
             ))}
           </ToggleGroup>
+          <Button variant="outline" onClick={() => setImporting(true)}>
+            <Icon icon={IconUpload} data-icon="inline-start" />
+            Импорт
+          </Button>
           {newProject}
         </div>
 
@@ -265,6 +272,7 @@ export function HomeTab() {
         )}
       </div>
 
+      <ImportDialog open={importing} onOpenChange={setImporting} />
       <NameDialog
         open={creating}
         onOpenChange={setCreating}
