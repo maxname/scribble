@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { usePage, useUploadAssets } from "@/api/queries";
 import { COLLAB_URL } from "@/collab/config";
-import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
+import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
