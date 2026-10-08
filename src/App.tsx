@@ -1,8 +1,8 @@
 import { lazy, type ReactNode, Suspense } from "react";
 import { Link, Route, Routes } from "react-router";
 import { AuthGate } from "@/auth/AuthGate";
+import { StateScreen } from "@/components/brand";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { AppShell } from "@/shell/AppShell";
 
@@ -65,15 +65,19 @@ export function App() {
 
 function NotFound() {
   return (
-    <Empty className="h-full">
-      <EmptyHeader>
-        <EmptyTitle>Страница не найдена</EmptyTitle>
-      </EmptyHeader>
-      <EmptyContent>
+    <StateScreen
+      media={
+        <span className="font-display font-semibold text-6xl text-input tracking-[-0.03em]">
+          404
+        </span>
+      }
+      title="Страница не найдена"
+      description="Проверьте ссылку или вернитесь к списку проектов."
+      action={
         <Button variant="outline" nativeButton={false} render={<Link to="/" />}>
           На главную
         </Button>
-      </EmptyContent>
-    </Empty>
+      }
+    />
   );
 }

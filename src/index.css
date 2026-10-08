@@ -160,6 +160,16 @@
   box-shadow: var(--panel-shadow), var(--float-shadow);
 }
 
+/* An indeterminate progress bar: the bar slides across its track. */
+@keyframes progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 @utility shadow-toolbar {
   box-shadow: var(--panel-shadow), var(--toolbar-shadow);
 }

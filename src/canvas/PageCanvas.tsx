@@ -18,15 +18,9 @@ import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { usePage, useUploadAssets } from "@/api/queries";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
+import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -191,18 +185,15 @@ export function PageCanvas({
 
   if (status === "unauthorized") {
     return (
-      <Empty className="h-full">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
+      <StateScreen
+        media={
+          <StateIcon>
             <Icon icon={IconLock} />
-          </EmptyMedia>
-          <EmptyTitle role="alert">Страница удалена или доступ закрыт</EmptyTitle>
-          <EmptyDescription>
-            Эта страница вам больше недоступна. Выберите другую страницу или запросите доступ у
-            владельца.
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+          </StateIcon>
+        }
+        title="Страница удалена или доступ закрыт"
+        description="Выберите другую страницу или попросите владельца проекта открыть доступ."
+      />
     );
   }
 

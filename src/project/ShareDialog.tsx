@@ -1,6 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { type InviteMember, inviteMemberSchema, ROLES, type Role } from "@shared/schemas";
 import { IconUserPlus } from "@tabler/icons-react";
+import { cn } from "cn";
 import { useId, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useAuth } from "react-oidc-context";
@@ -10,7 +11,7 @@ import { useAddMember, useMembers, useRemoveMember, useUpdateMember } from "@/ap
 import type { Member, Project } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
-import { ROLE_LABEL, RoleBadge } from "@/components/role-badge";
+import { ROLE_LABEL } from "@/components/role-badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,10 +32,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, toastError } from "@/lib/notify";
+import { userColor } from "@/lib/user-color";
 import { initials } from "@/shell/UserMenu";
 
 const ROLE_ITEMS = ROLES.map((role) => ({
@@ -54,17 +55,16 @@ export function ShareDialog({ project, open, onOpenChange, onLeft }: ShareDialog
   const isOwner = project.role === "owner";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Доступ к «{project.name}»</DialogTitle>
-          <DialogDescription>
+      <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
+        <DialogHeader className="gap-1 px-5 pt-5 pr-12">
+          <DialogTitle className="font-semibold text-[17px]">Доступ к «{project.name}»</DialogTitle>
+          <DialogDescription className="text-[13px]">
             {isOwner
-              ? "Пригласить можно тех, кто хотя бы раз входил в scribble."
-              : "Приглашать участников и менять роли могут только владельцы."}
+              ? "Пригласить можно тех, кто хотя бы раз входил в scribble"
+              : "Приглашать участников и менять роли могут только владельцы"}
           </DialogDescription>
         </DialogHeader>
-        {isOwner && <InviteForm projectId={project.id} />}
-        <Separator />
+        {isOwner ? <InviteForm projectId={project.id} /> : <div className="h-4" />}
         <MemberList project={project} onLeft={onLeft} closeDialog={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
@@ -76,11 +76,13 @@ function RoleSelect({
   onChange,
   label,
   disabled,
+  className,
 }: {
   value: Role;
   onChange(role: Role): void;
   label: string;
   disabled?: boolean;
+  className?: string;
 }) {
   return (
     <Select
@@ -89,7 +91,7 @@ function RoleSelect({
       disabled={disabled}
       onValueChange={(next) => next && onChange(next as Role)}
     >
-      <SelectTrigger aria-label={label} className="w-28">
+      <SelectTrigger aria-label={label} className={cn("w-30", className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -138,7 +140,7 @@ function InviteForm({ projectId }: { projectId: string }) {
     });
 
   return (
-    <form onSubmit={form.handleSubmit(onSubmit)} className="flex items-start gap-2">
+    <form onSubmit={form.handleSubmit(onSubmit)} className="flex items-start gap-2 px-5 py-4">
       <Field data-invalid={emailError ? true : undefined} className="flex-1">
         <FieldLabel htmlFor={emailId} className="sr-only">
           Электронная почта
@@ -146,7 +148,7 @@ function InviteForm({ projectId }: { projectId: string }) {
         <Input
           id={emailId}
           type="email"
-          placeholder="name@example.com"
+          placeholder="Email коллеги"
           autoComplete="off"
           aria-invalid={emailError ? true : undefined}
           {...form.register("email")}
@@ -191,15 +193,15 @@ function MemberList({
 
   if (members.isPending) {
     return (
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-8" />
-        <Skeleton className="h-8" />
+      <div className="flex flex-col gap-2 px-5 pb-5">
+        <Skeleton className="h-11" />
+        <Skeleton className="h-11" />
       </div>
     );
   }
   if (members.isError) {
     return (
-      <p className="text-xs text-destructive">
+      <p className="px-5 pb-5 text-destructive text-xs">
         Не удалось загрузить участников: {errorMessage(members.error)}
       </p>
     );
@@ -207,24 +209,33 @@ function MemberList({
 
   return (
     <>
-      <ScrollArea className="max-h-72">
-        <ul aria-label="Участники" className="flex flex-col gap-1 pr-2">
+      <h3 className="px-5 pb-1.5 font-semibold text-muted-foreground text-xs">
+        Участники · {members.data.length}
+      </h3>
+      <ScrollArea className="max-h-80">
+        <ul aria-label="Участники" className="flex flex-col px-3 pb-3.5">
           {members.data.map((member) => {
             const isMe = member.userId === myId;
             return (
-              <li key={member.userId} className="flex items-center gap-2 py-0.5">
-                <Avatar className="size-8">
-                  <AvatarFallback className="text-xs">{initials(member.name)}</AvatarFallback>
-                </Avatar>
+              <li
+                key={member.userId}
+                className="flex h-13 items-center gap-3 rounded-lg px-2 transition-colors hover:bg-muted/50"
+              >
+                <MemberAvatar member={member} me={isMe} />
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm font-medium">
-                    {member.name}
-                    {isMe && <span className="font-normal text-muted-foreground"> (вы)</span>}
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-sm">
+                    <span className="truncate">{member.name}</span>
+                    {isMe && (
+                      <span className="shrink-0 rounded-full bg-muted px-1.5 font-medium text-[11px] text-muted-foreground">
+                        вы
+                      </span>
+                    )}
                   </span>
-                  <span className="truncate text-xs text-muted-foreground">{member.email}</span>
+                  <span className="truncate text-muted-foreground text-xs">{member.email}</span>
                 </div>
-                {isOwner ? (
+                {isOwner && !isMe ? (
                   <RoleSelect
+                    className="w-29 border-transparent bg-muted text-[13px] inset-shadow-none"
                     value={member.role}
                     label={`Роль участника ${member.name}`}
                     disabled={update.isPending}
@@ -242,10 +253,21 @@ function MemberList({
                     }
                   />
                 ) : (
-                  <RoleBadge role={member.role} />
+                  <span className="px-2.5 text-[13px] text-muted-foreground">
+                    {ROLE_LABEL[member.role]}
+                  </span>
                 )}
                 {(isOwner || isMe) && (
-                  <Button variant="ghost" className="w-20" onClick={() => setRemoving(member)}>
+                  <Button
+                    variant={isMe ? "outline" : "ghost"}
+                    className={cn(
+                      "font-normal text-[13px]",
+                      isMe
+                        ? "text-muted-foreground"
+                        : "text-destructive hover:bg-destructive/10 hover:text-destructive",
+                    )}
+                    onClick={() => setRemoving(member)}
+                  >
                     {isMe ? "Выйти" : "Удалить"}
                   </Button>
                 )}
@@ -287,5 +309,19 @@ function MemberList({
         }}
       />
     </>
+  );
+}
+
+function MemberAvatar({ member, me }: { member: Member; me: boolean }) {
+  const color = userColor(member.userId);
+  return (
+    <Avatar className="size-8">
+      <AvatarFallback
+        className={cn("font-semibold text-[13px]", me && "bg-primary/16 text-primary")}
+        style={me ? undefined : { background: color.bg, color: color.fg }}
+      >
+        {initials(member.name)}
+      </AvatarFallback>
+    </Avatar>
   );
 }

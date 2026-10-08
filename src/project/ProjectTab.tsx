@@ -15,6 +15,7 @@ import { ApiError } from "@/api/client";
 import { usePages, useProject } from "@/api/queries";
 import type { Project } from "@/api/types";
 import { PageCanvas } from "@/canvas/PageCanvas";
+import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { RoleBadge } from "@/components/role-badge";
 import { Button } from "@/components/ui/button";
@@ -26,14 +27,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -90,20 +83,16 @@ function ProjectUnavailable({
   const actions = useTabActions();
   const gone = error instanceof ApiError && error.status === 404;
   return (
-    <Empty className="h-full">
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
+    <StateScreen
+      media={
+        <StateIcon>
           <Icon icon={IconLock} />
-        </EmptyMedia>
-        <EmptyTitle role="alert">
-          {gone ? "Проект недоступен" : "Не удалось загрузить проект"}
-        </EmptyTitle>
-        <EmptyDescription>
-          {gone ? "Он удалён, или у вас больше нет к нему доступа." : errorMessage(error)}
-        </EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent>
-        {gone ? (
+        </StateIcon>
+      }
+      title={gone ? "Проект удалён или доступ закрыт" : "Не удалось загрузить проект"}
+      description={gone ? "Попросите владельца проекта открыть доступ." : errorMessage(error)}
+      action={
+        gone ? (
           <Button variant="outline" onClick={() => actions.forget(projectId)}>
             Закрыть вкладку
           </Button>
@@ -111,9 +100,9 @@ function ProjectUnavailable({
           <Button variant="outline" onClick={retry}>
             Повторить
           </Button>
-        )}
-      </EmptyContent>
-    </Empty>
+        )
+      }
+    />
   );
 }
 

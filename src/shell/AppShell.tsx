@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { Outlet } from "react-router";
+import { Wordmark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { hydrateTabsFor, useTabs } from "@/tabs/store";
 import { TabStrip } from "./TabStrip";
@@ -43,10 +44,7 @@ export function AppShell() {
   return (
     <div className="flex h-svh flex-col">
       <header className="relative z-10 flex h-12 shrink-0 items-center gap-3 border-b border-sidebar-border bg-sidebar pr-2 pl-4">
-        <span className="flex shrink-0 items-center gap-1.5 font-display text-[17px] font-semibold tracking-[-0.02em]">
-          <span aria-hidden className="size-2 rotate-45 rounded-[2px] bg-primary" />
-          scribble
-        </span>
+        <Wordmark />
         <TabStrip />
         <div className="min-w-4 flex-1" />
         <div className="flex shrink-0 items-center gap-1">
