@@ -381,7 +381,7 @@ export function StylePanel({
           </div>
           {onArrange && (
             <div className="flex items-center gap-2">
-              <span className="w-15 shrink-0 text-muted-foreground text-xs">Порядок</span>
+              <span className="w-18 shrink-0 text-muted-foreground text-xs">Порядок</span>
               <div className="flex h-8 min-w-0 flex-1 gap-0.5 rounded-lg bg-muted p-0.5">
                 {ARRANGE_ITEMS.map((item) => (
                   <Tooltip key={item.op}>
@@ -599,16 +599,15 @@ export function StylePanel({
                 },
                 {
                   value: "orthogonal",
-                  label: "Прямыми углами",
+                  label: "С поворотами",
                   content: (
                     <>
-                      <Icon icon={IconCornerDownRight} className="size-3.5" />
-                      Прямыми углами
+                      <Icon icon={IconCornerDownRight} className="size-3.5" />С поворотами
                     </>
                   ),
                 },
               ]}
-              itemClassName="gap-1 text-[12.5px] last:flex-[1.25]"
+              itemClassName="gap-1 text-[12.5px]"
             />
             {bent && (
               <span className="text-[11px] text-muted-foreground">Изгибы изменены вручную</span>
@@ -1224,7 +1223,7 @@ function SliderRow({
   const id = useId();
   return (
     <div className="flex h-6 items-center gap-2.5">
-      <span id={id} className="w-15 shrink-0 text-muted-foreground text-xs">
+      <span id={id} className="w-18 shrink-0 text-muted-foreground text-xs">
         {label}
       </span>
       <Slider
@@ -1278,7 +1277,7 @@ function ChoiceSelect<T extends string, I extends { value: T; label: string }>({
         <SelectTrigger
           aria-label={showLabel ? undefined : label}
           aria-labelledby={showLabel ? id : undefined}
-          className="w-full pr-1.5 pl-2 text-[13px]"
+          className="w-full gap-1 pr-1 pl-2 text-[12.5px] [&_svg]:size-3.5"
         >
           {/* Russian labels can be long for the narrow panel: truncate the value. */}
           <SelectValue className="min-w-0">

@@ -295,7 +295,7 @@ export function PageCanvas({
               </Tooltip>
             ))}
           </ToggleGroup>
-          <Separator orientation="vertical" className="mx-1 h-5 self-center" />
+          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
           <Tooltip>
             <TooltipTrigger
               render={
@@ -332,7 +332,7 @@ export function PageCanvas({
               Повторить <Kbd>⇧⌘Z</Kbd>
             </TooltipContent>
           </Tooltip>
-          <Separator orientation="vertical" className="mx-1 h-5 self-center" />
+          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
           <Tooltip>
             <TooltipTrigger
               render={
@@ -381,7 +381,7 @@ export function PageCanvas({
               Приблизить <Kbd>⌘ + колесо</Kbd>
             </TooltipContent>
           </Tooltip>
-          <Separator orientation="vertical" className="mx-1 h-5 self-center" />
+          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
           <Tooltip>
             <TooltipTrigger
               render={
@@ -442,7 +442,7 @@ export function PageCanvas({
           }
           caption={
             state.selection && state.selection.ids.length > 1
-              ? "Изменения применяются ко всем"
+              ? "Изменения для всех сразу"
               : state.selection?.text
           }
           bent={state.selection?.bent}

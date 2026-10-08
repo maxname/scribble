@@ -319,9 +319,14 @@ function PageMenuItems({
       </Group>
       <Separator />
       <Group>
-        <Item variant="destructive" disabled={only} onClick={() => onAction("delete")}>
+        <Item
+          variant="destructive"
+          disabled={only}
+          title={only ? "Последнюю страницу нельзя удалить" : undefined}
+          onClick={() => onAction("delete")}
+        >
           <Icon icon={IconTrash} />
-          {only ? "Последнюю страницу нельзя удалить" : "Удалить"}
+          Удалить страницу
         </Item>
       </Group>
     </>

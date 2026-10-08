@@ -185,7 +185,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <RoleBadge role={project.role} />
         <div className="ml-auto flex items-center gap-2.5">
           <PresenceStack project={project} presence={presence} />
-          <Separator orientation="vertical" className="h-5 self-center" />
+          <Separator orientation="vertical" className="h-5 data-vertical:self-center" />
           <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={IconUsers} data-icon="inline-start" />
             Поделиться

@@ -171,6 +171,7 @@ export function ColorPicker({
             variant="outline"
             className="w-full justify-start gap-1.75 border-input bg-background px-2 font-normal text-[13px] inset-shadow-field hover:bg-background aria-expanded:border-ring aria-expanded:bg-background dark:border-input dark:bg-background dark:hover:bg-background"
             aria-label={`${label}: ${colorName(value)}`}
+            title={colorName(value)}
             disabled={disabled}
           />
         }
