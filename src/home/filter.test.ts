@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Role } from "@/api/types";
-import { filterProjects, formatRelative } from "./filter";
+import { filterProjects, formatAbsolute, formatRelative } from "./filter";
 
 function project(name: string, role: Role, updatedAt: string): Project {
-  return { id: name, name, role, createdAt: updatedAt, updatedAt };
+  return { id: name, name, role, createdAt: updatedAt, updatedAt, preview: null };
 }
 
 const projects = [
@@ -71,5 +71,17 @@ describe("formatRelative", () => {
     ["2025-10-06T12:00:00.000Z", "в прошлом году"],
   ])("formats %s as %s", (iso, expected) => {
     expect(formatRelative(iso, now)).toBe(expected);
+  });
+});
+
+describe("formatAbsolute", () => {
+  const now = new Date(2026, 9, 8, 15, 0).getTime();
+  it.each([
+    [new Date(2026, 9, 8, 14, 32), "Сегодня, 14:32"],
+    [new Date(2026, 9, 7, 18, 40), "Вчера, 18:40"],
+    [new Date(2026, 9, 5, 16, 2), "5 окт., 16:02"],
+    [new Date(2025, 9, 5, 16, 2), "5 окт. 2025 г., 16:02"],
+  ])("%s → %s", (date, expected) => {
+    expect(formatAbsolute(date.toISOString(), now)).toBe(expected);
   });
 });

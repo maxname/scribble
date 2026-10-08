@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { PagePreview } from "../../shared/preview.ts";
 import type { Role } from "../permissions.ts";
 import { listProjectDocumentNames } from "./access.ts";
 import type { PageRecord } from "./pages.ts";
@@ -10,6 +11,8 @@ export interface ProjectRecord {
   role: Role;
   createdAt: string;
   updatedAt: string;
+  // The first page's thumbnail (null: empty or not computed yet).
+  preview: PagePreview | null;
 }
 
 interface ProjectRow {
@@ -18,6 +21,7 @@ interface ProjectRow {
   role: Role;
   created_at: Date;
   updated_at: Date;
+  preview?: PagePreview | null;
 }
 
 function toProject(row: ProjectRow): ProjectRecord {
@@ -27,11 +31,14 @@ function toProject(row: ProjectRow): ProjectRecord {
     role: row.role,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
+    preview: row.preview ?? null,
   };
 }
 
 const SELECT_FOR_MEMBER = `
-  select p.id, p.name, m.role, p.created_at, p.updated_at
+  select p.id, p.name, m.role, p.created_at, p.updated_at,
+    (select pg.preview from pages pg where pg.project_id = p.id
+     order by pg.position limit 1) as preview
   from projects p
   join project_members m on m.project_id = p.id and m.user_id = $1`;
 

@@ -1,4 +1,5 @@
 // Response shapes of the REST API (server/db/*.ts records).
+import type { PagePreview } from "@shared/preview";
 
 export type Role = "owner" | "editor" | "viewer";
 
@@ -14,6 +15,8 @@ export interface Project {
   role: Role;
   createdAt: string;
   updatedAt: string;
+  // The first page's thumbnail (null: empty, or not computed yet).
+  preview: PagePreview | null;
 }
 
 export interface Member {

@@ -10,7 +10,9 @@ import { createTokenVerifier } from "./auth.ts";
 import { type CollabContext, closeDocumentSockets, createCollabHooks } from "./collab.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
+import { backfillPreviews } from "./db/previews.ts";
 import { runMigrations } from "./migrate.ts";
+import { documentPreview } from "./preview.ts";
 import { createDocumentStore } from "./storage.ts";
 
 // One process, two listeners: the Hocuspocus collab server (WebSocket) and the
@@ -24,6 +26,10 @@ const applied = await runMigrations(pool);
 if (applied.length > 0) {
   console.log(`applied migrations: ${applied.join(", ")}`);
 }
+void backfillPreviews(pool).then(
+  (count) => count > 0 && console.log(`page previews computed: ${count}`),
+  (error: unknown) => console.error("page previews backfill failed", error),
+);
 
 const verifyToken = createTokenVerifier(config.oidc);
 const documents = createDocumentStore(pool);
@@ -40,7 +46,12 @@ const collabServer = new Server<CollabContext>({
     new Redis({ host: config.redis.host, port: config.redis.port }),
     new Database({
       fetch: ({ documentName }) => documents.fetch(documentName),
-      store: ({ documentName, state }) => documents.store(documentName, state),
+      store: ({ documentName, state, document }) =>
+        documents.store(
+          documentName,
+          state,
+          documentName.startsWith("page:") ? documentPreview(document) : undefined,
+        ),
     }),
   ],
   onAuthenticate: collab.onAuthenticate,

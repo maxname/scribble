@@ -1,12 +1,17 @@
 import {
+  IconChevronDown,
   IconClock,
-  IconFolder,
+  IconDots,
   IconLayoutGrid,
   IconList,
+  IconLogout,
+  IconPencil,
   IconPlus,
   IconSearch,
+  IconTrash,
 } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { cn } from "cn";
+import { type ReactNode, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { useCreateProject, useProjects } from "@/api/queries";
@@ -15,15 +20,14 @@ import { Icon } from "@/components/icon";
 import { NameDialog } from "@/components/name-dialog";
 import { RoleBadge } from "@/components/role-badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -35,25 +39,33 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { errorMessage, toastError } from "@/lib/notify";
+import { type ProjectAction, ProjectDialogs } from "@/project/ProjectDialogs";
 import { useTabs } from "@/tabs/store";
-import { filterProjects, formatRelative, type ProjectFilter, type ProjectSort } from "./filter";
+import {
+  filterProjects,
+  formatAbsolute,
+  formatRelative,
+  type ProjectFilter,
+  type ProjectSort,
+} from "./filter";
+import { ProjectPreview } from "./ProjectPreview";
 import { type ProjectView, useHomePrefs } from "./prefs";
 
 const SORT_ITEMS = [
   { label: "По дате", value: "updated" },
   { label: "По названию", value: "name" },
 ];
+
+const FILTER_ITEMS: { value: ProjectFilter; label: string }[] = [
+  { value: "all", label: "Все" },
+  { value: "mine", label: "Мои" },
+  { value: "shared", label: "Общие" },
+];
+
+const RECENTS_SHOWN = 4;
 
 const projectPath = (project: Project) => `/projects/${project.id}`;
 
@@ -62,6 +74,11 @@ function rememberTab(project: Project) {
   useTabs.getState().open({ projectId: project.id, title: project.name });
 }
 
+// A muted track with raised options (the panel's segmented control).
+const segmentedClass = "h-8 gap-0.5 rounded-lg bg-muted p-0.5";
+const segmentClass =
+  "h-full rounded-md px-3 font-normal text-[13px] text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-control";
+
 export function HomeTab() {
   const projects = useProjects();
   const createProject = useCreateProject();
@@ -69,6 +86,7 @@ export function HomeTab() {
   const { view, filter, sort, set } = useHomePrefs();
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
+  const [acting, setActing] = useState<{ project: Project; action: ProjectAction } | null>(null);
 
   const list = projects.data ?? [];
   const visible = useMemo(
@@ -76,6 +94,7 @@ export function HomeTab() {
     [list, query, filter, sort],
   );
   const filtered = query.trim() !== "" || filter !== "all";
+  const onAction = (project: Project, action: ProjectAction) => setActing({ project, action });
 
   const onCreate = (name: string) =>
     createProject.mutate(name, {
@@ -88,12 +107,24 @@ export function HomeTab() {
       onError: (error) => toastError(error, "Не удалось создать проект"),
     });
 
+  const newProject = (
+    <Button onClick={() => setCreating(true)}>
+      <Icon icon={IconPlus} data-icon="inline-start" />
+      Новый проект
+    </Button>
+  );
+
   return (
     <ScrollArea className="h-full">
-      <div className="mx-auto flex max-w-6xl flex-col gap-5 p-4">
+      <div className="mx-auto flex max-w-[1184px] flex-col gap-7 px-8 py-7">
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="mr-auto font-heading text-base font-semibold">Проекты</h1>
-          <InputGroup className="w-56">
+          <div className="mr-auto flex items-baseline gap-2.5">
+            <h1 className="font-semibold text-[22px] tracking-[-0.01em]">Проекты</h1>
+            {list.length > 0 && (
+              <span className="text-muted-foreground text-sm tabular-nums">{list.length}</span>
+            )}
+          </div>
+          <InputGroup className="w-60 bg-card inset-shadow-field">
             <InputGroupAddon>
               <Icon icon={IconSearch} />
             </InputGroupAddon>
@@ -105,9 +136,9 @@ export function HomeTab() {
             />
           </InputGroup>
           <ToggleGroup
-            variant="outline"
-            spacing={0}
+            spacing={0.5}
             aria-label="Фильтр проектов"
+            className={segmentedClass}
             value={[filter]}
             onValueChange={(value: string[]) => {
               const next = value[0] as ProjectFilter | undefined;
@@ -116,16 +147,18 @@ export function HomeTab() {
               }
             }}
           >
-            <ToggleGroupItem value="all">Все</ToggleGroupItem>
-            <ToggleGroupItem value="mine">Мои</ToggleGroupItem>
-            <ToggleGroupItem value="shared">Общие</ToggleGroupItem>
+            {FILTER_ITEMS.map((item) => (
+              <ToggleGroupItem key={item.value} value={item.value} className={segmentClass}>
+                {item.label}
+              </ToggleGroupItem>
+            ))}
           </ToggleGroup>
           <Select
             items={SORT_ITEMS}
             value={sort}
             onValueChange={(value) => set({ sort: value as ProjectSort })}
           >
-            <SelectTrigger aria-label="Сортировка проектов" className="w-32">
+            <SelectTrigger aria-label="Сортировка проектов" className="w-32 bg-card text-[13px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -139,9 +172,9 @@ export function HomeTab() {
             </SelectContent>
           </Select>
           <ToggleGroup
-            variant="outline"
-            spacing={0}
+            spacing={0.5}
             aria-label="Вид"
+            className={segmentedClass}
             value={[view]}
             onValueChange={(value: string[]) => {
               const next = value[0] as ProjectView | undefined;
@@ -150,86 +183,80 @@ export function HomeTab() {
               }
             }}
           >
-            <Tooltip>
-              <TooltipTrigger render={<ToggleGroupItem value="grid" aria-label="Плитка" />}>
-                <Icon icon={IconLayoutGrid} />
-              </TooltipTrigger>
-              <TooltipContent>Плитка</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger render={<ToggleGroupItem value="list" aria-label="Список" />}>
-                <Icon icon={IconList} />
-              </TooltipTrigger>
-              <TooltipContent>Список</TooltipContent>
-            </Tooltip>
+            {(
+              [
+                ["grid", "Плитка", IconLayoutGrid],
+                ["list", "Список", IconList],
+              ] as const
+            ).map(([value, label, icon]) => (
+              <Tooltip key={value}>
+                <TooltipTrigger
+                  render={
+                    <ToggleGroupItem
+                      value={value}
+                      aria-label={label}
+                      className={cn(segmentClass, "w-7.5 px-0")}
+                    />
+                  }
+                >
+                  <Icon icon={icon} />
+                </TooltipTrigger>
+                <TooltipContent>{label}</TooltipContent>
+              </Tooltip>
+            ))}
           </ToggleGroup>
-          <Button onClick={() => setCreating(true)}>
-            <Icon icon={IconPlus} data-icon="inline-start" />
-            Новый проект
-          </Button>
+          {newProject}
         </div>
 
         {projects.isPending ? (
-          <ProjectsSkeleton />
+          <ProjectsSkeleton view={view} />
         ) : projects.isError ? (
-          <Empty className="border">
-            <EmptyHeader>
-              <EmptyTitle>Не удалось загрузить проекты</EmptyTitle>
-              <EmptyDescription>{errorMessage(projects.error)}</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button variant="outline" onClick={() => void projects.refetch()}>
-                Повторить
-              </Button>
-            </EmptyContent>
-          </Empty>
+          <div
+            role="alert"
+            className="flex items-center gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3"
+          >
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="font-medium text-destructive text-sm">
+                Не удалось загрузить проекты
+              </span>
+              <span className="truncate text-muted-foreground text-[13px]">
+                {errorMessage(projects.error)}
+              </span>
+            </div>
+            <Button variant="outline" onClick={() => void projects.refetch()}>
+              Повторить
+            </Button>
+          </div>
         ) : list.length === 0 ? (
-          <Empty className="border">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Icon icon={IconFolder} />
-              </EmptyMedia>
-              <EmptyTitle>Проектов пока нет</EmptyTitle>
-              <EmptyDescription>
-                Создайте проект, добавьте в него страницы и пригласите коллег к совместной работе.
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button onClick={() => setCreating(true)}>
-                <Icon icon={IconPlus} data-icon="inline-start" />
-                Новый проект
-              </Button>
-            </EmptyContent>
-          </Empty>
+          <EmptyProjects>{newProject}</EmptyProjects>
         ) : (
           <>
             {!filtered && <RecentProjects projects={list} />}
-            <section className="flex flex-col gap-2">
-              <h2 className="text-xs font-medium text-muted-foreground">
+            <section className="flex flex-col gap-3">
+              <h2 className="font-semibold text-[13px] text-muted-foreground">
                 {filtered ? `Найдено: ${visible.length} из ${list.length}` : "Все проекты"}
               </h2>
               {visible.length === 0 ? (
-                <Empty className="border">
-                  <EmptyHeader>
-                    <EmptyTitle>Ничего не найдено</EmptyTitle>
-                    <EmptyDescription>Измените запрос или фильтр.</EmptyDescription>
-                  </EmptyHeader>
-                  <EmptyContent>
-                    <Button
-                      variant="outline"
-                      onClick={() => {
-                        setQuery("");
-                        set({ filter: "all" });
-                      }}
-                    >
-                      Сбросить фильтры
-                    </Button>
-                  </EmptyContent>
-                </Empty>
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-input border-dashed px-4 py-10 text-center">
+                  <span className="font-semibold">Ничего не найдено</span>
+                  <span className="text-muted-foreground text-[13px]">
+                    Измените запрос или фильтр.
+                  </span>
+                  <Button
+                    variant="outline"
+                    className="mt-1"
+                    onClick={() => {
+                      setQuery("");
+                      set({ filter: "all" });
+                    }}
+                  >
+                    Сбросить фильтры
+                  </Button>
+                </div>
               ) : view === "grid" ? (
-                <ProjectGrid projects={visible} />
+                <ProjectGrid projects={visible} onAction={onAction} />
               ) : (
-                <ProjectTable projects={visible} />
+                <ProjectList projects={visible} onAction={onAction} />
               )}
             </section>
           </>
@@ -246,6 +273,14 @@ export function HomeTab() {
         pending={createProject.isPending}
         onSubmit={onCreate}
       />
+      {acting && (
+        <ProjectDialogs
+          key={acting.project.id}
+          project={acting.project}
+          action={acting.action}
+          onClose={() => setActing(null)}
+        />
+      )}
     </ScrollArea>
   );
 }
@@ -254,110 +289,275 @@ function RecentProjects({ projects }: { projects: Project[] }) {
   const recents = useTabs((state) => state.recents);
   const byId = new Map(projects.map((project) => [project.id, project]));
   const items = recents
-    .map((recent) => byId.get(recent.projectId))
-    .filter((project): project is Project => project !== undefined)
-    .slice(0, 6);
+    .flatMap((recent) => {
+      const project = byId.get(recent.projectId);
+      return project ? [{ project, openedAt: recent.openedAt }] : [];
+    })
+    .slice(0, RECENTS_SHOWN);
   if (items.length === 0) {
     return null;
   }
+  const now = Date.now();
   return (
-    <section className="flex flex-col gap-2">
-      <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Icon icon={IconClock} className="size-4" />
+    <section className="flex flex-col gap-3">
+      <h2 className="flex items-center gap-1.5 font-semibold text-[13px] text-muted-foreground">
+        <Icon icon={IconClock} className="size-3.5" />
         Недавние
       </h2>
-      <div className="flex flex-wrap gap-2">
-        {items.map((project) => (
-          <Button
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-3">
+        {items.map(({ project, openedAt }) => (
+          <Link
             key={project.id}
-            variant="outline"
-            className="max-w-64"
-            nativeButton={false}
-            render={<Link to={projectPath(project)} onClick={() => rememberTab(project)} />}
+            to={projectPath(project)}
+            onClick={() => rememberTab(project)}
+            className="group/recent flex items-center gap-3 rounded-xl border bg-card py-2 pr-3 pl-2 shadow-panel outline-none transition-[translate,box-shadow] hover:-translate-y-px hover:shadow-float focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <Icon icon={IconFolder} data-icon="inline-start" />
-            <span className="truncate">{project.name}</span>
-          </Button>
+            <ProjectPreview preview={project.preview} size="recent" />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.75">
+              <span className="truncate font-semibold text-sm">{project.name}</span>
+              <span className="text-muted-foreground text-xs">
+                Открыт {formatRelative(new Date(openedAt).toISOString(), now)}
+              </span>
+            </div>
+          </Link>
         ))}
       </div>
     </section>
   );
 }
 
-function ProjectGrid({ projects }: { projects: Project[] }) {
+// The ⋯ menu of a project: owners rename and delete, others leave.
+function ProjectMenu({
+  project,
+  onAction,
+  className,
+}: {
+  project: Project;
+  onAction(project: Project, action: ProjectAction): void;
+  className?: string;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Действия с проектом ${project.name}`}
+            className={cn("relative z-10 text-muted-foreground", className)}
+          />
+        }
+      >
+        <Icon icon={IconDots} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-53">
+        {project.role === "owner" ? (
+          <>
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={() => onAction(project, "rename")}>
+                <Icon icon={IconPencil} />
+                Переименовать
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem variant="destructive" onClick={() => onAction(project, "delete")}>
+                <Icon icon={IconTrash} />
+                Удалить проект
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </>
+        ) : (
+          <DropdownMenuGroup>
+            <DropdownMenuItem variant="destructive" onClick={() => onAction(project, "leave")}>
+              <Icon icon={IconLogout} />
+              Покинуть проект
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ProjectGrid({
+  projects,
+  onAction,
+}: {
+  projects: Project[];
+  onAction(project: Project, action: ProjectAction): void;
+}) {
   const now = Date.now();
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4">
       {projects.map((project) => (
-        <Card
+        <article
           key={project.id}
-          size="sm"
-          className="relative transition-shadow hover:ring-foreground/25 has-focus-visible:ring-ring"
+          className="group/card relative flex flex-col overflow-hidden rounded-xl border bg-card shadow-panel transition-[translate,box-shadow] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 hover:-translate-y-0.5 hover:shadow-float"
         >
-          <CardHeader>
-            <CardTitle className="truncate">
+          <ProjectPreview preview={project.preview} size="card" />
+          <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-6 items-center rounded-md bg-card px-2 font-medium text-xs opacity-0 shadow-control transition-opacity group-hover/card:opacity-100">
+            Открыть
+          </span>
+          <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-3">
+            <div className="flex items-center gap-2">
               <Link
                 to={projectPath(project)}
                 onClick={() => rememberTab(project)}
-                className="outline-none after:absolute after:inset-0"
+                className="min-w-0 flex-1 truncate font-semibold text-sm outline-none after:absolute after:inset-0"
               >
                 {project.name}
               </Link>
-            </CardTitle>
-            <CardDescription>Изменён {formatRelative(project.updatedAt, now)}</CardDescription>
-            <CardAction>
+              <ProjectMenu project={project} onAction={onAction} className="-my-1 -mr-1 size-6" />
+            </div>
+            <div className="flex items-center gap-2">
               <RoleBadge role={project.role} />
-            </CardAction>
-          </CardHeader>
-        </Card>
+              <span className="truncate text-muted-foreground text-xs">
+                Изменён {formatRelative(project.updatedAt, now)}
+              </span>
+            </div>
+          </div>
+        </article>
       ))}
     </div>
   );
 }
 
-function ProjectTable({ projects }: { projects: Project[] }) {
+const LIST_COLUMNS = "grid grid-cols-[minmax(0,1fr)_160px_200px_48px] items-center pr-3 pl-4";
+
+function ProjectList({
+  projects,
+  onAction,
+}: {
+  projects: Project[];
+  onAction(project: Project, action: ProjectAction): void;
+}) {
+  const { sort } = useHomePrefs();
   const now = Date.now();
   return (
-    <div className="rounded-lg border">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Название</TableHead>
-            <TableHead className="w-24">Роль</TableHead>
-            <TableHead className="w-40">Изменён</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {projects.map((project) => (
-            <TableRow key={project.id} className="relative">
-              <TableCell className="max-w-0 truncate font-medium">
-                <Link
-                  to={projectPath(project)}
-                  onClick={() => rememberTab(project)}
-                  className="outline-none after:absolute after:inset-0 focus-visible:underline"
-                >
-                  {project.name}
-                </Link>
-              </TableCell>
-              <TableCell>
-                <RoleBadge role={project.role} />
-              </TableCell>
-              <TableCell className="text-muted-foreground">
-                {formatRelative(project.updatedAt, now)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <table className="block overflow-hidden rounded-xl border bg-card shadow-panel">
+      <thead className="block">
+        <tr
+          className={cn(
+            LIST_COLUMNS,
+            "h-9 border-b bg-muted font-medium text-muted-foreground text-xs",
+          )}
+        >
+          <SortableHead active={sort === "name"} order="ascending">
+            Название
+          </SortableHead>
+          <th scope="col" className="text-left font-medium">
+            Роль
+          </th>
+          <SortableHead active={sort === "updated"} order="descending">
+            Изменён
+          </SortableHead>
+          <th scope="col">
+            <span className="sr-only">Действия</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody className="block">
+        {projects.map((project) => (
+          <tr
+            key={project.id}
+            className={cn(
+              LIST_COLUMNS,
+              "relative h-13 border-b transition-colors last:border-b-0 hover:bg-muted/50 has-[a:focus-visible]:bg-muted/50",
+            )}
+          >
+            <td className="flex min-w-0 items-center gap-3">
+              <ProjectPreview preview={project.preview} size="row" />
+              <Link
+                to={projectPath(project)}
+                onClick={() => rememberTab(project)}
+                className="truncate font-medium text-sm outline-none after:absolute after:inset-0 focus-visible:underline"
+              >
+                {project.name}
+              </Link>
+            </td>
+            <td>
+              <RoleBadge role={project.role} />
+            </td>
+            <td className="text-muted-foreground text-[13px]">
+              {formatAbsolute(project.updatedAt, now)}
+            </td>
+            <td className="flex justify-end">
+              <ProjectMenu project={project} onAction={onAction} className="size-8" />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function SortableHead({
+  active,
+  order,
+  children,
+}: {
+  active: boolean;
+  order: "ascending" | "descending";
+  children: ReactNode;
+}) {
+  return (
+    <th
+      scope="col"
+      aria-sort={active ? order : undefined}
+      className={cn("flex items-center gap-1 text-left font-medium", active && "text-foreground")}
+    >
+      {children}
+      {active && <Icon icon={IconChevronDown} className="size-3" />}
+    </th>
+  );
+}
+
+function EmptyProjects({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-105 flex-col items-center justify-center gap-3 rounded-2xl border border-input border-dashed bg-[radial-gradient(color-mix(in_oklab,var(--foreground)_10%,transparent)_1px,transparent_1.2px)] bg-size-[20px_20px] px-4 text-center">
+      <div aria-hidden className="relative mb-1 h-13 w-18">
+        <div className="absolute inset-0 rounded-[4px] border bg-card shadow-panel" />
+        <div className="absolute top-2.5 left-2.5 h-3 w-5.5 rounded-[2px] border border-[#7fa0da] bg-[#e6eefb]" />
+        <div className="absolute top-7 left-10 h-3 w-5.5 rounded-[2px] border border-[#6fb08c] bg-[#e3f2ea]" />
+        <svg className="absolute inset-0" viewBox="0 0 72 52" fill="none" aria-hidden="true">
+          <path
+            d="M32 16 H37 V34 H40"
+            stroke="#57504b"
+            strokeWidth="1.25"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </div>
+      <span className="font-semibold text-base">Проектов пока нет</span>
+      <span className="max-w-85 text-pretty text-muted-foreground text-[13px]">
+        Создайте проект, чтобы рисовать схемы. Коллег можно пригласить из проекта кнопкой
+        «Поделиться».
+      </span>
+      <div className="mt-1.5">{children}</div>
     </div>
   );
 }
 
-function ProjectsSkeleton() {
-  return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2">
-      {["a", "b", "c", "d", "e", "f"].map((key) => (
-        <Skeleton key={key} className="h-16 rounded-lg" />
+function ProjectsSkeleton({ view }: { view: ProjectView }) {
+  const keys = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  return view === "grid" ? (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4">
+      {keys.map((key) => (
+        <div key={key} className="overflow-hidden rounded-xl border bg-card">
+          <Skeleton className="h-32 rounded-none" />
+          <div className="flex flex-col gap-2 p-3">
+            <Skeleton className="h-4 w-3/5" />
+            <Skeleton className="h-4 w-2/5" />
+          </div>
+        </div>
+      ))}
+    </div>
+  ) : (
+    <div className="flex flex-col gap-px overflow-hidden rounded-xl border bg-card">
+      {keys.map((key) => (
+        <Skeleton key={key} className="h-13 rounded-none" />
       ))}
     </div>
   );

@@ -9,23 +9,13 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import { useAuth } from "react-oidc-context";
 import { usePanelRef } from "react-resizable-panels";
 import { useNavigate, useParams } from "react-router";
-import { toast } from "sonner";
 import { ApiError } from "@/api/client";
-import {
-  useDeleteProject,
-  usePages,
-  useProject,
-  useRemoveMember,
-  useRenameProject,
-} from "@/api/queries";
+import { usePages, useProject } from "@/api/queries";
 import type { Project } from "@/api/types";
 import { PageCanvas } from "@/canvas/PageCanvas";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
-import { NameDialog } from "@/components/name-dialog";
 import { RoleBadge } from "@/components/role-badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,11 +39,12 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { errorMessage, toastError } from "@/lib/notify";
+import { errorMessage } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
 import { PagesSidebar } from "./PagesSidebar";
+import { ProjectDialogs } from "./ProjectDialogs";
 import { ShareDialog } from "./ShareDialog";
 
 export function ProjectTab() {
@@ -133,10 +124,6 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const sidebar = usePanelRef();
   const [collapsed, setCollapsed] = useState(false);
   const [dialog, setDialog] = useState<"share" | "rename" | "delete" | "leave" | null>(null);
-  const renameProject = useRenameProject(project.id);
-  const deleteProject = useDeleteProject();
-  const removeMember = useRemoveMember(project.id);
-  const myId = useAuth().user?.profile.sub;
 
   const tab = useTabs((state) => state.tabs.find((item) => item.projectId === project.id));
   const isOwner = project.role === "owner";
@@ -296,55 +283,10 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         onOpenChange={(open) => setDialog(open ? "share" : null)}
         onLeft={() => actions.forget(project.id)}
       />
-      <NameDialog
-        open={dialog === "rename"}
-        onOpenChange={(open) => setDialog(open ? "rename" : null)}
-        title="Переименовать проект"
-        label="Название проекта"
-        submitLabel="Переименовать"
-        initialName={project.name}
-        pending={renameProject.isPending}
-        onSubmit={(name) =>
-          renameProject.mutate(name, {
-            onSuccess: () => setDialog(null),
-            onError: (error) => toastError(error, "Не удалось переименовать проект"),
-          })
-        }
-      />
-      <ConfirmDialog
-        open={dialog === "delete"}
-        onOpenChange={(open) => setDialog(open ? "delete" : null)}
-        title={`Удалить «${project.name}»?`}
-        description="Все страницы и компоненты будут удалены для всех участников. Это действие нельзя отменить."
-        confirmLabel="Удалить проект"
-        destructive
-        onConfirm={() =>
-          deleteProject.mutate(project.id, {
-            onSuccess: () => {
-              toast.success(`Проект «${project.name}» удалён`);
-              actions.forget(project.id);
-            },
-            onError: (error) => toastError(error, "Не удалось удалить проект"),
-          })
-        }
-      />
-      <ConfirmDialog
-        open={dialog === "leave"}
-        onOpenChange={(open) => setDialog(open ? "leave" : null)}
-        title={`Покинуть «${project.name}»?`}
-        description="Вы потеряете доступ к проекту, пока владелец снова вас не пригласит."
-        confirmLabel="Покинуть проект"
-        destructive
-        onConfirm={() =>
-          myId &&
-          removeMember.mutate(myId, {
-            onSuccess: () => {
-              toast.success(`Вы покинули проект «${project.name}»`);
-              actions.forget(project.id);
-            },
-            onError: (error) => toastError(error, "Не удалось покинуть проект"),
-          })
-        }
+      <ProjectDialogs
+        project={project}
+        action={dialog === "share" ? null : dialog}
+        onClose={() => setDialog(null)}
       />
     </div>
   );
