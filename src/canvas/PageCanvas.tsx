@@ -105,12 +105,13 @@ export function PageCanvas({
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
   const savePng = async () => {
     try {
+      const frame = editorRef.current?.soleFrame();
       const blob = await editorRef.current?.exportPng();
       if (!blob) {
-        toast.info("Нечего сохранять: на странице пусто");
+        toast.info(frame ? "Нечего сохранять: фрейм пуст" : "Нечего сохранять: на странице пусто");
         return;
       }
-      download(blob, pngFileName(pageName));
+      download(blob, pngFileName(frame?.name ?? pageName));
     } catch (error) {
       toastError(error, "Не удалось сохранить PNG");
     }

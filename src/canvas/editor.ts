@@ -16,7 +16,6 @@ import {
   anchorPoints,
   channelFraction,
   type LineEnd,
-  lineSides,
   linesBoundTo,
   portFraction,
   portGroups,
@@ -569,6 +568,15 @@ export class CanvasEditor {
       .map((node) => ({ id: node.id, name: node.text.trim().split("\n")[0] || "Фрейм" }));
   }
 
+  // The frame when `ids` (the selection by default) is exactly one frame: a
+  // PNG export then shows its content only and is named after it.
+  soleFrame(ids: readonly string[] = this.selectedIds): { id: string; name: string } | null {
+    const node = ids.length === 1 ? this.nodes.find((candidate) => candidate.id === ids[0]) : null;
+    return node?.type === "frame"
+      ? { id: node.id, name: node.text.trim().split("\n")[0] || "Фрейм" }
+      : null;
+  }
+
   hasNode(id: string): boolean {
     return this.ready && this.nodes.some((node) => node.id === id);
   }
@@ -753,28 +761,9 @@ export class CanvasEditor {
     // A frame goes with everything in it.
     const deleted = new Set([...this.selectedIds, ...descendants(this.tree, this.selectedIds)]);
     this.doc.transact(() => {
-      // Connectors attached to deleted shapes stay where they are now.
-      // Orthogonal ones keep the side they entered by, so the route keeps its shape.
-      const shapes = new Map(
-        this.nodes.flatMap((node) => (node.type === "line" ? [] : [[node.id, node] as const])),
-      );
+      // Lines attached to a deleted shape go with it.
       for (const line of linesBoundTo(this.nodes, deleted)) {
-        if (deleted.has(line.id)) {
-          continue;
-        }
-        const sides = lineSides(line, shapes);
-        const orthogonal = line.style.routing === "orthogonal";
-        const freeze = (binding: Binding | null | undefined, side: Side | null) =>
-          binding && deleted.has(binding.nodeId)
-            ? orthogonal
-              ? { nodeId: binding.nodeId, side }
-              : null
-            : (binding ?? null);
-        updateNode(this.doc, line.id, {
-          ...lineEnds(line),
-          startBinding: freeze(line.startBinding, sides.start),
-          endBinding: freeze(line.endBinding, sides.end),
-        });
+        deleted.add(line.id);
       }
       for (const id of deleted) {
         deleteNode(this.doc, id);
@@ -874,6 +863,8 @@ export class CanvasEditor {
   // gaps only where exported lines cross, at EXPORT_SCALE. Null when there is
   // nothing to export.
   // `ids`: these nodes instead of the selection (the project's PNG archive).
+  // A single frame gives its content only: no fill, border or shadow of its
+  // own, cropped to the content (still cut at its edge when it clips).
   async exportPng(ids?: readonly string[]): Promise<Blob | null> {
     if (!this.ready) {
       return null;
@@ -881,7 +872,8 @@ export class CanvasEditor {
     // A selected frame comes with its content.
     const picked = ids ?? this.selectedIds;
     const nodes = picked.length > 0 ? this.withContent([...picked]) : this.nodes;
-    if (nodes.length === 0) {
+    const sheet = this.soleFrame(picked)?.id;
+    if (nodes.length === 0 || (sheet && nodes.length === 1)) {
       return null;
     }
     // Every icon loaded first, so none is missing from the picture.
@@ -899,29 +891,40 @@ export class CanvasEditor {
         // Printed on paper: labels outside frames sit on white.
         surface:
           node.type === "line"
-            ? this.surfaceOf(node, false, resolveColor("paper", false))
+            ? this.surfaceOf(node, false, resolveColor("paper", false), sheet)
             : undefined,
       });
+      if (node.id === sheet) {
+        view.root.visible = false;
+      }
       views.set(node.id, view);
     }
     // Frames as on the canvas: content in their (clipping) groups.
     const groups = new Map<string, FrameGroup>();
     placeViews(nodes, this.tree, views, layer, groups);
-    // What a clipping frame in the picture holds does not reach past it.
+    // What a clipping frame in the picture holds does not reach past it (the
+    // left-out frame's content counts, cut at its edge below).
     const exported = new Set(nodes.map((node) => node.id));
+    exported.delete(sheet ?? "");
     const clippedAway = (id: string) =>
       ancestors(this.tree, id).some((up) => {
         const frame = this.nodes.find((node) => node.id === up);
         return exported.has(up) && frame?.type === "frame" && frame.clip !== false;
       });
+    const cut = nodes.find(
+      (node) => node.id === sheet && node.type === "frame" && node.clip !== false,
+    );
     try {
       // Tight round what is drawn (Pixi's own bounds would count the hidden,
       // empty labels sitting at the origin).
-      const bounds = unionBounds(
+      const drawn = unionBounds(
         nodes.flatMap((node) =>
-          clippedAway(node.id) ? [] : (views.get(node.id)?.contentBounds() ?? []),
+          node.id === sheet || clippedAway(node.id)
+            ? []
+            : (views.get(node.id)?.contentBounds() ?? []),
         ),
       );
+      const bounds = drawn && cut ? intersectBox(drawn, nodeBounds(cut)) : drawn;
       if (!bounds) {
         return null;
       }
@@ -1167,9 +1170,10 @@ export class CanvasEditor {
 
   // What a line's label sits on: the fill of the innermost frame it is in
   // that has one, else `page` (the canvas; white paper in exports).
-  private surfaceOf(node: StyledNode, dark: boolean, page: number): number {
+  // `hidden`: a frame left out of the picture (its fill does not count).
+  private surfaceOf(node: StyledNode, dark: boolean, page: number, hidden?: string): number {
     for (const id of ancestors(this.tree, node.id)) {
-      const frame = this.nodes.find((candidate) => candidate.id === id);
+      const frame = id === hidden ? undefined : this.nodes.find((candidate) => candidate.id === id);
       if (frame && (frame.style.fillStyle === "solid" || frame.style.fillStyle === "gradient")) {
         return resolveColor(frame.style.fillColor, dark);
       }
@@ -2666,11 +2670,6 @@ function withoutIdentity(node: CanvasNode): GeometryPatch {
   return fields;
 }
 
-// The ends of a (resolved) line, to freeze it where it is drawn now.
-function lineEnds(line: LineNode) {
-  return { x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2 };
-}
-
 // The point of a shape's side nearest to `p` (sampled along the side's
 // outline) and its position `t` along the side.
 function nearestOnSide(shape: StyledShape, side: Side, p: Point): { t: number; distance: number } {
@@ -2710,6 +2709,15 @@ interface FrameGroup {
 // Puts node views into their containers: the page layer, or the content of
 // the frame they are in; in drawing order (each frame before its content).
 // Frames that are gone lose their group; stale children are taken out.
+// The overlap of two boxes, null when they do not overlap.
+function intersectBox(a: Box, b: Box): Box | null {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const right = Math.min(a.x + a.width, b.x + b.width);
+  const bottom = Math.min(a.y + a.height, b.y + b.height);
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
+}
+
 function placeViews(
   nodes: readonly StyledNode[],
   tree: FrameTree,
