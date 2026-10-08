@@ -425,6 +425,12 @@ export function PageCanvas({
               ? `Выбрано: ${state.selection.ids.length}`
               : undefined
           }
+          caption={
+            state.selection && state.selection.ids.length > 1
+              ? "Изменения применяются ко всем"
+              : state.selection?.text
+          }
+          bent={state.selection?.bent}
           style={state.selection?.style ?? defaultStyle}
           disabled={locked}
           onChange={changeStyle}

@@ -13,6 +13,9 @@ export function colorName(value: string): string {
   return PALETTE.find((swatch) => swatch.value === value)?.name ?? value.toUpperCase();
 }
 
+const isCustom = (value: string) =>
+  value.startsWith("#") && !PALETTE.some((swatch) => swatch.value === value);
+
 // Palette swatches (shown as they look in the current theme) plus a custom
 // color. With `autoCss`, an "Auto" choice (value "auto") is offered too; it
 // previews as `autoCss`.
@@ -37,14 +40,19 @@ export function ColorPicker({
         render={
           <Button
             variant="outline"
-            className="w-full justify-start"
+            className="w-full justify-start gap-1.75 border-input bg-background px-2 font-normal text-[13px] inset-shadow-field hover:bg-background aria-expanded:border-ring aria-expanded:bg-background dark:border-input dark:bg-background dark:hover:bg-background"
             aria-label={`${label}: ${colorName(value)}`}
             disabled={disabled}
           />
         }
       >
-        <span className="size-4 shrink-0 rounded-sm border" style={{ background: css }} />
-        <span className="truncate">{colorName(value)}</span>
+        <span
+          className="size-4 shrink-0 rounded-[4px] border border-foreground/15"
+          style={{ background: css }}
+        />
+        <span className={cn("truncate", isCustom(value) && "font-mono text-xs")}>
+          {colorName(value)}
+        </span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-auto">
         {autoCss && (

@@ -159,12 +159,12 @@ export function ShapeIcons({
   const picker = useUploadPicker(projectId, (records) => add(records.map((record) => record.id)));
 
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex flex-wrap items-center gap-1.5">
       {ids.map((id) => (
         <div key={id} className="group/icon relative">
-          <div className="flex size-8 items-center justify-center rounded-md border bg-background p-1">
+          <div className="flex size-8 items-center justify-center rounded-lg border bg-card p-1">
             {assets.isPending || known.has(id) ? (
-              <AssetImage projectId={projectId} assetId={id} className="size-6" />
+              <AssetImage projectId={projectId} assetId={id} className="size-5" />
             ) : (
               <span
                 title="Картинка удалена из библиотеки"
@@ -190,9 +190,10 @@ export function ShapeIcons({
         <PopoverTrigger
           render={
             <Button
-              variant="outline"
+              variant="ghost"
               size="icon"
               aria-label="Добавить иконку"
+              className="border border-input border-dashed text-muted-foreground hover:border-ring/60 aria-expanded:border-ring aria-expanded:bg-primary/10 aria-expanded:text-primary"
               disabled={disabled}
             />
           }

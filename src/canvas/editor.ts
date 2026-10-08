@@ -127,6 +127,10 @@ export interface Selection {
   icons: string[];
   // The topmost selected frame cuts off its content.
   clip: boolean;
+  // The topmost selected node's label, first line (the panel's caption).
+  text: string;
+  // The topmost selected line has hand-made bends or moved runs.
+  bent: boolean;
 }
 
 export interface EditorState {
@@ -861,6 +865,14 @@ export class CanvasEditor {
             style: top.style,
             icons: top.type === "line" ? [] : (top.icons ?? []),
             clip: top.type === "frame" && top.clip !== false,
+            text: top.text.trim().split("\n")[0] ?? "",
+            // Orthogonal routes are computed: hand edits live in channels;
+            // straight lines keep hand bends as points.
+            bent:
+              top.type === "line" &&
+              (top.style.routing === "orthogonal"
+                ? Object.keys(top.channels ?? {}).length > 0
+                : (top.points?.length ?? 0) > 0),
           }
         : null,
       zoom: this.camera.zoom,
