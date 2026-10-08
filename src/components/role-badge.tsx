@@ -1,7 +1,12 @@
 import type { Role } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 
-const VARIANT = { owner: "default", editor: "secondary", viewer: "outline" } as const;
+// Soft tints instead of solid badges: owner in the accent, editor in info.
+const TINT: Record<Role, string> = {
+  owner: "bg-primary/10 text-primary",
+  editor: "bg-info/10 text-info",
+  viewer: "bg-secondary text-secondary-foreground",
+};
 
 // Display names only; the role values stay "owner" | "editor" | "viewer".
 export const ROLE_LABEL: Record<Role, string> = {
@@ -11,5 +16,9 @@ export const ROLE_LABEL: Record<Role, string> = {
 };
 
 export function RoleBadge({ role }: { role: Role }) {
-  return <Badge variant={VARIANT[role]}>{ROLE_LABEL[role]}</Badge>;
+  return (
+    <Badge variant="secondary" className={TINT[role]}>
+      {ROLE_LABEL[role]}
+    </Badge>
+  );
 }

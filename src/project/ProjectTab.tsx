@@ -173,7 +173,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b px-2">
+      <div className="flex h-11 shrink-0 items-center gap-2.5 border-b bg-card pr-2.5 pl-2">
         <Tooltip>
           <TooltipTrigger
             render={
@@ -192,13 +192,20 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
             {collapsed ? "Показать боковую панель" : "Скрыть боковую панель"}
           </TooltipContent>
         </Tooltip>
-        <Separator orientation="vertical" className="h-4" />
-        <h1 className="truncate text-sm font-semibold">{project.name}</h1>
-        {activePage && (
-          <span className="truncate text-sm text-muted-foreground">/ {activePage.name}</span>
-        )}
+        <div className="flex min-w-0 items-center gap-1.5 text-sm">
+          <h1 className="truncate font-semibold">{project.name}</h1>
+          {activePage && (
+            <>
+              <span aria-hidden className="text-input">
+                /
+              </span>
+              <span className="truncate text-muted-foreground">{activePage.name}</span>
+            </>
+          )}
+        </div>
         <RoleBadge role={project.role} />
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex items-center gap-2.5">
+          <Separator orientation="vertical" className="h-5 self-center" />
           <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={IconUsers} data-icon="inline-start" />
             Поделиться
