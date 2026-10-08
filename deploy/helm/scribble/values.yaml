@@ -1,0 +1,108 @@
+# scribble — the web app (nginx), the server (REST API + Hocuspocus collab,
+# one Node process) and, optionally, PostgreSQL and Redis as subcharts.
+# Keycloak (OIDC) is external: set `oidc` and register `publicUrl` as a
+# redirect URI of the client.
+
+# The address users open; CORS for the API and the ingress host come from it.
+publicUrl: https://scribble.example.com
+
+oidc:
+  # Issuer the server verifies tokens against.
+  issuer: https://keycloak.example.com/realms/scribble
+  clientId: scribble-web
+  # Where the browser signs in (defaults to the issuer).
+  authority: ""
+
+image:
+  registry: ghcr.io
+  # Tags default to the chart's appVersion.
+  server:
+    repository: maxname/scribble-server
+    tag: ""
+  web:
+    repository: maxname/scribble-web
+    tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+server:
+  # Several replicas are fine: collab instances sync through Redis.
+  replicaCount: 1
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 768Mi }
+  # Extra environment variables (name/value pairs or valueFrom).
+  extraEnv: []
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  replicaCount: 1
+  resources:
+    requests: { cpu: 20m, memory: 32Mi }
+    limits: { memory: 128Mi }
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+service:
+  type: ClusterIP
+
+ingress:
+  enabled: true
+  className: nginx
+  # Defaults to the host of publicUrl.
+  host: ""
+  annotations:
+    # Collab connections are long-lived WebSockets.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # Project files can be imported up to 50 MB.
+    nginx.ingress.kubernetes.io/proxy-body-size: 55m
+  tls:
+    enabled: false
+    secretName: ""
+
+# PostgreSQL subchart (Bitnami). Turn off to use externalDatabase.
+postgresql:
+  enabled: true
+  auth:
+    username: scribble
+    database: scribble
+    # Generated when empty; or point `existingSecret` at a secret with the
+    # key `password`.
+    password: ""
+    existingSecret: ""
+  primary:
+    persistence:
+      size: 8Gi
+
+# Used when postgresql.enabled is false: a full postgres:// URL, inline or
+# from a secret.
+externalDatabase:
+  url: ""
+  existingSecret: ""
+  existingSecretKey: database-url
+
+# Redis subchart (Bitnami): collab sync between server replicas.
+redis:
+  enabled: true
+  architecture: standalone
+  auth:
+    enabled: true
+    password: ""
+  master:
+    persistence:
+      enabled: false
+
+# Used when redis.enabled is false.
+externalRedis:
+  host: ""
+  port: 6379
+  password: ""
+  existingSecret: ""
+  existingSecretKey: redis-password

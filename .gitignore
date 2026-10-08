@@ -12,3 +12,6 @@ coverage/
 *.log
 
 .claude/settings.local.json
+
+# Helm dependencies (fetched by `helm dependency build`)
+deploy/helm/*/charts/

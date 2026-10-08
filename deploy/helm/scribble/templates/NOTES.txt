@@ -1,0 +1,11 @@
+scribble {{ .Chart.AppVersion }} is installed.
+
+  App:      {{ .Values.publicUrl }}
+  Images:   {{ include "scribble.image" (dict "root" . "component" "server") }}
+            {{ include "scribble.image" (dict "root" . "component" "web") }}
+
+Keycloak: in the client "{{ .Values.oidc.clientId }}" of {{ .Values.oidc.issuer }} add
+  Valid redirect URIs:  {{ trimSuffix "/" .Values.publicUrl }}/*
+  Web origins:          {{ trimSuffix "/" .Values.publicUrl }}
+
+Database migrations run when the server starts.

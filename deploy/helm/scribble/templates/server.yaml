@@ -1,0 +1,132 @@
+{{- $fullname := include "scribble.fullname" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-server
+  labels:
+    {{- include "scribble.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ .Values.server.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "scribble.selector" (dict "root" . "component" "server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "scribble.labels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+      {{- with .Values.server.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Long-lived collab sockets get time to close (the server shuts down gracefully).
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: server
+          image: {{ include "scribble.image" (dict "root" . "component" "server") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: api, containerPort: 3000 }
+            - { name: collab, containerPort: 1234 }
+          env:
+            - { name: API_PORT, value: "3000" }
+            - { name: HOCUSPOCUS_PORT, value: "1234" }
+            - { name: CORS_ORIGINS, value: {{ trimSuffix "/" .Values.publicUrl | quote }} }
+            - { name: OIDC_ISSUER, value: {{ .Values.oidc.issuer | quote }} }
+            - { name: OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }} }
+            {{- if .Values.postgresql.enabled }}
+            - { name: POSTGRES_HOST, value: {{ include "scribble.postgresql.fullname" . | quote }} }
+            - { name: POSTGRES_PORT, value: "5432" }
+            - { name: POSTGRES_USER, value: {{ .Values.postgresql.auth.username | quote }} }
+            - { name: POSTGRES_DB, value: {{ .Values.postgresql.auth.database | quote }} }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (include "scribble.postgresql.fullname" .) .Values.postgresql.auth.existingSecret }}
+                  key: password
+            {{- else }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $fullname .Values.externalDatabase.existingSecret }}
+                  key: {{ .Values.externalDatabase.existingSecretKey }}
+            {{- end }}
+            {{- if .Values.redis.enabled }}
+            - { name: REDIS_HOST, value: {{ printf "%s-master" (include "scribble.redis.fullname" .) | quote }} }
+            - { name: REDIS_PORT, value: "6379" }
+            {{- if .Values.redis.auth.enabled }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "scribble.redis.fullname" . }}
+                  key: redis-password
+            {{- end }}
+            {{- else }}
+            - { name: REDIS_HOST, value: {{ required "externalRedis.host is required when redis.enabled is false" .Values.externalRedis.host | quote }} }
+            - { name: REDIS_PORT, value: {{ .Values.externalRedis.port | quote }} }
+            {{- if or .Values.externalRedis.password .Values.externalRedis.existingSecret }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $fullname .Values.externalRedis.existingSecret }}
+                  key: {{ .Values.externalRedis.existingSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /api/health, port: api }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /api/health, port: api }
+            # Pending migrations run before the server listens.
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-server
+  labels:
+    {{- include "scribble.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "scribble.selector" (dict "root" . "component" "server") | nindent 4 }}
+  ports:
+    - { name: api, port: 3000, targetPort: api }
+    - { name: collab, port: 1234, targetPort: collab }
