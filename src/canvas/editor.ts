@@ -79,7 +79,7 @@ import {
 import { History } from "./history";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
-import { nodeOutline } from "./outline";
+import { FRAME_RADIUS, nodeOutline } from "./outline";
 import {
   insertBend,
   moveBend,
@@ -461,6 +461,11 @@ export class CanvasEditor {
   setDark(dark: boolean): void {
     this.options = { ...this.options, dark };
     this.render();
+  }
+
+  // A frame's selection outline (1px outside it) follows its rounding.
+  private get frameOutlineRadius(): number {
+    return FRAME_RADIUS * this.camera.zoom + 1;
   }
 
   private get ring(): number {
@@ -1386,11 +1391,12 @@ export class CanvasEditor {
         const box = nodeBounds(frame);
         const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
         this.overlay
-          .rect(
+          .roundRect(
             topLeft.x - 1,
             topLeft.y - 1,
             box.width * this.camera.zoom + 2,
             box.height * this.camera.zoom + 2,
+            this.frameOutlineRadius,
           )
           .fill({ color: this.ring, alpha: 0.04 })
           .stroke({ width: 2, color: this.ring, alignment: 1 });
@@ -1407,7 +1413,11 @@ export class CanvasEditor {
           )
           .stroke({ width: SELECTION_WIDTH, color: this.ring, join: "round" });
       } else {
-        this.strokeScreenBox(nodeBounds(hovered), 1, hovered.type === "frame" ? 0 : 5);
+        this.strokeScreenBox(
+          nodeBounds(hovered),
+          1,
+          hovered.type === "frame" ? this.frameOutlineRadius : 5,
+        );
       }
     }
     const nodes = this.selectedNodes();
@@ -1442,7 +1452,11 @@ export class CanvasEditor {
           this.drawLineHandles(node, path);
         }
       } else {
-        this.strokeScreenBox(nodeBounds(node), 1, node.type === "frame" ? 0 : 5);
+        this.strokeScreenBox(
+          nodeBounds(node),
+          1,
+          node.type === "frame" ? this.frameOutlineRadius : 5,
+        );
         if (single) {
           for (const handle of BOX_HANDLES) {
             this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));

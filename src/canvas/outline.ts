@@ -94,6 +94,9 @@ export function ellipsePoints(box: Box): Point[] {
   });
 }
 
+// Frames are sheets with a light, fixed rounding (their radius is not edited).
+export const FRAME_RADIUS = 3;
+
 export function nodeOutline(node: CanvasNode, radius: number): Outline {
   switch (node.type) {
     case "line":
@@ -113,7 +116,10 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
         { x: right, y: bottom },
         { x: node.x, y: bottom },
       ];
-      return { points: roundedPolygon(corners, radius), closed: true };
+      return {
+        points: roundedPolygon(corners, node.type === "frame" ? FRAME_RADIUS : radius),
+        closed: true,
+      };
     }
   }
 }

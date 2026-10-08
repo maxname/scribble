@@ -99,5 +99,5 @@ function Shape({
   if (shape.k === "t") {
     return <polygon points={`${x + w / 2},${y} ${x + w},${y + h} ${x},${y + h}`} {...common} />;
   }
-  return <rect x={x} y={y} width={w} height={h} rx={frame ? 0 : 1.5} {...common} />;
+  return <rect x={x} y={y} width={w} height={h} rx={frame ? 1 : 1.5} {...common} />;
 }
