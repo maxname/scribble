@@ -23,6 +23,17 @@ export function initials(name: string): string {
   return letters.join("") || "?";
 }
 
+// A round initials avatar tinted with the accent colour.
+function UserAvatar({ name, className }: { name: string; className?: string }) {
+  return (
+    <Avatar className={className}>
+      <AvatarFallback className="bg-primary/16 font-semibold text-primary">
+        {initials(name)}
+      </AvatarFallback>
+    </Avatar>
+  );
+}
+
 export function UserMenu() {
   const auth = useAuth();
   const profile = auth.user?.profile;
@@ -34,22 +45,33 @@ export function UserMenu() {
         <TooltipTrigger
           render={
             <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon" aria-label="Аккаунт" />}
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Аккаунт"
+                  className="rounded-full hover:bg-transparent aria-expanded:bg-transparent"
+                />
+              }
             />
           }
         >
-          <Avatar className="size-7">
-            <AvatarFallback className="text-xs">{initials(name)}</AvatarFallback>
-          </Avatar>
+          <UserAvatar
+            name={name}
+            className="size-7 text-xs transition-shadow group-aria-expanded/button:shadow-[0_0_0_2px_var(--sidebar),0_0_0_3.5px_var(--ring)]"
+          />
         </TooltipTrigger>
         <TooltipContent>{name}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="min-w-48">
+      <DropdownMenuContent align="end" className="w-62">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>
-            <div className="flex flex-col">
-              <span className="text-foreground">{name}</span>
-              <span className="font-normal">{profile?.email}</span>
+          <DropdownMenuLabel className="flex items-center gap-2.5 px-2 pt-2 pb-2.5">
+            <UserAvatar name={name} className="size-8 text-[13px]" />
+            <div className="flex min-w-0 flex-col">
+              <span className="truncate text-sm font-semibold text-foreground">{name}</span>
+              <span className="truncate text-xs font-normal text-muted-foreground">
+                {profile?.email}
+              </span>
             </div>
           </DropdownMenuLabel>
         </DropdownMenuGroup>

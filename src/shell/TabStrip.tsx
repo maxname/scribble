@@ -1,6 +1,6 @@
 import { IconFolder, IconHome, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
-import type { MouseEvent } from "react";
+import { Fragment, type MouseEvent } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,47 +18,69 @@ import { useActiveRoute, useTabActions } from "./tabs-routing";
 
 const tabClass = (active: boolean) =>
   cn(
-    "group/tab flex h-8 items-center gap-1.5 rounded-md text-sm outline-none transition-colors",
+    "group/tab flex h-8 items-center rounded-lg text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
     active
-      ? "bg-background text-foreground shadow-xs ring-1 ring-border"
-      : "text-muted-foreground hover:bg-muted hover:text-foreground",
+      ? "bg-card font-medium text-foreground shadow-control"
+      : "text-muted-foreground hover:bg-card/60 hover:text-foreground",
   );
 
-// Browser-like tab bar: Home is pinned; project tabs keep a natural width
-// (up to 14rem) and shrink evenly when space runs out, down to an icon.
+// A thin divider between inactive tabs (hidden next to the active one).
+function Separator({ hidden }: { hidden: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("h-4 w-px shrink-0 bg-input opacity-70", hidden && "opacity-0")}
+    />
+  );
+}
+
+// Browser-like tab bar on a muted track: Home is a pinned icon; project tabs
+// are up to 180px and shrink evenly when space runs out. Below 72px inactive
+// tabs collapse to an icon (down to 36px); the active one keeps 140px.
 // Tabs close via the button, a middle click, or the context menu.
 export function TabStrip() {
   const tabs = useTabs((state) => state.tabs);
   const { activeId } = useActiveRoute();
   const actions = useTabActions();
+  const homeActive = activeId === HOME;
 
   return (
     <div
       role="tablist"
       aria-label="Открытые вкладки"
-      className="flex min-w-0 flex-1 items-center gap-1"
+      className="flex h-9 min-w-0 shrink items-center gap-0.5 rounded-[10px] bg-muted p-0.5"
     >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={activeId === HOME}
-        className={cn(tabClass(activeId === HOME), "shrink-0 px-2.5")}
-        onClick={() => actions.select(HOME)}
-      >
-        <Icon icon={IconHome} className="size-4" />
-        Главная
-      </button>
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        {tabs.map((tab) => (
-          <TabItem
-            key={tab.projectId}
-            tab={tab}
-            active={tab.projectId === activeId}
-            canCloseOthers={tabs.length > 1}
-            actions={actions}
-          />
-        ))}
-      </div>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              role="tab"
+              aria-selected={homeActive}
+              aria-label="Главная"
+              className={cn(
+                tabClass(homeActive),
+                "size-8 shrink-0 justify-center",
+                homeActive && "text-primary",
+              )}
+              onClick={() => actions.select(HOME)}
+            />
+          }
+        >
+          <Icon icon={IconHome} className="size-[15px]" />
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Главная</TooltipContent>
+      </Tooltip>
+      {tabs.map((tab, index) => {
+        const active = tab.projectId === activeId;
+        const previousActive = index === 0 ? homeActive : tabs[index - 1]?.projectId === activeId;
+        return (
+          <Fragment key={tab.projectId}>
+            <Separator hidden={active || previousActive} />
+            <TabItem tab={tab} active={active} canCloseOthers={tabs.length > 1} actions={actions} />
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
@@ -91,10 +113,10 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
       <ContextMenuTrigger
         className={cn(
           tabClass(active),
-          // Natural width up to 14rem, shrinking evenly with the others. The active
-          // tab keeps room for its close button.
-          "@container basis-56 pr-1 pl-2.5",
-          active ? "min-w-24 shrink-[0.5]" : "min-w-10 shrink",
+          // Natural width up to 180px, shrinking evenly with the others. The active
+          // tab keeps 140px for its title and close button.
+          "@container w-45 shrink basis-45 pr-1.5",
+          active ? "min-w-35" : "min-w-9",
         )}
         onMouseDown={onMouseDown}
         onAuxClick={onAuxClick}
@@ -107,12 +129,12 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
                 role="tab"
                 aria-selected={active}
                 aria-label={title}
-                className="flex min-w-0 flex-1 items-center gap-1.5 outline-none @max-[4.5rem]:justify-center"
+                className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch pl-2.5 outline-none @max-[4.5rem]:justify-center @max-[4.5rem]:pl-1.5"
                 onClick={() => actions.select(tab.projectId)}
               />
             }
           >
-            <Icon icon={IconFolder} className="size-4 shrink-0" />
+            <Icon icon={IconFolder} className={cn("size-3.5 shrink-0", active && "text-primary")} />
             <span className="truncate @max-[4.5rem]:hidden">{title}</span>
           </TooltipTrigger>
           <TooltipContent side="bottom">{title}</TooltipContent>
@@ -122,19 +144,18 @@ function TabItem({ tab, active, canCloseOthers, actions }: TabItemProps) {
             render={
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={`Закрыть ${title}`}
                 className={cn(
-                  "shrink-0",
-                  // Inactive tabs show the button on hover, and only when wide enough.
-                  !active &&
-                    "hidden opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 @[6rem]:inline-flex",
+                  "size-5 shrink-0 rounded-md text-muted-foreground [&_svg]:size-3",
+                  // Inactive tabs show the button only when wide enough.
+                  !active && "hidden opacity-80 hover:opacity-100 @[6rem]:inline-flex",
                 )}
                 onClick={() => actions.close(tab.projectId)}
               />
             }
           >
-            <Icon icon={IconX} />
+            <Icon icon={IconX} stroke={2.25} />
           </TooltipTrigger>
           <TooltipContent side="bottom">
             Закрыть вкладку <Kbd>Средняя кнопка</Kbd>
