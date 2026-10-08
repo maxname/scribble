@@ -305,6 +305,8 @@ export class CanvasEditor {
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
   private selectedIds: string[] = [];
+  // Outlined while its row in «Структура страницы» is hovered.
+  private hoverId: string | null = null;
   private interaction: Interaction = { kind: "idle" };
   private spaceDown = false;
   private shiftDown = false;
@@ -504,6 +506,59 @@ export class CanvasEditor {
 
   resetZoom(): void {
     this.zoomBy(1 / this.camera.zoom);
+  }
+
+  // Selects nodes picked elsewhere (the page outline) and brings them into
+  // view; read-only viewers only get them shown.
+  selectIds(ids: readonly string[]): void {
+    const alive = new Set(this.nodes.map((node) => node.id));
+    const picked = ids.filter((id) => alive.has(id));
+    if (!this.options.readOnly) {
+      this.tool = "select";
+      this.selectedIds = picked;
+    }
+    this.reveal(picked);
+    this.render();
+    this.emit();
+  }
+
+  // Pans (and zooms out if needed) so the nodes are in view; nothing moves
+  // when they already are.
+  reveal(ids: readonly string[]): void {
+    const box = unionBounds(
+      this.nodes.filter((node) => ids.includes(node.id)).map((node) => nodeBounds(node)),
+    );
+    if (!box) {
+      return;
+    }
+    const { width, height } = this.host.getBoundingClientRect();
+    const margin = 48;
+    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+    const inView =
+      topLeft.x >= margin &&
+      topLeft.y >= margin &&
+      topLeft.x + box.width * this.camera.zoom <= width - margin &&
+      topLeft.y + box.height * this.camera.zoom <= height - margin;
+    if (inView) {
+      return;
+    }
+    const zoom = Math.min(
+      this.camera.zoom,
+      (width - 2 * margin) / Math.max(1, box.width),
+      (height - 2 * margin) / Math.max(1, box.height),
+    );
+    this.camera = {
+      zoom,
+      x: width / 2 - (box.x + box.width / 2) * zoom,
+      y: height / 2 - (box.y + box.height / 2) * zoom,
+    };
+  }
+
+  setHover(id: string | null): void {
+    if (this.hoverId !== id) {
+      this.hoverId = id;
+      this.render();
+    }
   }
 
   setDefaultStyle(style: NodeStyle): void {
@@ -1339,6 +1394,20 @@ export class CanvasEditor {
           )
           .fill({ color: this.ring, alpha: 0.04 })
           .stroke({ width: 2, color: this.ring, alignment: 1 });
+      }
+    }
+    const hovered = this.hoverId ? this.nodes.find((node) => node.id === this.hoverId) : null;
+    if (hovered && !this.selectedIds.includes(hovered.id)) {
+      if (hovered.type === "line") {
+        const path = linePath(hovered).map((p) => worldToScreen(this.camera, p));
+        this.overlay
+          .poly(
+            path.flatMap((p) => [p.x, p.y]),
+            false,
+          )
+          .stroke({ width: SELECTION_WIDTH, color: this.ring, join: "round" });
+      } else {
+        this.strokeScreenBox(nodeBounds(hovered), 1, hovered.type === "frame" ? 0 : 5);
       }
     }
     const nodes = this.selectedNodes();

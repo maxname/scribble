@@ -27,6 +27,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
+import { useActivePage } from "./active-page";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
@@ -157,14 +158,24 @@ export function PageCanvas({
         uploadImages: (files) => uploadImages.current(files),
       });
       editorRef.current = editor;
+      useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount();
     });
     return () => {
       cancelled = true;
       editor?.destroy();
       editorRef.current = null;
+      if (useActivePage.getState().editor === editor) {
+        useActivePage.getState().set({ pageId: null, doc: null, editor: null, selectedIds: [] });
+      }
     };
-  }, [doc]);
+  }, [doc, pageId]);
+
+  // The selection, for the sidebar's page outline.
+  const selectedIds = state.selection?.ids;
+  useEffect(() => {
+    useActivePage.getState().set({ selectedIds: selectedIds ?? [] });
+  }, [selectedIds]);
 
   useEffect(() => {
     editorRef.current?.setReadOnly(locked);

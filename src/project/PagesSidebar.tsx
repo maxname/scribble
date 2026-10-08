@@ -49,6 +49,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
 import { projectPath } from "@/tabs/model";
+import { LayersList } from "./LayersSection";
 
 interface PagesSidebarProps {
   projectId: string;
@@ -148,6 +149,13 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
           </CollapsibleContent>
         </Collapsible>
 
+        <SectionDivider />
+        <Collapsible defaultOpen>
+          <SectionTrigger>Структура страницы</SectionTrigger>
+          <CollapsibleContent>
+            <LayersList />
+          </CollapsibleContent>
+        </Collapsible>
         <SectionDivider />
         <ComponentsSection projectId={projectId} />
         <SectionDivider />
