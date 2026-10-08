@@ -1,5 +1,6 @@
 // Editing bend points of lines (pure, world coordinates).
 import {
+  type Box,
   constrainAngle,
   distanceToSegment,
   type LineNode,
@@ -92,4 +93,76 @@ export function simplifyBends(line: LineNode): LineNode {
     }
   });
   return { ...line, points: kept };
+}
+
+// The parts of a polyline outside a box (e.g. a selection outline that must
+// not cross the line's label): each segment is clipped (Liang–Barsky) and
+// the pieces outside are chained back into polylines.
+export function subtractBox(path: readonly Point[], box: Box): Point[][] {
+  const pieces: Point[][] = [];
+  let current: Point[] = [];
+  const flush = () => {
+    if (current.length > 1) {
+      pieces.push(current);
+    }
+    current = [];
+  };
+  const add = (p: Point) => {
+    const last = current.at(-1);
+    if (!last || last.x !== p.x || last.y !== p.y) {
+      current.push(p);
+    }
+  };
+  for (let i = 0; i + 1 < path.length; i++) {
+    const a = path[i] as Point;
+    const b = path[i + 1] as Point;
+    const inside = clipSegment(a, b, box);
+    const at = (t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    if (!inside) {
+      add(a);
+      add(b);
+      continue;
+    }
+    const [t0, t1] = inside;
+    if (t0 > 0) {
+      add(a);
+      add(at(t0));
+    }
+    flush();
+    if (t1 < 1) {
+      add(at(t1));
+      add(b);
+    }
+  }
+  flush();
+  return pieces;
+}
+
+// The parameter interval [t0, t1] of segment a→b inside the box, or null.
+function clipSegment(a: Point, b: Point, box: Box): [number, number] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+  const edges: [number, number][] = [
+    [-dx, a.x - box.x],
+    [dx, box.x + box.width - a.x],
+    [-dy, a.y - box.y],
+    [dy, box.y + box.height - a.y],
+  ];
+  for (const [p, q] of edges) {
+    if (p === 0) {
+      if (q < 0) return null;
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) {
+      if (t > t1) return null;
+      t0 = Math.max(t0, t);
+    } else {
+      if (t < t0) return null;
+      t1 = Math.min(t1, t);
+    }
+  }
+  return t1 > t0 ? [t0, t1] : null;
 }

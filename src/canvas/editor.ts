@@ -80,7 +80,14 @@ import { History } from "./history";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import { nodeOutline } from "./outline";
-import { insertBend, moveBend, removeBend, segmentMidpoints, simplifyBends } from "./polyline";
+import {
+  insertBend,
+  moveBend,
+  removeBend,
+  segmentMidpoints,
+  simplifyBends,
+  subtractBox,
+} from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
 import {
   groupDelta,
@@ -1221,7 +1228,7 @@ export class CanvasEditor {
       background: isLine
         ? toCss(this.surfaceOf(node, false, canvasBackground(false)))
         : "transparent",
-      borderRadius: isLine ? `${3 * zoom}px` : "0",
+      borderRadius: isLine ? `${4 * zoom}px` : "0",
       height: "auto",
     });
     const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);
@@ -1339,12 +1346,29 @@ export class CanvasEditor {
     for (const node of nodes) {
       if (node.type === "line") {
         const path = linePath(node).map((p) => worldToScreen(this.camera, p));
-        this.overlay
-          .poly(
-            path.flatMap((p) => [p.x, p.y]),
-            false,
-          )
-          .stroke({ width: single ? 2 : SELECTION_WIDTH, color: this.ring, join: "round" });
+        // The outline stops at the label: its patch is outlined instead.
+        const patch = this.shapes.get(node.id)?.labelPatch;
+        const screenPatch = patch && this.screenBox(patch);
+        const pieces = screenPatch ? subtractBox(path, screenPatch) : [path];
+        for (const piece of pieces) {
+          this.overlay
+            .poly(
+              piece.flatMap((p) => [p.x, p.y]),
+              false,
+            )
+            .stroke({ width: single ? 2 : SELECTION_WIDTH, color: this.ring, join: "round" });
+        }
+        if (screenPatch) {
+          this.overlay
+            .roundRect(
+              screenPatch.x,
+              screenPatch.y,
+              screenPatch.width,
+              screenPatch.height,
+              4 * this.camera.zoom,
+            )
+            .stroke({ width: SELECTION_WIDTH, color: this.ring, alignment: 1 });
+        }
         if (single && !this.options.readOnly) {
           this.drawLineHandles(node, path);
         }
@@ -1517,6 +1541,16 @@ export class CanvasEditor {
     return binding.slot !== undefined && binding.count
       ? sidePoint(shape, binding.side, portFraction(binding.slot, binding.count))
       : anchorPoint(shape, binding.side);
+  }
+
+  private screenBox(box: Box): Box {
+    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+    return {
+      x: topLeft.x,
+      y: topLeft.y,
+      width: box.width * this.camera.zoom,
+      height: box.height * this.camera.zoom,
+    };
   }
 
   // A world box outlined on screen, optionally grown by `pad` screen px and

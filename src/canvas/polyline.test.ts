@@ -7,6 +7,7 @@ import {
   segmentAt,
   segmentMidpoints,
   simplifyBends,
+  subtractBox,
 } from "./polyline";
 
 // An L-shaped connector: (0,0) → (96,0) → (96,64).
@@ -86,5 +87,71 @@ describe("bend editing", () => {
     // A real corner and a backtracking spike stay.
     expect(simplifyBends(elbow).points).toEqual([{ x: 96, y: 0 }]);
     expect(simplifyBends({ ...elbow, x2: 0, y2: 0 }).points).toEqual([{ x: 96, y: 0 }]);
+  });
+});
+
+describe("subtractBox", () => {
+  const box = { x: 40, y: -10, width: 20, height: 20 };
+  it("cuts a segment crossing the box into two", () => {
+    expect(
+      subtractBox(
+        [
+          { x: 0, y: 0 },
+          { x: 100, y: 0 },
+        ],
+        box,
+      ),
+    ).toEqual([
+      [
+        { x: 0, y: 0 },
+        { x: 40, y: 0 },
+      ],
+      [
+        { x: 60, y: 0 },
+        { x: 100, y: 0 },
+      ],
+    ]);
+  });
+  it("keeps a path that misses the box and drops parts inside it", () => {
+    const path = [
+      { x: 0, y: 50 },
+      { x: 100, y: 50 },
+    ];
+    expect(subtractBox(path, box)).toEqual([path]);
+    expect(
+      subtractBox(
+        [
+          { x: 45, y: 0 },
+          { x: 50, y: 0 },
+        ],
+        box,
+      ),
+    ).toEqual([]);
+  });
+  it("keeps bends outside the box joined", () => {
+    const round = (pieces: { x: number; y: number }[][]) =>
+      pieces.map((piece) => piece.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })));
+    expect(
+      round(
+        subtractBox(
+          [
+            { x: 0, y: 100 },
+            { x: 50, y: 100 },
+            { x: 50, y: -100 },
+          ],
+          box,
+        ),
+      ),
+    ).toEqual([
+      [
+        { x: 0, y: 100 },
+        { x: 50, y: 100 },
+        { x: 50, y: 10 },
+      ],
+      [
+        { x: 50, y: -10 },
+        { x: 50, y: -100 },
+      ],
+    ]);
   });
 });

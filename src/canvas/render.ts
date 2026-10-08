@@ -95,8 +95,9 @@ const SHADOWS: Record<"shape" | "frame", ShadowLook> = {
   frame: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
 };
 const SHADOW_COLOR = 0x000000;
-// Corner radius of the patch under a line's label (world px).
-const LABEL_PATCH_RADIUS = 3;
+// The patch under a line's label (world px): rounded, with a hairline border.
+const LABEL_PATCH_RADIUS = 4;
+const LABEL_PATCH_BORDER = 0xe3dedc;
 const PATTERN_WIDTH = 1;
 
 // Gradient start → end in the shape's local 0..1 box; the end gets the gradient color.
@@ -148,6 +149,8 @@ export class NodeView {
   private shapeKey = "";
   // Where the label was drawn (world), for hit testing; null without one.
   labelRect: Box | null = null;
+  // A line label's patch (world), for the selection drawn round it.
+  labelPatch: Box | null = null;
   private labelKey = "";
   private iconKey = "";
 
@@ -242,6 +245,7 @@ export class NodeView {
     this.underline.clear();
     this.labelBackground.clear();
     this.labelRect = null;
+    this.labelPatch = null;
     // A frame's text is its name, drawn above it by the editor (screen size).
     if (node.text.trim() === "" || hidden || node.type === "frame") {
       this.label.visible = false;
@@ -283,15 +287,17 @@ export class NodeView {
       // so the padding looks the same on all four sides.
       const pad = LINE_LABEL_PADDING;
       const leading = (style.fontSize * (LINE_HEIGHT - 1)) / 2 + style.fontSize * 0.12;
+      const patch = {
+        x: origin.x - pad,
+        y: origin.y + leading - pad,
+        width: metrics.width + 2 * pad,
+        height: metrics.height - 2 * leading + 2 * pad,
+      };
+      this.labelPatch = patch;
       this.labelBackground
-        .roundRect(
-          origin.x - pad,
-          origin.y + leading - pad,
-          metrics.width + 2 * pad,
-          metrics.height - 2 * leading + 2 * pad,
-          LABEL_PATCH_RADIUS,
-        )
-        .fill(surface);
+        .roundRect(patch.x, patch.y, patch.width, patch.height, LABEL_PATCH_RADIUS)
+        .fill(surface)
+        .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 });
     }
     if (style.underline) {
       for (const [a, b] of underlineSegments(origin, metrics.lineWidths, style.fontSize, align)) {
