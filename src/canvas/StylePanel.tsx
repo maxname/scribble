@@ -92,11 +92,12 @@ const STROKE_ITEMS: { value: StrokeStyle; label: string; dash: string | null }[]
   { value: "none", label: "Без границы", dash: null },
 ];
 
-const FILL_ITEMS: { value: FillStyle; label: string }[] = [
+// `short`: what the narrow select button shows when the label is too long.
+const FILL_ITEMS: { value: FillStyle; label: string; short?: string }[] = [
   { value: "none", label: "Нет" },
   { value: "solid", label: "Сплошная" },
   { value: "gradient", label: "Градиент" },
-  { value: "hatch", label: "Штриховка" },
+  { value: "hatch", label: "Штриховка", short: "Штрих." },
   { value: "crosshatch", label: "Сетка" },
   { value: "dots", label: "Точки" },
 ];
@@ -108,10 +109,10 @@ const DIRECTION_ITEMS: { value: GradientDirection; label: string; icon: typeof I
   { value: "west", label: "Влево", icon: IconArrowLeft },
 ];
 
-const ARROW_ITEMS: { value: ArrowHead; label: string }[] = [
+const ARROW_ITEMS: { value: ArrowHead; label: string; short?: string }[] = [
   { value: "none", label: "Нет" },
   { value: "arrow", label: "Стрелка" },
-  { value: "triangle", label: "Треугольник" },
+  { value: "triangle", label: "Треугольник", short: "Треуг." },
   { value: "circle", label: "Круг" },
   { value: "diamond", label: "Ромб" },
 ];
@@ -502,11 +503,12 @@ export function StylePanel({
               </div>
               <ChoiceSelect
                 label="Тип заливки"
-                className="w-25"
+                className="w-28"
                 items={FILL_ITEMS}
                 value={style.fillStyle}
                 disabled={disabled}
                 onChange={(fillStyle) => onChange({ fillStyle })}
+                renderIcon={(fill) => <FillSample fill={fill} />}
               />
             </div>
             {style.fillStyle === "gradient" && (
@@ -635,6 +637,7 @@ export function StylePanel({
                 value={style.startArrow}
                 disabled={disabled}
                 onChange={(startArrow) => onChange({ startArrow })}
+                renderIcon={(head) => <ArrowSample head={head} at="start" />}
               />
               <ChoiceSelect
                 label="Конец"
@@ -643,6 +646,7 @@ export function StylePanel({
                 value={style.endArrow}
                 disabled={disabled}
                 onChange={(endArrow) => onChange({ endArrow })}
+                renderIcon={(head) => <ArrowSample head={head} at="end" />}
               />
             </div>
           </Section>
@@ -875,6 +879,123 @@ function PresetGrid({
         );
       })}
     </fieldset>
+  );
+}
+
+// An arrowhead on a short line: at its right end ("end") or left ("start").
+function ArrowSample({ head, at }: { head: ArrowHead; at: "start" | "end" }) {
+  const tip = at === "end" ? 20 : 2;
+  const dir = at === "end" ? -1 : 1; // from the tip back along the line
+  const back = (d: number) => tip + dir * d;
+  const shape = (() => {
+    switch (head) {
+      case "arrow":
+        return (
+          <path
+            d={`M${back(5)} 1.5 L${tip} 5 L${back(5)} 8.5`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        );
+      case "triangle":
+        return <path d={`M${back(6)} 1.5 L${tip} 5 L${back(6)} 8.5 Z`} fill="currentColor" />;
+      case "circle":
+        return <circle cx={back(3)} cy="5" r="3" fill="currentColor" />;
+      case "diamond":
+        return (
+          <path
+            d={`M${tip} 5 L${back(3.5)} 1.5 L${back(7)} 5 L${back(3.5)} 8.5 Z`}
+            fill="currentColor"
+          />
+        );
+      default:
+        return null;
+    }
+  })();
+  const inset = head === "none" ? 0 : head === "arrow" ? 0.75 : head === "circle" ? 6 : 6.5;
+  return (
+    // Explicit size: menu items resize bare svgs to icon size.
+    <svg
+      aria-hidden="true"
+      width="22"
+      height="10"
+      style={{ width: 22, height: 10 }}
+      className="shrink-0 text-foreground"
+    >
+      <line
+        x1={at === "start" ? 2 + inset : 2}
+        x2={at === "end" ? 20 - inset : 20}
+        y1="5"
+        y2="5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      {shape}
+    </svg>
+  );
+}
+
+// A small square filled the way the option fills shapes.
+function FillSample({ fill }: { fill: FillStyle }) {
+  const id = useId();
+  const color = "currentColor";
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      style={{ width: 14, height: 14 }}
+      className="shrink-0 text-muted-foreground"
+    >
+      <defs>
+        <linearGradient id={`${id}g`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor={color} stopOpacity="0.1" />
+          <stop offset="1" stopColor={color} stopOpacity="0.7" />
+        </linearGradient>
+        <clipPath id={`${id}c`}>
+          <rect x="1" y="1" width="12" height="12" rx="2.5" />
+        </clipPath>
+      </defs>
+      <g clipPath={`url(#${id}c)`}>
+        {fill === "solid" && <rect width="14" height="14" fill={color} opacity="0.55" />}
+        {fill === "gradient" && <rect width="14" height="14" fill={`url(#${id}g)`} />}
+        {(fill === "hatch" || fill === "crosshatch") && (
+          <path
+            d="M-2 6 L6 -2 M-2 12 L12 -2 M2 16 L16 2 M8 16 L16 8"
+            stroke={color}
+            strokeWidth="1"
+          />
+        )}
+        {fill === "crosshatch" && (
+          <path
+            d="M-2 8 L6 16 M-2 2 L12 16 M2 -2 L16 12 M8 -2 L16 6"
+            stroke={color}
+            strokeWidth="1"
+          />
+        )}
+        {fill === "dots" &&
+          [3.5, 7, 10.5].flatMap((x) =>
+            [3.5, 7, 10.5].map((y) => (
+              <circle key={`${x}-${y}`} cx={x} cy={y} r="0.9" fill={color} />
+            )),
+          )}
+        {fill === "none" && <path d="M2 12 L12 2" stroke={color} strokeWidth="1" />}
+      </g>
+      <rect
+        x="1"
+        y="1"
+        width="12"
+        height="12"
+        rx="2.5"
+        fill="none"
+        stroke={color}
+        strokeWidth="1"
+      />
+    </svg>
   );
 }
 
@@ -1243,13 +1364,14 @@ function SliderRow({
   );
 }
 
-function ChoiceSelect<T extends string, I extends { value: T; label: string }>({
+function ChoiceSelect<T extends string, I extends { value: T; label: string; short?: string }>({
   label,
   showLabel = false,
   items,
   value,
   disabled,
   onChange,
+  renderIcon,
   className,
 }: {
   label: string;
@@ -1258,6 +1380,8 @@ function ChoiceSelect<T extends string, I extends { value: T; label: string }>({
   value: T;
   disabled: boolean;
   onChange(value: T): void;
+  // A sample before each option (and on the button).
+  renderIcon?(value: T): ReactNode;
   className?: string;
 }) {
   const id = useId();
@@ -1277,21 +1401,27 @@ function ChoiceSelect<T extends string, I extends { value: T; label: string }>({
         <SelectTrigger
           aria-label={showLabel ? undefined : label}
           aria-labelledby={showLabel ? id : undefined}
-          className="w-full gap-1 pr-1 pl-2 text-[12.5px] [&_svg]:size-3.5"
+          className="w-full gap-1 pr-1 pl-2 text-[12.5px] [&_.tabler-icon]:size-3.5"
         >
-          {/* Russian labels can be long for the narrow panel: truncate the value. */}
-          <SelectValue className="min-w-0">
-            {(current: T) => (
-              <span className="truncate">
-                {items.find((item) => item.value === current)?.label ?? current}
-              </span>
-            )}
+          {/* Russian labels can be long for the narrow panel: a short form
+              when there is one, truncated otherwise. */}
+          <SelectValue className="flex min-w-0 items-center gap-1.5">
+            {(current: T) => {
+              const item = items.find((candidate) => candidate.value === current);
+              return (
+                <>
+                  {renderIcon?.(current)}
+                  <span className="truncate">{item?.short ?? item?.label ?? current}</span>
+                </>
+              );
+            }}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
             {items.map((item) => (
               <SelectItem key={item.value} value={item.value}>
+                {renderIcon?.(item.value)}
                 {item.label}
               </SelectItem>
             ))}
