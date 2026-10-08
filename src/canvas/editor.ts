@@ -1400,7 +1400,7 @@ export class CanvasEditor {
     // Same placement as the rendered label (render.ts).
     const box = isLine
       ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner);
+      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
     const verticalAlign = isLine ? "middle" : style.verticalAlign;
     const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     Object.assign(textarea.style, {

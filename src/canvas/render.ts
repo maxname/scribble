@@ -204,8 +204,8 @@ export class NodeView {
       }
       return;
     }
-    const { iconSize, iconCorner } = node.style;
-    const boxes = iconBoxes(node, node.icons.length, iconSize, iconCorner);
+    const { iconSize, iconCorner, iconFlow } = node.style;
+    const boxes = iconBoxes(node, node.icons.length, iconSize, iconCorner, iconFlow);
     const textures = boxes.map((_, i) => image(node.icons?.[i] ?? ""));
     const key = JSON.stringify([boxes, textures.map((texture) => texture?.uid ?? null)]);
     if (key === this.iconKey) {
@@ -258,7 +258,7 @@ export class NodeView {
     // Lines: centred on the path's middle; shapes: in their text box.
     const box = isLine
       ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner);
+      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
     const align = isLine ? "center" : style.textAlign;
     const vertical = isLine ? "middle" : style.verticalAlign;
     const color = isLine ? resolveColor(style.textColor, dark) : resolveTextColor(style, dark);

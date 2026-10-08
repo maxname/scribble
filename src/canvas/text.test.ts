@@ -148,6 +148,35 @@ describe("icons in shapes", () => {
     expect(iconBoxes(flat, 2, 24, "bottom-right")).toEqual([]);
   });
 
+  it("centres a run on the middle of a side and stacks columns", () => {
+    // Bottom middle: 2 × 24 + gap = 52 wide, centred in 8..192.
+    expect(iconBoxes(rect, 2, 24, "bottom").map((b) => [b.x, b.y])).toEqual([
+      [74, 88],
+      [102, 88],
+    ]);
+    // A column from the top right, running down.
+    expect(iconBoxes(rect, 2, 24, "top-right", "column").map((b) => [b.x, b.y])).toEqual([
+      [168, 8],
+      [168, 36],
+    ]);
+    // A column from the bottom left, running up; 104 high: 3 of 32 fit.
+    expect(iconBoxes(rect, 12, 32, "bottom-left", "column")).toHaveLength(3);
+    expect(iconBoxes(rect, 1, 32, "bottom-left", "column")[0]).toMatchObject({ x: 8, y: 80 });
+    // Centre: centred both ways.
+    expect(iconBoxes(rect, 1, 24, "center")[0]).toMatchObject({ x: 88, y: 48 });
+  });
+
+  it("moves the label off a column's edge, not off centred icons", () => {
+    expect(labelBox(rect, 2, 24, "top-left", "column")).toEqual({
+      x: 36,
+      y: 8,
+      width: 156,
+      height: 104,
+    });
+    expect(labelBox(rect, 2, 24, "center")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
+    expect(labelBox(rect, 2, 24, "left")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
+  });
+
   it("moves the label off the icon row's edge", () => {
     expect(labelBox(rect, 0, 24, "bottom-right")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
     expect(labelBox(rect, 2, 24, "bottom-right")).toEqual({ x: 8, y: 8, width: 184, height: 76 });

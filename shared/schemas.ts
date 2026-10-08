@@ -74,7 +74,21 @@ export const MAX_FONT_SIZE = 96;
 // Icons inside shapes (images from the project library): size in world px and
 // the corner their row starts from (it runs inwards along the edge).
 export const ICON_SIZES = [16, 24, 32] as const;
-export const ICON_CORNERS = ["bottom-right", "bottom-left", "top-right", "top-left"] as const;
+// Where a shape's icons sit: a corner, the middle of a side, or the centre
+// (the name stays "corner": corners came first and are stored that way).
+export const ICON_CORNERS = [
+  "bottom-right",
+  "bottom-left",
+  "top-right",
+  "top-left",
+  "top",
+  "bottom",
+  "left",
+  "right",
+  "center",
+] as const;
+// Icons run in a row or stack in a column from that position.
+export const ICON_FLOWS = ["row", "column"] as const;
 
 // "ink"/"paper" are the canvas' black and white; "auto" (gradients only) is
 // derived from the fill; #rrggbbaa adds transparency.
@@ -112,6 +126,7 @@ export const nodeStyleSchema = z.object({
     .union([z.literal(ICON_SIZES[0]), z.literal(ICON_SIZES[1]), z.literal(ICON_SIZES[2])])
     .optional(),
   iconCorner: z.enum(ICON_CORNERS).optional(),
+  iconFlow: z.enum(ICON_FLOWS).optional(),
 });
 export type NodeStyleInput = z.infer<typeof nodeStyleSchema>;
 

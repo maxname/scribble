@@ -2,6 +2,8 @@ import {
   IconArrowDown,
   IconArrowLeft,
   IconArrowRight,
+  IconArrowsHorizontal,
+  IconArrowsVertical,
   IconArrowUp,
   IconChevronDown,
   IconChevronUp,
@@ -60,6 +62,7 @@ import {
   type GradientDirection,
   ICON_SIZES,
   type IconCorner,
+  type IconFlow,
   type IconSize,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
@@ -73,6 +76,7 @@ import {
   toCss,
   type VerticalAlign,
 } from "./style";
+import { iconCell } from "./text";
 
 // What the panel edits: the selected node's type, or "any" for the defaults
 // of new nodes when nothing is selected.
@@ -132,13 +136,12 @@ const POSITION_NAMES = [
   ["Снизу слева", "Снизу", "Снизу справа"],
 ] as const;
 
-// Icon rows start in a corner of the shape: its cell in the 3×3 grid.
-const ICON_CORNER_CELLS: Record<IconCorner, [column: number, row: number]> = {
-  "top-left": [0, 0],
-  "top-right": [2, 0],
-  "bottom-left": [0, 2],
-  "bottom-right": [2, 2],
-};
+// Icon positions by cell of the 3×3 grid ([row][column]).
+const ICON_POSITIONS: readonly (readonly IconCorner[])[] = [
+  ["top-left", "top", "top-right"],
+  ["left", "center", "right"],
+  ["bottom-left", "bottom", "bottom-right"],
+];
 
 const EMPHASIS_ITEMS = [
   { value: "bold", label: "Жирный", glyph: "Ж", className: "font-bold" },
@@ -684,19 +687,15 @@ export function StylePanel({
               <div className="flex flex-col gap-1">
                 <FieldLabel>Положение</FieldLabel>
                 <PositionGrid
-                  label="Угол иконок"
-                  column={ICON_CORNER_CELLS[style.iconCorner][0]}
-                  row={ICON_CORNER_CELLS[style.iconCorner][1]}
+                  label="Положение иконок"
+                  column={iconCell(style.iconCorner)[0]}
+                  row={iconCell(style.iconCorner)[1]}
                   marker="block"
                   disabled={disabled}
-                  enabled={(column, row) => column !== 1 && row !== 1}
                   onPick={(column, row) => {
-                    const corner = (Object.keys(ICON_CORNER_CELLS) as IconCorner[]).find(
-                      (key) =>
-                        ICON_CORNER_CELLS[key][0] === column && ICON_CORNER_CELLS[key][1] === row,
-                    );
-                    if (corner) {
-                      onChange({ iconCorner: corner });
+                    const iconCorner = ICON_POSITIONS[row]?.[column];
+                    if (iconCorner) {
+                      onChange({ iconCorner });
                     }
                   }}
                   name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
@@ -720,6 +719,25 @@ export function StylePanel({
                     content: size,
                   }))}
                   itemClassName="text-xs tabular-nums"
+                />
+                <FieldLabel className="mt-0.5">Ряд</FieldLabel>
+                <Segmented
+                  label="Иконки в ряд или столбцом"
+                  value={[style.iconFlow]}
+                  disabled={disabled}
+                  onChange={([next]) => next && onChange({ iconFlow: next as IconFlow })}
+                  items={[
+                    {
+                      value: "row",
+                      label: "В ряд",
+                      content: <Icon icon={IconArrowsHorizontal} className="size-3.5" />,
+                    },
+                    {
+                      value: "column",
+                      label: "Столбцом",
+                      content: <Icon icon={IconArrowsVertical} className="size-3.5" />,
+                    },
+                  ]}
                 />
               </div>
             </div>

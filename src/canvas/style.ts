@@ -8,6 +8,7 @@ import {
   FONT_FAMILIES,
   GRADIENT_DIRECTIONS,
   ICON_CORNERS,
+  ICON_FLOWS,
   ICON_SIZES,
   MAX_FONT_SIZE,
   MAX_RADIUS,
@@ -26,6 +27,7 @@ export {
   FONT_FAMILIES,
   GRADIENT_DIRECTIONS,
   ICON_CORNERS,
+  ICON_FLOWS,
   ICON_SIZES,
   MAX_FONT_SIZE,
   MAX_RADIUS,
@@ -48,6 +50,7 @@ export type TextAlign = (typeof TEXT_ALIGNS)[number];
 export type VerticalAlign = (typeof VERTICAL_ALIGNS)[number];
 export type IconSize = (typeof ICON_SIZES)[number];
 export type IconCorner = (typeof ICON_CORNERS)[number];
+export type IconFlow = (typeof ICON_FLOWS)[number];
 
 // CSS font stacks (the faces are loaded with the canvas chunk, see render.ts).
 export const FONT_STACKS: Record<FontFamily, string> = {
@@ -83,9 +86,11 @@ export interface NodeStyle {
   textColor: string;
   textAlign: TextAlign;
   verticalAlign: VerticalAlign;
-  // Icons (shapes): size and the corner their row starts from.
+  // Icons (shapes): size, where they sit and whether they run in a row or
+  // stack in a column.
   iconSize: IconSize;
   iconCorner: IconCorner;
+  iconFlow: IconFlow;
 }
 
 export const DEFAULT_STYLE: NodeStyle = {
@@ -111,6 +116,7 @@ export const DEFAULT_STYLE: NodeStyle = {
   verticalAlign: "middle",
   iconSize: 24,
   iconCorner: "bottom-right",
+  iconFlow: "row",
 };
 
 export const STYLE_KEYS = Object.keys(DEFAULT_STYLE) as (keyof NodeStyle)[];
@@ -318,6 +324,7 @@ const isVerticalAlign = oneOf(VERTICAL_ALIGNS);
 const isIconSize = (value: unknown): value is IconSize =>
   (ICON_SIZES as readonly unknown[]).includes(value);
 const isIconCorner = oneOf(ICON_CORNERS);
+const isIconFlow = oneOf(ICON_FLOWS);
 const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
 
 // Reads a style from untrusted data (remote document, localStorage, API).
@@ -356,6 +363,7 @@ export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
     verticalAlign: field("verticalAlign", isVerticalAlign),
     iconSize: field("iconSize", isIconSize),
     iconCorner: field("iconCorner", isIconCorner),
+    iconFlow: field("iconFlow", isIconFlow),
   };
 }
 

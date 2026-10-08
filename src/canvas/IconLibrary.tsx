@@ -1,6 +1,6 @@
 // The project's image library (icons inside shapes): thumbnails, upload,
 // picking icons for the selected shapes, dragging them onto the canvas.
-import { IconPhotoPlus, IconPlus, IconX } from "@tabler/icons-react";
+import { IconPhotoPlus, IconPlus, IconSearch, IconUpload, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type ReactNode, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -9,6 +9,7 @@ import type { AssetRecord } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -18,6 +19,9 @@ import { toastError } from "@/lib/notify";
 export const ASSET_DRAG_TYPE = "application/x-scribble-asset";
 
 const ACCEPT = "image/png,image/svg+xml";
+
+// The sidebar's «Иконки проекта» section, where images are managed.
+export const PROJECT_ICONS_ID = "project-icons";
 
 export function AssetImage({
   projectId,
@@ -38,8 +42,20 @@ export function AssetImage({
 
 // A hidden file input and a button that opens it; uploads what was chosen.
 export function useUploadPicker(projectId: string, onUploaded?: (records: AssetRecord[]) => void) {
-  const upload = useUploadAssets(projectId);
+  const mutation = useUploadAssets(projectId);
   const input = useRef<HTMLInputElement>(null);
+  const upload = (files: File[]) => {
+    if (files.length === 0) {
+      return;
+    }
+    mutation.mutate(files, {
+      onSuccess: (records) => {
+        toast.success(records.length === 1 ? "Картинка загружена" : `Загружено: ${records.length}`);
+        onUploaded?.(records);
+      },
+      onError: (error) => toastError(error, "Не удалось загрузить картинку"),
+    });
+  };
   const element: ReactNode = (
     <input
       ref={input}
@@ -50,22 +66,11 @@ export function useUploadPicker(projectId: string, onUploaded?: (records: AssetR
       onChange={(event) => {
         const files = [...(event.target.files ?? [])];
         event.target.value = ""; // the same file can be chosen again
-        if (files.length === 0) {
-          return;
-        }
-        upload.mutate(files, {
-          onSuccess: (records) => {
-            toast.success(
-              records.length === 1 ? "Картинка загружена" : `Загружено: ${records.length}`,
-            );
-            onUploaded?.(records);
-          },
-          onError: (error) => toastError(error, "Не удалось загрузить картинку"),
-        });
+        upload(files);
       }}
     />
   );
-  return { element, open: () => input.current?.click(), pending: upload.isPending };
+  return { element, open: () => input.current?.click(), upload, pending: mutation.isPending };
 }
 
 // Library thumbnails in a grid. `onPick`: click adds (picker); `draggable`:
@@ -200,26 +205,17 @@ export function ShapeIcons({
         >
           <Icon icon={IconPlus} />
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-64">
-          {assets.data?.length ? (
-            <LibraryGrid
-              projectId={projectId}
-              assets={assets.data}
-              picked={ids}
-              onPick={(asset) =>
-                ids.includes(asset.id)
-                  ? onChange(ids.filter((id) => id !== asset.id))
-                  : add([asset.id])
-              }
-            />
-          ) : (
-            <p className="text-sm text-muted-foreground">В библиотеке проекта пока нет картинок.</p>
-          )}
-          <Button variant="outline" disabled={picker.pending} onClick={picker.open}>
-            <Icon icon={IconPhotoPlus} data-icon="inline-start" />
-            Загрузить PNG или SVG
-          </Button>
-          {picker.element}
+        <PopoverContent align="start" className="w-75 gap-0 overflow-hidden p-0">
+          <IconPicker
+            projectId={projectId}
+            picked={ids}
+            onToggle={(asset) =>
+              ids.includes(asset.id)
+                ? onChange(ids.filter((id) => id !== asset.id))
+                : add([asset.id])
+            }
+            picker={picker}
+          />
         </PopoverContent>
       </Popover>
     </div>
@@ -289,6 +285,166 @@ export function IconLibrarySection({
           }
         }}
       />
+    </>
+  );
+}
+
+// The «+» popover of a shape's icons: pick from the project library (search
+// by name; click toggles) or upload new images, which are added right away.
+function IconPicker({
+  projectId,
+  picked,
+  onToggle,
+  picker,
+}: {
+  projectId: string;
+  picked: readonly string[];
+  onToggle(asset: AssetRecord): void;
+  picker: ReturnType<typeof useUploadPicker>;
+}) {
+  const assets = useAssets(projectId);
+  const [tab, setTab] = useState<"library" | "upload">(
+    assets.data && assets.data.length === 0 ? "upload" : "library",
+  );
+  const [query, setQuery] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const needle = query.trim().toLocaleLowerCase();
+  const found = (assets.data ?? []).filter((asset) =>
+    asset.name.toLocaleLowerCase().includes(needle),
+  );
+  const tabClass =
+    "flex flex-1 items-center justify-center gap-1.5 rounded-md text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-card aria-selected:font-medium aria-selected:text-foreground aria-selected:shadow-control";
+
+  return (
+    <>
+      <div className="flex flex-col gap-2.5 px-3 pt-3 pb-2.5">
+        <div
+          role="tablist"
+          aria-label="Иконки"
+          className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "library"}
+            className={tabClass}
+            onClick={() => setTab("library")}
+          >
+            Библиотека
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "upload"}
+            className={tabClass}
+            onClick={() => setTab("upload")}
+          >
+            <Icon icon={IconUpload} className="size-3.5" />
+            Загрузить
+          </button>
+        </div>
+        {tab === "library" && (
+          <InputGroup>
+            <InputGroupAddon>
+              <Icon icon={IconSearch} />
+            </InputGroupAddon>
+            <InputGroupInput
+              aria-label="Поиск иконок"
+              placeholder="Поиск иконок"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </InputGroup>
+        )}
+      </div>
+      {tab === "library" ? (
+        <div className="flex max-h-72 flex-col overflow-y-auto">
+          <span className="px-3 text-[11px] text-muted-foreground">
+            Иконки проекта ·{" "}
+            {needle ? `${found.length} из ${assets.data?.length ?? 0}` : (assets.data?.length ?? 0)}
+          </span>
+          {assets.isPending ? (
+            <Skeleton className="mx-3 my-2 h-10" />
+          ) : found.length > 0 ? (
+            <ul className="grid grid-cols-6 gap-1 px-3 pt-2 pb-3">
+              {found.map((asset) => {
+                const on = picked.includes(asset.id);
+                return (
+                  <li key={asset.id}>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label={asset.name}
+                            aria-pressed={on}
+                            onClick={() => onToggle(asset)}
+                            className={cn(
+                              "flex h-10 w-full items-center justify-center rounded-lg outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50",
+                              on && "bg-primary/10 ring-[1.5px] ring-ring hover:bg-primary/10",
+                            )}
+                          />
+                        }
+                      >
+                        <AssetImage projectId={projectId} assetId={asset.id} className="size-5.5" />
+                      </TooltipTrigger>
+                      <TooltipContent>{asset.name}</TooltipContent>
+                    </Tooltip>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="px-3 pt-2 pb-3 text-[13px] text-muted-foreground">
+              {needle ? "Ничего не найдено." : "В библиотеке проекта пока нет картинок."}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="px-3 pb-3">
+          <button
+            type="button"
+            disabled={picker.pending}
+            onClick={picker.open}
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes("Files")) {
+                event.preventDefault();
+                setDragging(true);
+              }
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              picker.upload([...event.dataTransfer.files]);
+              setTab("library");
+            }}
+            className={cn(
+              "flex h-32 w-full flex-col items-center justify-center gap-1.5 rounded-lg border border-input border-dashed text-center text-[13px] text-muted-foreground outline-none hover:border-ring/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50",
+              dragging && "border-ring bg-primary/5 text-foreground",
+            )}
+          >
+            <Icon icon={IconPhotoPlus} className="size-5" />
+            <span>Перетащите сюда PNG или SVG</span>
+            <span className="font-medium text-primary">или выберите файлы</span>
+          </button>
+        </div>
+      )}
+      <div className="flex items-center justify-between border-t px-3 py-2 text-muted-foreground text-xs">
+        <span>PNG или SVG, до 512 КБ</span>
+        <button
+          type="button"
+          onClick={() =>
+            document
+              .getElementById(PROJECT_ICONS_ID)
+              ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+          }
+          className="font-medium text-primary outline-none hover:underline focus-visible:underline"
+        >
+          Управлять
+        </button>
+      </div>
+      {picker.element}
     </>
   );
 }

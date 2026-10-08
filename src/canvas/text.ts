@@ -1,6 +1,6 @@
 // Pure layout math for shape labels, in world px.
 import type { Box, Point, ShapeNode } from "./geometry";
-import type { IconCorner, TextAlign, VerticalAlign } from "./style";
+import type { IconCorner, IconFlow, TextAlign, VerticalAlign } from "./style";
 
 export const TEXT_PADDING = 8;
 export const LINE_HEIGHT = 1.25; // × font size
@@ -45,44 +45,86 @@ export function textBox(node: ShapeNode): Box {
 // Gap between icons in a row, and between the row and the text.
 export const ICON_GAP = 4;
 
-// Where a shape's icons go: a row starting at `corner` of the text area and
-// running inwards along that edge (bottom-right: right to left). Icons that do
-// not fit the width are left out.
-export function iconBoxes(node: ShapeNode, count: number, size: number, corner: IconCorner): Box[] {
-  const area = textBox(node);
-  const fits = Math.max(0, Math.floor((area.width + ICON_GAP) / (size + ICON_GAP)));
-  const n = Math.min(count, size <= area.height ? fits : 0);
-  const fromRight = corner.endsWith("right");
-  const y = corner.startsWith("top") ? area.y : area.y + area.height - size;
-  return Array.from({ length: n }, (_, i) => ({
-    x: fromRight
-      ? area.x + area.width - size - i * (size + ICON_GAP)
-      : area.x + i * (size + ICON_GAP),
-    y,
-    width: size,
-    height: size,
-  }));
+// A position's column and row in the 3×3 grid (0 = left/top, 2 = right/bottom).
+export function iconCell(position: IconCorner): [column: number, row: number] {
+  const column = position.endsWith("left") ? 0 : position.endsWith("right") ? 2 : 1;
+  const row = position.startsWith("top") ? 0 : position.startsWith("bottom") ? 2 : 1;
+  return [column, row];
 }
 
-// The area a shape's label wraps in, leaving room for its icon row (on the
-// edge the icons are on).
+// Where a shape's icons go, in its text area: from `position`, a row (or,
+// with flow "column", a stack) running inwards from a corner or edge, or
+// centred on the middle of a side / the centre. Icons that do not fit are
+// left out.
+export function iconBoxes(
+  node: ShapeNode,
+  count: number,
+  size: number,
+  position: IconCorner,
+  flow: IconFlow = "row",
+): Box[] {
+  const area = textBox(node);
+  const [column, row] = iconCell(position);
+  const step = size + ICON_GAP;
+  const along = flow === "row" ? area.width : area.height;
+  const across = flow === "row" ? area.height : area.width;
+  const fits = Math.max(0, Math.floor((along + ICON_GAP) / step));
+  const n = Math.min(count, size <= across ? fits : 0);
+  const span = n * step - ICON_GAP;
+  // Start of the run along its axis, and the place across it.
+  const place = (cell: number, start: number, length: number, extent: number) =>
+    cell === 0 ? start : cell === 2 ? start + length - extent : start + (length - extent) / 2;
+  return Array.from({ length: n }, (_, i) => {
+    if (flow === "row") {
+      const x =
+        column === 2
+          ? area.x + area.width - size - i * step
+          : place(column, area.x, area.width, span) + i * step;
+      return { x, y: place(row, area.y, area.height, size), width: size, height: size };
+    }
+    const y =
+      row === 2
+        ? area.y + area.height - size - i * step
+        : place(row, area.y, area.height, span) + i * step;
+    return { x: place(column, area.x, area.width, size), y, width: size, height: size };
+  });
+}
+
+// The area a shape's label wraps in, leaving room for the icons on the edge
+// they are on (a row on the top/bottom edge, a column on the left/right one).
+// Icons in the middle of a side or the centre leave the label where it is —
+// for blocks that are just a logo.
 export function labelBox(
   node: ShapeNode,
   iconCount: number,
   size: number,
-  corner: IconCorner,
+  position: IconCorner,
+  flow: IconFlow = "row",
 ): Box {
   const area = textBox(node);
-  if (iconBoxes(node, iconCount, size, corner).length === 0) {
+  if (iconBoxes(node, iconCount, size, position, flow).length === 0) {
     return area;
   }
-  const room = Math.min(area.height - 1, size + ICON_GAP);
-  return {
-    x: area.x,
-    y: corner.startsWith("top") ? area.y + room : area.y,
-    width: area.width,
-    height: area.height - room,
-  };
+  const [column, row] = iconCell(position);
+  if (flow === "row" && row !== 1) {
+    const room = Math.min(area.height - 1, size + ICON_GAP);
+    return {
+      x: area.x,
+      y: row === 0 ? area.y + room : area.y,
+      width: area.width,
+      height: area.height - room,
+    };
+  }
+  if (flow === "column" && column !== 1) {
+    const room = Math.min(area.width - 1, size + ICON_GAP);
+    return {
+      x: column === 0 ? area.x + room : area.x,
+      y: area.y,
+      width: area.width - room,
+      height: area.height,
+    };
+  }
+  return area;
 }
 
 // Top-left corner of a text block of the given size placed in `box`.
