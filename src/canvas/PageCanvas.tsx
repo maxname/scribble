@@ -13,11 +13,13 @@ import {
   IconZoomOut,
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { usePage, useUploadAssets } from "@/api/queries";
+import { COLLAB_URL } from "@/collab/config";
 import { type CollabStatus, useCollabDoc } from "@/collab/useCollabDoc";
+import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -27,17 +29,16 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
+import { userColor } from "@/lib/user-color";
 import { useActivePage } from "./active-page";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
-import type { CanvasEditor, EditorState, Tool } from "./editor";
+import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import type { StyleTarget } from "./StylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
-
-const COLLAB_URL = import.meta.env.VITE_COLLAB_URL ?? "ws://127.0.0.1:1234";
 
 const STATUS: Record<Exclude<CollabStatus, "unauthorized">, string> = {
   connecting: "Подключение…",
@@ -87,7 +88,14 @@ export function PageCanvas({
   pageId: string;
   canEdit: boolean;
 }) {
-  const { doc, status, readOnly } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
+  const { doc, status, readOnly, awareness } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
+  const me = useMe();
+  const cursorUser = useMemo<CursorUser | null>(
+    () => (me ? { id: me.id, name: me.name, color: userColor(me.id).solid } : null),
+    [me],
+  );
+  const presence = useRef({ awareness, cursorUser });
+  presence.current = { awareness, cursorUser };
   const pageName = usePage(projectId, pageId).data?.name;
   const api = useApi();
   const uploadAssets = useUploadAssets(projectId);
@@ -158,6 +166,7 @@ export function PageCanvas({
         uploadImages: (files) => uploadImages.current(files),
       });
       editorRef.current = editor;
+      editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount();
     });
@@ -170,6 +179,10 @@ export function PageCanvas({
       }
     };
   }, [doc, pageId]);
+
+  useEffect(() => {
+    editorRef.current?.setAwareness(awareness, cursorUser);
+  }, [awareness, cursorUser]);
 
   // The selection, for the sidebar's page outline.
   const selectedIds = state.selection?.ids;

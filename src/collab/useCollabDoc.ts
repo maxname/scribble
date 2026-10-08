@@ -1,6 +1,7 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
+import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
 export type CollabStatus = "connecting" | "synced" | "unauthorized" | "disconnected";
@@ -10,11 +11,19 @@ interface CollabState {
   status: CollabStatus;
   // Viewers get a read-only connection: the server ignores their updates.
   readOnly: boolean;
+  // Presence (who is here, cursors); read-only connections share it too.
+  awareness: Awareness | null;
 }
 
-const INITIAL: CollabState = { doc: null, status: "connecting", readOnly: false };
+const INITIAL: CollabState = {
+  doc: null,
+  status: "connecting",
+  readOnly: false,
+  awareness: null,
+};
 
-// Opens a shared Yjs document (`page:<id>` / `component:<id>`) on the
+// Opens a shared Yjs document (`page:<id>` / `component:<id>`, or the
+// presence-only `project:<id>`) on the
 // Hocuspocus server, authenticating with the current OIDC access token. The
 // server re-authorizes on reconnect (it drops connections after permission
 // changes) and on token sync, which is sent whenever the token is renewed.
@@ -58,6 +67,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
       },
     });
     providerRef.current = provider;
+    update({ awareness: provider.awareness });
 
     return () => {
       providerRef.current = null;

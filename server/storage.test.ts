@@ -43,4 +43,12 @@ describe("createDocumentStore", () => {
     await createDocumentStore(pool).store("page:not-a-uuid", state);
     expect(query).not.toHaveBeenCalled();
   });
+
+  it("neither stores nor loads the project presence document", async () => {
+    const { pool, query } = fakePool();
+    const store = createDocumentStore(pool);
+    await store.store(`project:${ID}`, state);
+    expect(await store.fetch(`project:${ID}`)).toBeNull();
+    expect(query).not.toHaveBeenCalled();
+  });
 });

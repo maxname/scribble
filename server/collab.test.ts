@@ -76,7 +76,7 @@ describe("onAuthenticate", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("signature verification failed"));
   });
 
-  it.each(["shared-note", `page:${ID.toUpperCase()}`, `project:${ID}`])(
+  it.each(["shared-note", `page:${ID.toUpperCase()}`, `projects:${ID}`])(
     "rejects unknown document name %j",
     async (name) => {
       const { onAuthenticate, getDocumentAccess } = hooks({
@@ -92,6 +92,13 @@ describe("onAuthenticate", () => {
   it("rejects non-members and missing documents the same way", async () => {
     const { onAuthenticate } = hooks(null);
     await expect(onAuthenticate(authData())).rejects.toThrow("forbidden");
+  });
+
+  it("opens the project presence document read-only, even for owners", async () => {
+    const { onAuthenticate } = hooks({ role: "owner", projectId: PROJECT, deleted: false });
+    const data = authData(`project:${PROJECT}`);
+    await onAuthenticate(data);
+    expect(data.connectionConfig.readOnly).toBe(true);
   });
 });
 

@@ -13,6 +13,9 @@ export interface DocumentStore {
 export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
   return {
     async fetch(name) {
+      if (parseDocumentName(name)?.kind === "project") {
+        return null; // presence only
+      }
       const { rows } = await pool.query<{ data: Buffer }>(
         "select data from documents where name = $1",
         [name],
@@ -25,7 +28,7 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
     // must not resurrect its row.
     async store(name, state, preview) {
       const ref = parseDocumentName(name);
-      if (!ref) {
+      if (!ref || ref.kind === "project") {
         return;
       }
       const parent = ref.kind === "page" ? "pages" : "components";

@@ -81,6 +81,11 @@ describe("canWriteDocument", () => {
     expect(canWriteDocument(null, "page")).toBe(false);
   });
 
+  it("keeps the project presence document read-only for everyone", () => {
+    expect(canWriteDocument("owner", "project")).toBe(false);
+    expect(canWriteDocument("editor", "project")).toBe(false);
+  });
+
   it("freezes a deleted component for everyone", () => {
     expect(canWriteDocument("owner", "component", { deleted: true })).toBe(false);
   });

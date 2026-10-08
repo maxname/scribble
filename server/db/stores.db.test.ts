@@ -118,6 +118,7 @@ describe("projects", () => {
       [
         formatDocumentName("page", firstPage.id),
         formatDocumentName("component", component.id),
+        formatDocumentName("project", project.id),
       ].sort(),
     );
     expect(await docs.fetch(formatDocumentName("page", firstPage.id))).toBeNull();
@@ -337,11 +338,18 @@ describe("document access", () => {
     expect(await getDocumentAccess(pool, ref, owner.id)).toMatchObject({ deleted: false });
     await deleteComponent(pool, project.id, component.id);
     expect(await getDocumentAccess(pool, ref, owner.id)).toMatchObject({ deleted: true });
+    const presence = { kind: "project", id: project.id } as const;
+    expect(await getDocumentAccess(pool, presence, owner.id)).toMatchObject({
+      role: "owner",
+      projectId: project.id,
+    });
+    expect(await getDocumentAccess(pool, presence, (await newUser()).id)).toBeNull();
 
     expect((await listProjectDocumentNames(pool, project.id)).sort()).toEqual(
       [
         formatDocumentName("component", component.id),
         formatDocumentName("page", firstPage.id),
+        formatDocumentName("project", project.id),
       ].sort(),
     );
   });

@@ -81,6 +81,10 @@ export function canWriteDocument(
   kind: DocumentKind,
   { deleted = false }: { deleted?: boolean } = {},
 ): boolean {
+  // The project document is presence only: nobody writes it.
+  if (kind === "project") {
+    return false;
+  }
   return !deleted && can(role, kind === "page" ? "page:edit" : "component:edit");
 }
 

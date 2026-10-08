@@ -7,6 +7,7 @@ describe("parseDocumentName", () => {
   it("parses page and component documents", () => {
     expect(parseDocumentName(`page:${ID}`)).toEqual({ kind: "page", id: ID });
     expect(parseDocumentName(`component:${ID}`)).toEqual({ kind: "component", id: ID });
+    expect(parseDocumentName(`project:${ID}`)).toEqual({ kind: "project", id: ID });
   });
 
   it.each([
@@ -17,7 +18,8 @@ describe("parseDocumentName", () => {
     `page:not-a-uuid`,
     `page:${ID.toUpperCase()}`,
     `Page:${ID}`,
-    `project:${ID}`,
+    `project:x`,
+    `projects:${ID}`,
     `page:${ID}:extra`,
     ` page:${ID}`,
     `page:${ID} `,

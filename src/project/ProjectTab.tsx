@@ -15,6 +15,7 @@ import { ApiError } from "@/api/client";
 import { usePages, useProject } from "@/api/queries";
 import type { Project } from "@/api/types";
 import { PageCanvas } from "@/canvas/PageCanvas";
+import { useProjectPresence } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { RoleBadge } from "@/components/role-badge";
@@ -37,6 +38,7 @@ import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
 import { PagesSidebar } from "./PagesSidebar";
+import { PresenceStack } from "./PresenceStack";
 import { ProjectDialogs } from "./ProjectDialogs";
 import { ShareDialog } from "./ShareDialog";
 
@@ -112,6 +114,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const pages = usePages(project.id);
   const sidebar = usePanelRef();
   const [collapsed, setCollapsed] = useState(false);
+  const presence = useProjectPresence(project.id, pageId);
   const [dialog, setDialog] = useState<"share" | "rename" | "delete" | "leave" | null>(null);
 
   const tab = useTabs((state) => state.tabs.find((item) => item.projectId === project.id));
@@ -181,6 +184,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         </div>
         <RoleBadge role={project.role} />
         <div className="ml-auto flex items-center gap-2.5">
+          <PresenceStack project={project} presence={presence} />
           <Separator orientation="vertical" className="h-5 self-center" />
           <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={IconUsers} data-icon="inline-start" />

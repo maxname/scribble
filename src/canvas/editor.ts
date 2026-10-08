@@ -1,4 +1,5 @@
 import { Application, Container, Graphics, Rectangle, Text, TextStyle } from "pixi.js";
+import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { type ArrangeOp, arrange } from "./arrange";
 import {
@@ -186,6 +187,23 @@ const END_HANDLE_SIZE = 9; // screen px
 // Under a selected shape: its size, in a small ring-coloured chip.
 const SIZE_CHIP_FONT = '500 10px "IBM Plex Mono"';
 const SIZE_CHIP_GAP = 7; // screen px
+// Other people's cursors: an arrow in their colour with a name chip.
+const CURSOR_PATH = [4, 3, 11, 20, 13.5, 12.5, 21, 10]; // arrow, 24px box
+const CURSOR_SCALE = 0.75;
+
+// Who I am to others on this page (cursor colour and name).
+export interface CursorUser {
+  id: string;
+  name: string;
+  color: string;
+}
+
+interface CursorView {
+  root: Container;
+  shape: Graphics;
+  text: Text;
+}
+
 // Frame names: muted, in the ring colour when selected.
 const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
 // Frame names above frames (screen px).
@@ -294,6 +312,13 @@ export class CanvasEditor {
       fill: 0xffffff,
     }),
   });
+  // Live cursors (awareness of the page document).
+  private awareness: Awareness | null = null;
+  private me: CursorUser | null = null;
+  private readonly cursorLayer = new Container();
+  private readonly cursorViews = new Map<number, CursorView>();
+  private pendingCursor: Point | null | undefined;
+  private cursorFrame = 0;
   // The dot grid painted behind the (transparent) canvas: last CSS applied.
   private backgroundCss = "";
   private frameLabelRects = new Map<string, Box>();
@@ -359,10 +384,17 @@ export class CanvasEditor {
     this.world.addChild(this.shapeLayer, this.preview.root);
     this.frameLabels.addChildAt(this.frameLabelChip, 0);
     this.sizeChip.addChild(this.sizeChipBg, this.sizeChipText);
-    this.app.stage.addChild(this.world, this.frameLabels, this.overlay, this.sizeChip);
+    this.app.stage.addChild(
+      this.world,
+      this.frameLabels,
+      this.overlay,
+      this.sizeChip,
+      this.cursorLayer,
+    );
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
+    canvas.addEventListener("pointerleave", this.onPointerLeave);
     canvas.addEventListener("pointerup", this.onPointerUp);
     canvas.addEventListener("pointercancel", this.onPointerUp);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
@@ -410,6 +442,7 @@ export class CanvasEditor {
 
   destroy(): void {
     this.destroyed = true;
+    this.setAwareness(null, null);
     this.images?.destroy();
     this.stopObserving?.();
     this.resizeObserver.disconnect();
@@ -558,6 +591,102 @@ export class CanvasEditor {
       y: height / 2 - (box.y + box.height / 2) * zoom,
     };
   }
+
+  // Shares my cursor on this page and shows the others'. Read-only viewers
+  // take part too (awareness is not a document change).
+  setAwareness(awareness: Awareness | null, me: CursorUser | null): void {
+    if (this.awareness) {
+      this.awareness.off("change", this.renderCursors);
+      this.awareness.setLocalStateField("cursor", null);
+    }
+    cancelAnimationFrame(this.cursorFrame);
+    this.awareness = awareness;
+    this.me = me;
+    if (awareness && me) {
+      awareness.setLocalStateField("user", me);
+      awareness.on("change", this.renderCursors);
+    }
+    this.renderCursors();
+  }
+
+  // Throttled to a frame: the world point under my pointer, or null.
+  private publishCursor(world: Point | null): void {
+    if (!this.awareness) {
+      return;
+    }
+    const first = this.pendingCursor === undefined;
+    this.pendingCursor = world && { x: Math.round(world.x), y: Math.round(world.y) };
+    if (first) {
+      this.cursorFrame = requestAnimationFrame(() => {
+        this.awareness?.setLocalStateField("cursor", this.pendingCursor ?? null);
+        this.pendingCursor = undefined;
+      });
+    }
+  }
+
+  private readonly onPointerLeave = (): void => {
+    this.publishCursor(null);
+  };
+
+  private readonly renderCursors = (): void => {
+    if (!this.ready) {
+      return;
+    }
+    const alive = new Set<number>();
+    const states = this.awareness?.getStates() ?? new Map<number, Record<string, unknown>>();
+    for (const [clientId, state] of states) {
+      const cursor = state.cursor as Point | null | undefined;
+      const user = state.user as CursorUser | undefined;
+      if (
+        clientId === this.awareness?.clientID ||
+        !cursor ||
+        !Number.isFinite(cursor.x) ||
+        !Number.isFinite(cursor.y) ||
+        !user ||
+        typeof user.name !== "string" ||
+        user.id === this.me?.id
+      ) {
+        continue;
+      }
+      alive.add(clientId);
+      let view = this.cursorViews.get(clientId);
+      if (!view) {
+        view = { root: new Container(), shape: new Graphics(), text: new Text({ text: "" }) };
+        view.root.addChild(view.shape, view.text);
+        this.cursorLayer.addChild(view.root);
+        this.cursorViews.set(clientId, view);
+      }
+      const color = /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : "#57504b";
+      if (view.text.text !== user.name || view.text.style.fill !== 0xffffff) {
+        view.text.text = user.name;
+        view.text.style = new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: 11,
+          fontWeight: "600",
+          fill: 0xffffff,
+        });
+      }
+      view.text.resolution = window.devicePixelRatio || 1;
+      const chipX = 14;
+      const chipY = 13;
+      view.text.position.set(chipX + 7, chipY + (20 - view.text.height) / 2);
+      view.shape
+        .clear()
+        .poly(CURSOR_PATH.map((v) => v * CURSOR_SCALE))
+        .fill(color)
+        .stroke({ width: 1.5, color: 0xffffff, join: "round" })
+        .roundRect(chipX, chipY, view.text.width + 14, 20, 5)
+        .fill(color);
+      const p = worldToScreen(this.camera, cursor);
+      view.root.position.set(Math.round(p.x - 3), Math.round(p.y - 2));
+    }
+    for (const [clientId, view] of this.cursorViews) {
+      if (!alive.has(clientId)) {
+        view.root.destroy({ children: true });
+        this.cursorViews.delete(clientId);
+      }
+    }
+  };
 
   setHover(id: string | null): void {
     if (this.hoverId !== id) {
@@ -1035,6 +1164,7 @@ export class CanvasEditor {
     this.world.position.set(this.camera.x, this.camera.y);
     this.world.scale.set(this.camera.zoom);
     this.paintBackground();
+    this.renderCursors();
 
     const alive = new Set<string>();
     for (const node of this.nodes) {
@@ -2133,6 +2263,7 @@ export class CanvasEditor {
   private readonly onPointerMove = (event: PointerEvent): void => {
     const screen = this.localPoint(event);
     const world = screenToWorld(this.camera, screen);
+    this.publishCursor(world);
     this.shiftDown = event.shiftKey;
     const interaction = this.interaction;
 
