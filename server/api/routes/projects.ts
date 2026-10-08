@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { nameBodySchema } from "../../../shared/schemas.ts";
+import { coverBodySchema, nameBodySchema } from "../../../shared/schemas.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { notFound } from "../errors.ts";
 import { parseInput } from "../validate.ts";
@@ -34,6 +34,14 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
       throw notFound("project");
     }
     return c.json(project);
+  });
+
+  app.put("/api/projects/:pid/cover", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "project:cover");
+    const { frameId } = parseInput(coverBodySchema, await readBody(c));
+    await store.setProjectCover(projectId, frameId);
+    return c.body(null, 204);
   });
 
   app.delete("/api/projects/:pid", async (c) => {

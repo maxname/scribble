@@ -11,7 +11,16 @@ export interface ProjectRecord {
   role: Role;
   createdAt: string;
   updatedAt: string;
-  // The first page's thumbnail (null: empty or not computed yet).
+  // Every page in order with its thumbnail (null: not computed yet), for the
+  // card's frame thumbnails.
+  pages: ProjectPagePreview[];
+  // The frame chosen as the card's cover (null: the first one).
+  coverFrameId: string | null;
+}
+
+export interface ProjectPagePreview {
+  id: string;
+  name: string;
   preview: PagePreview | null;
 }
 
@@ -21,7 +30,8 @@ interface ProjectRow {
   role: Role;
   created_at: Date;
   updated_at: Date;
-  preview?: PagePreview | null;
+  pages?: ProjectPagePreview[] | null;
+  cover_frame?: string | null;
 }
 
 function toProject(row: ProjectRow): ProjectRecord {
@@ -31,14 +41,18 @@ function toProject(row: ProjectRow): ProjectRecord {
     role: row.role,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
-    preview: row.preview ?? null,
+    pages: row.pages ?? [],
+    coverFrameId: row.cover_frame ?? null,
   };
 }
 
 const SELECT_FOR_MEMBER = `
-  select p.id, p.name, m.role, p.created_at, p.updated_at,
-    (select pg.preview from pages pg where pg.project_id = p.id
-     order by pg.position limit 1) as preview
+  select p.id, p.name, m.role, p.created_at, p.updated_at, p.cover_frame,
+    (select coalesce(
+       json_agg(json_build_object('id', pg.id, 'name', pg.name, 'preview', pg.preview)
+         order by pg.position),
+       '[]')
+     from pages pg where pg.project_id = p.id) as pages
   from projects p
   join project_members m on m.project_id = p.id and m.user_id = $1`;
 
@@ -102,6 +116,18 @@ export async function createProject(
       },
     };
   });
+}
+
+export async function setProjectCover(
+  db: Db,
+  projectId: string,
+  frameId: string | null,
+): Promise<boolean> {
+  const { rowCount } = await db.query("update projects set cover_frame = $2 where id = $1", [
+    projectId,
+    frameId,
+  ]);
+  return rowCount === 1;
 }
 
 export async function renameProject(db: Db, projectId: string, name: string): Promise<boolean> {

@@ -7,6 +7,7 @@ export type Action =
   | "project:read"
   | "project:rename"
   | "project:delete"
+  | "project:cover"
   | "member:list"
   | "member:add"
   | "member:update"
@@ -43,6 +44,8 @@ const MATRIX: Record<Action, readonly Role[]> = {
   "project:read": EVERYONE,
   "project:rename": OWNERS,
   "project:delete": OWNERS,
+  // The card's cover is part of the content: whoever edits pages picks it.
+  "project:cover": EDITORS,
   "member:list": EVERYONE,
   "member:add": OWNERS,
   "member:update": OWNERS,

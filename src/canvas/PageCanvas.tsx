@@ -14,9 +14,10 @@ import {
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
-import { usePage, useUploadAssets } from "@/api/queries";
+import { usePage, useProject, useSetProjectCover, useUploadAssets } from "@/api/queries";
 import { COLLAB_URL } from "@/collab/config";
 import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
@@ -28,6 +29,7 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { coverFrameId } from "@/home/thumbnails";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
 import { useActivePage } from "./active-page";
@@ -97,6 +99,8 @@ export function PageCanvas({
   const presence = useRef({ awareness, cursorUser });
   presence.current = { awareness, cursorUser };
   const pageName = usePage(projectId, pageId).data?.name;
+  const project = useProject(projectId).data;
+  const setCover = useSetProjectCover(projectId);
   const api = useApi();
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
@@ -184,6 +188,38 @@ export function PageCanvas({
     editorRef.current?.setAwareness(awareness, cursorUser);
   }, [awareness, cursorUser]);
 
+  // Opened from a project card on a frame (?frame=<id>): once the page is in,
+  // fit that frame to the view and drop the parameter.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusFrame = searchParams.get("frame");
+  useEffect(() => {
+    if (!focusFrame || status !== "synced") {
+      return;
+    }
+    // The editor loads lazily and reads the document after mounting: wait for
+    // the frame to be there (a few seconds at most).
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      const editor = editorRef.current;
+      if (!editor?.hasNode(focusFrame)) {
+        if (Date.now() - started > 5000) {
+          window.clearInterval(timer);
+        }
+        return;
+      }
+      window.clearInterval(timer);
+      editor.focus([focusFrame]);
+      setSearchParams(
+        (params) => {
+          params.delete("frame");
+          return params;
+        },
+        { replace: true },
+      );
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [focusFrame, status, setSearchParams]);
+
   // The selection, for the sidebar's page outline.
   const selectedIds = state.selection?.ids;
   useEffect(() => {
@@ -201,6 +237,29 @@ export function PageCanvas({
   useEffect(() => {
     editorRef.current?.setDefaultStyle(defaultStyle);
   }, [defaultStyle]);
+
+  // «Обложка проекта» for one selected top-level frame.
+  const selected = state.selection;
+  const coverFrame =
+    selected?.ids.length === 1 && selected.types[0] === "frame" && selected.topLevel
+      ? selected.ids[0]
+      : undefined;
+  const coverControl =
+    coverFrame && project
+      ? (() => {
+          const current = coverFrameId(project);
+          const explicit = current !== null && current === project.coverFrameId;
+          const on = current === coverFrame;
+          return {
+            on,
+            locked: on && !explicit,
+            onChange: (next: boolean) =>
+              setCover.mutate(next ? coverFrame : null, {
+                onError: (error) => toastError(error, "Не удалось сменить обложку"),
+              }),
+          };
+        })()
+      : undefined;
 
   const changeStyle = (patch: Partial<NodeStyle>) => {
     updateDefaultStyle(patch);
@@ -415,6 +474,7 @@ export function PageCanvas({
               ? {
                   clip: state.selection.clip,
                   onClip: (clip) => editorRef.current?.setClip(clip),
+                  cover: coverControl,
                 }
               : undefined
           }

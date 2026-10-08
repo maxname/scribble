@@ -238,7 +238,14 @@ export interface StylePanelProps {
   // The selected shapes' icons (list, add, remove), above the icon settings.
   icons?: ReactNode;
   // Selected frames: whether they cut off their content.
-  frame?: { clip: boolean; onClip(clip: boolean): void };
+  frame?: {
+    clip: boolean;
+    onClip(clip: boolean): void;
+    // A single top-level frame: whether it is the project card's cover.
+    // `locked`: it is the cover by default (the first frame), so it cannot be
+    // switched off — choosing another frame moves the cover.
+    cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
+  };
   // Selected rectangles: turn them into frames.
   onConvertToFrame?(): void;
 }
@@ -418,6 +425,26 @@ export function StylePanel({
               disabled={disabled}
               onChange={(clip) => frame.onClip(clip)}
             />
+            {frame.cover && (
+              <div
+                className={cn(
+                  "-mx-2 rounded-lg px-2 transition-colors",
+                  frame.cover.on && "bg-ring/8",
+                )}
+              >
+                <SwitchRow
+                  label="Обложка проекта"
+                  hint={
+                    frame.cover.locked
+                      ? "Первый фрейм — обложка по умолчанию"
+                      : "Первой на карточке на главной"
+                  }
+                  checked={frame.cover.on}
+                  disabled={disabled || frame.cover.locked}
+                  onChange={(on) => frame.cover?.onChange(on)}
+                />
+              </div>
+            )}
           </Section>
         )}
 

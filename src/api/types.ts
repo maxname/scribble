@@ -15,7 +15,15 @@ export interface Project {
   role: Role;
   createdAt: string;
   updatedAt: string;
-  // The first page's thumbnail (null: empty, or not computed yet).
+  // Every page in order with its thumbnail (frames included), for the card.
+  pages: ProjectPagePreview[];
+  // The frame chosen as the card's cover (null: the first one).
+  coverFrameId: string | null;
+}
+
+export interface ProjectPagePreview {
+  id: string;
+  name: string;
   preview: PagePreview | null;
 }
 

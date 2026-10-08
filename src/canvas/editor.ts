@@ -140,6 +140,8 @@ export interface Selection {
   text: string;
   // The topmost selected line has hand-made bends or moved runs.
   bent: boolean;
+  // The topmost selected node is on the page itself (not in a frame).
+  topLevel: boolean;
 }
 
 export interface EditorState {
@@ -560,9 +562,21 @@ export class CanvasEditor {
     this.emit();
   }
 
+  hasNode(id: string): boolean {
+    return this.ready && this.nodes.some((node) => node.id === id);
+  }
+
+  // Fits the nodes to the view (zooming in no further than 100%): opening a
+  // page on a frame picked on the project card.
+  focus(ids: readonly string[]): void {
+    this.reveal(ids, true);
+    this.render();
+    this.emit();
+  }
+
   // Pans (and zooms out if needed) so the nodes are in view; nothing moves
-  // when they already are.
-  reveal(ids: readonly string[]): void {
+  // when they already are, unless `fit`.
+  reveal(ids: readonly string[], fit = false): void {
     const box = unionBounds(
       this.nodes.filter((node) => ids.includes(node.id)).map((node) => nodeBounds(node)),
     );
@@ -577,11 +591,11 @@ export class CanvasEditor {
       topLeft.y >= margin &&
       topLeft.x + box.width * this.camera.zoom <= width - margin &&
       topLeft.y + box.height * this.camera.zoom <= height - margin;
-    if (inView) {
+    if (inView && !fit) {
       return;
     }
     const zoom = Math.min(
-      this.camera.zoom,
+      fit ? 1 : this.camera.zoom,
       (width - 2 * margin) / Math.max(1, box.width),
       (height - 2 * margin) / Math.max(1, box.height),
     );
@@ -1121,6 +1135,7 @@ export class CanvasEditor {
             text: top.text.trim().split("\n")[0] ?? "",
             // Orthogonal routes are computed: hand edits live in channels;
             // straight lines keep hand bends as points.
+            topLevel: !this.tree.parent.has(top.id),
             bent:
               top.type === "line" &&
               (top.style.routing === "orthogonal"

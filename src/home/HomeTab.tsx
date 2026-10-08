@@ -51,8 +51,9 @@ import {
   type ProjectFilter,
   type ProjectSort,
 } from "./filter";
-import { ProjectPreview } from "./ProjectPreview";
+import { FrameOverlay, ProjectPreview } from "./ProjectPreview";
 import { type ProjectView, useHomePrefs } from "./prefs";
+import { cardThumbs, zoneAt } from "./thumbnails";
 
 const SORT_ITEMS = [
   { label: "По дате", value: "updated" },
@@ -312,7 +313,7 @@ function RecentProjects({ projects }: { projects: Project[] }) {
             onClick={() => rememberTab(project)}
             className="group/recent flex items-center gap-3 rounded-xl border bg-card py-2 pr-3 pl-2 shadow-panel outline-none transition-[translate,box-shadow] hover:-translate-y-px hover:shadow-float focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <ProjectPreview preview={project.preview} size="recent" />
+            <ProjectPreview thumbs={cardThumbs(project)} size="recent" />
             <div className="flex min-w-0 flex-1 flex-col gap-0.75">
               <span className="truncate font-semibold text-sm">{project.name}</span>
               <span className="text-muted-foreground text-xs">
@@ -391,35 +392,85 @@ function ProjectGrid({
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4">
       {projects.map((project) => (
-        <article
-          key={project.id}
-          className="group/card relative flex flex-col overflow-hidden rounded-xl border bg-card shadow-panel transition-[translate,box-shadow] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 hover:-translate-y-0.5 hover:shadow-float"
-        >
-          <ProjectPreview preview={project.preview} size="card" />
-          <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-6 items-center rounded-md bg-card px-2 font-medium text-xs opacity-0 shadow-control transition-opacity group-hover/card:opacity-100">
-            Открыть
-          </span>
-          <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-3">
-            <div className="flex items-center gap-2">
-              <Link
-                to={projectPath(project)}
-                onClick={() => rememberTab(project)}
-                className="min-w-0 flex-1 truncate font-semibold text-sm outline-none after:absolute after:inset-0"
-              >
-                {project.name}
-              </Link>
-              <ProjectMenu project={project} onAction={onAction} className="-my-1 -mr-1 size-6" />
-            </div>
-            <div className="flex items-center gap-2">
-              <RoleBadge role={project.role} />
-              <span className="truncate text-muted-foreground text-xs">
-                Изменён {formatRelative(project.updatedAt, now)}
-              </span>
-            </div>
-          </div>
-        </article>
+        <ProjectCard key={project.id} project={project} now={now} onAction={onAction} />
       ))}
     </div>
+  );
+}
+
+// A project card. Moving the pointer over the preview pages through the
+// project's frames (equal zones, no arrows or autoplay); a click opens the
+// project on the frame shown.
+function ProjectCard({
+  project,
+  now,
+  onAction,
+}: {
+  project: Project;
+  now: number;
+  onAction(project: Project, action: ProjectAction): void;
+}) {
+  const thumbs = useMemo(() => cardThumbs(project), [project]);
+  const [shown, setShown] = useState<number | null>(null);
+  const frames = thumbs.kind === "frames" ? thumbs.frames : [];
+  const index = shown ?? (thumbs.kind === "frames" ? thumbs.cover : 0);
+  const frame = frames[index];
+  const scrubbing = shown !== null && frames.length > 1;
+  const target = frame
+    ? `/projects/${project.id}/pages/${frame.pageId}?frame=${encodeURIComponent(frame.frameId)}`
+    : projectPath(project);
+
+  return (
+    <article
+      className="group/card relative flex flex-col overflow-hidden rounded-xl border bg-card shadow-panel transition-[translate,box-shadow] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 hover:-translate-y-0.5 hover:shadow-float"
+      onPointerMove={(event) => {
+        const preview = event.currentTarget.firstElementChild?.getBoundingClientRect();
+        if (!preview || frames.length <= 1) {
+          return;
+        }
+        const over = event.clientY >= preview.top && event.clientY <= preview.bottom;
+        setShown(over ? zoneAt(event.clientX - preview.left, preview.width, frames.length) : null);
+      }}
+      onPointerLeave={() => setShown(null)}
+    >
+      <ProjectPreview thumbs={thumbs} size="card" index={index}>
+        {thumbs.kind === "frames" && (
+          <FrameOverlay
+            frames={frames}
+            index={index}
+            pageCount={thumbs.pageCount}
+            scrubbing={scrubbing}
+          />
+        )}
+      </ProjectPreview>
+      {!scrubbing && (
+        <span className="pointer-events-none absolute top-2.5 right-2.5 flex h-6 items-center rounded-md bg-card px-2 font-medium text-xs opacity-0 shadow-control transition-opacity group-hover/card:opacity-100">
+          Открыть
+        </span>
+      )}
+      <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-3">
+        <div className="flex items-center gap-2">
+          <Link
+            to={target}
+            onClick={() => rememberTab(project)}
+            className="min-w-0 flex-1 truncate font-semibold text-sm outline-none after:absolute after:inset-0"
+          >
+            {project.name}
+          </Link>
+          <ProjectMenu project={project} onAction={onAction} className="-my-1 -mr-1 size-6" />
+        </div>
+        <div className="flex items-center gap-2">
+          <RoleBadge role={project.role} />
+          <span className="truncate text-muted-foreground text-xs">
+            {/* An untouched new project reads «Создан». */}
+            {thumbs.kind === "empty" && project.createdAt === project.updatedAt
+              ? "Создан"
+              : "Изменён"}{" "}
+            {formatRelative(project.updatedAt, now)}
+          </span>
+        </div>
+      </div>
+    </article>
   );
 }
 
@@ -467,7 +518,7 @@ function ProjectList({
             )}
           >
             <td className="flex min-w-0 items-center gap-3">
-              <ProjectPreview preview={project.preview} size="row" />
+              <ProjectPreview thumbs={cardThumbs(project)} size="row" />
               <Link
                 to={projectPath(project)}
                 onClick={() => rememberTab(project)}

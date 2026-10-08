@@ -37,6 +37,7 @@ import {
   listProjects,
   type ProjectRecord,
   renameProject,
+  setProjectCover,
 } from "../db/projects.ts";
 import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
 import type { MemberChange, Role } from "../permissions.ts";
@@ -53,6 +54,7 @@ export interface ApiStore {
   getProject(projectId: string, userId: string): Promise<ProjectRecord | null>;
   createProject(userId: string, name: string): Promise<{ project: ProjectRecord }>;
   renameProject(projectId: string, name: string): Promise<boolean>;
+  setProjectCover(projectId: string, frameId: string | null): Promise<boolean>;
   deleteProject(projectId: string): Promise<string[]>;
 
   listMembers(projectId: string): Promise<MemberRecord[]>;
@@ -114,6 +116,7 @@ export function createPgStore(pool: Pool): ApiStore {
     getProject: (projectId, userId) => getProject(pool, projectId, userId),
     createProject: (userId, name) => createProject(pool, userId, name),
     renameProject: (projectId, name) => renameProject(pool, projectId, name),
+    setProjectCover: (projectId, frameId) => setProjectCover(pool, projectId, frameId),
     deleteProject: (projectId) => deleteProject(pool, projectId),
 
     listMembers: (projectId) => listMembers(pool, projectId),

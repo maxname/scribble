@@ -35,6 +35,10 @@ describe("documentPreview", () => {
   it("works from an encoded state", () => {
     const state = Y.encodeStateAsUpdate(page());
     expect(statePreview(state)?.shapes).toHaveLength(2);
-    expect(statePreview(Y.encodeStateAsUpdate(new Y.Doc()))).toBeNull();
+    expect(statePreview(Y.encodeStateAsUpdate(new Y.Doc()))).toEqual({
+      aspect: 1,
+      shapes: [],
+      frames: [],
+    });
   });
 });

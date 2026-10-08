@@ -3,7 +3,7 @@ import type { Project, Role } from "@/api/types";
 import { filterProjects, formatAbsolute, formatRelative } from "./filter";
 
 function project(name: string, role: Role, updatedAt: string): Project {
-  return { id: name, name, role, createdAt: updatedAt, updatedAt, preview: null };
+  return { id: name, name, role, createdAt: updatedAt, updatedAt, pages: [], coverFrameId: null };
 }
 
 const projects = [

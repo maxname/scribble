@@ -40,6 +40,11 @@ export const emailSchema = z
   .regex(/^[^\s@]+@[^\s@]+$/, "Введите корректный email");
 
 export const nameBodySchema = z.object({ name: nameSchema });
+
+// The frame shown first on a project's card; null goes back to the first one.
+export const coverBodySchema = z.object({
+  frameId: z.string().min(1).max(64).nullable(),
+});
 export type NameBody = z.infer<typeof nameBodySchema>;
 
 export const inviteMemberSchema = z.object({ email: emailSchema, role: roleSchema });

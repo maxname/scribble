@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPreview, MAX_PREVIEW_SHAPES } from "./preview";
+import { buildPagePreview, buildPreview, MAX_PREVIEW_SHAPES } from "./preview";
 
 const rect = (x: number, y: number, width: number, height: number, extra = {}) => ({
   type: "rect",
@@ -56,5 +56,31 @@ describe("buildPreview", () => {
     ]);
     expect(preview?.shapes).toHaveLength(MAX_PREVIEW_SHAPES);
     expect(preview?.shapes[0]).toMatchObject({ x: 0, y: 0, w: 1, h: 1 });
+  });
+});
+
+describe("buildPagePreview", () => {
+  it("lists top-level frames with their content in frame coordinates", () => {
+    const preview = buildPagePreview([
+      { id: "f", type: "frame", x: 100, y: 100, width: 200, height: 100, text: "DEV\nnote" },
+      { id: "a", type: "rect", x: 150, y: 125, width: 50, height: 50, parent: "f" },
+      { id: "g", type: "frame", x: 120, y: 110, width: 40, height: 40, parent: "f" },
+      { id: "b", type: "rect", x: 280, y: 180, width: 100, height: 100, parent: "g" },
+      { id: "c", type: "rect", x: 900, y: 900, width: 10, height: 10 },
+    ]);
+    expect(preview.frames).toHaveLength(1);
+    const [frame] = preview.frames ?? [];
+    expect(frame).toMatchObject({ id: "f", name: "DEV", aspect: 2 });
+    // a; the nested frame g; b cut at the frame's edge.
+    expect(frame?.shapes.map(({ k, x, y, w, h }) => ({ k, x, y, w, h }))).toEqual([
+      { k: "r", x: 0.25, y: 0.25, w: 0.25, h: 0.5 },
+      { k: "f", x: 0.1, y: 0.1, w: 0.2, h: 0.4 },
+      { k: "r", x: 0.9, y: 0.8, w: 0.1, h: 0.2 },
+    ]);
+    expect(preview.shapes.length).toBe(5);
+  });
+
+  it("gives an empty preview for an empty page", () => {
+    expect(buildPagePreview([])).toEqual({ aspect: 1, shapes: [], frames: [] });
   });
 });

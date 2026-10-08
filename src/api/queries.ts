@@ -78,6 +78,14 @@ export function useRenameProject(projectId: string) {
   );
 }
 
+export function useSetProjectCover(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (frameId: string | null) => api.put(`/projects/${projectId}/cover`, { frameId }),
+    () => [keys.projects, keys.project(projectId)],
+  );
+}
+
 export function useDeleteProject() {
   const api = useApi();
   return useApiMutation(
