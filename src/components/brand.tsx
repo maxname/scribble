@@ -1,26 +1,12 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
+import { Logo } from "./logo";
 
-// The «scribble» wordmark: a violet diamond and the name in Space Grotesk.
-// `size` is the font size in px; the diamond scales with it.
+// The «scribble» logo (sign + wordmark, the wordmark in the text colour).
+// `size` is the old wordmark's font size in px; the logo is scaled to sit
+// where that text sat.
 export function Wordmark({ size = 17, className }: { size?: number; className?: string }) {
-  const diamond = Math.round(size * 0.45);
-  return (
-    <span
-      className={cn(
-        "flex shrink-0 items-center font-display font-semibold tracking-[-0.02em]",
-        className,
-      )}
-      style={{ fontSize: size, gap: Math.round(size / 3) }}
-    >
-      <span
-        aria-hidden
-        className="rotate-45 bg-primary"
-        style={{ width: diamond, height: diamond, borderRadius: Math.max(2, diamond / 4) }}
-      />
-      scribble
-    </span>
-  );
+  return <Logo height={Math.round(size * 1.4)} className={cn("shrink-0", className)} />;
 }
 
 // A centred message for a whole area: 404, a lost page, a closed project.
