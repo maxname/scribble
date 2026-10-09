@@ -9,6 +9,14 @@ import {
 } from "pixi.js";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+import {
+  type AlignOp,
+  alignDeltas,
+  countLabel,
+  distributeDeltas,
+  scaleBox,
+  scaleNodes,
+} from "./align";
 import { type ArrangeOp, arrange } from "./arrange";
 import {
   assignCopyIds,
@@ -88,7 +96,7 @@ import {
 import { History } from "./history";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
-import { FRAME_RADIUS, nodeOutline } from "./outline";
+import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
 import {
   insertBend,
   moveBend,
@@ -139,6 +147,10 @@ export interface Selection {
   ids: string[];
   // Distinct node types in the selection.
   types: CanvasNode["type"][];
+  // Each selected node's type, in order (the heading's "Прямоугольник × 3").
+  kinds: CanvasNode["type"][];
+  // How many shapes (a frame counting with its content) align/distribute moves.
+  shapes: number;
   // The panel shows (and edits from) the topmost selected node's style.
   style: NodeStyle;
   // The topmost selected shape's icons (asset ids); empty for lines.
@@ -194,6 +206,8 @@ const LABEL_SNAP = 6; // screen px
 // Selection and handles: the theme's ring (violet), on screen only.
 const RING = { light: 0x6d28d9, dark: 0x8b5cf6 };
 const SELECTION_WIDTH = 1.5; // screen px
+// The dashed box round several selected nodes stands this far off them.
+const MULTI_PAD = 4; // screen px
 const END_HANDLE_SIZE = 9; // screen px
 // Under a selected shape: its size, in a small ring-coloured chip.
 const SIZE_CHIP_FONT = '500 10px "IBM Plex Mono"';
@@ -277,7 +291,15 @@ type Interaction =
   | { kind: "channel"; pointerId: number; id: string; axis: "x" | "y" }
   // Dragging a line's label along (and beside) the line's resolved path.
   | { kind: "label"; pointerId: number; id: string; path: Point[] }
-  | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode };
+  | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode }
+  // Several nodes scaled together by a handle of the box round them.
+  | {
+      kind: "scale";
+      pointerId: number;
+      handle: BoxHandle;
+      box: Box;
+      originals: StyledNode[];
+    };
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -805,6 +827,61 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // The selection as units that move as one (a frame with its content); lines
+  // left out — attached ends follow their shapes.
+  private layoutUnits(): { box: Box; nodes: StyledNode[] }[] {
+    return outermost(this.tree, this.selectedIds).flatMap((id) => {
+      const node = this.nodes.find((candidate) => candidate.id === id);
+      return node && node.type !== "line"
+        ? [{ box: nodeBounds(node), nodes: this.withContent([id]) }]
+        : [];
+    });
+  }
+
+  private moveUnits(units: { nodes: StyledNode[] }[], deltas: Point[]): void {
+    if (deltas.every((d) => d.x === 0 && d.y === 0)) {
+      return;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      units.forEach((unit, i) => {
+        const d = deltas[i] as Point;
+        if (d.x === 0 && d.y === 0) return;
+        for (const node of unit.nodes) {
+          updateNode(this.doc, node.id, withoutIdentity(translateNode(node, d.x, d.y)));
+        }
+      });
+    });
+  }
+
+  // Lines the selected shapes up on an edge or centre line of the box round them.
+  alignSelection(op: AlignOp): void {
+    const units = this.layoutUnits();
+    if (units.length > 1 && !this.options.readOnly) {
+      this.moveUnits(
+        units,
+        alignDeltas(
+          units.map((unit) => unit.box),
+          op,
+        ),
+      );
+    }
+  }
+
+  // Evens the gaps between the selected shapes along an axis.
+  distributeSelection(axis: "x" | "y"): void {
+    const units = this.layoutUnits();
+    if (units.length > 2 && !this.options.readOnly) {
+      this.moveUnits(
+        units,
+        distributeDeltas(
+          units.map((unit) => unit.box),
+          axis,
+        ),
+      );
+    }
+  }
+
   // Z-order of the selection (front, forward, backward, back).
   arrangeSelection(op: ArrangeOp): void {
     if (this.selectedIds.length === 0 || this.options.readOnly) {
@@ -1172,6 +1249,8 @@ export class CanvasEditor {
         ? {
             ids: nodes.map((node) => node.id),
             types: [...types],
+            kinds: nodes.map((node) => node.type),
+            shapes: this.layoutUnits().length,
             style: top.style,
             icons: top.type === "line" ? [] : (top.icons ?? []),
             clip: top.type === "frame" && top.clip !== false,
@@ -1694,17 +1773,24 @@ export class CanvasEditor {
       }
     }
     const shapes = nodes.filter((node) => node.type !== "line");
-    if (nodes.length > 1) {
-      const group = unionBounds(nodes.map(nodeBounds));
-      if (group) {
-        this.strokeScreenBox(group, 4, 5);
+    const many = nodes.length > 1 ? unionBounds(nodes.map(nodeBounds)) : null;
+    if (many) {
+      // Several nodes: a dashed box round them all, with handles that scale
+      // them together.
+      this.dashScreenBox(many, MULTI_PAD, 6);
+      if (!this.options.readOnly) {
+        for (const handle of BOX_HANDLES) {
+          this.drawHandle(this.multiHandlePoint(many, handle));
+        }
       }
     }
     this.renderSizeChip(
-      shapes.length === nodes.length && shapes.length > 0
-        ? unionBounds(shapes.map(nodeBounds))
-        : null,
-      nodes.length > 1 ? 4 : 1,
+      many ??
+        (shapes.length === nodes.length && shapes.length > 0
+          ? unionBounds(shapes.map(nodeBounds))
+          : null),
+      many ? MULTI_PAD : 1,
+      many ? countLabel(nodes.length) : undefined,
     );
     this.renderConnectTarget();
     const interaction = this.interaction;
@@ -1880,13 +1966,42 @@ export class CanvasEditor {
       .stroke({ width: SELECTION_WIDTH, color: this.ring });
   }
 
+  // A world box outlined on screen with 1px dashes, grown by `pad` screen px.
+  private dashScreenBox(box: Box, pad: number, radius: number): void {
+    const b = this.screenBox(box);
+    const corners = [
+      { x: b.x - pad, y: b.y - pad },
+      { x: b.x + b.width + pad, y: b.y - pad },
+      { x: b.x + b.width + pad, y: b.y + b.height + pad },
+      { x: b.x - pad, y: b.y + b.height + pad },
+    ];
+    const outline = { points: roundedPolygon(corners, radius), closed: true };
+    for (const dash of dashSegments(outline, [4, 3])) {
+      this.overlay.poly(
+        dash.flatMap((p) => [p.x, p.y]),
+        false,
+      );
+    }
+    this.overlay.stroke({ width: 1, color: this.ring });
+  }
+
+  // A handle of the box round several nodes, on screen (on the dashed box).
+  private multiHandlePoint(box: Box, handle: BoxHandle): Point {
+    const p = worldToScreen(this.camera, boxHandlePoint(box, handle));
+    const sx = handle.includes("w") ? -1 : handle.includes("e") ? 1 : 0;
+    const sy = handle.includes("n") ? -1 : handle.includes("s") ? 1 : 0;
+    return { x: p.x + sx * MULTI_PAD, y: p.y + sy * MULTI_PAD };
+  }
+
   // "W × H" (world px) centred under the selected shapes; hidden for lines.
-  private renderSizeChip(box: Box | null, pad: number): void {
+  // `prefix`: what is selected ("3 элемента · W × H").
+  private renderSizeChip(box: Box | null, pad: number, prefix?: string): void {
     this.sizeChip.visible = box !== null;
     if (!box) {
       return;
     }
-    const label = `${Math.round(box.width)} × ${Math.round(box.height)}`;
+    const size = `${Math.round(box.width)} × ${Math.round(box.height)}`;
+    const label = prefix ? `${prefix} · ${size}` : size;
     if (this.sizeChipText.text !== label) {
       this.sizeChipText.text = label;
     }
@@ -2103,13 +2218,23 @@ export class CanvasEditor {
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
+  // The box round the selection when several nodes are selected.
+  private multiBox(): Box | null {
+    const nodes = this.selectedNodes();
+    return nodes.length > 1 ? unionBounds(nodes.map(nodeBounds)) : null;
+  }
+
   private handleAt(screen: Point): Handle | null {
+    const near = (p: Point) =>
+      Math.abs(p.x - screen.x) <= HANDLE_SIZE && Math.abs(p.y - screen.y) <= HANDLE_SIZE;
+    const many = this.multiBox();
+    if (many && !this.options.readOnly) {
+      return BOX_HANDLES.find((handle) => near(this.multiHandlePoint(many, handle))) ?? null;
+    }
     const node = this.selectedNode();
     if (!node || this.options.readOnly) {
       return null;
     }
-    const near = (p: Point) =>
-      Math.abs(p.x - screen.x) <= HANDLE_SIZE && Math.abs(p.y - screen.y) <= HANDLE_SIZE;
     if (node.type === "line") {
       if (near(worldToScreen(this.camera, { x: node.x1, y: node.y1 }))) return "start";
       if (near(worldToScreen(this.camera, { x: node.x2, y: node.y2 }))) return "end";
@@ -2305,6 +2430,14 @@ export class CanvasEditor {
             ? insertBend(bend.line, bend.index, segmentMidpoints(bend.line)[bend.index] as Point)
             : bend.line,
         };
+      } else if (handle && this.multiBox()) {
+        this.interaction = {
+          kind: "scale",
+          pointerId: event.pointerId,
+          handle: handle as BoxHandle,
+          box: this.multiBox() as Box,
+          originals: this.withContent(this.selectedIds),
+        };
       } else if (handle && selected) {
         this.interaction = {
           kind: "resize",
@@ -2350,6 +2483,7 @@ export class CanvasEditor {
       kind === "draw" ||
       kind === "move" ||
       kind === "resize" ||
+      kind === "scale" ||
       kind === "bend" ||
       kind === "label"
     ) {
@@ -2470,6 +2604,16 @@ export class CanvasEditor {
         this.selectedIds = outermost(this.tree, ids);
         this.render();
         this.emit();
+        return;
+      }
+      case "scale": {
+        const to = scaleBox(interaction.box, interaction.handle, world, event.shiftKey);
+        const scaled = scaleNodes(interaction.originals, interaction.box, to);
+        this.doc.transact(() => {
+          for (const node of scaled) {
+            updateNode(this.doc, node.id, withoutIdentity(node));
+          }
+        });
         return;
       }
       case "resize": {

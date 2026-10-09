@@ -10,11 +10,18 @@ import {
   IconCircle,
   IconCornerDownRight,
   IconFrame,
+  IconLayoutAlignBottom,
+  IconLayoutAlignCenter,
+  IconLayoutAlignLeft,
+  IconLayoutAlignMiddle,
+  IconLayoutAlignRight,
+  IconLayoutAlignTop,
+  IconLayoutDistributeHorizontal,
+  IconLayoutDistributeVertical,
   IconLine,
   IconPlus,
   IconSquare,
   IconSquarePlus,
-  IconStack2,
   IconStackBack,
   IconStackBackward,
   IconStackForward,
@@ -25,6 +32,7 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useEffect, useId, useState } from "react";
+import { IconSelectionMany } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -48,6 +56,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { AlignOp } from "./align";
 import type { ArrangeOp } from "./arrange";
 import { ColorPicker } from "./ColorPicker";
 import type { CanvasNode } from "./geometry";
@@ -157,6 +166,30 @@ const ARRANGE_ITEMS: { op: ArrangeOp; label: string; shortcut: string; icon: Ico
   { op: "back", label: "На задний план", shortcut: "⌥⌘[", icon: IconStackBack },
 ];
 
+const ALIGN_ITEMS: { op: AlignOp; label: string; icon: IconType }[] = [
+  { op: "left", label: "По левому краю", icon: IconLayoutAlignLeft },
+  { op: "hcenter", label: "По центру", icon: IconLayoutAlignCenter },
+  { op: "right", label: "По правому краю", icon: IconLayoutAlignRight },
+  { op: "top", label: "По верхнему краю", icon: IconLayoutAlignTop },
+  { op: "vcenter", label: "По середине", icon: IconLayoutAlignMiddle },
+  { op: "bottom", label: "По нижнему краю", icon: IconLayoutAlignBottom },
+];
+
+const DISTRIBUTE_ITEMS: { axis: "x" | "y"; label: string; icon: IconType }[] = [
+  { axis: "x", label: "Равные промежутки по горизонтали", icon: IconLayoutDistributeVertical },
+  { axis: "y", label: "Равные промежутки по вертикали", icon: IconLayoutDistributeHorizontal },
+];
+
+// Under the heading of several selected nodes: "Прямоугольник × 3", or the
+// count of each kind when they differ.
+export function selectionCaption(types: readonly StyleTarget[]): string {
+  const counts = new Map<StyleTarget, number>();
+  for (const type of types) counts.set(type, (counts.get(type) ?? 0) + 1);
+  return [...counts]
+    .map(([type, n]) => (n > 1 ? `${TITLES[type]} × ${n}` : TITLES[type]))
+    .join(", ");
+}
+
 const TITLES: Record<StyleTarget, string> = {
   any: "Новые фигуры",
   rect: "Прямоугольник",
@@ -248,6 +281,11 @@ export interface StylePanelProps {
   };
   // Selected rectangles: turn them into frames.
   onConvertToFrame?(): void;
+  // Several shapes selected: line them up, even the gaps (three or more).
+  layout?: {
+    onAlign(op: AlignOp): void;
+    onDistribute?(axis: "x" | "y"): void;
+  };
 }
 
 // The properties panel: a heading with the element type and name (and the
@@ -268,6 +306,7 @@ export function StylePanel({
   icons,
   frame,
   onConvertToFrame,
+  layout,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -378,7 +417,7 @@ export function StylePanel({
         <div className="flex flex-col gap-2.5 p-3">
           <div className="flex items-center gap-2.5">
             <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-card text-primary">
-              <Icon icon={title ? IconStack2 : TARGET_ICONS[target]} className="size-4" />
+              <Icon icon={title ? IconSelectionMany : TARGET_ICONS[target]} className="size-4" />
             </div>
             <div className="flex min-w-0 flex-col">
               <h2 className="font-semibold text-sm leading-tight">{title ?? TITLES[target]}</h2>
@@ -823,6 +862,53 @@ export function StylePanel({
           </div>
         )}
       </ScrollArea>
+      {layout && (
+        <div className="flex flex-none flex-col gap-2 border-sidebar-border border-t p-3">
+          <span className="text-muted-foreground text-xs">Выровнять</span>
+          <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
+            {ALIGN_ITEMS.map((item) => (
+              <Tooltip key={item.op}>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={item.label}
+                      disabled={disabled}
+                      onClick={() => layout.onAlign(item.op)}
+                      className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                    />
+                  }
+                >
+                  <Icon icon={item.icon} className="size-4" />
+                </TooltipTrigger>
+                <TooltipContent>{item.label}</TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+          <div className="flex gap-1.5">
+            {DISTRIBUTE_ITEMS.map((item) => (
+              <Tooltip key={item.axis}>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      className="min-w-0 flex-1 px-2 text-[12.5px]"
+                      disabled={disabled || !layout.onDistribute}
+                      onClick={() => layout.onDistribute?.(item.axis)}
+                    />
+                  }
+                >
+                  <Icon icon={item.icon} data-icon="inline-start" />
+                  Распределить
+                </TooltipTrigger>
+                <TooltipContent>
+                  {layout.onDistribute ? item.label : "Нужно выбрать хотя бы три фигуры"}
+                </TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

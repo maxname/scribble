@@ -39,7 +39,7 @@ import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { ProjectStylePanel } from "./ProjectStylePanel";
-import type { StyleTarget } from "./StylePanel";
+import { type StyleTarget, selectionCaption } from "./StylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 
@@ -491,8 +491,19 @@ export function PageCanvas({
           }
           caption={
             state.selection && state.selection.ids.length > 1
-              ? "Изменения для всех сразу"
+              ? selectionCaption(state.selection.kinds)
               : state.selection?.text
+          }
+          layout={
+            state.selection && state.selection.shapes > 1
+              ? {
+                  onAlign: (op) => editorRef.current?.alignSelection(op),
+                  onDistribute:
+                    state.selection.shapes > 2
+                      ? (axis) => editorRef.current?.distributeSelection(axis)
+                      : undefined,
+                }
+              : undefined
           }
           bent={state.selection?.bent}
           style={state.selection?.style ?? defaultStyle}
