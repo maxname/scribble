@@ -28,10 +28,15 @@ export interface RichRun extends RichMarks {
 
 export type ListKind = "bullet" | "number";
 
+// A paragraph; "\n" inside its runs is a line break within it (Shift+Enter).
 export interface RichParagraph {
   list?: ListKind;
+  // Space after it (world px); absent: the label's paragraph spacing.
+  after?: number;
   runs: RichRun[];
 }
+
+export const MAX_PARAGRAPH_AFTER = 100;
 
 export const MAX_RICH_PARAGRAPHS = 200;
 export const MAX_RICH_RUNS = 1000;
@@ -104,6 +109,10 @@ export function parseRich(value: unknown): RichParagraph[] | null {
     const raw = entry as { list?: unknown; runs?: unknown };
     const paragraph: RichParagraph = { runs: [] };
     if (raw.list === "bullet" || raw.list === "number") paragraph.list = raw.list;
+    const after = (entry as { after?: unknown }).after;
+    if (typeof after === "number" && Number.isFinite(after)) {
+      paragraph.after = Math.round(Math.max(0, Math.min(MAX_PARAGRAPH_AFTER, after)));
+    }
     for (const item of Array.isArray(raw.runs) ? raw.runs : []) {
       const run = parseRun(item);
       if (!run || runs >= MAX_RICH_RUNS || length >= MAX_RICH_TEXT) continue;
@@ -127,31 +136,26 @@ export function sameMarks(a: RichMarks, b: RichMarks): boolean {
   );
 }
 
-// Neighbouring runs with the same marks merged, empty runs dropped, line
-// breaks inside runs turned into paragraphs.
+// Neighbouring runs with the same marks merged, empty runs dropped (line
+// breaks inside runs stay: they break the line within the paragraph).
 export function normalizeRich(paragraphs: readonly RichParagraph[]): RichParagraph[] {
-  const result: RichParagraph[] = [];
-  for (const paragraph of paragraphs) {
-    let current: RichParagraph = { ...(paragraph.list && { list: paragraph.list }), runs: [] };
-    result.push(current);
+  return paragraphs.map((paragraph) => {
+    const runs: RichRun[] = [];
     for (const run of paragraph.runs) {
-      const pieces = run.text.split("\n");
-      pieces.forEach((piece, index) => {
-        if (index > 0) {
-          current = { ...(paragraph.list && { list: paragraph.list }), runs: [] };
-          result.push(current);
-        }
-        if (!piece) return;
-        const last = current.runs.at(-1);
-        if (last && sameMarks(last, run)) {
-          last.text += piece;
-        } else {
-          current.runs.push({ ...run, text: piece });
-        }
-      });
+      if (!run.text) continue;
+      const last = runs.at(-1);
+      if (last && sameMarks(last, run)) {
+        last.text += run.text;
+      } else {
+        runs.push({ ...run });
+      }
     }
-  }
-  return result;
+    return {
+      ...(paragraph.list && { list: paragraph.list }),
+      ...(paragraph.after !== undefined && { after: paragraph.after }),
+      runs,
+    };
+  });
 }
 
 // The plain words: paragraphs on their own lines.
@@ -164,6 +168,8 @@ export function hasFormatting(paragraphs: readonly RichParagraph[]): boolean {
   return paragraphs.some(
     (p) =>
       p.list !== undefined ||
+      p.after !== undefined ||
+      p.runs.some((run) => run.text.includes("\n")) ||
       p.runs.some(
         (run) => MARK_KEYS.some((key) => run[key]) || run.size || run.color || run.bg || run.href,
       ),
@@ -202,8 +208,17 @@ export interface RichLine {
   marker?: { text: string; x: number; width: number };
 }
 
+// The space after a paragraph (not after the last one).
+export interface RichGap {
+  paragraph: number;
+  // Top from the top of the block, and height.
+  y: number;
+  height: number;
+}
+
 export interface RichLayout {
   lines: RichLine[];
+  gaps: RichGap[];
   // The widest line and the total height.
   width: number;
   height: number;
@@ -212,6 +227,8 @@ export interface RichLayout {
 interface Token extends RichMarks {
   text: string;
   space: boolean;
+  // A line break within the paragraph.
+  br?: true;
 }
 
 // Words and the spaces between them, keeping each run's marks.
@@ -219,8 +236,10 @@ function tokens(runs: readonly RichRun[]): Token[] {
   const result: Token[] = [];
   for (const run of runs) {
     const { text, ...marks } = run;
-    for (const part of text.split(/(\s+)/)) {
-      if (part) result.push({ ...marks, text: part, space: /^\s+$/.test(part) });
+    // A line break is its own token; other whitespace separates words.
+    for (const part of text.split(/(\n|[^\S\n]+)/)) {
+      if (part === "\n") result.push({ ...marks, text: part, space: false, br: true });
+      else if (part) result.push({ ...marks, text: part, space: /^\s+$/.test(part) });
     }
   }
   return result;
@@ -240,6 +259,7 @@ export function layoutRich(
     width,
     fontSize,
     spacing,
+    paragraphSpacing = 0,
     measure,
     metrics = (marks) => {
       const size = (marks.size ?? fontSize) * (marks.code ? CODE_SCALE : 1);
@@ -251,6 +271,8 @@ export function layoutRich(
     fontSize: number;
     // Line height as a multiple of the font size.
     spacing: number;
+    // Space after each paragraph (world px) unless it sets its own.
+    paragraphSpacing?: number;
     measure(text: string, marks: RichMarks): number;
     metrics?(marks: RichMarks): FontMetrics;
   },
@@ -265,7 +287,8 @@ export function layoutRich(
   };
   let top = 0;
   let number = 0;
-  for (const paragraph of paragraphs) {
+  const gaps: RichGap[] = [];
+  for (const [index, paragraph] of paragraphs.entries()) {
     number = paragraph.list === "number" ? number + 1 : 0;
     const start = paragraph.list ? indent : 0;
     const room = Math.max(1, width - start);
@@ -311,6 +334,12 @@ export function layoutRich(
       x += w;
     };
     for (const token of tokens(paragraph.runs)) {
+      if (token.br) {
+        const { br: _br, space: _space, text: _text, ...marks } = token;
+        lastMarks = marks;
+        flush();
+        continue;
+      }
       const w = measure(token.text, token);
       if (token.space) {
         if (line.length > 0) place(token, token.text, w);
@@ -340,9 +369,15 @@ export function layoutRich(
       const target = lines[first] as RichLine;
       target.marker = { text, x: start - fontSize * 0.4, width: w };
     }
+    if (index < paragraphs.length - 1) {
+      const gap = paragraph.after ?? paragraphSpacing;
+      gaps.push({ paragraph: index, y: top, height: gap });
+      top += gap;
+    }
   }
   return {
     lines,
+    gaps,
     width: Math.max(0, ...lines.map((line) => line.width)),
     height: top,
   };

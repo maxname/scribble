@@ -45,6 +45,7 @@ import { type StyleTarget, selectionCaption } from "./StylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
+import { useParagraphState } from "./text-editing";
 
 // Shown only while the page is not synced (when it is, there is no pill).
 const STATUS: Record<"connecting" | "disconnected", string> = {
@@ -106,6 +107,8 @@ export function PageCanvas({
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<CanvasEditor | null>(null);
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
+  // The paragraphs under the caret while a block's text is edited.
+  const paragraph = useParagraphState((state) => state.paragraph);
   const savePng = async () => {
     try {
       const frame = editorRef.current?.soleFrame();
@@ -517,6 +520,7 @@ export function PageCanvas({
               ? selectionCaption(state.selection.kinds)
               : state.selection?.text
           }
+          paragraph={state.editing?.rich ? paragraph : null}
           onGroup={
             state.selection && state.selection.units > 1
               ? () => editorRef.current?.groupSelection()

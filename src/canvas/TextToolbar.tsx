@@ -9,23 +9,33 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { CustomColor, colorName } from "./ColorPicker";
 import type { CanvasEditor } from "./editor";
+import { ParagraphGaps } from "./ParagraphGaps";
 import {
   type ActiveMarks,
   activeMarks,
+  cssColorToHex,
   fontSizeAt,
   linkAt,
+  paragraphAfter,
+  paragraphElements,
+  selectedParagraphs,
   setFontSize,
+  setParagraphAfter,
   toggleCode,
 } from "./rich-dom";
 import { hrefFromInput } from "./rich-text";
-import { FONT_SIZES, PALETTE } from "./style";
+import { FONT_SIZES, normalizeHex, PALETTE, resolveTextColor, toCss } from "./style";
+import { useParagraphState } from "./text-editing";
 
 const NONE: ActiveMarks = {
   b: false,
@@ -38,9 +48,51 @@ const NONE: ActiveMarks = {
   link: false,
 };
 
-// Text colours: the deep row of the palette; highlights: the pastel row.
-const TEXT_COLORS = PALETTE.slice(16, 24);
-const HIGHLIGHTS = PALETTE.slice(9, 16);
+// «Текст палитры»: the label's own colour, the deep row of the palette, then
+// graphite and the palette's hues. «Заливки палитры»: none, the pastel row,
+// then a stronger pastel row.
+const TEXT_SWATCHES: (string | null)[] = [
+  null,
+  ...PALETTE.slice(17, 24).map((swatch) => swatch.value),
+  PALETTE[16]?.value ?? "#57504b",
+  ...PALETTE.slice(1, 8).map((swatch) => swatch.value),
+];
+const HIGHLIGHT_SWATCHES: (string | null)[] = [
+  null,
+  ...PALETTE.slice(9, 16).map((swatch) => swatch.value),
+  "#e9e5e2",
+  "#e4dfdb",
+  "#d3e0f7",
+  "#cfe8da",
+  "#f9d9c0",
+  "#f7e7ae",
+  "#f6cfcb",
+  "#ded2f7",
+];
+
+// Colours applied lately with each button (this browser), newest first.
+const RECENT_MAX = 8;
+const useRecentTextColors = create<{
+  text: string[];
+  highlight: string[];
+  add(kind: "text" | "highlight", color: string): void;
+}>()(
+  persist(
+    (set) => ({
+      text: [],
+      highlight: [],
+      add: (kind, color) =>
+        set((state) => ({
+          [kind]: [color, ...state[kind].filter((other) => other !== color)].slice(0, RECENT_MAX),
+        })),
+    }),
+    {
+      name: "scribble-recent-text-colors",
+      storage: createJSONStorage(() => localStorage),
+      partialize: ({ text, highlight }) => ({ text, highlight }),
+    },
+  ),
+);
 
 // The formatting toolbar over a block whose text is being edited: marks,
 // colours, lists, link, clear. It works on the editable element's selection
@@ -50,7 +102,13 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
   const hintRef = useRef<HTMLDivElement>(null);
   const saved = useRef<Range | null>(null);
   const [marks, setMarks] = useState<ActiveMarks>(NONE);
-  const [color, setColor] = useState<string | null>(null);
+  // The selection's colours (as #rrggbb; null: the label's own / none).
+  const [colors, setColors] = useState<{ text: string | null; highlight: string | null }>({
+    text: null,
+    highlight: null,
+  });
+  // The caret's paragraph (its gap is highlighted).
+  const [current, setCurrent] = useState<number | null>(null);
   const [size, setSize] = useState(() => editor.editingFontSize());
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState("");
@@ -76,6 +134,51 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
     return () => cancelAnimationFrame(frame);
   }, [editor]);
 
+  // What the toolbar and the panel show for the selection: pressed marks,
+  // size, colours, and the paragraphs under it (their space after).
+  const refresh = (root: HTMLElement) => {
+    setMarks(activeMarks(root));
+    setSize(fontSizeAt(root, editor.editingFontSize()));
+    const style = editor.editingStyle();
+    const base = toCss(resolveTextColor(style, false));
+    const query = (name: string) => {
+      try {
+        return cssColorToHex(document.queryCommandValue(name));
+      } catch {
+        return null;
+      }
+    };
+    const text = query("foreColor");
+    // Chrome answers the highlight as backColor.
+    setColors({
+      text: text && text !== base ? text : null,
+      highlight: query("hiliteColor") ?? query("backColor"),
+    });
+    const all = paragraphElements(root);
+    const selected = selectedParagraphs(root);
+    const first = selected[0] ? all.indexOf(selected[0]) : -1;
+    setCurrent(first === -1 ? null : first);
+    const inner = selected.filter((el) => el !== all.at(-1));
+    if (inner.length === 0) {
+      useParagraphState.getState().set(null);
+      return;
+    }
+    const values = new Set(inner.map((el) => paragraphAfter(el) ?? style.paragraphSpacing));
+    useParagraphState.getState().set({
+      value: values.size === 1 ? ([...values][0] as number) : null,
+      index: first,
+      count: all.length,
+      apply: (after) =>
+        run(() => {
+          for (const el of selectedParagraphs(root)) setParagraphAfter(el, after);
+        }),
+    });
+  };
+
+  // The latest render's refresh, for the selection listener.
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
   // Pressed buttons follow the selection; the selection is remembered so a
   // popover can put it back.
   useEffect(() => {
@@ -86,15 +189,17 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
         const range = selection.getRangeAt(0);
         if (element.contains(range.commonAncestorContainer)) {
           saved.current = range.cloneRange();
-          setMarks(activeMarks(element));
-          setSize(fontSizeAt(element, editor.editingFontSize()));
+          refreshRef.current(element);
         }
       }
     };
     document.addEventListener("selectionchange", update);
     update();
     return () => document.removeEventListener("selectionchange", update);
-  }, [element, editor]);
+  }, [element]);
+
+  // Off the panel when editing ends.
+  useEffect(() => () => useParagraphState.getState().set(null), []);
 
   // Shortcuts not built into contenteditable (⌘B/I/U are); the handler is
   // the latest render's (see below).
@@ -118,8 +223,10 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
     }
     command();
     editor.commitRichEdit();
-    setMarks(activeMarks(element));
-    setSize(fontSizeAt(element, editor.editingFontSize()));
+    const selection2 = window.getSelection();
+    if (selection2 && selection2.rangeCount > 0)
+      saved.current = selection2.getRangeAt(0).cloneRange();
+    refresh(element);
   };
   // A size step up or down: the selected text's size, or with nothing
   // selected the whole label's.
@@ -265,40 +372,48 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
           <span className="font-medium font-mono text-xs">&lt;/&gt;</span>
         </Tool>
         <Divider />
-        <SwatchMenu
-          label="Цвет текста"
+        <ColorMenu
+          kind="text"
+          title="Цвет текста"
+          section="Текст палитры"
+          swatches={TEXT_SWATCHES}
+          base={toCss(resolveTextColor(editor.editingStyle(), false))}
+          value={colors.text}
           trigger={
             <span className="flex flex-col items-center leading-none">
               <span className="font-semibold text-[13px]">А</span>
               <span
                 className="mt-px h-0.75 w-3.5 rounded-[1px]"
-                style={{ background: color ?? "#1d4ed8" }}
+                style={{
+                  background: colors.text ?? toCss(resolveTextColor(editor.editingStyle(), false)),
+                }}
               />
             </span>
           }
-          swatches={[
-            { value: null, name: "Обычный" },
-            ...TEXT_COLORS.map((swatch) => ({ value: swatch.value, name: swatch.name })),
-          ]}
-          onPick={(value) => {
-            if (value) setColor(value);
+          onPick={(value) =>
             run(() => {
-              if (value) {
-                document.execCommand("styleWithCSS", false, "false");
-                document.execCommand("foreColor", false, value);
-              } else {
-                document.execCommand("foreColor", false, element.style.color || "#28211d");
-              }
-            });
-          }}
+              document.execCommand("styleWithCSS", false, "false");
+              // The label's own colour is no mark (read back as none).
+              document.execCommand(
+                "foreColor",
+                false,
+                value ?? toCss(resolveTextColor(editor.editingStyle(), false)),
+              );
+            })
+          }
         />
-        <SwatchMenu
-          label="Выделение"
-          trigger={<span className="size-3.5 rounded-[3px] border border-[#d2ae3c] bg-[#fcf3d2]" />}
-          swatches={[
-            { value: null, name: "Без выделения" },
-            ...HIGHLIGHTS.map((swatch) => ({ value: swatch.value, name: swatch.name })),
-          ]}
+        <ColorMenu
+          kind="highlight"
+          title="Выделение текста"
+          section="Заливки палитры"
+          swatches={HIGHLIGHT_SWATCHES}
+          value={colors.highlight}
+          trigger={
+            <span
+              className="size-3.5 rounded-[3px] border border-[#d2ae3c]"
+              style={{ background: colors.highlight ?? "#fcf3d2" }}
+            />
+          }
           onPick={(value) =>
             run(() => {
               document.execCommand("styleWithCSS", false, "true");
@@ -391,11 +506,17 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
           <Icon icon={IconClearFormatting} className="size-3.75" />
         </Tool>
       </div>
+      <ParagraphGaps
+        editor={editor}
+        element={element}
+        current={current}
+        onChange={() => refresh(element)}
+      />
       <div
         ref={hintRef}
         className="pointer-events-none absolute top-0 left-0 z-10 whitespace-nowrap text-[10.5px] text-muted-foreground"
       >
-        Enter — новая строка · Esc — завершить
+        Enter — новый абзац · Shift Enter — перенос строки · Esc — завершить
       </div>
     </>
   );
@@ -447,71 +568,205 @@ function Divider() {
   return <span aria-hidden className="mx-0.75 h-4.5 w-px bg-border" />;
 }
 
-// A colour button with a popover of swatches (null: take the colour off).
-// The popover does not take the focus, so the text keeps its selection.
-function SwatchMenu({
-  label,
-  trigger,
+// A colour button and its popover: the palette (null: the label's own
+// colour, or no highlight), recent colours, a custom colour (full picker
+// behind the rainbow button) and its HEX. The popover does not take the
+// focus, so the text keeps its selection; the HEX field may.
+function ColorMenu({
+  kind,
+  title,
+  section,
   swatches,
+  base,
+  value,
+  trigger,
   onPick,
 }: {
-  label: string;
+  kind: "text" | "highlight";
+  title: string;
+  section: string;
+  swatches: readonly (string | null)[];
+  // What null looks like (text: the label's colour).
+  base?: string;
+  value: string | null;
   trigger: ReactNode;
-  swatches: { value: string | null; name: string }[];
   onPick(value: string | null): void;
 }) {
   const [open, setOpen] = useState(false);
+  const [custom, setCustom] = useState(false);
+  const recent = useRecentTextColors((state) => state[kind]);
+  const addRecent = useRecentTextColors((state) => state.add);
+  // A custom colour being dragged is remembered once, when the popover closes.
+  const picked = useRef<string | null>(null);
+  const pick = (next: string | null, close = true) => {
+    if (close) {
+      if (next) addRecent(kind, next);
+      picked.current = null;
+      setOpen(false);
+    } else {
+      picked.current = next;
+    }
+    onPick(next);
+  };
+  const shown = value ?? base ?? "#ffffff";
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          setCustom(false);
+          if (picked.current) addRecent(kind, picked.current);
+          picked.current = null;
+        }
+      }}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
             <PopoverTrigger
-              render={<button type="button" aria-label={label} className={toolClass(false)} />}
+              render={
+                <button
+                  type="button"
+                  aria-label={title}
+                  className={cn(toolClass(false), open && "bg-accent")}
+                />
+              }
             />
           }
         >
           {trigger}
         </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
+        <TooltipContent>{title}</TooltipContent>
       </Tooltip>
       <PopoverContent
         data-text-toolbar
         initialFocus={false}
         finalFocus={false}
-        className="w-auto p-1.5"
-        onMouseDown={(event) => event.preventDefault()}
+        className="w-59 gap-2 rounded-xl p-3"
+        onMouseDown={(event) => {
+          if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
+        }}
       >
-        <div className="grid grid-cols-4 gap-1">
-          {swatches.map((swatch) => (
-            <Tooltip key={swatch.name}>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={swatch.name}
-                    className="flex size-7 items-center justify-center rounded-md outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
-                    onClick={() => {
-                      setOpen(false);
-                      onPick(swatch.value);
-                    }}
-                  />
-                }
-              >
-                <span
-                  className={cn(
-                    "size-4.5 rounded-[4px] border border-black/10",
-                    swatch.value === null &&
-                      "bg-[linear-gradient(135deg,transparent_45%,#de8a84_45%,#de8a84_55%,transparent_55%)]",
-                  )}
-                  style={swatch.value ? { background: swatch.value } : undefined}
-                />
-              </TooltipTrigger>
-              <TooltipContent>{swatch.name}</TooltipContent>
-            </Tooltip>
-          ))}
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-[13px]">{title}</span>
+          <span className="text-[11px] text-muted-foreground">к выделенному</span>
         </div>
+        <span className="mt-0.5 text-[11px] text-muted-foreground">{section}</span>
+        <SwatchGrid swatches={swatches} base={base} value={value} onPick={(next) => pick(next)} />
+        {recent.length > 0 && (
+          <>
+            <span className="mt-0.5 text-[11px] text-muted-foreground">Последние</span>
+            <SwatchGrid swatches={recent} value={value} onPick={(next) => pick(next)} />
+          </>
+        )}
+        <div className="-mx-3 my-0.5 h-px bg-border" />
+        <div className="flex gap-1.5">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="Свой цвет"
+                  aria-pressed={custom}
+                  onClick={() => setCustom((on) => !on)}
+                  className={cn(
+                    "size-8 shrink-0 rounded-lg border border-input bg-[conic-gradient(#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)] shadow-[inset_0_0_0_3px_var(--popover)] outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    custom && "ring-2 ring-ring",
+                  )}
+                />
+              }
+            />
+            <TooltipContent>Свой цвет</TooltipContent>
+          </Tooltip>
+          <HexInput key={shown} value={shown} onCommit={(hex) => pick(hex)} />
+        </div>
+        {custom ? (
+          <CustomColor compact value={shown} onChange={(next) => pick(next, false)} />
+        ) : (
+          <span className="text-[11px] text-muted-foreground leading-[1.4]">
+            Радужная кнопка открывает полный выбор цвета с ползунками.
+          </span>
+        )}
       </PopoverContent>
     </Popover>
+  );
+}
+
+// «Нет»: white crossed out with a red diagonal.
+const NO_COLOR =
+  "linear-gradient(to top right, transparent calc(50% - 1px), #d82c20 calc(50% - 1px), #d82c20 calc(50% + 1px), transparent calc(50% + 1px)), #fff";
+
+function SwatchGrid({
+  swatches,
+  base,
+  value,
+  onPick,
+}: {
+  swatches: readonly (string | null)[];
+  base?: string;
+  value: string | null;
+  onPick(value: string | null): void;
+}) {
+  return (
+    <div className="grid grid-cols-[repeat(8,22px)] justify-between gap-y-1.5">
+      {swatches.map((swatch) => {
+        const name = swatch === null ? (base ? "Обычный" : "Нет") : colorName(swatch);
+        const selected =
+          swatch === value ||
+          (swatch !== null && value !== null && swatch.toLowerCase() === value.toLowerCase());
+        return (
+          <Tooltip key={swatch ?? "none"}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={name}
+                  aria-pressed={selected}
+                  onClick={() => onPick(swatch)}
+                  className={cn(
+                    "size-5.5 rounded-[5px] border border-foreground/12 outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                    selected && "shadow-[0_0_0_2px_var(--popover),0_0_0_3.5px_var(--ring)]",
+                  )}
+                  style={{ background: swatch ?? base ?? NO_COLOR }}
+                />
+              }
+            />
+            <TooltipContent>{name}</TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+}
+
+// "#RRGGBB" typed in; applied on Enter or leaving the field.
+function HexInput({ value, onCommit }: { value: string; onCommit(hex: string): void }) {
+  const [draft, setDraft] = useState(value.replace("#", "").slice(0, 6).toUpperCase());
+  const commit = () => {
+    const hex = normalizeHex(draft);
+    if (hex && hex.slice(0, 7).toLowerCase() !== value.slice(0, 7).toLowerCase()) {
+      onCommit(hex.slice(0, 7));
+    }
+  };
+  return (
+    <div className="flex h-8 min-w-0 flex-1 items-center gap-0.5 rounded-lg border border-input bg-background px-2 font-mono text-[13px] inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+      <span className="text-muted-foreground">#</span>
+      <input
+        aria-label="Цвет в HEX"
+        value={draft}
+        spellCheck={false}
+        maxLength={7}
+        onChange={(event) => setDraft(event.target.value.replace(/[^0-9a-f#]/gi, "").toUpperCase())}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          }
+        }}
+        className="w-0 min-w-0 flex-1 bg-transparent uppercase outline-none"
+      />
+    </div>
   );
 }

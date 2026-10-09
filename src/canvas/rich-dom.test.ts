@@ -17,6 +17,20 @@ describe("richToHtml", () => {
   });
 });
 
+describe("richToHtml spacing and breaks", () => {
+  it("writes line breaks as <br> and a paragraph's own space as a margin", () => {
+    expect(
+      richToHtml([
+        { after: 12, runs: [{ text: "a\nb" }] },
+        { runs: [{ text: "c\n" }] },
+        { after: 4, runs: [{ text: "last" }] },
+      ]),
+    ).toBe(
+      '<div style="margin-bottom: calc(var(--u) * 12)">a<br>b</div><div>c<br><br></div><div>last</div>',
+    );
+  });
+});
+
 describe("cssColorToHex", () => {
   it("reads the colours browsers write", () => {
     expect(cssColorToHex("rgb(29, 78, 216)")).toBe("#1d4ed8");

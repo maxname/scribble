@@ -384,45 +384,58 @@ function ProjectColorsList({
 
 // Area (saturation × brightness), hue and transparency sliders, the screen
 // eyedropper (where the browser has one), HEX and opacity fields.
-function CustomColor({ value, onChange }: { value: string; onChange(color: string): void }) {
+// `compact`: only the area and sliders (the text toolbar has its own HEX).
+export function CustomColor({
+  value,
+  onChange,
+  compact = false,
+}: {
+  value: string;
+  onChange(color: string): void;
+  compact?: boolean;
+}) {
   const fixed = value === "auto" ? "#ffffff" : value;
   const base = toCss(resolveColor(fixed, false));
   const alpha = colorAlpha(fixed);
+  const picker = (
+    <ColorPickerRoot
+      inline
+      format="rgb"
+      value={toCssColor(fixed)}
+      onValueChange={(css) => {
+        const next = fromCssColor(css);
+        if (next && next !== value) {
+          onChange(next);
+        }
+      }}
+      className="flex flex-col gap-2"
+    >
+      <ColorPickerArea className="h-28 rounded-md" />
+      <div className="flex items-center gap-2">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <ColorPickerEyeDropper
+                variant="outline"
+                size="icon"
+                aria-label="Взять цвет с экрана"
+                className="shrink-0"
+              />
+            }
+          />
+          <TooltipContent>Взять цвет с экрана</TooltipContent>
+        </Tooltip>
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <ColorPickerHueSlider />
+          <ColorPickerAlphaSlider />
+        </div>
+      </div>
+    </ColorPickerRoot>
+  );
+  if (compact) return picker;
   return (
     <Section title="Свой цвет">
-      <ColorPickerRoot
-        inline
-        format="rgb"
-        value={toCssColor(fixed)}
-        onValueChange={(css) => {
-          const next = fromCssColor(css);
-          if (next && next !== value) {
-            onChange(next);
-          }
-        }}
-        className="flex flex-col gap-2"
-      >
-        <ColorPickerArea className="h-28 rounded-md" />
-        <div className="flex items-center gap-2">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <ColorPickerEyeDropper
-                  variant="outline"
-                  size="icon"
-                  aria-label="Взять цвет с экрана"
-                  className="shrink-0"
-                />
-              }
-            />
-            <TooltipContent>Взять цвет с экрана</TooltipContent>
-          </Tooltip>
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <ColorPickerHueSlider />
-            <ColorPickerAlphaSlider />
-          </div>
-        </div>
-      </ColorPickerRoot>
+      {picker}
       <div className="flex gap-1.5">
         <HexField key={base} initial={base} onCommit={(hex) => onChange(withAlpha(hex, alpha))} />
         <AlphaField

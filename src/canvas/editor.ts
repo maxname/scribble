@@ -1820,6 +1820,16 @@ export class CanvasEditor {
     return this.textarea instanceof HTMLDivElement ? this.textarea : null;
   }
 
+  // The style of the block being edited and the zoom (screen px per world px).
+  editingStyle(): NodeStyle {
+    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    return node?.style ?? DEFAULT_STYLE;
+  }
+
+  get zoom(): number {
+    return this.camera.zoom;
+  }
+
   // The font size of the block being edited (its label's own).
   editingFontSize(): number {
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
@@ -1893,7 +1903,7 @@ export class CanvasEditor {
       width: `${box.width * zoom}px`,
       fontFamily: FONT_STACKS[style.fontFamily],
       fontSize: `${style.fontSize * zoom}px`,
-      lineHeight: String(LINE_HEIGHT),
+      lineHeight: String(isLine ? LINE_HEIGHT : style.lineHeight),
       fontWeight: style.bold ? "600" : "400",
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
@@ -1908,7 +1918,12 @@ export class CanvasEditor {
     });
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
     textarea.style.setProperty("--u", `${zoom}px`);
-    const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);
+    // The label's space after each paragraph (index.css `.rich-editor`).
+    textarea.style.setProperty("--para", `${style.paragraphSpacing * zoom}px`);
+    const height = Math.max(
+      textarea.scrollHeight,
+      style.fontSize * (isLine ? LINE_HEIGHT : style.lineHeight) * zoom,
+    );
     const boxHeight = box.height * zoom;
     const offset =
       verticalAlign === "top"

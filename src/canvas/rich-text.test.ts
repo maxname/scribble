@@ -43,10 +43,18 @@ describe("parseRich", () => {
 });
 
 describe("normalizeRich", () => {
-  it("merges runs with the same marks and splits line breaks into paragraphs", () => {
+  it("merges runs with the same marks and keeps line breaks within the paragraph", () => {
     expect(
-      normalizeRich([{ runs: [{ text: "a", b: true }, { text: "b", b: true }, { text: "c\nd" }] }]),
-    ).toEqual([{ runs: [{ text: "ab", b: true }, { text: "c" }] }, { runs: [{ text: "d" }] }]);
+      normalizeRich([
+        { after: 8, runs: [{ text: "a", b: true }, { text: "b", b: true }, { text: "c\nd" }] },
+      ]),
+    ).toEqual([{ after: 8, runs: [{ text: "ab", b: true }, { text: "c\nd" }] }]);
+  });
+
+  it("reads paragraph spacing, clamped", () => {
+    expect(parseRich([{ after: 250, runs: [{ text: "x" }] }])).toEqual([
+      { after: 100, runs: [{ text: "x" }] },
+    ]);
   });
 });
 
@@ -57,6 +65,8 @@ describe("plain text", () => {
     expect(hasFormatting(plain)).toBe(false);
     expect(hasFormatting([{ runs: [{ text: "x", i: true }] }])).toBe(true);
     expect(hasFormatting([{ list: "number", runs: [] }])).toBe(true);
+    expect(hasFormatting([{ runs: [{ text: "a\nb" }] }])).toBe(true);
+    expect(hasFormatting([{ after: 0, runs: [] }])).toBe(true);
   });
 });
 
@@ -126,6 +136,28 @@ describe("layoutRich", () => {
     // The empty line after keeps the size the text ended with.
     expect(empty?.height).toBe(12);
     expect(layout.height).toBe(36);
+  });
+
+  it("breaks lines within a paragraph and adds the space after paragraphs", () => {
+    const layout = layoutRich(
+      [
+        { runs: [{ text: "a\nb" }] },
+        { after: 4, runs: [{ text: "c" }] },
+        { runs: [{ text: "d" }] },
+      ],
+      { ...options, width: 100, paragraphSpacing: 10 },
+    );
+    expect(layout.lines.map((line) => [line.segments[0]?.text, line.y])).toEqual([
+      ["a", 0],
+      ["b", 12],
+      ["c", 34],
+      ["d", 50],
+    ]);
+    expect(layout.gaps).toEqual([
+      { paragraph: 0, y: 24, height: 10 },
+      { paragraph: 1, y: 46, height: 4 },
+    ]);
+    expect(layout.height).toBe(62);
   });
 
   it("keeps empty paragraphs as empty lines", () => {

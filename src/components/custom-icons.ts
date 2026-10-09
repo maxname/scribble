@@ -32,3 +32,15 @@ export const IconSelectionMany = createReactComponent(
     ["rect", { x: "11", y: "13", width: "10", height: "7", rx: "1.5", key: "b" }],
   ],
 );
+
+// Space between two paragraphs.
+export const IconParagraphSpacing = createReactComponent(
+  "outline",
+  "paragraph-spacing",
+  "ParagraphSpacing",
+  [
+    ["rect", { x: "4", y: "3", width: "16", height: "6", rx: "1", key: "a" }],
+    ["rect", { x: "4", y: "15", width: "16", height: "6", rx: "1", key: "b" }],
+    ["path", { d: "M12 10.5v3", key: "c" }],
+  ],
+);

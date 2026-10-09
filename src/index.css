@@ -195,6 +195,16 @@
     margin: 0;
     padding-left: 1.4em;
   }
+  /* Space after each paragraph (--para, set by the editor; a paragraph's own
+     inline margin wins), none after the last one. */
+  .rich-editor > div,
+  .rich-editor li {
+    margin-bottom: var(--para, 0);
+  }
+  .rich-editor > div:last-child,
+  .rich-editor > :is(ul, ol):last-child > li:last-child {
+    margin-bottom: 0;
+  }
   .rich-editor ul {
     list-style: disc;
   }

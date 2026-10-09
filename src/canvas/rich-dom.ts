@@ -26,7 +26,7 @@ function sizeFromCss(value: string): number | null {
 }
 
 function runHtml(run: RichRun): string {
-  let html = escapeHtml(run.text);
+  let html = escapeHtml(run.text).replace(/\n/g, "<br>");
   if (run.code) html = `<code>${html}</code>`;
   if (run.b) html = `<b>${html}</b>`;
   if (run.i) html = `<i>${html}</i>`;
@@ -50,18 +50,25 @@ export function richToHtml(paragraphs: readonly RichParagraph[]): string {
     if (open) html += open === "bullet" ? "</ul>" : "</ol>";
     open = null;
   };
-  for (const paragraph of paragraphs) {
-    const content = paragraph.runs.map(runHtml).join("") || "<br>";
+  for (const [index, paragraph] of paragraphs.entries()) {
+    let content = paragraph.runs.map(runHtml).join("") || "<br>";
+    // A line break at the very end needs a second one to show.
+    if (paragraph.runs.at(-1)?.text.endsWith("\n")) content += "<br>";
+    // Its own space after it (none after the last paragraph).
+    const style =
+      paragraph.after !== undefined && index < paragraphs.length - 1
+        ? ` style="margin-bottom: ${sizeCss(paragraph.after)}"`
+        : "";
     if (paragraph.list) {
       if (open !== paragraph.list) {
         close();
         html += paragraph.list === "bullet" ? "<ul>" : "<ol>";
         open = paragraph.list;
       }
-      html += `<li>${content}</li>`;
+      html += `<li${style}>${content}</li>`;
     } else {
       close();
-      html += `<div>${content}</div>`;
+      html += `<div${style}>${content}</div>`;
     }
   }
   close();
@@ -150,6 +157,23 @@ function elementMarks(
   return next;
 }
 
+// Whether nothing follows `el` in its line (up to the enclosing block).
+function endsLine(el: Node, root: HTMLElement): boolean {
+  for (let at: Node | null = el; at && at !== root; at = at.parentNode) {
+    if (
+      at !== el &&
+      at.nodeType === Node.ELEMENT_NODE &&
+      BLOCKS.has((at as HTMLElement).tagName.toLowerCase())
+    ) {
+      return true;
+    }
+    for (let next = at.nextSibling; next; next = next.nextSibling) {
+      if (next.nodeType === Node.ELEMENT_NODE || (next.nodeValue ?? "") !== "") return false;
+    }
+  }
+  return true;
+}
+
 // Paragraphs from the editable element; `base` is the label's colour (as
 // #rrggbb) and `baseSize` its font size, neither stored as a mark.
 export function richFromDom(root: HTMLElement, base: string, baseSize: number): RichParagraph[] {
@@ -163,7 +187,8 @@ export function richFromDom(root: HTMLElement, base: string, baseSize: number): 
   };
   const visit = (node: Node, marks: RichMarks, list: "bullet" | "number" | undefined) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const text = (node.nodeValue ?? "").replace(/ /g, " ").replace(/[\r\n]+/g, " ");
+      // The editable keeps white space (pre-wrap): Shift+Enter types "\n".
+      const text = (node.nodeValue ?? "").replace(/ /g, " ").replace(/\r\n?/g, "\n");
       if (!text) return;
       if (pending) newLine(list);
       current.runs.push({ ...marks, text });
@@ -173,10 +198,11 @@ export function richFromDom(root: HTMLElement, base: string, baseSize: number): 
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
     if (tag === "br") {
-      // A <br> alone (or last) in a line only keeps the line open.
-      const last = !el.nextSibling;
+      // A <br> after a closed line starts an empty one; one with nothing
+      // after it in its line only keeps the line open; others break the line
+      // within the paragraph (Shift+Enter).
       if (pending) newLine(list);
-      else if (!last) newLine(list);
+      else if (!endsLine(el, root)) current.runs.push({ ...marks, text: "\n" });
       return;
     }
     if (tag === "script" || tag === "style") return;
@@ -185,6 +211,8 @@ export function richFromDom(root: HTMLElement, base: string, baseSize: number): 
     if (block && tag !== "ul" && tag !== "ol") {
       if (current.runs.length > 0 || pending) newLine(tag === "li" ? inner : undefined);
       else if (tag === "li") current.list = inner;
+      const after = sizeFromCss(el.style.marginBottom);
+      if (after !== null) current.after = after;
     }
     const nextMarks = elementMarks(el, marks, base, baseSize);
     for (const child of el.childNodes) visit(child, nextMarks, inner);
@@ -333,4 +361,40 @@ export function fontSizeAt(root: HTMLElement, baseSize: number): number {
     }
   }
   return baseSize;
+}
+
+// --- paragraphs (space after each) ---
+
+// The editable's paragraphs in order: its lines (<div>) and list items.
+export function paragraphElements(root: HTMLElement): HTMLElement[] {
+  const result: HTMLElement[] = [];
+  for (const child of root.children) {
+    const tag = child.tagName.toLowerCase();
+    if (tag === "ul" || tag === "ol") {
+      for (const item of child.children) {
+        if (item.tagName.toLowerCase() === "li") result.push(item as HTMLElement);
+      }
+    } else if (BLOCKS.has(tag)) {
+      result.push(child as HTMLElement);
+    }
+  }
+  return result;
+}
+
+// The paragraphs the selection touches (the caret's one when collapsed).
+export function selectedParagraphs(root: HTMLElement): HTMLElement[] {
+  const range = selectionRange(root);
+  if (!range) return [];
+  return paragraphElements(root).filter(
+    (el) => range.intersectsNode(el) || el.contains(range.startContainer),
+  );
+}
+
+// A paragraph's own space after it (world px), null when it has none.
+export function paragraphAfter(el: HTMLElement): number | null {
+  return sizeFromCss(el.style.marginBottom);
+}
+
+export function setParagraphAfter(el: HTMLElement, after: number | null): void {
+  el.style.marginBottom = after === null ? "" : sizeCss(after);
 }

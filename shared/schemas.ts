@@ -76,6 +76,10 @@ export const TEXT_ALIGNS = ["left", "center", "right"] as const;
 export const VERTICAL_ALIGNS = ["top", "middle", "bottom"] as const;
 export const MIN_FONT_SIZE = 8;
 export const MAX_FONT_SIZE = 96;
+// Line height (× the font size) and the space after each paragraph (world px).
+export const MIN_LINE_HEIGHT = 1;
+export const MAX_LINE_HEIGHT = 3;
+export const MAX_PARAGRAPH_SPACING = 100;
 // Icons inside shapes (images from the project library): size in world px and
 // the corner their row starts from (it runs inwards along the edge).
 export const ICON_SIZES = [16, 24, 32] as const;
@@ -126,7 +130,9 @@ export const nodeStyleSchema = z.object({
   textColor: colorSchema,
   textAlign: z.enum(TEXT_ALIGNS),
   verticalAlign: z.enum(VERTICAL_ALIGNS),
-  // Optional: presets saved before icons existed lack them.
+  // Optional: presets saved before these existed lack them.
+  lineHeight: z.number().min(MIN_LINE_HEIGHT).max(MAX_LINE_HEIGHT).optional(),
+  paragraphSpacing: z.number().min(0).max(MAX_PARAGRAPH_SPACING).optional(),
   iconSize: z
     .union([z.literal(ICON_SIZES[0]), z.literal(ICON_SIZES[1]), z.literal(ICON_SIZES[2])])
     .optional(),

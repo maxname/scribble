@@ -11,9 +11,12 @@ import {
   ICON_FLOWS,
   ICON_SIZES,
   MAX_FONT_SIZE,
+  MAX_LINE_HEIGHT,
+  MAX_PARAGRAPH_SPACING,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
   MIN_FONT_SIZE,
+  MIN_LINE_HEIGHT,
   MIN_STROKE_WIDTH,
   ROUTINGS,
   STROKE_STYLES,
@@ -30,9 +33,12 @@ export {
   ICON_FLOWS,
   ICON_SIZES,
   MAX_FONT_SIZE,
+  MAX_LINE_HEIGHT,
+  MAX_PARAGRAPH_SPACING,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
   MIN_FONT_SIZE,
+  MIN_LINE_HEIGHT,
   MIN_STROKE_WIDTH,
   ROUTINGS,
   STROKE_STYLES,
@@ -86,6 +92,10 @@ export interface NodeStyle {
   textColor: string;
   textAlign: TextAlign;
   verticalAlign: VerticalAlign;
+  // Line height (× font size) and the space after each paragraph (world px;
+  // a formatted paragraph may set its own).
+  lineHeight: number;
+  paragraphSpacing: number;
   // Icons (shapes): size, where they sit and whether they run in a row or
   // stack in a column.
   iconSize: IconSize;
@@ -114,6 +124,8 @@ export const DEFAULT_STYLE: NodeStyle = {
   textColor: "ink",
   textAlign: "center",
   verticalAlign: "middle",
+  lineHeight: 1.25,
+  paragraphSpacing: 0,
   iconSize: 24,
   iconCorner: "bottom-right",
   iconFlow: "row",
@@ -341,6 +353,8 @@ export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
   const strokeWidth = get("strokeWidth");
   const radius = get("radius");
   const fontSize = get("fontSize");
+  const lineHeight = get("lineHeight");
+  const paragraphSpacing = get("paragraphSpacing");
   return {
     strokeColor: field("strokeColor", isColor),
     strokeWidth: finite(strokeWidth)
@@ -366,6 +380,12 @@ export function parseStyle(get: (key: keyof NodeStyle) => unknown): NodeStyle {
     textColor: field("textColor", isColor),
     textAlign: field("textAlign", isTextAlign),
     verticalAlign: field("verticalAlign", isVerticalAlign),
+    lineHeight: finite(lineHeight)
+      ? Math.round(clamp(lineHeight, MIN_LINE_HEIGHT, MAX_LINE_HEIGHT) * 100) / 100
+      : DEFAULT_STYLE.lineHeight,
+    paragraphSpacing: finite(paragraphSpacing)
+      ? Math.round(clamp(paragraphSpacing, 0, MAX_PARAGRAPH_SPACING))
+      : DEFAULT_STYLE.paragraphSpacing,
     iconSize: field("iconSize", isIconSize),
     iconCorner: field("iconCorner", isIconCorner),
     iconFlow: field("iconFlow", isIconFlow),

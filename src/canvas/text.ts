@@ -158,9 +158,10 @@ export function underlineSegments(
   lineWidths: readonly number[],
   fontSize: number,
   align: TextAlign,
+  spacing = LINE_HEIGHT,
 ): [Point, Point][] {
   const blockWidth = Math.max(0, ...lineWidths);
-  const lineHeight = fontSize * LINE_HEIGHT;
+  const lineHeight = fontSize * spacing;
   return lineWidths
     .map((width, i): [Point, Point] | null => {
       if (width <= 0) {

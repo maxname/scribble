@@ -20,6 +20,7 @@ import {
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
   IconLine,
+  IconLineHeight,
   IconPlus,
   IconSquare,
   IconSquarePlus,
@@ -33,7 +34,12 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useEffect, useId, useState } from "react";
-import { IconGroup, IconSelectionMany, IconUngroup } from "@/components/custom-icons";
+import {
+  IconGroup,
+  IconParagraphSpacing,
+  IconSelectionMany,
+  IconUngroup,
+} from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -76,8 +82,11 @@ import {
   type IconCorner,
   type IconFlow,
   type IconSize,
+  MAX_LINE_HEIGHT,
+  MAX_PARAGRAPH_SPACING,
   MAX_RADIUS,
   MAX_STROKE_WIDTH,
+  MIN_LINE_HEIGHT,
   MIN_STROKE_WIDTH,
   type NodeStyle,
   type Routing,
@@ -287,6 +296,14 @@ export interface StylePanelProps {
     onAlign(op: AlignOp): void;
     onDistribute?(axis: "x" | "y"): void;
   };
+  // The paragraphs under the caret while the block's text is edited: the
+  // spacing field edits them instead of the label's default.
+  paragraph?: {
+    value: number | null;
+    index: number;
+    count: number;
+    apply(after: number): void;
+  } | null;
   // Several units selected: group them (⌘G).
   onGroup?(): void;
   // The selection is one group: its name (editable) and ungrouping. The
@@ -315,6 +332,7 @@ export function StylePanel({
   layout,
   onGroup,
   group,
+  paragraph,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -766,6 +784,55 @@ export function StylePanel({
                     </span>
                   </div>
                 </div>
+                {isBlock && (
+                  <>
+                    <div className="mt-1 flex gap-1.5">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <FieldLabel>Высота строки</FieldLabel>
+                        <Stepper
+                          label="Высота строки"
+                          icon={IconLineHeight}
+                          value={style.lineHeight}
+                          unit="×"
+                          min={MIN_LINE_HEIGHT}
+                          max={MAX_LINE_HEIGHT}
+                          increment={0.1}
+                          decimals={2}
+                          disabled={disabled}
+                          onChange={(lineHeight) => onChange({ lineHeight })}
+                        />
+                      </div>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <FieldLabel>
+                          {paragraph ? "Отступ после абзаца" : "Между абзацами"}
+                        </FieldLabel>
+                        <Stepper
+                          label={paragraph ? "Отступ после абзаца" : "Отступ между абзацами"}
+                          icon={IconParagraphSpacing}
+                          value={paragraph?.value ?? style.paragraphSpacing}
+                          mixed={paragraph?.value === null}
+                          active={paragraph !== null && paragraph !== undefined}
+                          unit="px"
+                          min={0}
+                          max={MAX_PARAGRAPH_SPACING}
+                          disabled={disabled}
+                          onChange={(value) =>
+                            paragraph
+                              ? paragraph.apply(value)
+                              : onChange({ paragraphSpacing: value })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-[1.4]">
+                      {paragraph
+                        ? paragraph.value === null
+                          ? "Выделены абзацы с разными отступами — значение задаст всем."
+                          : `Курсор в абзаце ${paragraph.index + 1} из ${paragraph.count}. Отступ задаётся каждому абзацу отдельно; зазор можно тянуть мышью на холсте (с Shift — по 4 px), двойной клик сбрасывает в 0.`
+                        : "Отступ ставится после каждого абзаца: заголовок и подзаголовок — два абзаца."}
+                    </p>
+                  </>
+                )}
               </Section>
             )}
 
@@ -1346,6 +1413,11 @@ function Stepper({
   min,
   max,
   steps,
+  increment = 1,
+  decimals = 0,
+  icon,
+  mixed = false,
+  active = false,
   disabled,
   onChange,
   className,
@@ -1356,22 +1428,36 @@ function Stepper({
   min: number;
   max: number;
   steps?: readonly number[];
+  // Arrow step and shown decimals (1,3 ×).
+  increment?: number;
+  decimals?: number;
+  // A sign before the value.
+  icon?: IconType;
+  // The selection has different values: «—» until one is set.
+  mixed?: boolean;
+  // Tied to what is being edited on the canvas: ringed.
+  active?: boolean;
   disabled: boolean;
   onChange(value: number): void;
   className?: string;
 }) {
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+  const show = (n: number) => String(Number(n.toFixed(decimals))).replace(".", ",");
+  const format = (n: number) => (mixed && n === value ? "—" : show(n));
+  const [draft, setDraft] = useState(format(value));
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `format` follows `mixed`
+  useEffect(() => setDraft(format(value)), [value, mixed]);
+  const parse = (text: string) => Number(text.replace(",", "."));
   const commit = (next: number) => {
-    const clamped = Math.min(max, Math.max(min, Math.round(next)));
-    setDraft(String(clamped));
-    if (clamped !== value) {
+    const factor = 10 ** decimals;
+    const clamped = Math.min(max, Math.max(min, Math.round(next * factor) / factor));
+    setDraft(show(clamped));
+    if (clamped !== value || mixed) {
       onChange(clamped);
     }
   };
   const step = (direction: 1 | -1) => {
     if (!steps) {
-      commit(value + direction);
+      commit(value + direction * increment);
       return;
     }
     const next =
@@ -1385,26 +1471,35 @@ function Stepper({
     <div
       className={cn(
         "flex h-8 shrink-0 items-stretch overflow-hidden rounded-lg border border-input bg-background text-[13px] inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50",
+        active && "border-ring ring-3 ring-ring/18",
         disabled && "opacity-50",
         className,
       )}
     >
+      {icon && (
+        <span className="flex w-6.5 shrink-0 items-center justify-center text-muted-foreground">
+          <Icon icon={icon} className="size-3.5" />
+        </span>
+      )}
       <input
         aria-label={label}
-        inputMode="numeric"
+        inputMode={decimals > 0 ? "decimal" : "numeric"}
         value={draft}
         disabled={disabled}
-        onChange={(event) => setDraft(event.target.value.replace(/[^\d]/g, ""))}
-        onBlur={() => commit(Number(draft) || value)}
+        onChange={(event) => setDraft(event.target.value.replace(/[^\d.,]/g, ""))}
+        onBlur={() => (draft === "—" ? undefined : commit(parse(draft) || value))}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
-            commit(Number(draft) || value);
+            commit(parse(draft) || value);
           } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
             step(event.key === "ArrowUp" ? 1 : -1);
           }
         }}
-        className="w-0 min-w-0 flex-1 bg-transparent pl-2 tabular-nums outline-none"
+        className={cn(
+          "w-0 min-w-0 flex-1 bg-transparent tabular-nums outline-none",
+          icon ? "pl-0" : "pl-2",
+        )}
       />
       {unit && (
         <span className="flex items-center pr-1.5 text-muted-foreground text-xs">{unit}</span>

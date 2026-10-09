@@ -40,7 +40,13 @@ import {
   PATTERN_SPACING,
   roundedPolyline,
 } from "./outline";
-import { CODE_SCALE, layoutRich, type RichMarks, type RichParagraph } from "./rich-text";
+import {
+  CODE_SCALE,
+  layoutRich,
+  type RichMarks,
+  type RichParagraph,
+  richFromPlain,
+} from "./rich-text";
 import {
   canvasBackground,
   colorAlpha,
@@ -54,7 +60,6 @@ import {
 import {
   blockOrigin,
   iconBoxes,
-  LINE_HEIGHT,
   LINE_LABEL_PADDING,
   labelBox,
   lineLabelBox,
@@ -268,9 +273,11 @@ export class NodeView {
       this.label.visible = false;
       return;
     }
-    if (node.rich && node.type !== "line") {
+    // Formatted text, or plain text whose paragraphs need space between them.
+    const spaced = node.style.paragraphSpacing > 0 && node.text.includes("\n");
+    if ((node.rich || spaced) && node.type !== "line") {
       this.label.visible = false;
-      this.drawRich(node, node.rich, dark, resolution);
+      this.drawRich(node, node.rich ?? richFromPlain(node.text), dark, resolution);
       return;
     }
     this.label.visible = true;
@@ -290,7 +297,7 @@ export class NodeView {
       fontStyle: style.italic ? "italic" : "normal",
       fill: color,
       align,
-      lineHeight: style.fontSize * LINE_HEIGHT,
+      lineHeight: style.fontSize * style.lineHeight,
       wordWrap: true,
       wordWrapWidth: box.width,
       breakWords: true,
@@ -308,7 +315,7 @@ export class NodeView {
       // keeps room for ascenders/descenders most labels do not use; trim both
       // so the padding looks the same on all four sides.
       const pad = LINE_LABEL_PADDING;
-      const leading = (style.fontSize * (LINE_HEIGHT - 1)) / 2 + style.fontSize * 0.12;
+      const leading = (style.fontSize * (style.lineHeight - 1)) / 2 + style.fontSize * 0.12;
       const patch = {
         x: origin.x - pad,
         y: origin.y + leading - pad,
@@ -325,7 +332,13 @@ export class NodeView {
     this.label.alpha = colorAlpha(style.textColor);
     this.underline.alpha = this.label.alpha;
     if (style.underline) {
-      for (const [a, b] of underlineSegments(origin, metrics.lineWidths, style.fontSize, align)) {
+      for (const [a, b] of underlineSegments(
+        origin,
+        metrics.lineWidths,
+        style.fontSize,
+        align,
+        style.lineHeight,
+      )) {
         this.underline.moveTo(a.x, a.y).lineTo(b.x, b.y);
       }
       this.underline.stroke({ width: Math.max(1, style.fontSize / 14), color });
@@ -370,7 +383,7 @@ export class NodeView {
           fontWeight: marks.b || style.bold ? "600" : "400",
           fontStyle: marks.i || style.italic ? "italic" : "normal",
           fill,
-          lineHeight: size * LINE_HEIGHT,
+          lineHeight: size * style.lineHeight,
         });
         styles.set(key, textStyle);
       }
@@ -384,12 +397,13 @@ export class NodeView {
     // centred in it).
     const ownBaseline = (marks: RichMarks) => {
       const { ascent, descent } = metrics(marks);
-      return ((marks.size ?? style.fontSize) * LINE_HEIGHT - (ascent + descent)) / 2 + ascent;
+      return ((marks.size ?? style.fontSize) * style.lineHeight - (ascent + descent)) / 2 + ascent;
     };
     const layout = layoutRich(rich, {
       width: box.width,
       fontSize: style.fontSize,
-      spacing: LINE_HEIGHT,
+      spacing: style.lineHeight,
+      paragraphSpacing: style.paragraphSpacing,
       measure: (text, marks) => CanvasTextMetrics.measureText(text, styleFor(marks, base)).width,
       metrics,
     });
@@ -427,7 +441,7 @@ export class NodeView {
         const x = left + segment.x;
         const size = segment.fontSize;
         const boxTop = top + segment.y;
-        const boxHeight = size * LINE_HEIGHT;
+        const boxHeight = size * style.lineHeight;
         const thickness = Math.max(1, size / 14);
         if (segment.bg || segment.code) {
           const height = segment.code ? size * 1.15 : boxHeight;
