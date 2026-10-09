@@ -24,6 +24,7 @@ import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -34,6 +35,7 @@ import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
 import { useActivePage } from "./active-page";
+import { CanvasMenu } from "./CanvasMenu";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
@@ -277,29 +279,43 @@ export function PageCanvas({
   return (
     <div className="flex h-full">
       <div className="relative min-w-0 flex-1 overflow-hidden">
-        <div
-          ref={hostRef}
-          role="application"
-          aria-label="Холст страницы"
-          className="absolute inset-0"
-          // Images dragged from the library (sidebar) onto a shape.
-          onDragOver={(event) => {
-            if (!locked && event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "copy";
+        <ContextMenu disabled={locked}>
+          <ContextMenuTrigger
+            render={
+              <div
+                ref={hostRef}
+                role="application"
+                aria-label="Холст страницы"
+                className="absolute inset-0"
+                // Images dragged from the library (sidebar) onto a shape.
+                onDragOver={(event) => {
+                  if (!locked && event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "copy";
+                  }
+                }}
+                onDrop={(event) => {
+                  const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+                  if (!assetId || locked) {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (!editorRef.current?.dropIcon(event.clientX, event.clientY, assetId)) {
+                    toast.info("Перетащите картинку на блок");
+                  }
+                }}
+              />
             }
-          }}
-          onDrop={(event) => {
-            const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
-            if (!assetId || locked) {
-              return;
-            }
-            event.preventDefault();
-            if (!editorRef.current?.dropIcon(event.clientX, event.clientY, assetId)) {
-              toast.info("Перетащите картинку на блок");
-            }
-          }}
-        />
+          />
+          <CanvasMenu
+            selection={state.selection}
+            onGroup={() => editorRef.current?.groupSelection()}
+            onUngroup={() => editorRef.current?.ungroupSelection()}
+            onDuplicate={() => editorRef.current?.duplicateSelection()}
+            onArrange={(op) => editorRef.current?.arrangeSelection(op)}
+            onDelete={() => editorRef.current?.deleteSelection()}
+          />
+        </ContextMenu>
 
         <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
           {readOnly && status === "synced" && <StatusPill>Только просмотр</StatusPill>}

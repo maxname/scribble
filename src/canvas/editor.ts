@@ -3061,8 +3061,26 @@ export class CanvasEditor {
     return true;
   }
 
+  // Right click: the page shows its menu for the selection; a node under the
+  // pointer that is not selected yet becomes the selection (its group),
+  // empty space clears it.
   private readonly onContextMenu = (event: MouseEvent): void => {
     event.preventDefault();
+    if (this.options.readOnly || this.tool !== "select" || this.interaction.kind !== "idle") {
+      return;
+    }
+    const screen = this.localPoint(event);
+    const node = this.labelAt(screen) ?? this.nodeAt(screen);
+    if (node) {
+      if (!this.selectedIds.includes(node.id)) {
+        this.selectedIds = this.unitFor(node);
+      }
+    } else {
+      this.selectedIds = [];
+      this.context = [];
+    }
+    this.render();
+    this.emit();
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
