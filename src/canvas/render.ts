@@ -89,18 +89,18 @@ export interface DrawOptions {
   surface?: number;
 }
 
-// Shadows (world px): shapes get a subtle "lifted" look suitable for
-// diagrams, frames a sheet's shadow like Tailwind's shadow-xs (0 1px 2px
-// black at 5%; a little stronger here, as Pixi's blur spreads it thinner).
+// Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
+// shadow-xs (0 1px 2px black at 5%; a little stronger here, as Pixi's blur
+// spreads it thinner), lines a subtle "lifted" one.
 interface ShadowLook {
   x: number;
   y: number;
   blur: number;
   alpha: { light: number; dark: number };
 }
-const SHADOWS: Record<"shape" | "frame", ShadowLook> = {
-  shape: { x: 1.5, y: 1.5, blur: 2, alpha: { light: 0.2, dark: 0.5 } },
-  frame: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
+const SHADOWS: Record<"line" | "sheet", ShadowLook> = {
+  line: { x: 1.5, y: 1.5, blur: 2, alpha: { light: 0.2, dark: 0.5 } },
+  sheet: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
 };
 const SHADOW_COLOR = 0x000000;
 // Links in formatted labels, and the patch behind inline code (print colours).
@@ -558,7 +558,7 @@ export class NodeView {
       } else if (style.strokeStyle !== "none") {
         strokeOutline(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
       }
-      const look = SHADOWS[node.type === "frame" ? "frame" : "shape"];
+      const look = SHADOWS[isLine ? "line" : "sheet"];
       this.shadow.position.set(look.x, look.y);
       this.shadow.alpha = dark ? look.alpha.dark : look.alpha.light;
       this.shadowBlur = look.blur;
