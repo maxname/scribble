@@ -20,9 +20,17 @@ export interface Box {
 // A frame is a rectangle that holds other nodes (see frames.ts).
 export type ShapeType = "rect" | "ellipse" | "triangle" | "frame";
 
+// A group a node is in (groups.ts): its id and name.
+export interface GroupRef {
+  id: string;
+  name: string;
+}
+
 export interface ShapeNode extends Box {
   id: string;
   type: ShapeType;
+  // The groups this node is in, outermost first (groups.ts).
+  groups?: GroupRef[];
   // Images from the project library shown inside (asset ids, in order from
   // the icon corner).
   icons?: string[];
@@ -36,6 +44,8 @@ export interface ShapeNode extends Box {
 export interface LineNode {
   id: string;
   type: "line";
+  // The groups this line is in, outermost first (groups.ts).
+  groups?: GroupRef[];
   x1: number;
   y1: number;
   x2: number;

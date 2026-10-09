@@ -11,10 +11,12 @@ import { cn } from "cn";
 import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
-import { layerRows, pageTree } from "@/canvas/layers";
+import { type LayerRow, layerRows, pageTree } from "@/canvas/layers";
+import { IconGroup } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 
-const TYPE_ICONS: Record<StyledNode["type"], typeof IconSquare> = {
+const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
+  group: IconGroup,
   rect: IconSquare,
   ellipse: IconCircle,
   triangle: IconTriangle,
@@ -64,6 +66,13 @@ export function LayersList() {
   }
 
   const selected = new Set(selectedIds);
+  // A group is highlighted when it is selected whole; its members then aren't.
+  const activeGroups = new Set(
+    rows.filter((row) => row.members?.every((id) => selected.has(id))).map((row) => row.id),
+  );
+  const isActive = (row: LayerRow) =>
+    !row.groups.some((id) => activeGroups.has(id)) &&
+    (row.type === "group" ? activeGroups.has(row.id) : selected.has(row.id));
   const toggleFold = (id: string) =>
     setCollapsed((current) => {
       const next = new Set(current);
@@ -74,8 +83,18 @@ export function LayersList() {
       }
       return next;
     });
-  const pick = (event: MouseEvent, id: string) => {
+  const pick = (event: MouseEvent, row: LayerRow) => {
     if (!editor) {
+      return;
+    }
+    const { id } = row;
+    if (row.members) {
+      // A group: the whole group (Shift adds its members to the selection).
+      if (event.shiftKey) {
+        editor.selectIds([...new Set([...selectedIds, ...row.members])]);
+      } else {
+        editor.selectGroup(id);
+      }
       return;
     }
     const ids = event.shiftKey
@@ -93,7 +112,7 @@ export function LayersList() {
       onMouseLeave={() => editor?.setHover(null)}
     >
       {rows.map((row) => {
-        const active = selected.has(row.id);
+        const active = isActive(row);
         const foldable = row.count > 0;
         return (
           <li
@@ -129,7 +148,7 @@ export function LayersList() {
             <button
               type="button"
               aria-pressed={active}
-              onClick={(event) => pick(event, row.id)}
+              onClick={(event) => pick(event, row)}
               className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
             >
               <Icon

@@ -161,6 +161,7 @@ export function PageCanvas({
         onExport: () => void savePngRef.current(),
         loadAsset: (id) => loadAsset.current(id),
         uploadImages: (files) => uploadImages.current(files),
+        onNotice: (message) => toast.info(message),
       });
       editorRef.current = editor;
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
@@ -493,6 +494,23 @@ export function PageCanvas({
             state.selection && state.selection.ids.length > 1
               ? selectionCaption(state.selection.kinds)
               : state.selection?.text
+          }
+          onGroup={
+            state.selection && state.selection.units > 1
+              ? () => editorRef.current?.groupSelection()
+              : undefined
+          }
+          group={
+            state.selection?.group
+              ? {
+                  name: state.selection.group.name,
+                  count: state.selection.group.count,
+                  onRename: (name) =>
+                    state.selection?.group &&
+                    editorRef.current?.renameGroup(state.selection.group.id, name),
+                  onUngroup: () => editorRef.current?.ungroupSelection(),
+                }
+              : undefined
           }
           layout={
             state.selection && state.selection.shapes > 1

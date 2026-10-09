@@ -69,3 +69,35 @@ describe("layerRows", () => {
     expect(layerName(nodes[1] as StyledNode)).toBe("API");
   });
 });
+
+describe("layerRows with groups", () => {
+  const etl = { id: "g", name: "ETL" };
+  const inner = { id: "h", name: "БД" };
+  const nodes = [
+    shape("a", "rect", 0, 0, 32, { text: "Nginx" }),
+    shape("b", "rect", 0, 64, 32, { text: "Airflow", groups: [etl] }),
+    shape("c", "rect", 0, 128, 32, { text: "Postgres", groups: [etl, inner] }),
+    shape("d", "rect", 0, 192, 32, { text: "ClickHouse", groups: [etl, inner] }),
+    shape("e", "rect", 0, 256, 32, { text: "BI" }),
+  ];
+
+  it("shows groups at their topmost member with their members inside", () => {
+    const rows = layerRows(nodes, pageTree(nodes));
+    expect(rows.map((row) => [row.name, row.depth, row.count])).toEqual([
+      ["BI", 0, 0],
+      ["ETL", 0, 2],
+      ["БД", 1, 2],
+      ["ClickHouse", 2, 0],
+      ["Postgres", 2, 0],
+      ["Airflow", 1, 0],
+      ["Nginx", 0, 0],
+    ]);
+    expect(rows[1]).toMatchObject({ type: "group", members: ["b", "c", "d"], groups: [] });
+    expect(rows[3]?.groups).toEqual(["g", "h"]);
+  });
+
+  it("folds groups", () => {
+    const rows = layerRows(nodes, pageTree(nodes), new Set(["g"]));
+    expect(rows.map((row) => row.name)).toEqual(["BI", "ETL", "Nginx"]);
+  });
+});

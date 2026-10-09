@@ -4,12 +4,14 @@ import {
   type Binding,
   type CanvasNode,
   type Channels,
+  type GroupRef,
   type LineNode,
   type Point,
   type ShapeNode,
   SIDES,
   type Side,
 } from "./geometry";
+import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { MAX_BENDS } from "./polyline";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
@@ -118,7 +120,41 @@ function parseChannels(value: unknown): Channels | null {
   return channels.x === undefined && channels.y === undefined ? null : channels;
 }
 
+// Group chain: {id, name} entries, outermost first; malformed or repeated
+// entries end it (a member keeps the groups it is surely in).
+function parseGroups(value: unknown): GroupRef[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const chain: GroupRef[] = [];
+  for (const entry of value.slice(0, MAX_GROUP_DEPTH)) {
+    const { id, name } = (typeof entry === "object" && entry !== null ? entry : {}) as {
+      id?: unknown;
+      name?: unknown;
+    };
+    if (
+      typeof id !== "string" ||
+      id.length === 0 ||
+      id.length > 100 ||
+      chain.some((ref) => ref.id === id)
+    ) {
+      break;
+    }
+    chain.push({
+      id,
+      name: typeof name === "string" && name.trim() ? name.slice(0, MAX_GROUP_NAME) : "Группа",
+    });
+  }
+  return chain;
+}
+
 function parseGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {
+  const node = parseShapeGeometry(id, get);
+  const groups = node && parseGroups(get("groups"));
+  return node && groups && groups.length > 0 ? { ...node, groups } : node;
+}
+
+function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNode | null {
   const type = get("type");
   if (type === "line") {
     const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(get);

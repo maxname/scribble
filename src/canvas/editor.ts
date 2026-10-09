@@ -93,6 +93,25 @@ import {
   snap,
   snapPoint,
 } from "./geometry";
+import {
+  chainOf,
+  chainsAfterGrouping,
+  chainsAfterRenaming,
+  chainsAfterUngrouping,
+  chainsLeavingGroups,
+  gatheredOrder,
+  groupMembers,
+  groupName,
+  groupPath,
+  inContext,
+  MAX_GROUP_NAME,
+  nextGroupName,
+  remapCopiedGroups,
+  selectedGroup,
+  selectedUnits,
+  unitGroup,
+  unitIds,
+} from "./groups";
 import { History } from "./history";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
@@ -163,6 +182,13 @@ export interface Selection {
   bent: boolean;
   // The topmost selected node is on the page itself (not in a frame).
   topLevel: boolean;
+  // The selection is exactly one group: its id, name and how many units
+  // (nodes or groups) it holds.
+  group: { id: string; name: string; count: number } | null;
+  // How many units (groups, or nodes outside groups) are selected.
+  units: number;
+  // Some selected unit is a group (ungrouping applies).
+  hasGroups: boolean;
 }
 
 export interface EditorState {
@@ -187,6 +213,8 @@ export interface EditorOptions {
   // Image files pasted while shapes are selected: the page uploads them to the
   // library and resolves with their asset ids (added to those shapes).
   uploadImages?(files: File[]): Promise<string[]>;
+  // A short message for the user (e.g. why the selection cannot be grouped).
+  onNotice?(message: string): void;
 }
 
 // PNG export: pixels per world px and the longest side allowed (keeps within
@@ -345,6 +373,21 @@ export class CanvasEditor {
       fill: 0xffffff,
     }),
   });
+  // The name of the selected group, on a ring-coloured chip above its box.
+  private readonly groupChip = new Container();
+  private readonly groupChipBg = new Graphics();
+  private readonly groupChipText = new Text({
+    text: "",
+    style: new TextStyle({
+      fontFamily: FONT_STACKS.sans,
+      fontSize: 11,
+      fontWeight: "600",
+      fill: 0xffffff,
+    }),
+  });
+  // The groups entered by double-clicking, outermost first (groups.ts);
+  // empty: clicks pick whole groups.
+  private context: string[] = [];
   // Live cursors (awareness of the page document).
   private awareness: Awareness | null = null;
   private me: CursorUser | null = null;
@@ -417,11 +460,14 @@ export class CanvasEditor {
     this.world.addChild(this.shapeLayer, this.preview.root);
     this.frameLabels.addChildAt(this.frameLabelChip, 0);
     this.sizeChip.addChild(this.sizeChipBg, this.sizeChipText);
+    this.groupChip.addChild(this.groupChipBg, this.groupChipText);
+    this.groupChip.visible = false;
     this.app.stage.addChild(
       this.world,
       this.frameLabels,
       this.overlay,
       this.sizeChip,
+      this.groupChip,
       this.cursorLayer,
     );
 
@@ -587,10 +633,124 @@ export class CanvasEditor {
     if (!this.options.readOnly) {
       this.tool = "select";
       this.selectedIds = picked;
+      // Inside the groups they share, so exactly these nodes are selected.
+      const chains = picked.flatMap((id) => {
+        const node = this.nodes.find((candidate) => candidate.id === id);
+        return node ? [chainOf(node).map((ref) => ref.id)] : [];
+      });
+      const first = chains[0] ?? [];
+      let depth = 0;
+      while (depth < first.length && chains.every((chain) => chain[depth] === first[depth])) {
+        depth++;
+      }
+      this.context = first.slice(0, depth);
     }
     this.reveal(picked);
     this.render();
     this.emit();
+  }
+
+  // Selects group `id` as a whole (the sidebar's outline).
+  selectGroup(id: string): void {
+    const members = groupMembers(this.nodes, id).map((node) => node.id);
+    if (members.length === 0) {
+      return;
+    }
+    if (!this.options.readOnly) {
+      this.tool = "select";
+      this.context = groupPath(this.nodes, id);
+      this.selectedIds = members;
+    }
+    this.reveal(members);
+    this.render();
+    this.emit();
+  }
+
+  // Groups the selection (⌘G): a new group right below the entered groups,
+  // its members brought together in the z-order. False (with a notice) when
+  // the selected nodes are in different frames.
+  groupSelection(): boolean {
+    if (this.selectedIds.length === 0 || this.options.readOnly) {
+      return false;
+    }
+    const ids = outermost(this.tree, this.selectedIds);
+    const parents = new Set(ids.map((id) => this.tree.parent.get(id) ?? null));
+    if (parents.size > 1) {
+      this.options.onNotice?.("Сгруппировать можно только элементы одного фрейма");
+      return false;
+    }
+    const nodes = this.nodes.filter((node) => ids.includes(node.id));
+    if (!nodes.every((node) => inContext(chainOf(node), this.context))) {
+      this.context = [];
+    }
+    const chains = chainsAfterGrouping(this.nodes, ids, this.context, {
+      id: crypto.randomUUID(),
+      name: nextGroupName(this.nodes),
+    });
+    if (chains.size === 0) {
+      return false;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const [id, groups] of chains) {
+        updateNode(this.doc, id, { groups });
+      }
+      setOrder(
+        this.doc,
+        gatheredOrder(
+          this.nodes.map((node) => node.id),
+          new Set(chains.keys()),
+        ),
+      );
+    });
+    this.selectedIds = [...chains.keys()];
+    this.render();
+    this.emit();
+    return true;
+  }
+
+  // Takes the selected groups apart (⇧⌘G); their members stay selected.
+  ungroupSelection(): boolean {
+    const groups = selectedUnits(this.nodes, this.selectedIds, this.context).filter(
+      (unit) => unit.group,
+    );
+    if (groups.length === 0 || this.options.readOnly) {
+      return false;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const group of groups) {
+        for (const [id, chain] of chainsAfterUngrouping(this.nodes, group.id)) {
+          updateNode(this.doc, id, { groups: chain });
+        }
+      }
+    });
+    this.render();
+    this.emit();
+    return true;
+  }
+
+  renameGroup(id: string, name: string): void {
+    const trimmed = name.trim().slice(0, MAX_GROUP_NAME);
+    if (!trimmed || this.options.readOnly) {
+      return;
+    }
+    this.history?.step(`group-name:${id}`);
+    this.doc.transact(() => {
+      for (const [nodeId, chain] of chainsAfterRenaming(this.nodes, id, trimmed)) {
+        updateNode(this.doc, nodeId, { groups: chain });
+      }
+    });
+  }
+
+  // The ids a click on `node` selects: its group's members (the outermost
+  // group below the entered ones), or the node itself. A node outside the
+  // entered groups leaves them.
+  private unitFor(node: StyledNode): string[] {
+    if (!inContext(chainOf(node), this.context)) {
+      this.context = [];
+    }
+    return unitIds(this.nodes, node, this.context);
   }
 
   // Frames on the page itself, in z-order, with their names.
@@ -827,13 +987,17 @@ export class CanvasEditor {
     this.emit();
   }
 
-  // The selection as units that move as one (a frame with its content); lines
-  // left out — attached ends follow their shapes.
+  // The selection as units that move as one (a group, a frame with its
+  // content); lines outside groups left out — attached ends follow their shapes.
   private layoutUnits(): { box: Box; nodes: StyledNode[] }[] {
-    return outermost(this.tree, this.selectedIds).flatMap((id) => {
-      const node = this.nodes.find((candidate) => candidate.id === id);
-      return node && node.type !== "line"
-        ? [{ box: nodeBounds(node), nodes: this.withContent([id]) }]
+    const top = new Set(outermost(this.tree, this.selectedIds));
+    return selectedUnits(this.nodes, [...top], this.context).flatMap((unit) => {
+      const members = unit.group
+        ? groupMembers(this.nodes, unit.id).filter((node) => top.has(node.id))
+        : this.nodes.filter((node) => node.id === unit.id && node.type !== "line");
+      const box = unionBounds(members.map(nodeBounds));
+      return box && members.length > 0
+        ? [{ box, nodes: this.withContent(members.map((node) => node.id)) }]
         : [];
     });
   }
@@ -1140,9 +1304,14 @@ export class CanvasEditor {
       return;
     }
     const group = dropGroup(this.nodes, this.tree, moved, this.selectedIds);
+    // Moved members of a group whose other members stay leave it.
+    const leaving = chainsLeavingGroups(this.nodes, new Set(moved));
     this.doc.transact(() => {
       for (const id of moved) {
         updateNode(this.doc, id, { parent: target });
+      }
+      for (const [id, groups] of leaving) {
+        updateNode(this.doc, id, { groups });
       }
       setOrder(
         this.doc,
@@ -1211,7 +1380,10 @@ export class CanvasEditor {
       return;
     }
     this.tool = "select";
-    this.selectedIds = this.nodes.map((node) => node.id);
+    // Inside entered groups: everything in the innermost one.
+    this.selectedIds = this.nodes
+      .filter((node) => inContext(chainOf(node), this.context))
+      .map((node) => node.id);
     this.render();
     this.emit();
   }
@@ -1230,12 +1402,33 @@ export class CanvasEditor {
     if (this.selectedIds.some((id) => !alive.has(id))) {
       this.selectedIds = this.selectedIds.filter((id) => alive.has(id));
     }
+    // Entered groups that are gone (ungrouped, deleted elsewhere).
+    const depth = this.context.findIndex((id) => groupMembers(this.nodes, id).length === 0);
+    if (depth !== -1) {
+      this.context = this.context.slice(0, depth);
+    }
     if (this.editingId && !this.nodes.some((node) => node.id === this.editingId)) {
       this.finishEditing();
     }
     this.render();
     this.emit(); // the selected node's style may have changed remotely
   };
+
+  private groupState(): Pick<Selection, "group" | "units" | "hasGroups"> {
+    const units = selectedUnits(this.nodes, this.selectedIds, this.context);
+    const id = selectedGroup(this.nodes, this.selectedIds, this.context);
+    return {
+      units: units.length,
+      hasGroups: units.some((unit) => unit.group),
+      group: id
+        ? {
+            id,
+            name: groupName(this.nodes, id),
+            count: selectedUnits(this.nodes, this.selectedIds, [...this.context, id]).length,
+          }
+        : null,
+    };
+  }
 
   // Notifies React only when something it shows changed (sync runs on every
   // remote keystroke and drag step).
@@ -1258,6 +1451,7 @@ export class CanvasEditor {
             // Orthogonal routes are computed: hand edits live in channels;
             // straight lines keep hand bends as points.
             topLevel: !this.tree.parent.has(top.id),
+            ...this.groupState(),
             bent:
               top.type === "line" &&
               (top.style.routing === "orthogonal"
@@ -1399,7 +1593,16 @@ export class CanvasEditor {
     }
     const ids: string[] = [];
     this.history?.step();
-    const assigned = assignCopyIds(copies);
+    // Groups copied whole become new groups; copies of part of a group on
+    // this page join it.
+    const sources = new Set(copies.map((copy) => copy.sourceId));
+    const chains = remapCopiedGroups(
+      copies.map((copy) => copy.groups ?? []),
+      (id) => groupMembers(this.nodes, id).every((member) => sources.has(member.id)),
+      (id) => groupMembers(this.nodes, id).length > 0,
+      () => crypto.randomUUID(),
+    );
+    const assigned = assignCopyIds(copies.map((copy, i) => ({ ...copy, groups: chains[i] ?? [] })));
     const fresh = new Set(assigned.map(({ id }) => id));
     this.doc.transact(() => {
       for (const { id, node } of assigned) {
@@ -1710,6 +1913,18 @@ export class CanvasEditor {
           .stroke({ width: 2, color: this.ring, alignment: 1 });
       }
     }
+    // Hovering a group (the sidebar's outline): its box.
+    const hoveredGroup =
+      this.hoverId && !this.nodes.some((node) => node.id === this.hoverId)
+        ? groupMembers(this.nodes, this.hoverId)
+        : [];
+    if (
+      hoveredGroup.length > 0 &&
+      !hoveredGroup.every((node) => this.selectedIds.includes(node.id))
+    ) {
+      const box = unionBounds(hoveredGroup.map(nodeBounds));
+      if (box) this.strokeScreenBox(box, MULTI_PAD, 6);
+    }
     const hovered = this.hoverId ? this.nodes.find((node) => node.id === this.hoverId) : null;
     if (hovered && !this.selectedIds.includes(hovered.id)) {
       if (hovered.type === "line") {
@@ -1730,7 +1945,9 @@ export class CanvasEditor {
     }
     const nodes = this.selectedNodes();
     const single = nodes.length === 1;
-    for (const node of nodes) {
+    // A selected group is drawn as one box (its members are not outlined).
+    const group = this.selectedGroupId();
+    for (const node of group ? [] : nodes) {
       if (node.type === "line") {
         const path = linePath(node).map((p) => worldToScreen(this.camera, p));
         // The outline stops at the label: its patch is outlined instead.
@@ -1773,24 +1990,31 @@ export class CanvasEditor {
       }
     }
     const shapes = nodes.filter((node) => node.type !== "line");
-    const many = nodes.length > 1 ? unionBounds(nodes.map(nodeBounds)) : null;
+    const many = nodes.length > 1 || group ? unionBounds(nodes.map(nodeBounds)) : null;
     if (many) {
-      // Several nodes: a dashed box round them all, with handles that scale
-      // them together.
-      this.dashScreenBox(many, MULTI_PAD, 6);
+      // Several nodes: a dashed box round them all (solid round a group),
+      // with handles that scale them together.
+      if (group) {
+        this.strokeScreenBox(many, MULTI_PAD, 6);
+      } else {
+        this.dashScreenBox(many, MULTI_PAD, 6);
+      }
       if (!this.options.readOnly) {
         for (const handle of BOX_HANDLES) {
           this.drawHandle(this.multiHandlePoint(many, handle));
         }
       }
     }
+    this.renderGroupChip(group && many ? { box: many, name: groupName(this.nodes, group) } : null);
     this.renderSizeChip(
       many ??
         (shapes.length === nodes.length && shapes.length > 0
           ? unionBounds(shapes.map(nodeBounds))
           : null),
       many ? MULTI_PAD : 1,
-      many ? countLabel(nodes.length) : undefined,
+      many && !group
+        ? countLabel(selectedUnits(this.nodes, this.selectedIds, this.context).length)
+        : undefined,
     );
     this.renderConnectTarget();
     const interaction = this.interaction;
@@ -1983,6 +2207,51 @@ export class CanvasEditor {
       );
     }
     this.overlay.stroke({ width: 1, color: this.ring });
+  }
+
+  // The selected group's name on a ring chip above the top-left of its box,
+  // after a dashed-square group sign.
+  private renderGroupChip(at: { box: Box; name: string } | null): void {
+    this.groupChip.visible = at !== null;
+    if (!at) {
+      return;
+    }
+    const text = this.groupChipText;
+    const name = at.name.length > 60 ? `${at.name.slice(0, 59)}…` : at.name;
+    if (text.text !== name) text.text = name;
+    text.resolution = window.devicePixelRatio || 1;
+    const height = 18;
+    const icon = 11;
+    const width = 6 + icon + 4 + text.width + 6;
+    const bg = this.groupChipBg.clear();
+    bg.roundRect(0, 0, width, height, 4).fill({ color: this.ring });
+    // The sign: a small dashed square.
+    const sign = { x: 6 + 1, y: (height - icon) / 2 + 1, size: icon - 2 };
+    const outline = {
+      points: roundedPolygon(
+        [
+          { x: sign.x, y: sign.y },
+          { x: sign.x + sign.size, y: sign.y },
+          { x: sign.x + sign.size, y: sign.y + sign.size },
+          { x: sign.x, y: sign.y + sign.size },
+        ],
+        1,
+      ),
+      closed: true,
+    };
+    for (const dash of dashSegments(outline, [2, 1.6])) {
+      bg.poly(
+        dash.flatMap((p) => [p.x, p.y]),
+        false,
+      );
+    }
+    bg.stroke({ width: 1.2, color: 0xffffff });
+    text.position.set(6 + icon + 4, (height - text.height) / 2);
+    const corner = this.screenBox(at.box);
+    this.groupChip.position.set(
+      Math.round(corner.x - MULTI_PAD),
+      Math.round(corner.y - MULTI_PAD - 2 - height),
+    );
   }
 
   // A handle of the box round several nodes, on screen (on the dashed box).
@@ -2221,7 +2490,11 @@ export class CanvasEditor {
   // The box round the selection when several nodes are selected.
   private multiBox(): Box | null {
     const nodes = this.selectedNodes();
-    return nodes.length > 1 ? unionBounds(nodes.map(nodeBounds)) : null;
+    return nodes.length > 1 || this.selectedGroupId() ? unionBounds(nodes.map(nodeBounds)) : null;
+  }
+
+  private selectedGroupId(): string | null {
+    return selectedGroup(this.nodes, this.selectedIds, this.context);
   }
 
   private handleAt(screen: Point): Handle | null {
@@ -2397,7 +2670,10 @@ export class CanvasEditor {
       const selected = this.selectedNode();
       const hit = this.nodeAt(screen);
       // A label sits over its segment's midpoint handle: the label wins.
-      const labelled = handle ? undefined : this.labelAt(screen);
+      const labelledLine = handle ? undefined : this.labelAt(screen);
+      // A line in a group (not entered) is picked with its group, by its label too.
+      const labelled =
+        labelledLine && this.unitFor(labelledLine).length === 1 ? labelledLine : undefined;
       const bend = handle || labelled ? null : this.bendAt(screen);
       const run = handle || labelled ? null : this.runAt(screen);
       if (labelled) {
@@ -2446,27 +2722,36 @@ export class CanvasEditor {
           handle,
           original: selected,
         };
-      } else if (hit) {
-        // Shift toggles the node; a click on an unselected node selects only it;
-        // dragging moves the whole selection.
+      } else if (hit || labelledLine) {
+        const node = (hit ?? labelledLine) as StyledNode;
+        // Shift toggles the node (with its group); a click on an unselected
+        // node selects only it (its group); dragging moves the whole selection.
+        const unit = this.unitFor(node);
         if (event.shiftKey) {
-          this.selectedIds = toggled(this.selectedIds, hit.id);
-        } else if (!this.selectedIds.includes(hit.id)) {
-          this.selectedIds = [hit.id];
+          const all = unit.every((id) => this.selectedIds.includes(id));
+          this.selectedIds = all
+            ? this.selectedIds.filter((id) => !unit.includes(id))
+            : [...this.selectedIds, ...unit.filter((id) => !this.selectedIds.includes(id))];
+        } else if (!this.selectedIds.includes(node.id)) {
+          this.selectedIds = unit;
         }
-        if (this.selectedIds.includes(hit.id)) {
+        if (this.selectedIds.includes(node.id)) {
           this.interaction = {
             kind: "move",
             pointerId: event.pointerId,
             start: world,
-            grabbed: hit,
+            grabbed: node,
             originals: this.withContent(this.selectedIds),
           };
         }
         this.emit();
       } else {
-        // Empty space: rubber-band selection (Shift adds to the selection).
+        // Empty space: rubber-band selection (Shift adds to the selection);
+        // a plain click leaves entered groups.
         const base = event.shiftKey ? this.selectedIds : [];
+        if (!event.shiftKey) {
+          this.context = [];
+        }
         this.selectedIds = base;
         this.interaction = {
           kind: "marquee",
@@ -2595,9 +2880,13 @@ export class CanvasEditor {
         interaction.current = world;
         const inside = nodesInBox(this.nodes, marqueeBox(interaction.start, world));
         const ids = [...interaction.base];
+        // A node in a group brings the whole group.
         for (const node of inside) {
-          if (!ids.includes(node.id)) {
-            ids.push(node.id);
+          const context = inContext(chainOf(node), this.context) ? this.context : [];
+          for (const id of unitIds(this.nodes, node, context)) {
+            if (!ids.includes(id)) {
+              ids.push(id);
+            }
           }
         }
         // A frame and its content: the frame alone (it takes its content along).
@@ -2726,6 +3015,21 @@ export class CanvasEditor {
     }
     const screen = this.localPoint(event);
     const node = this.labelAt(screen) ?? this.nodeAt(screen);
+    // On a group (not entered yet): go into it and select what is under the
+    // pointer there.
+    if (node) {
+      if (!inContext(chainOf(node), this.context)) {
+        this.context = [];
+      }
+      const group = unitGroup(node, this.context);
+      if (group) {
+        this.context = [...this.context, group];
+        this.selectedIds = unitIds(this.nodes, node, this.context);
+        this.render();
+        this.emit();
+        return;
+      }
+    }
     // On a bend: remove it; anywhere else on a node: edit its label (lines too).
     if (
       node?.type === "line" &&
@@ -2809,6 +3113,16 @@ export class CanvasEditor {
       this.arrangeSelection(event.altKey ? (up ? "front" : "back") : up ? "forward" : "backward");
       return;
     }
+    // ⌘G groups, ⇧⌘G ungroups (and keeps the browser's find-next away).
+    if (mod && !event.altKey && event.code === "KeyG") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        this.ungroupSelection();
+      } else {
+        this.groupSelection();
+      }
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {
       event.preventDefault();
       this.selectAll();
@@ -2831,6 +3145,11 @@ export class CanvasEditor {
         this.cancelInteraction();
       } else if (this.tool !== "select") {
         this.tool = "select";
+      } else if (this.context.length > 0) {
+        // Inside a group: back to the group itself.
+        const group = this.context.at(-1) as string;
+        this.context = this.context.slice(0, -1);
+        this.selectedIds = groupMembers(this.nodes, group).map((node) => node.id);
       } else {
         this.selectedIds = [];
       }
