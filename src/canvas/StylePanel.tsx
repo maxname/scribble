@@ -339,6 +339,8 @@ export function StylePanel({
   const isLine = target === "line";
   const isFrame = target === "frame";
   const isBlock = target === "rect" || target === "ellipse" || target === "triangle";
+  // Several units: only their actions, fill and border (and line settings).
+  const many = !!(layout || onGroup);
   const hasRouting = isLine || target === "any";
   const strokeItems = isLine ? STROKE_ITEMS.filter((item) => item.value !== "none") : STROKE_ITEMS;
   const current = [...BUILT_IN_PRESETS, ...projectPresets].find((preset) =>
@@ -489,9 +491,78 @@ export function StylePanel({
           )}
         </div>
 
+        {/* Group / several units: their actions right under the heading. */}
+        {group && (
+          <GroupFooter
+            key={group.name}
+            name={group.name}
+            disabled={disabled}
+            onRename={group.onRename}
+            onUngroup={group.onUngroup}
+          />
+        )}
+        {!group && (layout || onGroup) && (
+          <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
+            {onGroup && (
+              <Button className="w-full justify-start" disabled={disabled} onClick={onGroup}>
+                <Icon icon={IconGroup} data-icon="inline-start" />
+                <span className="flex-1 text-left">Сгруппировать</span>
+                <span className="font-mono text-[11px] opacity-75">⌘G</span>
+              </Button>
+            )}
+            {layout && (
+              <>
+                <span className="mt-1 text-[11px] text-muted-foreground">Выровнять</span>
+                <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
+                  {ALIGN_ITEMS.map((item) => (
+                    <Tooltip key={item.op}>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label={item.label}
+                            disabled={disabled}
+                            onClick={() => layout.onAlign(item.op)}
+                            className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                          />
+                        }
+                      >
+                        <Icon icon={item.icon} className="size-4" />
+                      </TooltipTrigger>
+                      <TooltipContent>{item.label}</TooltipContent>
+                    </Tooltip>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  {DISTRIBUTE_ITEMS.map((item) => (
+                    <Tooltip key={item.axis}>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="outline"
+                            className="min-w-0 flex-1 px-2 text-[12.5px]"
+                            disabled={disabled || !layout.onDistribute}
+                            onClick={() => layout.onDistribute?.(item.axis)}
+                          />
+                        }
+                      >
+                        <Icon icon={item.icon} data-icon="inline-start" />
+                        Распределить
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {layout.onDistribute ? item.label : "Нужно выбрать хотя бы три фигуры"}
+                      </TooltipContent>
+                    </Tooltip>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {!group && (
           <>
-            {frame && (
+            {frame && !many && (
               <Section title="Фрейм">
                 <SwitchRow
                   label="Обрезать содержимое"
@@ -523,51 +594,53 @@ export function StylePanel({
               </Section>
             )}
 
-            <Section title="Стиль" aside={current?.name}>
-              <PresetGrid
-                label="Встроенные стили"
-                presets={BUILT_IN_PRESETS}
-                current={current}
-                dark={dark}
-                disabled={disabled}
-                onApply={(preset) => onChange(preset.style)}
-              />
-              <div className="mt-0.5 flex items-center gap-1.5">
-                <span className="flex-1 text-[11px] text-muted-foreground">Стили проекта</span>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label="Сохранить текущий стиль"
-                        disabled={disabled}
-                        onClick={onSavePreset}
-                        className="flex size-5 items-center justify-center rounded-[5px] border border-input border-dashed text-muted-foreground outline-none hover:border-ring/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-                      />
-                    }
-                  >
-                    <Icon icon={IconPlus} className="size-3" />
-                  </TooltipTrigger>
-                  <TooltipContent>Сохранить текущий стиль в проекте</TooltipContent>
-                </Tooltip>
-              </div>
-              {projectPresets.length > 0 ? (
+            {!many && (
+              <Section title="Стиль" aside={current?.name}>
                 <PresetGrid
-                  label="Стили проекта"
-                  small
-                  presets={projectPresets}
+                  label="Встроенные стили"
+                  presets={BUILT_IN_PRESETS}
                   current={current}
                   dark={dark}
                   disabled={disabled}
                   onApply={(preset) => onChange(preset.style)}
-                  onDelete={onDeletePreset}
                 />
-              ) : (
-                <span className="text-[11px] text-muted-foreground">
-                  Сохраните стиль, чтобы использовать его во всём проекте.
-                </span>
-              )}
-            </Section>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span className="flex-1 text-[11px] text-muted-foreground">Стили проекта</span>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label="Сохранить текущий стиль"
+                          disabled={disabled}
+                          onClick={onSavePreset}
+                          className="flex size-5 items-center justify-center rounded-[5px] border border-input border-dashed text-muted-foreground outline-none hover:border-ring/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                        />
+                      }
+                    >
+                      <Icon icon={IconPlus} className="size-3" />
+                    </TooltipTrigger>
+                    <TooltipContent>Сохранить текущий стиль в проекте</TooltipContent>
+                  </Tooltip>
+                </div>
+                {projectPresets.length > 0 ? (
+                  <PresetGrid
+                    label="Стили проекта"
+                    small
+                    presets={projectPresets}
+                    current={current}
+                    dark={dark}
+                    disabled={disabled}
+                    onApply={(preset) => onChange(preset.style)}
+                    onDelete={onDeletePreset}
+                  />
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">
+                    Сохраните стиль, чтобы использовать его во всём проекте.
+                  </span>
+                )}
+              </Section>
+            )}
 
             {isLine ? (
               <Section title="Линия">
@@ -756,9 +829,9 @@ export function StylePanel({
               </Section>
             )}
 
-            {isLine && <Section title="Подпись">{textControls}</Section>}
+            {isLine && !many && <Section title="Подпись">{textControls}</Section>}
 
-            {!isLine && !isFrame && (
+            {!isLine && !isFrame && !many && (
               <Section title="Текст">
                 {textControls}
                 <div className="mt-0.5 flex items-center gap-3">
@@ -836,7 +909,7 @@ export function StylePanel({
               </Section>
             )}
 
-            {isBlock && (
+            {isBlock && !many && (
               <Section title="Иконки">
                 {icons}
                 <div className="mt-0.5 flex items-start gap-3">
@@ -900,7 +973,7 @@ export function StylePanel({
               </Section>
             )}
 
-            {!hasRouting && (
+            {!hasRouting && !many && (
               <Section
                 title={isFrame ? "Эффекты" : target === "ellipse" ? "Эффекты" : "Углы и эффекты"}
               >
@@ -924,7 +997,7 @@ export function StylePanel({
                 />
               </Section>
             )}
-            {hasRouting && (
+            {hasRouting && !many && (
               <Section title="Эффекты">
                 <SwitchRow
                   label="Тень"
@@ -935,7 +1008,7 @@ export function StylePanel({
               </Section>
             )}
 
-            {onConvertToFrame && (
+            {onConvertToFrame && !many && (
               <div className="border-sidebar-border border-t p-3">
                 <Button
                   variant="outline"
@@ -951,73 +1024,6 @@ export function StylePanel({
           </>
         )}
       </ScrollArea>
-      {group && (
-        <GroupFooter
-          key={group.name}
-          name={group.name}
-          disabled={disabled}
-          onRename={group.onRename}
-          onUngroup={group.onUngroup}
-        />
-      )}
-      {!group && (layout || onGroup) && (
-        <div className="flex flex-none flex-col gap-2 border-sidebar-border border-t p-3">
-          {onGroup && (
-            <Button className="w-full justify-start" disabled={disabled} onClick={onGroup}>
-              <Icon icon={IconGroup} data-icon="inline-start" />
-              <span className="flex-1 text-left">Сгруппировать</span>
-              <span className="font-mono text-[11px] opacity-75">⌘G</span>
-            </Button>
-          )}
-          {layout && (
-            <>
-              <span className="mt-1 text-muted-foreground text-xs">Выровнять</span>
-              <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
-                {ALIGN_ITEMS.map((item) => (
-                  <Tooltip key={item.op}>
-                    <TooltipTrigger
-                      render={
-                        <button
-                          type="button"
-                          aria-label={item.label}
-                          disabled={disabled}
-                          onClick={() => layout.onAlign(item.op)}
-                          className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-                        />
-                      }
-                    >
-                      <Icon icon={item.icon} className="size-4" />
-                    </TooltipTrigger>
-                    <TooltipContent>{item.label}</TooltipContent>
-                  </Tooltip>
-                ))}
-              </div>
-              <div className="flex gap-1.5">
-                {DISTRIBUTE_ITEMS.map((item) => (
-                  <Tooltip key={item.axis}>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          variant="outline"
-                          className="min-w-0 flex-1 px-2 text-[12.5px]"
-                          disabled={disabled || !layout.onDistribute}
-                          onClick={() => layout.onDistribute?.(item.axis)}
-                        />
-                      }
-                    >
-                      <Icon icon={item.icon} data-icon="inline-start" />
-                      Распределить
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {layout.onDistribute ? item.label : "Нужно выбрать хотя бы три фигуры"}
-                    </TooltipContent>
-                  </Tooltip>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
     </aside>
   );
 }
@@ -1043,9 +1049,9 @@ function GroupFooter({
     else setDraft(name);
   };
   return (
-    <div className="flex flex-none flex-col gap-2 border-sidebar-border border-t p-3">
+    <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
       <div className="flex flex-col gap-1">
-        <label htmlFor={id} className="text-muted-foreground text-xs">
+        <label htmlFor={id} className="text-[11px] text-muted-foreground">
           Название группы
         </label>
         <Input
