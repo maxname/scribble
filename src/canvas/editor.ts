@@ -56,6 +56,7 @@ import {
   updateNodeRich,
   updateNodeStyle,
   updateNodeText,
+  writeNodeFields,
 } from "./doc";
 import {
   ancestors,
@@ -136,6 +137,7 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
+import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import {
   canvasBackground,
   DEFAULT_STYLE,
@@ -149,6 +151,7 @@ import {
   ellipsize,
   LINE_HEIGHT,
   labelBox,
+  labelVerticalAlign,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -190,12 +193,17 @@ export interface Selection {
   group: { id: string; name: string; count: number } | null;
   // How many units (groups, or nodes outside groups) are selected.
   units: number;
+  // The topmost selected block's form (rect, ellipse, triangle or a library
+  // shape); null for lines and frames.
+  form: ShapeId | null;
   // Some selected unit is a group (ungrouping applies).
   hasGroups: boolean;
 }
 
 export interface EditorState {
   tool: Tool;
+  // The library shape the shape tool draws (the «last used» button).
+  shapeKind: ShapeKind;
   selection: Selection | null;
   zoom: number;
   // A label being edited; `rich`: a block's, with the formatting toolbar.
@@ -220,6 +228,10 @@ export interface EditorOptions {
   uploadImages?(files: File[]): Promise<string[]>;
   // A short message for the user (e.g. why the selection cannot be grouped).
   onNotice?(message: string): void;
+  // Shift+A: open the shape library; «/»: quick insert at `screen` (canvas
+  // px, where the pointer was).
+  onShapeLibrary?(): void;
+  onQuickInsert?(screen: Point): void;
 }
 
 // PNG export: pixels per world px and the longest side allowed (keeps within
@@ -390,6 +402,9 @@ export class CanvasEditor {
       fill: 0xffffff,
     }),
   });
+  // What the shape tool draws, and where the pointer last was (canvas px).
+  private shapeKind: ShapeKind = "database";
+  private lastPointer: Point | null = null;
   // The groups entered by double-clicking, outermost first (groups.ts);
   // empty: clicks pick whole groups.
   private context: string[] = [];
@@ -551,11 +566,14 @@ export class CanvasEditor {
 
   // --- public controls (toolbar) ---
 
-  setTool(tool: Tool): void {
+  setTool(tool: Tool, kind?: ShapeKind): void {
     if (this.options.readOnly && tool !== "select") {
       return;
     }
     this.tool = tool;
+    if (kind) {
+      this.shapeKind = kind;
+    }
     if (tool !== "select") {
       this.selectedIds = [];
     }
@@ -1382,6 +1400,86 @@ export class CanvasEditor {
 
   // An image dragged from the library and dropped at (clientX, clientY): added
   // to the shape there, which gets selected. False when no shape is there.
+  // Changes the selected blocks' form (text, icons, links and style stay;
+  // line ends move to the new outline).
+  setShape(id: ShapeId): void {
+    const blocks = this.selectedNodes().filter(
+      (node) =>
+        node.type === "rect" ||
+        node.type === "ellipse" ||
+        node.type === "triangle" ||
+        node.type === "shape",
+    );
+    if (blocks.length === 0 || this.options.readOnly) {
+      return;
+    }
+    this.history?.step();
+    const basic = id === "rect" || id === "ellipse" || id === "triangle";
+    this.doc.transact(() => {
+      for (const node of blocks) {
+        writeNodeFields(this.doc, node.id, {
+          type: basic ? id : "shape",
+          kind: basic ? null : id,
+        });
+      }
+    });
+    if (!basic) {
+      this.shapeKind = id;
+    }
+  }
+
+  // Puts a new block of form `id` centred on `world` (the quick insert, a
+  // drop from the library), optionally with library images in it, and
+  // selects it.
+  insertShape(id: ShapeId, world: Point, icons: readonly string[] = []): void {
+    if (!this.ready || this.options.readOnly) {
+      return;
+    }
+    const [width, height] = shapeInfo(id).size;
+    const at = snapPoint({ x: world.x - width / 2, y: world.y - height / 2 });
+    const basic = id === "rect" || id === "ellipse" || id === "triangle";
+    const into = frameAt(this.nodes, this.tree, world);
+    this.history?.step();
+    const newId = addNode(this.doc, {
+      ...(basic ? { type: id } : { type: "shape" as const, kind: id }),
+      x: at.x,
+      y: at.y,
+      width,
+      height,
+      ...(into && { parent: into }),
+      ...(icons.length > 0 && { icons: [...icons] }),
+      style: this.options.defaultStyle,
+    });
+    if (!basic) {
+      this.shapeKind = id;
+    }
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [newId];
+    this.render();
+    this.emit();
+  }
+
+  // A shape dragged from the library onto the canvas (client coordinates).
+  dropShape(clientX: number, clientY: number, id: ShapeId): void {
+    const rect = this.app.canvas.getBoundingClientRect();
+    this.insertShape(
+      id,
+      screenToWorld(this.camera, { x: clientX - rect.left, y: clientY - rect.top }),
+    );
+  }
+
+  // Where the quick insert opens: the pointer, or the middle of the view.
+  pointerOrCenter(): Point {
+    if (this.lastPointer) return this.lastPointer;
+    const { width, height } = this.host.getBoundingClientRect();
+    return { x: width / 2, y: height / 2 };
+  }
+
+  screenToWorld(screen: Point): Point {
+    return screenToWorld(this.camera, screen);
+  }
+
   dropIcon(clientX: number, clientY: number, assetId: string): boolean {
     if (!this.ready || this.options.readOnly) {
       return false;
@@ -1462,6 +1560,7 @@ export class CanvasEditor {
     const types = new Set(nodes.map((node) => node.type));
     const state: EditorState = {
       tool: this.tool,
+      shapeKind: this.shapeKind,
       selection: top
         ? {
             ids: nodes.map((node) => node.id),
@@ -1476,6 +1575,12 @@ export class CanvasEditor {
             // straight lines keep hand bends as points.
             topLevel: !this.tree.parent.has(top.id),
             ...this.groupState(),
+            form:
+              top.type === "shape"
+                ? (top.kind ?? "process")
+                : top.type === "rect" || top.type === "ellipse" || top.type === "triangle"
+                  ? top.type
+                  : null,
             bent:
               top.type === "line" &&
               (top.style.routing === "orthogonal"
@@ -1683,7 +1788,12 @@ export class CanvasEditor {
     this.selectedIds = [id];
     this.editingId = id;
     this.history?.step(); // the whole editing session is one step
-    if (node.type === "rect" || node.type === "ellipse" || node.type === "triangle") {
+    if (
+      node.type === "rect" ||
+      node.type === "ellipse" ||
+      node.type === "triangle" ||
+      node.type === "shape"
+    ) {
       this.startRichEditing(node);
       return;
     }
@@ -1896,7 +2006,7 @@ export class CanvasEditor {
     const box = isLine
       ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
       : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
-    const verticalAlign = isLine ? "middle" : style.verticalAlign;
+    const verticalAlign = isLine ? "middle" : labelVerticalAlign(node, style.verticalAlign);
     const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
     Object.assign(textarea.style, {
       left: `${topLeft.x}px`,
@@ -2631,6 +2741,17 @@ export class CanvasEditor {
         text: `Фрейм ${count + 1}`,
       };
     }
+    if (draw.tool === "shape") {
+      // A click puts the shape at its usual size; a drag draws its box.
+      const a = snapPoint(draw.start);
+      const b = snapPoint(draw.current);
+      const [width, height] = shapeInfo(this.shapeKind).size;
+      const box =
+        a.x === b.x && a.y === b.y
+          ? { x: a.x, y: a.y, width, height }
+          : boxFromDrag(draw.start, draw.current, { square: this.shiftDown });
+      return { id: "draft", type: "shape", kind: this.shapeKind, ...box, style, text: "" };
+    }
     return {
       id: "draft",
       type: draw.tool,
@@ -2944,6 +3065,7 @@ export class CanvasEditor {
   private readonly onPointerMove = (event: PointerEvent): void => {
     const screen = this.localPoint(event);
     const world = screenToWorld(this.camera, screen);
+    this.lastPointer = screen;
     this.publishCursor(world);
     this.shiftDown = event.shiftKey;
     const interaction = this.interaction;
@@ -3310,6 +3432,17 @@ export class CanvasEditor {
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    // Shift+A: the shape library; «/»: quick insert under the pointer.
+    if (!this.options.readOnly && event.shiftKey && event.code === "KeyA") {
+      event.preventDefault();
+      this.options.onShapeLibrary?.();
+      return;
+    }
+    if (!this.options.readOnly && event.key === "/") {
+      event.preventDefault();
+      this.options.onQuickInsert?.(this.pointerOrCenter());
       return;
     }
     this.shiftDown = event.shiftKey;

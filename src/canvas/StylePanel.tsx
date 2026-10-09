@@ -5,6 +5,7 @@ import {
   IconArrowsHorizontal,
   IconArrowsVertical,
   IconArrowUp,
+  IconCategory,
   IconChevronDown,
   IconChevronUp,
   IconCircle,
@@ -68,6 +69,9 @@ import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
 import { ColorPicker } from "./ColorPicker";
 import type { CanvasNode } from "./geometry";
+import { ShapeFormField } from "./ShapeFormField";
+import { ShapeGlyph } from "./ShapeGlyph";
+import type { ShapeId } from "./shapes";
 import {
   type ArrowHead,
   BUILT_IN_PRESETS,
@@ -205,6 +209,7 @@ const TITLES: Record<StyleTarget, string> = {
   rect: "Прямоугольник",
   ellipse: "Эллипс",
   triangle: "Треугольник",
+  shape: "Фигура",
   frame: "Фрейм",
   line: "Линия",
 };
@@ -216,6 +221,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   triangle: IconTriangle,
   frame: IconFrame,
   line: IconLine,
+  shape: IconCategory,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -306,6 +312,8 @@ export interface StylePanelProps {
   } | null;
   // Several units selected: group them (⌘G).
   onGroup?(): void;
+  // A single block: its form (rectangle, ellipse, triangle or a library shape).
+  form?: { value: ShapeId; onChange(id: ShapeId): void };
   // The selection is one group: its name (editable) and ungrouping. The
   // style sections are left out.
   group?: { name: string; count: number; onRename(name: string): void; onUngroup(): void };
@@ -333,12 +341,14 @@ export function StylePanel({
   onGroup,
   group,
   paragraph,
+  form,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
   const isLine = target === "line";
   const isFrame = target === "frame";
-  const isBlock = target === "rect" || target === "ellipse" || target === "triangle";
+  const isBlock =
+    target === "rect" || target === "ellipse" || target === "triangle" || target === "shape";
   // Several units: only their actions, fill and border (and line settings).
   const many = !!(layout || onGroup);
   const hasRouting = isLine || target === "any";
@@ -445,10 +455,14 @@ export function StylePanel({
         <div className="flex flex-col gap-2.5 p-3">
           <div className="flex items-center gap-2.5">
             <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-card text-primary">
-              <Icon
-                icon={group ? IconGroup : title ? IconSelectionMany : TARGET_ICONS[target]}
-                className="size-4"
-              />
+              {form && target === "shape" && !group ? (
+                <ShapeGlyph id={form.value} width={20} height={14} mono />
+              ) : (
+                <Icon
+                  icon={group ? IconGroup : title ? IconSelectionMany : TARGET_ICONS[target]}
+                  className="size-4"
+                />
+              )}
             </div>
             <div className="flex min-w-0 flex-col">
               <h2 className="font-semibold text-sm leading-tight">
@@ -491,6 +505,11 @@ export function StylePanel({
           )}
         </div>
 
+        {form && !group && (
+          <div className="px-3 pb-3">
+            <ShapeFormField value={form.value} disabled={disabled} onChange={form.onChange} />
+          </div>
+        )}
         {/* Group / several units: their actions right under the heading. */}
         {group && (
           <GroupFooter
@@ -977,7 +996,7 @@ export function StylePanel({
               <Section
                 title={isFrame ? "Эффекты" : target === "ellipse" ? "Эффекты" : "Углы и эффекты"}
               >
-                {target !== "ellipse" && !isFrame && (
+                {target !== "ellipse" && target !== "shape" && !isFrame && (
                   <SliderRow
                     label="Радиус"
                     value={style.radius}

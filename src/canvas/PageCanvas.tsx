@@ -41,7 +41,11 @@ import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { ProjectStylePanel } from "./ProjectStylePanel";
+import { QuickInsert } from "./QuickInsert";
+import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
+import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
+import { type ShapeId, shapeInfo } from "./shapes";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
@@ -107,6 +111,9 @@ export function PageCanvas({
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<CanvasEditor | null>(null);
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
+  // The shape library popover and the quick insert (canvas px) are open.
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
   // The paragraphs under the caret while a block's text is edited.
   const paragraph = useParagraphState((state) => state.paragraph);
   const savePng = async () => {
@@ -142,6 +149,7 @@ export function PageCanvas({
   initial.current = { locked, dark, defaultStyle };
   const [state, setState] = useState<EditorState>({
     tool: "select",
+    shapeKind: "database",
     selection: null,
     zoom: 1,
     editing: null,
@@ -169,6 +177,8 @@ export function PageCanvas({
         loadAsset: (id) => loadAsset.current(id),
         uploadImages: (files) => uploadImages.current(files),
         onNotice: (message) => toast.info(message),
+        onShapeLibrary: () => setLibraryOpen(true),
+        onQuickInsert: (screen) => setQuickAt(screen),
       });
       editorRef.current = editor;
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
@@ -294,12 +304,24 @@ export function PageCanvas({
                 className="absolute inset-0"
                 // Images dragged from the library (sidebar) onto a shape.
                 onDragOver={(event) => {
-                  if (!locked && event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
+                  const types = event.dataTransfer.types;
+                  if (
+                    !locked &&
+                    (types.includes(ASSET_DRAG_TYPE) || types.includes(SHAPE_DRAG_TYPE))
+                  ) {
                     event.preventDefault();
                     event.dataTransfer.dropEffect = "copy";
                   }
                 }}
                 onDrop={(event) => {
+                  // A shape from the library: put it where it was dropped.
+                  const shape = event.dataTransfer.getData(SHAPE_DRAG_TYPE) as ShapeId;
+                  if (shape && !locked) {
+                    event.preventDefault();
+                    editorRef.current?.dropShape(event.clientX, event.clientY, shape);
+                    setLibraryOpen(false);
+                    return;
+                  }
                   const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
                   if (!assetId || locked) {
                     return;
@@ -321,6 +343,19 @@ export function PageCanvas({
             onDelete={() => editorRef.current?.deleteSelection()}
           />
         </ContextMenu>
+
+        {quickAt && editorRef.current && !locked && (
+          <QuickInsert
+            projectId={projectId}
+            at={quickAt}
+            onInsert={(id, icons) => {
+              const editor = editorRef.current;
+              editor?.insertShape(id, editor.screenToWorld(quickAt), icons);
+              setQuickAt(null);
+            }}
+            onClose={() => setQuickAt(null)}
+          />
+        )}
 
         {state.editing?.rich && editorRef.current && (
           <TextToolbar key={state.editing.id} editor={editorRef.current} />
@@ -369,6 +404,24 @@ export function PageCanvas({
               </Tooltip>
             ))}
           </ToggleGroup>
+          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
+          <ShapeLibraryButton
+            open={libraryOpen}
+            onOpenChange={setLibraryOpen}
+            active={state.tool === "shape"}
+            disabled={locked}
+            onPick={(id) =>
+              id === "rect" || id === "ellipse" || id === "triangle"
+                ? editorRef.current?.setTool(id)
+                : editorRef.current?.setTool("shape", id)
+            }
+          />
+          <LastShapeButton
+            kind={state.shapeKind}
+            active={state.tool === "shape"}
+            disabled={locked}
+            onClick={() => editorRef.current?.setTool("shape", state.shapeKind)}
+          />
           <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
           <Tooltip>
             <TooltipTrigger
@@ -513,7 +566,9 @@ export function PageCanvas({
           title={
             state.selection && state.selection.ids.length > 1
               ? `Выбрано: ${state.selection.ids.length}`
-              : undefined
+              : state.selection?.form && state.selection.types[0] === "shape"
+                ? shapeInfo(state.selection.form).name
+                : undefined
           }
           caption={
             state.selection && state.selection.ids.length > 1
@@ -521,6 +576,14 @@ export function PageCanvas({
               : state.selection?.text
           }
           paragraph={state.editing?.rich ? paragraph : null}
+          form={
+            state.selection?.form && state.selection.ids.length === 1
+              ? {
+                  value: state.selection.form,
+                  onChange: (id) => editorRef.current?.setShape(id),
+                }
+              : undefined
+          }
           onGroup={
             state.selection && state.selection.units > 1
               ? () => editorRef.current?.groupSelection()

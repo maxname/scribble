@@ -4,6 +4,7 @@ import type { StyledNode } from "./doc";
 import { type FrameTree, frameTree } from "./frames";
 import { type GroupRef, nodeBounds, type Point } from "./geometry";
 import { chainOf, inContext } from "./groups";
+import { type ShapeKind, shapeInfo } from "./shapes";
 
 export interface LayerRow {
   // A node's id, or a group's (type "group").
@@ -17,19 +18,25 @@ export interface LayerRow {
   groups: string[];
   // Groups: every member node (at any depth).
   members?: string[];
+  // Library shapes: which one (the row shows its outline).
+  kind?: ShapeKind;
 }
 
 const TYPE_NAMES: Record<StyledNode["type"], string> = {
   rect: "Прямоугольник",
   ellipse: "Эллипс",
   triangle: "Треугольник",
+  shape: "Фигура",
   frame: "Фрейм",
   line: "Линия",
 };
 
 // A node's name: the first line of its label, else its type.
 export function layerName(node: StyledNode): string {
-  return node.text.trim().split("\n")[0]?.trim() || TYPE_NAMES[node.type];
+  return (
+    node.text.trim().split("\n")[0]?.trim() ||
+    (node.type === "shape" && node.kind ? shapeInfo(node.kind).name : TYPE_NAMES[node.type])
+  );
 }
 
 // Lines attached to shapes take their ends from those shapes (centres are
@@ -122,6 +129,7 @@ export function layerRows(
         depth,
         count: node.type === "frame" ? children.length : 0,
         groups: path,
+        ...(node.type === "shape" && node.kind && { kind: node.kind }),
       });
       if (children.length > 0 && !collapsed.has(node.id)) {
         // A frame's content is grouped on its own (not with the frame).

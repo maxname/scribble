@@ -14,6 +14,7 @@ import {
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
+import { isShapeKind, type ShapeKind } from "./shapes";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
 // Page document layout (shared by everyone on the page):
@@ -190,7 +191,13 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(channels && { channels }),
     };
   }
-  if (type === "rect" || type === "ellipse" || type === "triangle" || type === "frame") {
+  if (
+    type === "rect" ||
+    type === "ellipse" ||
+    type === "triangle" ||
+    type === "shape" ||
+    type === "frame"
+  ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
       return null;
@@ -198,9 +205,13 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const icons = parseIcons(get("icons"));
     const parent = get("parent");
     const clip = get("clip");
+    // A shape of a kind this version does not know is drawn as a rectangle.
+    const kind = get("kind");
+    const known = type !== "shape" || isShapeKind(kind);
     return {
       id,
-      type,
+      type: known ? type : "rect",
+      ...(type === "shape" && known && { kind: kind as ShapeKind }),
       x,
       y,
       width,
@@ -306,6 +317,11 @@ export function updateNodeRich(
       map.delete(RICH);
     }
   });
+}
+
+// Raw field writes (a block's form: type and kind together).
+export function writeNodeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): void {
+  writeFields(doc, id, patch);
 }
 
 function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): void {

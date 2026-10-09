@@ -1,5 +1,6 @@
 // Pure canvas geometry in world coordinates. Everything a user creates or
 // edits lands on the 16px grid.
+import type { ShapeKind } from "./shapes";
 
 export const GRID = 16;
 // Size of a shape created by a click (no drag).
@@ -18,7 +19,8 @@ export interface Box {
 }
 
 // A frame is a rectangle that holds other nodes (see frames.ts).
-export type ShapeType = "rect" | "ellipse" | "triangle" | "frame";
+// "shape": a block drawn with an outline from the shape library (`kind`).
+export type ShapeType = "rect" | "ellipse" | "triangle" | "shape" | "frame";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -39,6 +41,8 @@ export interface ShapeNode extends Box {
   parent?: string | null;
   // Frames: whether content is cut off at the frame's edge (default true).
   clip?: boolean;
+  // Library shapes (type "shape"): which outline (shapes.ts).
+  kind?: ShapeKind;
 }
 
 export interface LineNode {
@@ -212,6 +216,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
       return path.slice(1).some((b, i) => distanceToSegment(p, path[i] as Point, b) <= tolerance);
     }
     case "rect":
+    case "shape":
     case "frame":
       return (
         p.x >= node.x - tolerance &&

@@ -1,5 +1,6 @@
 // Pure layout math for shape labels, in world px.
 import type { Box, Point, ShapeNode } from "./geometry";
+import { labelBelow, shapeTextArea } from "./shapes";
 import type { IconCorner, IconFlow, TextAlign, VerticalAlign } from "./style";
 
 export const TEXT_PADDING = 8;
@@ -24,6 +25,9 @@ export function textBox(node: ShapeNode): Box {
       };
       break;
     }
+    case "shape":
+      box = shapeTextArea(node.kind ?? "process", node);
+      break;
     case "triangle":
       box = {
         x: node.x + node.width / 4,
@@ -63,7 +67,8 @@ export function iconBoxes(
   position: IconCorner,
   flow: IconFlow = "row",
 ): Box[] {
-  const area = textBox(node);
+  // A label under the block leaves the icons in the block itself.
+  const area = labelsBelow(node) ? padded(node) : textBox(node);
   const [column, row] = iconCell(position);
   const step = size + ICON_GAP;
   const along = flow === "row" ? area.width : area.height;
@@ -94,6 +99,26 @@ export function iconBoxes(
 // they are on (a row on the top/bottom edge, a column on the left/right one).
 // Icons in the middle of a side or the centre leave the label where it is —
 // for blocks that are just a logo.
+// Whether the label goes under the block (people, devices, drawn-in shapes);
+// it then hangs from the block's bottom (always aligned to the top).
+export function labelsBelow(node: ShapeNode): boolean {
+  return node.type === "shape" && labelBelow(node.kind ?? "process");
+}
+
+export function labelVerticalAlign(node: ShapeNode, align: VerticalAlign): VerticalAlign {
+  return labelsBelow(node) ? "top" : align;
+}
+
+function padded(box: Box): Box {
+  const pad = Math.min(TEXT_PADDING, box.width / 4, box.height / 4);
+  return {
+    x: box.x + pad,
+    y: box.y + pad,
+    width: box.width - 2 * pad,
+    height: box.height - 2 * pad,
+  };
+}
+
 export function labelBox(
   node: ShapeNode,
   iconCount: number,
@@ -102,7 +127,7 @@ export function labelBox(
   flow: IconFlow = "row",
 ): Box {
   const area = textBox(node);
-  if (iconBoxes(node, iconCount, size, position, flow).length === 0) {
+  if (labelsBelow(node) || iconBoxes(node, iconCount, size, position, flow).length === 0) {
     return area;
   }
   const [column, row] = iconCell(position);

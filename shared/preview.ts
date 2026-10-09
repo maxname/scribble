@@ -43,6 +43,8 @@ const KINDS: Record<string, PreviewShape["k"]> = {
   rect: "r",
   ellipse: "e",
   triangle: "t",
+  // Library shapes show as boxes at thumbnail size.
+  shape: "r",
   frame: "f",
 };
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;

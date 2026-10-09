@@ -1,6 +1,7 @@
 // Pure path math for drawing styled nodes: outlines (with rounded corners),
 // dashes, dots, arrowheads and fill patterns. World coordinates throughout.
 import { type Box, type CanvasNode, linePath, type Point, trianglePoints } from "./geometry";
+import { shapeSilhouette } from "./shapes";
 import type { ArrowHead, StrokeStyle } from "./style";
 
 export interface Outline {
@@ -104,6 +105,8 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return { points: linePath(node), closed: false };
     case "ellipse":
       return { points: ellipsePoints(node), closed: true };
+    case "shape":
+      return { points: shapeSilhouette(node.kind ?? "process", node), closed: true };
     case "triangle":
       return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
     case "rect":

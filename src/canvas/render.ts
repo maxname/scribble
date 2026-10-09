@@ -21,7 +21,7 @@ import {
   type Texture,
 } from "pixi.js";
 import type { StyledNode } from "./doc";
-import { type Box, linePath, nodeBounds, type Point } from "./geometry";
+import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
 import {
   arrowHead,
@@ -47,6 +47,7 @@ import {
   type RichParagraph,
   richFromPlain,
 } from "./rich-text";
+import { shapeDrawing } from "./shapes";
 import {
   canvasBackground,
   colorAlpha,
@@ -62,6 +63,7 @@ import {
   iconBoxes,
   LINE_LABEL_PADDING,
   labelBox,
+  labelVerticalAlign,
   lineLabelBox,
   underlineSegments,
 } from "./text";
@@ -288,7 +290,7 @@ export class NodeView {
       ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
       : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
     const align = isLine ? "center" : style.textAlign;
-    const vertical = isLine ? "middle" : style.verticalAlign;
+    const vertical = isLine ? "middle" : labelVerticalAlign(node, style.verticalAlign);
     const color = isLine ? resolveColor(style.textColor, dark) : resolveTextColor(style, dark);
     const textStyle = new TextStyle({
       fontFamily: FONT_STACKS[style.fontFamily],
@@ -412,7 +414,7 @@ export class NodeView {
       layout.width,
       layout.height,
       style.textAlign,
-      style.verticalAlign,
+      labelVerticalAlign(node, style.verticalAlign),
     );
     const alpha = colorAlpha(style.textColor);
     for (const line of layout.lines) {
@@ -508,6 +510,8 @@ export class NodeView {
     const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
     if (isLine) {
       drawLine(this.stroke, outline, style, strokeColor, gaps, this.fades);
+    } else if (node.type === "shape") {
+      this.drawLibraryShape(node, dark, fillColor, strokeColor, patterned);
     } else {
       if (style.fillStyle === "solid") {
         this.fill.poly(flat(outline.points)).fill(fillColor);
@@ -571,6 +575,61 @@ export class NodeView {
       this.shadow.filters = [this.blur];
     } else {
       this.shadow.filters = [];
+    }
+  }
+
+  // A library shape (shapes.ts): its parts filled and outlined in order —
+  // when both colours are opaque, each part covers the ones before it (the
+  // front person of «Группа» hides the one behind); its details outlined
+  // solid and its dots in the border colour.
+  private drawLibraryShape(
+    node: StyledNode & ShapeNode,
+    dark: boolean,
+    fillColor: number,
+    strokeColor: number,
+    patterned: boolean,
+  ): void {
+    const { style } = node;
+    const drawing = shapeDrawing(node.kind ?? "process", node);
+    const opaque = style.fillStyle === "solid" || style.fillStyle === "gradient";
+    let fill: number | FillGradient = fillColor;
+    if (style.fillStyle === "gradient") {
+      const [start, end] = GRADIENT_AXIS[style.gradientDirection];
+      this.gradient = new FillGradient({
+        type: "linear",
+        start,
+        end,
+        textureSpace: "local",
+        colorStops: [
+          { offset: 0, color: fillColor },
+          { offset: 1, color: resolveGradientEnd(style, dark) },
+        ],
+      });
+      fill = this.gradient;
+    }
+    const inOrder =
+      opaque && colorAlpha(style.fillColor) === 1 && colorAlpha(style.strokeColor) === 1;
+    const solid = { ...style, strokeStyle: "solid" as const };
+    for (const part of drawing.parts) {
+      if (inOrder) {
+        this.stroke.poly(flat(part.points)).fill(fill);
+      } else if (opaque) {
+        this.fill.poly(flat(part.points)).fill(fill);
+      } else if (patterned) {
+        this.patternMask.poly(flat(part.points)).fill(0xffffff);
+      }
+      strokeOutline(this.stroke, part, style, strokeColor);
+    }
+    if (patterned) {
+      drawPattern(this.pattern, nodeBounds(node), style.fillStyle, fillColor);
+    }
+    if (style.strokeStyle !== "none") {
+      for (const detail of drawing.details) {
+        strokeOutline(this.stroke, detail, solid, strokeColor);
+      }
+      for (const dot of drawing.dots) {
+        this.stroke.circle(dot.x, dot.y, dot.r).fill(strokeColor);
+      }
     }
   }
 

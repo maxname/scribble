@@ -1,4 +1,5 @@
 import {
+  IconCategory,
   IconChevronDown,
   IconChevronRight,
   IconCircle,
@@ -12,6 +13,7 @@ import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { type LayerRow, layerRows, pageTree } from "@/canvas/layers";
+import { ShapeGlyph } from "@/canvas/ShapeGlyph";
 import { IconGroup } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 
@@ -20,6 +22,7 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   rect: IconSquare,
   ellipse: IconCircle,
   triangle: IconTriangle,
+  shape: IconCategory,
   frame: IconFrame,
   line: IconLine,
 };
@@ -151,10 +154,23 @@ export function LayersList() {
               onClick={(event) => pick(event, row)}
               className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
             >
-              <Icon
-                icon={TYPE_ICONS[row.type]}
-                className={cn("size-3.5 shrink-0", active ? "text-ring" : "text-muted-foreground")}
-              />
+              {row.kind ? (
+                <ShapeGlyph
+                  id={row.kind}
+                  width={14}
+                  height={14}
+                  mono
+                  className={active ? "text-ring" : "text-muted-foreground"}
+                />
+              ) : (
+                <Icon
+                  icon={TYPE_ICONS[row.type]}
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    active ? "text-ring" : "text-muted-foreground",
+                  )}
+                />
+              )}
               <span className="truncate">{row.name}</span>
             </button>
             {row.count > 0 && (
