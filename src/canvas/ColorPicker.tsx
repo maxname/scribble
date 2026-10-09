@@ -112,6 +112,17 @@ function toCssColor(value: string): string {
   return `rgba(${(rgb >> 16) & 0xff}, ${(rgb >> 8) & 0xff}, ${rgb & 0xff}, ${Math.round(alpha * 1000) / 1000})`;
 }
 
+// Two colours within a unit per channel (and 1% opacity) of each other.
+function nearlySame(a: string, b: string): boolean {
+  const x = resolveColor(a, false);
+  const y = resolveColor(b, false);
+  const channel = (c: number, shift: number) => (c >> shift) & 0xff;
+  return (
+    [16, 8, 0].every((shift) => Math.abs(channel(x, shift) - channel(y, shift)) <= 1) &&
+    Math.abs(colorAlpha(a) - colorAlpha(b)) <= 0.01
+  );
+}
+
 // A colour sample; translucent colours show over a checkerboard.
 function Sample({ value, className }: { value: string; className?: string }) {
   return (
@@ -157,7 +168,18 @@ export function ColorPicker({
     }
     setOpen(next);
   };
+  // A swatch is remembered right away; a custom colour (dragged through many
+  // values) when the popover closes.
   const pick = (next: string) => {
+    if (next !== "auto") {
+      addRecent(next);
+      atOpen.current = next;
+    }
+    if (next !== value) {
+      onChange(next);
+    }
+  };
+  const pickCustom = (next: string) => {
     if (next !== value) {
       onChange(next);
     }
@@ -208,7 +230,7 @@ export function ColorPicker({
         />
         <RecentColors value={value} onPick={pick} />
         <ProjectColors value={value} onPick={pick} />
-        <CustomColor value={value} onChange={pick} />
+        <CustomColor value={value} onChange={pickCustom} />
       </PopoverContent>
     </Popover>
   );
@@ -282,17 +304,27 @@ function Swatches({
 
 function RecentColors({ value, onPick }: { value: string; onPick(color: string): void }) {
   const colors = useRecentColors((state) => state.colors);
-  if (colors.length === 0) {
-    return null;
-  }
   return (
     <Section title="Последние">
-      <div className="grid grid-cols-8 gap-1.5">
-        {colors.map((color) => (
-          <Swatch key={color} color={color} selected={color === value} onPick={onPick} />
-        ))}
-      </div>
+      {colors.length === 0 ? (
+        <RecentEmpty />
+      ) : (
+        <div className="grid grid-cols-8 gap-1.5">
+          {colors.map((color) => (
+            <Swatch key={color} color={color} selected={color === value} onPick={onPick} />
+          ))}
+        </div>
+      )}
     </Section>
+  );
+}
+
+// No recent colours yet: what will appear here.
+export function RecentEmpty() {
+  return (
+    <p className="text-[11px] text-muted-foreground leading-[1.4]">
+      Здесь появятся цвета, которые вы выбирали.
+    </p>
   );
 }
 
@@ -397,6 +429,10 @@ export function CustomColor({
   const fixed = value === "auto" ? "#ffffff" : value;
   const base = toCss(resolveColor(fixed, false));
   const alpha = colorAlpha(fixed);
+  // The picker may call back with a handler from an earlier render: compare
+  // with the latest value.
+  const latest = useRef(fixed);
+  latest.current = fixed;
   const picker = (
     <ColorPickerRoot
       inline
@@ -404,7 +440,9 @@ export function CustomColor({
       value={toCssColor(fixed)}
       onValueChange={(css) => {
         const next = fromCssColor(css);
-        if (next && next !== value) {
+        // The picker echoes a new value back through HSV, off by a unit or
+        // so: that is not a change (it would overwrite a picked swatch).
+        if (next && !nearlySame(next, latest.current)) {
           onChange(next);
         }
       }}

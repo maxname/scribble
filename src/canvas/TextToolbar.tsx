@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { CustomColor, colorName } from "./ColorPicker";
+import { CustomColor, colorName, RecentEmpty } from "./ColorPicker";
 import type { CanvasEditor } from "./editor";
 import { ParagraphGaps } from "./ParagraphGaps";
 import {
@@ -654,11 +654,11 @@ function ColorMenu({
         </div>
         <span className="mt-0.5 text-[11px] text-muted-foreground">{section}</span>
         <SwatchGrid swatches={swatches} base={base} value={value} onPick={(next) => pick(next)} />
-        {recent.length > 0 && (
-          <>
-            <span className="mt-0.5 text-[11px] text-muted-foreground">Последние</span>
-            <SwatchGrid swatches={recent} value={value} onPick={(next) => pick(next)} />
-          </>
+        <span className="mt-0.5 text-[11px] text-muted-foreground">Последние</span>
+        {recent.length > 0 ? (
+          <SwatchGrid swatches={recent} value={value} onPick={(next) => pick(next)} />
+        ) : (
+          <RecentEmpty />
         )}
         <div className="-mx-3 my-0.5 h-px bg-border" />
         <div className="flex gap-1.5">
