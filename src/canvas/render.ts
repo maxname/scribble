@@ -13,6 +13,7 @@ import {
   Color,
   Container,
   FillGradient,
+  fontStringFromTextStyle,
   Graphics,
   Sprite,
   Text,
@@ -357,29 +358,40 @@ export class NodeView {
       style.iconFlow,
     );
     const base = resolveTextColor(style, dark);
-    const lineHeight = style.fontSize * LINE_HEIGHT;
     const styles = new Map<string, TextStyle>();
     const styleFor = (marks: RichMarks, fill: number) => {
-      const key = `${marks.code ? 1 : 0}${marks.b ? 1 : 0}${marks.i ? 1 : 0}${fill}`;
+      const size = marks.size ?? style.fontSize;
+      const key = `${marks.code ? 1 : 0}${marks.b ? 1 : 0}${marks.i ? 1 : 0}${size}/${fill}`;
       let textStyle = styles.get(key);
       if (!textStyle) {
         textStyle = new TextStyle({
           fontFamily: FONT_STACKS[marks.code ? "mono" : style.fontFamily],
-          fontSize: marks.code ? style.fontSize * CODE_SCALE : style.fontSize,
+          fontSize: marks.code ? size * CODE_SCALE : size,
           fontWeight: marks.b || style.bold ? "600" : "400",
           fontStyle: marks.i || style.italic ? "italic" : "normal",
           fill,
-          lineHeight,
+          lineHeight: size * LINE_HEIGHT,
         });
         styles.set(key, textStyle);
       }
       return textStyle;
     };
+    const metrics = (marks: RichMarks) => {
+      const font = CanvasTextMetrics.measureFont(fontStringFromTextStyle(styleFor(marks, base)));
+      return { ascent: font.ascent, descent: font.descent };
+    };
+    // Where a piece's baseline sits in its own line box (canvas text is
+    // centred in it).
+    const ownBaseline = (marks: RichMarks) => {
+      const { ascent, descent } = metrics(marks);
+      return ((marks.size ?? style.fontSize) * LINE_HEIGHT - (ascent + descent)) / 2 + ascent;
+    };
     const layout = layoutRich(rich, {
       width: box.width,
       fontSize: style.fontSize,
-      lineHeight,
+      spacing: LINE_HEIGHT,
       measure: (text, marks) => CanvasTextMetrics.measureText(text, styleFor(marks, base)).width,
+      metrics,
     });
     const origin = blockOrigin(
       box,
@@ -389,7 +401,6 @@ export class NodeView {
       style.verticalAlign,
     );
     const alpha = colorAlpha(style.textColor);
-    const thickness = Math.max(1, style.fontSize / 14);
     for (const line of layout.lines) {
       const offset =
         style.textAlign === "left"
@@ -399,12 +410,12 @@ export class NodeView {
             : (layout.width - line.width) / 2;
       const left = origin.x + offset;
       const top = origin.y + line.y;
-      const baseline = top + lineHeight / 2 + style.fontSize * 0.45;
+      const baseline = top + line.baseline;
       if (line.marker) {
         const marker = new Text({ text: line.marker.text, style: styleFor({}, base) });
         marker.resolution = resolution;
         marker.alpha = alpha;
-        marker.position.set(left + line.marker.x - line.marker.width, top);
+        marker.position.set(left + line.marker.x - line.marker.width, baseline - ownBaseline({}));
         this.richText.addChild(marker);
       }
       for (const segment of line.segments) {
@@ -414,12 +425,16 @@ export class NodeView {
             ? LINK_COLOR
             : base;
         const x = left + segment.x;
+        const size = segment.fontSize;
+        const boxTop = top + segment.y;
+        const boxHeight = size * LINE_HEIGHT;
+        const thickness = Math.max(1, size / 14);
         if (segment.bg || segment.code) {
-          const height = segment.code ? style.fontSize * 1.15 : lineHeight;
+          const height = segment.code ? size * 1.15 : boxHeight;
           this.richBackground
             .roundRect(
               x - (segment.code ? 2 : 0),
-              top + (lineHeight - height) / 2,
+              boxTop + (boxHeight - height) / 2,
               segment.width + (segment.code ? 4 : 0),
               height,
               segment.code ? 3 : 2,
@@ -433,24 +448,25 @@ export class NodeView {
         const text = new Text({ text: segment.text, style: styleFor(segment, fill) });
         text.resolution = resolution;
         text.alpha = segment.color ? colorAlpha(segment.color) : alpha;
-        text.position.set(x, top);
+        text.position.set(x, boxTop);
         this.richText.addChild(text);
         if (segment.u || segment.href || (style.underline && !segment.code)) {
+          const y = baseline + size * 0.12;
           this.richLines
-            .moveTo(x, baseline)
-            .lineTo(x + segment.width, baseline)
+            .moveTo(x, y)
+            .lineTo(x + segment.width, y)
             .stroke({ width: thickness, color: fill });
         }
         if (segment.s) {
-          const middle = top + lineHeight / 2 + style.fontSize * 0.08;
+          const y = baseline - size * 0.28;
           this.richLines
-            .moveTo(x, middle)
-            .lineTo(x + segment.width, middle)
+            .moveTo(x, y)
+            .lineTo(x + segment.width, y)
             .stroke({ width: thickness, color: fill });
         }
         if (segment.href) {
           this.links.push({
-            box: { x, y: top, width: segment.width, height: lineHeight },
+            box: { x, y: top, width: segment.width, height: line.height },
             href: segment.href,
           });
         }

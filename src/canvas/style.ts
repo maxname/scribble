@@ -119,6 +119,11 @@ export const DEFAULT_STYLE: NodeStyle = {
   iconFlow: "row",
 };
 
+// The sizes the panel and the text toolbar step through.
+export const FONT_SIZES: readonly number[] = [
+  10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96,
+];
+
 export const STYLE_KEYS = Object.keys(DEFAULT_STYLE) as (keyof NodeStyle)[];
 
 // "ink" (a warm near-black) and "paper" (white). Diagrams are drawn in their

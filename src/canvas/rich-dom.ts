@@ -13,6 +13,18 @@ import {
 const escapeHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+// Sizes in the editable are in world px times `--u` (screen px per world
+// px, set by the editor with the zoom), so nesting does not compound them.
+export function sizeCss(size: number): string {
+  return `calc(var(--u) * ${size})`;
+}
+
+function sizeFromCss(value: string): number | null {
+  const match =
+    value.match(/var\(--u\)\s*\*\s*([\d.]+)/) ?? value.match(/([\d.]+)\s*\*\s*var\(--u\)/);
+  return match ? Math.round(Number(match[1])) : null;
+}
+
 function runHtml(run: RichRun): string {
   let html = escapeHtml(run.text);
   if (run.code) html = `<code>${html}</code>`;
@@ -20,9 +32,11 @@ function runHtml(run: RichRun): string {
   if (run.i) html = `<i>${html}</i>`;
   if (run.u) html = `<u>${html}</u>`;
   if (run.s) html = `<s>${html}</s>`;
-  const css = [run.color && `color: ${run.color}`, run.bg && `background-color: ${run.bg}`].filter(
-    Boolean,
-  );
+  const css = [
+    run.size && `font-size: ${sizeCss(run.size)}`,
+    run.color && `color: ${run.color}`,
+    run.bg && `background-color: ${run.bg}`,
+  ].filter(Boolean);
   if (css.length > 0) html = `<span style="${css.join("; ")}">${html}</span>`;
   if (run.href) html = `<a href="${escapeHtml(run.href)}">${html}</a>`;
   return html;
@@ -93,7 +107,12 @@ const BLOCKS = new Set([
 ]);
 
 // The marks an element adds to the text inside it.
-function elementMarks(el: HTMLElement, marks: RichMarks, base: string): RichMarks {
+function elementMarks(
+  el: HTMLElement,
+  marks: RichMarks,
+  base: string,
+  baseSize: number,
+): RichMarks {
   const next: RichMarks = { ...marks };
   const tag = el.tagName.toLowerCase();
   if (tag === "b" || tag === "strong") next.b = true;
@@ -121,14 +140,19 @@ function elementMarks(el: HTMLElement, marks: RichMarks, base: string): RichMark
   if (color) next.color = color;
   const bg = cssColorToHex(style.backgroundColor);
   if (bg) next.bg = bg;
+  const size = sizeFromCss(style.fontSize);
+  if (size !== null) {
+    if (size === baseSize) delete next.size;
+    else next.size = size;
+  }
   // The label's own colour is no mark (the «Обычный» swatch sets it).
   if (next.color && next.color === base.toLowerCase()) delete next.color;
   return next;
 }
 
 // Paragraphs from the editable element; `base` is the label's colour (as
-// #rrggbb), which is not stored as a mark.
-export function richFromDom(root: HTMLElement, base: string): RichParagraph[] {
+// #rrggbb) and `baseSize` its font size, neither stored as a mark.
+export function richFromDom(root: HTMLElement, base: string, baseSize: number): RichParagraph[] {
   const paragraphs: RichParagraph[] = [{ runs: [] }];
   let current = paragraphs[0] as RichParagraph;
   let pending = false;
@@ -162,7 +186,7 @@ export function richFromDom(root: HTMLElement, base: string): RichParagraph[] {
       if (current.runs.length > 0 || pending) newLine(tag === "li" ? inner : undefined);
       else if (tag === "li") current.list = inner;
     }
-    const nextMarks = elementMarks(el, marks, base);
+    const nextMarks = elementMarks(el, marks, base, baseSize);
     for (const child of el.childNodes) visit(child, nextMarks, inner);
     if (block) pending = true;
   };
@@ -256,4 +280,57 @@ export function activeMarks(root: HTMLElement): ActiveMarks {
     number: !!range && state("insertOrderedList"),
     link: !!range && closestIn(range.commonAncestorContainer, root, "a") !== null,
   };
+}
+
+// Sets the font size (world px) of the selected text: each selected piece
+// of text gets its own sized span. False when nothing is selected.
+export function setFontSize(root: HTMLElement, size: number): boolean {
+  const range = selectionRange(root);
+  if (!range || range.collapsed) return false;
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (range.intersectsNode(node)) texts.push(node as Text);
+  }
+  const spans: HTMLSpanElement[] = [];
+  for (const text of texts) {
+    const start = text === range.startContainer ? range.startOffset : 0;
+    const end = text === range.endContainer ? range.endOffset : text.length;
+    if (start >= end) continue;
+    let piece = text;
+    if (end < piece.length) piece.splitText(end);
+    if (start > 0) piece = piece.splitText(start);
+    const span = document.createElement("span");
+    span.style.fontSize = sizeCss(size);
+    piece.parentNode?.insertBefore(span, piece);
+    span.appendChild(piece);
+    spans.push(span);
+  }
+  const first = spans[0];
+  const last = spans.at(-1);
+  if (!first || !last) return false;
+  const selected = document.createRange();
+  selected.setStartBefore(first);
+  selected.setEndAfter(last);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(selected);
+  return true;
+}
+
+// The font size (world px) where the selection starts (`baseSize` where no
+// piece sets its own).
+export function fontSizeAt(root: HTMLElement, baseSize: number): number {
+  const range = selectionRange(root);
+  let at: Node | null = range?.startContainer ?? null;
+  if (at && at.nodeType === Node.ELEMENT_NODE && range) {
+    at = at.childNodes[range.startOffset] ?? at;
+  }
+  for (; at && at !== root; at = at.parentNode) {
+    if (at.nodeType === Node.ELEMENT_NODE) {
+      const size = sizeFromCss((at as HTMLElement).style.fontSize);
+      if (size !== null) return size;
+    }
+  }
+  return baseSize;
 }

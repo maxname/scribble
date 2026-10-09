@@ -1810,7 +1810,7 @@ export class CanvasEditor {
       return;
     }
     const base = toCss(resolveTextColor(node.style, false));
-    const rich = richFromDom(editable, base);
+    const rich = richFromDom(editable, base, node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
     this.positionTextarea();
   }
@@ -1818,6 +1818,12 @@ export class CanvasEditor {
   // The block text being edited with formatting (for the page's toolbar).
   richEditingElement(): HTMLDivElement | null {
     return this.textarea instanceof HTMLDivElement ? this.textarea : null;
+  }
+
+  // The font size of the block being edited (its label's own).
+  editingFontSize(): number {
+    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    return node?.style.fontSize ?? DEFAULT_STYLE.fontSize;
   }
 
   // The block being edited, on screen (the toolbar goes above it).
@@ -1900,6 +1906,8 @@ export class CanvasEditor {
       borderRadius: isLine ? `${4 * zoom}px` : "0",
       height: "auto",
     });
+    // Sized pieces of formatted text are in world px × this (rich-dom.ts).
+    textarea.style.setProperty("--u", `${zoom}px`);
     const height = Math.max(textarea.scrollHeight, style.fontSize * LINE_HEIGHT * zoom);
     const boxHeight = box.height * zoom;
     const offset =

@@ -4,6 +4,7 @@
 // which keeps the plain words (outline names, search, the clipboard). The
 // label's own style (font, size, colour, alignment) is the base the marks
 // change. Layout here is measured by the caller (canvas text metrics).
+import { MAX_FONT_SIZE, MIN_FONT_SIZE } from "@shared/schemas";
 import { isColor } from "./style";
 
 export interface RichMarks {
@@ -12,6 +13,8 @@ export interface RichMarks {
   u?: true;
   s?: true;
   code?: true;
+  // Font size (world px); absent: the label's.
+  size?: number;
   // "#rrggbb" or "#rrggbbaa".
   color?: string;
   bg?: string;
@@ -77,6 +80,9 @@ function parseRun(value: unknown): RichRun | null {
   for (const key of MARK_KEYS) {
     if (raw[key] === true) run[key] = true;
   }
+  if (typeof raw.size === "number" && Number.isFinite(raw.size)) {
+    run.size = Math.round(Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, raw.size)));
+  }
   const color = parseColor(raw.color);
   const bg = parseColor(raw.bg);
   const href = safeHref(raw.href);
@@ -114,6 +120,7 @@ export function parseRich(value: unknown): RichParagraph[] | null {
 export function sameMarks(a: RichMarks, b: RichMarks): boolean {
   return (
     MARK_KEYS.every((key) => a[key] === b[key]) &&
+    a.size === b.size &&
     a.color === b.color &&
     a.bg === b.bg &&
     a.href === b.href
@@ -157,7 +164,9 @@ export function hasFormatting(paragraphs: readonly RichParagraph[]): boolean {
   return paragraphs.some(
     (p) =>
       p.list !== undefined ||
-      p.runs.some((run) => MARK_KEYS.some((key) => run[key]) || run.color || run.bg || run.href),
+      p.runs.some(
+        (run) => MARK_KEYS.some((key) => run[key]) || run.size || run.color || run.bg || run.href,
+      ),
   );
 }
 
@@ -173,11 +182,19 @@ export interface RichSegment extends RichMarks {
   // Left edge within the line and width (world px).
   x: number;
   width: number;
+  // Font size (world px, before the code scale) and the top of its own line
+  // box (size × spacing) from the top of the line, so pieces of different
+  // sizes share the line's baseline.
+  fontSize: number;
+  y: number;
 }
 
 export interface RichLine {
-  // Top of the line from the top of the block.
+  // Top of the line from the top of the block, its height and its baseline
+  // (from its top).
   y: number;
+  height: number;
+  baseline: number;
   // Content width (indent included); the block aligns lines by it.
   width: number;
   segments: RichSegment[];
@@ -209,24 +226,44 @@ function tokens(runs: readonly RichRun[]): Token[] {
   return result;
 }
 
+export interface FontMetrics {
+  ascent: number;
+  descent: number;
+}
+
 // Lines of formatted text wrapped at `width`; `measure` gives a piece of
-// text's width with its marks (code in the mono face, bold wider…).
+// text's width with its marks (code in the mono face, bold wider, its own
+// size…), `metrics` its font's ascent and descent (approximated by default).
 export function layoutRich(
   paragraphs: readonly RichParagraph[],
   {
     width,
     fontSize,
-    lineHeight,
+    spacing,
     measure,
+    metrics = (marks) => {
+      const size = (marks.size ?? fontSize) * (marks.code ? CODE_SCALE : 1);
+      return { ascent: size * 0.8, descent: size * 0.2 };
+    },
   }: {
     width: number;
+    // The label's own size; runs may set theirs.
     fontSize: number;
-    lineHeight: number;
+    // Line height as a multiple of the font size.
+    spacing: number;
     measure(text: string, marks: RichMarks): number;
+    metrics?(marks: RichMarks): FontMetrics;
   },
 ): RichLayout {
   const lines: RichLine[] = [];
   const indent = fontSize * LIST_INDENT;
+  // Where a piece's baseline sits in its own line box (text is drawn
+  // centred in it, as canvas text is).
+  const ownBaseline = (marks: RichMarks) => {
+    const { ascent, descent } = metrics(marks);
+    return ((marks.size ?? fontSize) * spacing - (ascent + descent)) / 2 + ascent;
+  };
+  let top = 0;
   let number = 0;
   for (const paragraph of paragraphs) {
     number = paragraph.list === "number" ? number + 1 : 0;
@@ -235,27 +272,41 @@ export function layoutRich(
     let line: RichSegment[] = [];
     let x = 0;
     const first = lines.length;
+    // An empty line keeps the size of the text before it.
+    let lastMarks: RichMarks = paragraph.runs[0] ?? {};
     const flush = () => {
       // Spaces at the end of a line take no room.
       while (line.length > 0 && !(line.at(-1) as RichSegment).text.trim()) {
         x -= (line.pop() as RichSegment).width;
       }
+      const pieces: RichMarks[] = line.length > 0 ? line : [{ size: lastMarks.size }];
+      const baseline = Math.max(...pieces.map(ownBaseline));
+      let height = 0;
+      for (const segment of line) {
+        segment.y = baseline - ownBaseline(segment);
+        height = Math.max(height, segment.y + segment.fontSize * spacing);
+      }
+      if (line.length === 0) height = (lastMarks.size ?? fontSize) * spacing;
       lines.push({
-        y: lines.length * lineHeight,
+        y: top,
+        height,
+        baseline,
         width: start + Math.max(0, x),
         segments: line.map((segment) => ({ ...segment, x: segment.x + start })),
       });
+      top += height;
       line = [];
       x = 0;
     };
     const place = (token: Token, text: string, w: number) => {
       const { space: _space, text: _text, ...marks } = token;
+      lastMarks = marks;
       const last = line.at(-1);
       if (last && sameMarks(last, marks)) {
         last.text += text;
         last.width += w;
       } else {
-        line.push({ ...marks, text, x, width: w });
+        line.push({ ...marks, text, x, width: w, fontSize: marks.size ?? fontSize, y: 0 });
       }
       x += w;
     };
@@ -293,6 +344,6 @@ export function layoutRich(
   return {
     lines,
     width: Math.max(0, ...lines.map((line) => line.width)),
-    height: lines.length * lineHeight,
+    height: top,
   };
 }

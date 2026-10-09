@@ -3,6 +3,8 @@ import {
   IconLink,
   IconList,
   IconListNumbers,
+  IconMinus,
+  IconPlus,
   IconUnlink,
 } from "@tabler/icons-react";
 import { cn } from "cn";
@@ -14,9 +16,16 @@ import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { CanvasEditor } from "./editor";
-import { type ActiveMarks, activeMarks, linkAt, toggleCode } from "./rich-dom";
+import {
+  type ActiveMarks,
+  activeMarks,
+  fontSizeAt,
+  linkAt,
+  setFontSize,
+  toggleCode,
+} from "./rich-dom";
 import { hrefFromInput } from "./rich-text";
-import { PALETTE } from "./style";
+import { FONT_SIZES, PALETTE } from "./style";
 
 const NONE: ActiveMarks = {
   b: false,
@@ -42,6 +51,7 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
   const saved = useRef<Range | null>(null);
   const [marks, setMarks] = useState<ActiveMarks>(NONE);
   const [color, setColor] = useState<string | null>(null);
+  const [size, setSize] = useState(() => editor.editingFontSize());
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState("");
   const element = editor.richEditingElement();
@@ -77,13 +87,14 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
         if (element.contains(range.commonAncestorContainer)) {
           saved.current = range.cloneRange();
           setMarks(activeMarks(element));
+          setSize(fontSizeAt(element, editor.editingFontSize()));
         }
       }
     };
     document.addEventListener("selectionchange", update);
     update();
     return () => document.removeEventListener("selectionchange", update);
-  }, [element]);
+  }, [element, editor]);
 
   // Shortcuts not built into contenteditable (⌘B/I/U are); the handler is
   // the latest render's (see below).
@@ -108,6 +119,24 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
     command();
     editor.commitRichEdit();
     setMarks(activeMarks(element));
+    setSize(fontSizeAt(element, editor.editingFontSize()));
+  };
+  // A size step up or down: the selected text's size, or with nothing
+  // selected the whole label's.
+  const stepSize = (direction: 1 | -1) => {
+    const next =
+      direction > 0
+        ? (FONT_SIZES.find((value) => value > size) ?? FONT_SIZES.at(-1))
+        : (FONT_SIZES.findLast((value) => value < size) ?? FONT_SIZES[0]);
+    if (next === undefined || next === size) return;
+    const range = saved.current;
+    if (range && !range.collapsed) {
+      run(() => setFontSize(element, next));
+    } else {
+      editor.applyStyle({ fontSize: next });
+      setSize(next);
+      element.focus();
+    }
   };
   const exec = (name: string, value?: string) => () =>
     run(() => {
@@ -132,6 +161,8 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
       ? {
           KeyX: exec("strikeThrough"),
           Digit7: exec("insertOrderedList"),
+          Period: () => stepSize(1),
+          Comma: () => stepSize(-1),
           Digit8: exec("insertUnorderedList"),
         }
       : {
@@ -167,6 +198,52 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
           if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
         }}
       >
+        <div className="mr-0.75 flex h-7 items-stretch overflow-hidden rounded-md border border-input bg-background">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="Уменьшить текст"
+                  disabled={size <= (FONT_SIZES[0] ?? 0)}
+                  className="flex w-5 items-center justify-center border-input border-r text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  onClick={() => stepSize(-1)}
+                />
+              }
+            >
+              <Icon icon={IconMinus} className="size-2.5" stroke={3} />
+            </TooltipTrigger>
+            <TooltipContent>
+              Меньше <Kbd>⇧⌘,</Kbd>
+            </TooltipContent>
+          </Tooltip>
+          <span
+            role="status"
+            aria-label="Размер текста"
+            className="flex w-7.5 items-center justify-center text-[12.5px] tabular-nums"
+          >
+            {size}
+          </span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="Увеличить текст"
+                  disabled={size >= (FONT_SIZES.at(-1) ?? 0)}
+                  className="flex w-5 items-center justify-center border-input border-l text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  onClick={() => stepSize(1)}
+                />
+              }
+            >
+              <Icon icon={IconPlus} className="size-2.5" stroke={3} />
+            </TooltipTrigger>
+            <TooltipContent>
+              Больше <Kbd>⇧⌘.</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        </div>
+        <span aria-hidden className="mr-0.75 h-4.5 w-px bg-border" />
         <Tool label="Жирный" keys="⌘B" active={marks.b} onClick={exec("bold")}>
           <span className="font-bold">Ж</span>
         </Tool>

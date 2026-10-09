@@ -68,6 +68,7 @@ import {
   colorToCss,
   DEFAULT_STYLE,
   type FillStyle,
+  FONT_SIZES,
   FONT_STACKS,
   type FontFamily,
   type GradientDirection,
@@ -133,8 +134,6 @@ const FONT_ITEMS: { value: FontFamily; label: string }[] = [
   { value: "mono", label: "Моноширинный" },
   { value: "serif", label: "С засечками" },
 ];
-
-const FONT_SIZES = [10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96];
 
 type IconType = typeof IconLine;
 

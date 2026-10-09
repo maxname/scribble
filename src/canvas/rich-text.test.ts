@@ -74,7 +74,7 @@ describe("links", () => {
 describe("layoutRich", () => {
   // Every character is 10px wide, bold 12px.
   const measure = (text: string, marks: { b?: true }) => text.length * (marks.b ? 12 : 10);
-  const options = { fontSize: 10, lineHeight: 12, measure };
+  const options = { fontSize: 10, spacing: 1.2, measure };
 
   it("wraps words and merges same-marked pieces on a line", () => {
     const layout = layoutRich([{ runs: [{ text: "ab cd" }, { text: " ef", b: true }] }], {
@@ -106,6 +106,26 @@ describe("layoutRich", () => {
     expect(layout.lines.map((line) => line.marker?.text)).toEqual(["1.", "2.", undefined, "1."]);
     expect(layout.lines[0]?.segments[0]?.x).toBe(14);
     expect(layout.lines[0]?.width).toBe(44);
+  });
+
+  it("gives lines with bigger text more height and one baseline", () => {
+    const layout = layoutRich(
+      [{ runs: [{ text: "big", size: 20 }, { text: " small" }] }, { runs: [] }],
+      {
+        ...options,
+        width: 200,
+      },
+    );
+    const [first, empty] = layout.lines;
+    // Default metrics: ascent 0.8, descent 0.2 of the size.
+    expect(first).toMatchObject({ height: 24, baseline: 18 });
+    expect(first?.segments.map((s) => [s.text, s.fontSize, s.y])).toEqual([
+      ["big", 20, 0],
+      [" small", 10, 9],
+    ]);
+    // The empty line after keeps the size the text ended with.
+    expect(empty?.height).toBe(12);
+    expect(layout.height).toBe(36);
   });
 
   it("keeps empty paragraphs as empty lines", () => {
