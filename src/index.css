@@ -185,3 +185,34 @@
     @apply font-sans;
   }
 }
+
+/* The block text editor over the canvas (editor.ts startRichEditing): laid
+   out like the canvas draws formatted text (rich-text.ts, render.ts) — print
+   colours, list indent 1.4em, code 0.9em mono on a warm patch, blue links. */
+@layer components {
+  .rich-editor ul,
+  .rich-editor ol {
+    margin: 0;
+    padding-left: 1.4em;
+  }
+  .rich-editor ul {
+    list-style: disc;
+  }
+  .rich-editor ol {
+    list-style: decimal;
+  }
+  .rich-editor code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    background: #f2efed;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+  .rich-editor a {
+    color: #1d4ed8;
+    text-decoration: underline;
+  }
+  .rich-editor ::selection {
+    background: color-mix(in oklab, var(--ring) 26%, transparent);
+  }
+}

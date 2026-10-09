@@ -53,6 +53,7 @@ import {
   type StyledNode,
   setOrder,
   updateNode,
+  updateNodeRich,
   updateNodeStyle,
   updateNodeText,
 } from "./doc";
@@ -125,6 +126,8 @@ import {
   subtractBox,
 } from "./polyline";
 import { LABEL_FONTS, NodeView } from "./render";
+import { richFromDom, richToHtml } from "./rich-dom";
+import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import {
   groupDelta,
   marqueeBox,
@@ -195,6 +198,8 @@ export interface EditorState {
   tool: Tool;
   selection: Selection | null;
   zoom: number;
+  // A label being edited; `rich`: a block's, with the formatting toolbar.
+  editing: { id: string; rich: boolean } | null;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -420,7 +425,8 @@ export class CanvasEditor {
   // Repeated pastes of the same data cascade by one more grid step each.
   private lastPaste = "";
   private pasteStep = 0;
-  private textarea: HTMLTextAreaElement | null = null;
+  // A block's text is edited with formatting in a contenteditable element.
+  private textarea: HTMLTextAreaElement | HTMLDivElement | null = null;
   private history: History | null = null;
   // Shape a line end would attach to (highlighted while drawing/dragging ends).
   private connectTarget: ConnectTarget | null = null;
@@ -741,6 +747,24 @@ export class CanvasEditor {
         updateNode(this.doc, nodeId, { groups: chain });
       }
     });
+  }
+
+  // The address of the link under a world point (topmost block first).
+  private linkAt(world: Point): string | null {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const links = this.shapes.get((this.nodes[i] as StyledNode).id)?.links ?? [];
+      for (const { box, href } of links) {
+        if (
+          world.x >= box.x &&
+          world.x <= box.x + box.width &&
+          world.y >= box.y &&
+          world.y <= box.y + box.height
+        ) {
+          return href;
+        }
+      }
+    }
+    return null;
   }
 
   // The ids a click on `node` selects: its group's members (the outermost
@@ -1460,6 +1484,9 @@ export class CanvasEditor {
           }
         : null,
       zoom: this.camera.zoom,
+      editing: this.editingId
+        ? { id: this.editingId, rich: this.textarea instanceof HTMLDivElement }
+        : null,
       canUndo: !this.options.readOnly && (this.history?.canUndo ?? false),
       canRedo: !this.options.readOnly && (this.history?.canRedo ?? false),
     };
@@ -1656,6 +1683,10 @@ export class CanvasEditor {
     this.selectedIds = [id];
     this.editingId = id;
     this.history?.step(); // the whole editing session is one step
+    if (node.type === "rect" || node.type === "ellipse" || node.type === "triangle") {
+      this.startRichEditing(node);
+      return;
+    }
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Текст фигуры");
     textarea.spellcheck = false;
@@ -1708,6 +1739,96 @@ export class CanvasEditor {
     this.emit();
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  }
+
+  // A block's label: formatted text in a contenteditable element, read back
+  // into paragraphs on every change (the page's toolbar formats it).
+  private startRichEditing(node: StyledNode): void {
+    const editable = document.createElement("div");
+    editable.contentEditable = "true";
+    editable.setAttribute("role", "textbox");
+    editable.setAttribute("aria-multiline", "true");
+    editable.setAttribute("aria-label", "Текст блока");
+    editable.className = "rich-editor";
+    editable.spellcheck = false;
+    editable.innerHTML = richToHtml(node.rich ?? richFromPlain(node.text));
+    Object.assign(editable.style, {
+      position: "absolute",
+      margin: "0",
+      padding: "0",
+      border: "none",
+      outline: "none",
+      background: "transparent",
+      whiteSpace: "pre-wrap",
+      overflowWrap: "anywhere",
+      zIndex: "1",
+    });
+    editable.addEventListener("input", () => this.commitRichEdit());
+    editable.addEventListener("keydown", (event) => {
+      // Esc or ⌘/Ctrl+Enter leaves editing; Enter is a new line.
+      if (
+        !event.isComposing &&
+        (event.key === "Escape" || (event.key === "Enter" && (event.metaKey || event.ctrlKey)))
+      ) {
+        event.preventDefault();
+        this.finishEditing();
+      }
+    });
+    // Pasted text comes in plain (formatting from elsewhere is not ours).
+    editable.addEventListener("paste", (event) => {
+      event.preventDefault();
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      document.execCommand("insertText", false, text);
+    });
+    // Focus moving into the page's text toolbar (or its popovers) keeps editing.
+    editable.addEventListener("blur", (event) => {
+      const next = event.relatedTarget;
+      if (next instanceof Element && next.closest("[data-text-toolbar]")) {
+        return;
+      }
+      this.finishEditing();
+    });
+    this.textarea = editable;
+    this.host.appendChild(editable);
+    this.render();
+    this.emit();
+    editable.focus();
+    // Caret at the end.
+    const range = document.createRange();
+    range.selectNodeContents(editable);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
+  // Writes the block text being edited (after typing or a toolbar command).
+  commitRichEdit(): void {
+    const editable = this.textarea;
+    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    if (!(editable instanceof HTMLDivElement) || !node) {
+      return;
+    }
+    const base = toCss(resolveTextColor(node.style, false));
+    const rich = richFromDom(editable, base);
+    updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
+    this.positionTextarea();
+  }
+
+  // The block text being edited with formatting (for the page's toolbar).
+  richEditingElement(): HTMLDivElement | null {
+    return this.textarea instanceof HTMLDivElement ? this.textarea : null;
+  }
+
+  // The block being edited, on screen (the toolbar goes above it).
+  editingScreenBox(): Box | null {
+    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    return node ? this.screenBox(nodeBounds(node)) : null;
+  }
+
+  // Ends text editing (the toolbar's Esc).
+  stopEditing(): void {
+    this.finishEditing();
   }
 
   private finishEditing(): void {
@@ -1948,6 +2069,16 @@ export class CanvasEditor {
     // A selected group is drawn as one box (its members are not outlined).
     const group = this.selectedGroupId();
     for (const node of group ? [] : nodes) {
+      if (node.id === this.editingId && this.textarea instanceof HTMLDivElement) {
+        // A block being edited: a 2px ring with a soft halo, no handles.
+        const b = this.screenBox(nodeBounds(node));
+        this.overlay
+          .roundRect(b.x - 4, b.y - 4, b.width + 8, b.height + 8, 8)
+          .stroke({ width: 4, color: this.ring, alpha: 0.16 })
+          .roundRect(b.x - 1, b.y - 1, b.width + 2, b.height + 2, 5)
+          .stroke({ width: 2, color: this.ring });
+        continue;
+      }
       if (node.type === "line") {
         const path = linePath(node).map((p) => worldToScreen(this.camera, p));
         // The outline stops at the label: its patch is outlined instead.
@@ -2006,11 +2137,15 @@ export class CanvasEditor {
       }
     }
     this.renderGroupChip(group && many ? { box: many, name: groupName(this.nodes, group) } : null);
+    // While a block's text is edited its hint sits there instead.
+    const editingBlock = this.editingId !== null && this.textarea instanceof HTMLDivElement;
     this.renderSizeChip(
-      many ??
-        (shapes.length === nodes.length && shapes.length > 0
-          ? unionBounds(shapes.map(nodeBounds))
-          : null),
+      editingBlock
+        ? null
+        : (many ??
+            (shapes.length === nodes.length && shapes.length > 0
+              ? unionBounds(shapes.map(nodeBounds))
+              : null)),
       many ? MULTI_PAD : 1,
       many && !group
         ? countLabel(selectedUnits(this.nodes, this.selectedIds, this.context).length)
@@ -2644,6 +2779,11 @@ export class CanvasEditor {
         start: screen,
         camera: this.camera,
       };
+    } else if ((event.metaKey || event.ctrlKey) && this.linkAt(world)) {
+      // ⌘/Ctrl+click on a link in a block's text opens it (viewers too).
+      window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      return;
     } else if (this.options.readOnly) {
       // Viewers can only look around: dragging pans.
       this.interaction = {

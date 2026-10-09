@@ -39,6 +39,7 @@ import {
   PATTERN_SPACING,
   roundedPolyline,
 } from "./outline";
+import { CODE_SCALE, layoutRich, type RichMarks, type RichParagraph } from "./rich-text";
 import {
   canvasBackground,
   colorAlpha,
@@ -96,6 +97,9 @@ const SHADOWS: Record<"shape" | "frame", ShadowLook> = {
   frame: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
 };
 const SHADOW_COLOR = 0x000000;
+// Links in formatted labels, and the patch behind inline code (print colours).
+const LINK_COLOR = 0x1d4ed8;
+const CODE_BACKGROUND = 0xf2efed;
 // The patch under a line's label (world px): rounded, with a hairline border.
 const LABEL_PATCH_RADIUS = 4;
 const LABEL_PATCH_BORDER = 0xe3dedc;
@@ -139,6 +143,11 @@ export class NodeView {
   private readonly label = new Text({ text: "" });
   private readonly underline = new Graphics();
   private readonly labelBackground = new Graphics();
+  // Formatted labels: highlights and code backgrounds, the text pieces, then
+  // underlines and strikethroughs.
+  private readonly richBackground = new Graphics();
+  private readonly richText = new Container();
+  private readonly richLines = new Graphics();
   private readonly icons = new Container();
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
@@ -152,6 +161,8 @@ export class NodeView {
   labelRect: Box | null = null;
   // A line label's patch (world), for the selection drawn round it.
   labelPatch: Box | null = null;
+  // Links in a formatted label (world boxes), for ⌘/Ctrl+click.
+  links: { box: Box; href: string }[] = [];
   private labelKey = "";
   private iconKey = "";
 
@@ -165,6 +176,9 @@ export class NodeView {
       this.labelBackground,
       this.underline,
       this.label,
+      this.richBackground,
+      this.richText,
+      this.richLines,
       this.icons,
     );
   }
@@ -245,11 +259,17 @@ export class NodeView {
   ): void {
     this.underline.clear();
     this.labelBackground.clear();
+    this.clearRich();
     this.labelRect = null;
     this.labelPatch = null;
     // A frame's text is its name, drawn above it by the editor (screen size).
     if (node.text.trim() === "" || hidden || node.type === "frame") {
       this.label.visible = false;
+      return;
+    }
+    if (node.rich && node.type !== "line") {
+      this.label.visible = false;
+      this.drawRich(node, node.rich, dark, resolution);
       return;
     }
     this.label.visible = true;
@@ -309,6 +329,134 @@ export class NodeView {
       }
       this.underline.stroke({ width: Math.max(1, style.fontSize / 14), color });
     }
+  }
+
+  private clearRich(): void {
+    this.richBackground.clear();
+    this.richLines.clear();
+    for (const child of this.richText.removeChildren()) {
+      child.destroy();
+    }
+    this.links = [];
+  }
+
+  // A formatted label: laid out by `layoutRich` in the label box, each piece
+  // of a line with its own marks.
+  private drawRich(
+    node: StyledNode & { type: Exclude<StyledNode["type"], "line"> },
+    rich: readonly RichParagraph[],
+    dark: boolean,
+    resolution: number,
+  ): void {
+    const { style } = node;
+    const box = labelBox(
+      node,
+      node.icons?.length ?? 0,
+      style.iconSize,
+      style.iconCorner,
+      style.iconFlow,
+    );
+    const base = resolveTextColor(style, dark);
+    const lineHeight = style.fontSize * LINE_HEIGHT;
+    const styles = new Map<string, TextStyle>();
+    const styleFor = (marks: RichMarks, fill: number) => {
+      const key = `${marks.code ? 1 : 0}${marks.b ? 1 : 0}${marks.i ? 1 : 0}${fill}`;
+      let textStyle = styles.get(key);
+      if (!textStyle) {
+        textStyle = new TextStyle({
+          fontFamily: FONT_STACKS[marks.code ? "mono" : style.fontFamily],
+          fontSize: marks.code ? style.fontSize * CODE_SCALE : style.fontSize,
+          fontWeight: marks.b || style.bold ? "600" : "400",
+          fontStyle: marks.i || style.italic ? "italic" : "normal",
+          fill,
+          lineHeight,
+        });
+        styles.set(key, textStyle);
+      }
+      return textStyle;
+    };
+    const layout = layoutRich(rich, {
+      width: box.width,
+      fontSize: style.fontSize,
+      lineHeight,
+      measure: (text, marks) => CanvasTextMetrics.measureText(text, styleFor(marks, base)).width,
+    });
+    const origin = blockOrigin(
+      box,
+      layout.width,
+      layout.height,
+      style.textAlign,
+      style.verticalAlign,
+    );
+    const alpha = colorAlpha(style.textColor);
+    const thickness = Math.max(1, style.fontSize / 14);
+    for (const line of layout.lines) {
+      const offset =
+        style.textAlign === "left"
+          ? 0
+          : style.textAlign === "right"
+            ? layout.width - line.width
+            : (layout.width - line.width) / 2;
+      const left = origin.x + offset;
+      const top = origin.y + line.y;
+      const baseline = top + lineHeight / 2 + style.fontSize * 0.45;
+      if (line.marker) {
+        const marker = new Text({ text: line.marker.text, style: styleFor({}, base) });
+        marker.resolution = resolution;
+        marker.alpha = alpha;
+        marker.position.set(left + line.marker.x - line.marker.width, top);
+        this.richText.addChild(marker);
+      }
+      for (const segment of line.segments) {
+        const fill = segment.color
+          ? resolveColor(segment.color, dark)
+          : segment.href
+            ? LINK_COLOR
+            : base;
+        const x = left + segment.x;
+        if (segment.bg || segment.code) {
+          const height = segment.code ? style.fontSize * 1.15 : lineHeight;
+          this.richBackground
+            .roundRect(
+              x - (segment.code ? 2 : 0),
+              top + (lineHeight - height) / 2,
+              segment.width + (segment.code ? 4 : 0),
+              height,
+              segment.code ? 3 : 2,
+            )
+            .fill(
+              segment.bg
+                ? { color: resolveColor(segment.bg, dark), alpha: colorAlpha(segment.bg) }
+                : CODE_BACKGROUND,
+            );
+        }
+        const text = new Text({ text: segment.text, style: styleFor(segment, fill) });
+        text.resolution = resolution;
+        text.alpha = segment.color ? colorAlpha(segment.color) : alpha;
+        text.position.set(x, top);
+        this.richText.addChild(text);
+        if (segment.u || segment.href || (style.underline && !segment.code)) {
+          this.richLines
+            .moveTo(x, baseline)
+            .lineTo(x + segment.width, baseline)
+            .stroke({ width: thickness, color: fill });
+        }
+        if (segment.s) {
+          const middle = top + lineHeight / 2 + style.fontSize * 0.08;
+          this.richLines
+            .moveTo(x, middle)
+            .lineTo(x + segment.width, middle)
+            .stroke({ width: thickness, color: fill });
+        }
+        if (segment.href) {
+          this.links.push({
+            box: { x, y: top, width: segment.width, height: lineHeight },
+            href: segment.href,
+          });
+        }
+      }
+    }
+    this.labelRect = { x: origin.x, y: origin.y, width: layout.width, height: layout.height };
   }
 
   private drawShape(node: StyledNode, dark: boolean, gaps: readonly Gap[]): void {

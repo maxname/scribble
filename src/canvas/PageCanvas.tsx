@@ -44,6 +44,7 @@ import { ProjectStylePanel } from "./ProjectStylePanel";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
+import { TextToolbar } from "./TextToolbar";
 
 // Shown only while the page is not synced (when it is, there is no pill).
 const STATUS: Record<"connecting" | "disconnected", string> = {
@@ -140,6 +141,7 @@ export function PageCanvas({
     tool: "select",
     selection: null,
     zoom: 1,
+    editing: null,
     canUndo: false,
     canRedo: false,
   });
@@ -316,6 +318,10 @@ export function PageCanvas({
             onDelete={() => editorRef.current?.deleteSelection()}
           />
         </ContextMenu>
+
+        {state.editing?.rich && editorRef.current && (
+          <TextToolbar key={state.editing.id} editor={editorRef.current} />
+        )}
 
         <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
           {readOnly && status === "synced" && <StatusPill>Только просмотр</StatusPill>}

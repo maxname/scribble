@@ -1,0 +1,259 @@
+// Formatted text in the browser's editable HTML and back (the block text
+// editor is a contenteditable element formatted with the browser's own
+// commands). Whatever HTML ends up there (typed, pasted, made by commands) is
+// read back into rich-text.ts paragraphs, keeping only what they can say.
+import {
+  normalizeRich,
+  type RichMarks,
+  type RichParagraph,
+  type RichRun,
+  safeHref,
+} from "./rich-text";
+
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function runHtml(run: RichRun): string {
+  let html = escapeHtml(run.text);
+  if (run.code) html = `<code>${html}</code>`;
+  if (run.b) html = `<b>${html}</b>`;
+  if (run.i) html = `<i>${html}</i>`;
+  if (run.u) html = `<u>${html}</u>`;
+  if (run.s) html = `<s>${html}</s>`;
+  const css = [run.color && `color: ${run.color}`, run.bg && `background-color: ${run.bg}`].filter(
+    Boolean,
+  );
+  if (css.length > 0) html = `<span style="${css.join("; ")}">${html}</span>`;
+  if (run.href) html = `<a href="${escapeHtml(run.href)}">${html}</a>`;
+  return html;
+}
+
+// The editable HTML for paragraphs: a <div> per line, list items in <ul>/<ol>.
+export function richToHtml(paragraphs: readonly RichParagraph[]): string {
+  let html = "";
+  let open: "bullet" | "number" | null = null;
+  const close = () => {
+    if (open) html += open === "bullet" ? "</ul>" : "</ol>";
+    open = null;
+  };
+  for (const paragraph of paragraphs) {
+    const content = paragraph.runs.map(runHtml).join("") || "<br>";
+    if (paragraph.list) {
+      if (open !== paragraph.list) {
+        close();
+        html += paragraph.list === "bullet" ? "<ul>" : "<ol>";
+        open = paragraph.list;
+      }
+      html += `<li>${content}</li>`;
+    } else {
+      close();
+      html += `<div>${content}</div>`;
+    }
+  }
+  close();
+  return html;
+}
+
+// "rgb(29, 78, 216)" / "#1D4ED8" → "#1d4ed8"; null for none/transparent.
+export function cssColorToHex(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const v = value.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}([0-9a-f]{2})?$/.test(v)) return v;
+  if (/^#[0-9a-f]{3}$/.test(v)) {
+    return `#${[...v.slice(1)].map((c) => c + c).join("")}`;
+  }
+  const match = v.match(/^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+%?))?\s*\)$/);
+  if (!match) return null;
+  const [r, g, b] = [match[1], match[2], match[3]].map((n) => Math.min(255, Number(n)));
+  const alphaText = match[4];
+  const alpha = alphaText
+    ? alphaText.endsWith("%")
+      ? Number(alphaText.slice(0, -1)) / 100
+      : Number(alphaText)
+    : 1;
+  if (alpha === 0) return null;
+  const hex = (n: number) => Math.round(n).toString(16).padStart(2, "0");
+  return `#${hex(r as number)}${hex(g as number)}${hex(b as number)}${alpha < 1 ? hex(alpha * 255) : ""}`;
+}
+
+const BLOCKS = new Set([
+  "div",
+  "p",
+  "li",
+  "ul",
+  "ol",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "blockquote",
+  "pre",
+]);
+
+// The marks an element adds to the text inside it.
+function elementMarks(el: HTMLElement, marks: RichMarks, base: string): RichMarks {
+  const next: RichMarks = { ...marks };
+  const tag = el.tagName.toLowerCase();
+  if (tag === "b" || tag === "strong") next.b = true;
+  if (tag === "i" || tag === "em") next.i = true;
+  if (tag === "u" || tag === "ins") next.u = true;
+  if (tag === "s" || tag === "strike" || tag === "del") next.s = true;
+  if (tag === "code" || tag === "kbd" || tag === "samp" || tag === "tt") next.code = true;
+  if (tag === "a") {
+    const href = safeHref(el.getAttribute("href"));
+    if (href) next.href = href;
+  }
+  if (tag === "font") {
+    const color = cssColorToHex(el.getAttribute("color"));
+    if (color) next.color = color;
+  }
+  const style = el.style;
+  const weight = style.fontWeight;
+  if (weight === "bold" || weight === "bolder" || Number(weight) >= 600) next.b = true;
+  if (weight === "normal" || (Number(weight) > 0 && Number(weight) < 600)) delete next.b;
+  if (style.fontStyle === "italic") next.i = true;
+  const decoration = `${style.textDecorationLine} ${style.textDecoration}`;
+  if (decoration.includes("underline")) next.u = true;
+  if (decoration.includes("line-through")) next.s = true;
+  const color = cssColorToHex(style.color);
+  if (color) next.color = color;
+  const bg = cssColorToHex(style.backgroundColor);
+  if (bg) next.bg = bg;
+  // The label's own colour is no mark (the «Обычный» swatch sets it).
+  if (next.color && next.color === base.toLowerCase()) delete next.color;
+  return next;
+}
+
+// Paragraphs from the editable element; `base` is the label's colour (as
+// #rrggbb), which is not stored as a mark.
+export function richFromDom(root: HTMLElement, base: string): RichParagraph[] {
+  const paragraphs: RichParagraph[] = [{ runs: [] }];
+  let current = paragraphs[0] as RichParagraph;
+  let pending = false;
+  const newLine = (list?: "bullet" | "number") => {
+    current = { ...(list && { list }), runs: [] };
+    paragraphs.push(current);
+    pending = false;
+  };
+  const visit = (node: Node, marks: RichMarks, list: "bullet" | "number" | undefined) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.nodeValue ?? "").replace(/ /g, " ").replace(/[\r\n]+/g, " ");
+      if (!text) return;
+      if (pending) newLine(list);
+      current.runs.push({ ...marks, text });
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "br") {
+      // A <br> alone (or last) in a line only keeps the line open.
+      const last = !el.nextSibling;
+      if (pending) newLine(list);
+      else if (!last) newLine(list);
+      return;
+    }
+    if (tag === "script" || tag === "style") return;
+    const block = BLOCKS.has(tag);
+    const inner = tag === "ul" ? "bullet" : tag === "ol" ? "number" : list;
+    if (block && tag !== "ul" && tag !== "ol") {
+      if (current.runs.length > 0 || pending) newLine(tag === "li" ? inner : undefined);
+      else if (tag === "li") current.list = inner;
+    }
+    const nextMarks = elementMarks(el, marks, base);
+    for (const child of el.childNodes) visit(child, nextMarks, inner);
+    if (block) pending = true;
+  };
+  for (const child of root.childNodes) visit(child, {}, undefined);
+  return normalizeRich(paragraphs);
+}
+
+// --- commands the toolbar runs on the selection inside the editable ---
+
+function selectionRange(root: HTMLElement): Range | null {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  return root.contains(range.commonAncestorContainer) ? range : null;
+}
+
+function closestIn(node: Node | null, root: HTMLElement, tag: string): HTMLElement | null {
+  for (let at: Node | null = node; at && at !== root; at = at.parentNode) {
+    if (at.nodeType === Node.ELEMENT_NODE && (at as HTMLElement).tagName.toLowerCase() === tag) {
+      return at as HTMLElement;
+    }
+  }
+  return null;
+}
+
+function unwrap(el: HTMLElement): void {
+  const parent = el.parentNode;
+  if (!parent) return;
+  while (el.firstChild) parent.insertBefore(el.firstChild, el);
+  parent.removeChild(el);
+}
+
+// Inline code on the selection, or off when it is in code already.
+export function toggleCode(root: HTMLElement): void {
+  const range = selectionRange(root);
+  if (!range) return;
+  const inside = closestIn(range.commonAncestorContainer, root, "code");
+  if (inside) {
+    unwrap(inside);
+    return;
+  }
+  if (range.collapsed) return;
+  const fragment = range.extractContents();
+  for (const code of [...fragment.querySelectorAll("code")]) unwrap(code as HTMLElement);
+  const code = document.createElement("code");
+  code.appendChild(fragment);
+  range.insertNode(code);
+  const selection = window.getSelection();
+  const after = document.createRange();
+  after.selectNodeContents(code);
+  selection?.removeAllRanges();
+  selection?.addRange(after);
+}
+
+// The link the selection is in, if any.
+export function linkAt(root: HTMLElement): HTMLAnchorElement | null {
+  const range = selectionRange(root);
+  return range
+    ? (closestIn(range.commonAncestorContainer, root, "a") as HTMLAnchorElement | null)
+    : null;
+}
+
+export interface ActiveMarks {
+  b: boolean;
+  i: boolean;
+  u: boolean;
+  s: boolean;
+  code: boolean;
+  bullet: boolean;
+  number: boolean;
+  link: boolean;
+}
+
+// Which marks the selection has (the toolbar's pressed buttons).
+export function activeMarks(root: HTMLElement): ActiveMarks {
+  const range = selectionRange(root);
+  const state = (command: string) => {
+    try {
+      return document.queryCommandState(command);
+    } catch {
+      return false;
+    }
+  };
+  return {
+    b: !!range && state("bold"),
+    i: !!range && state("italic"),
+    u: !!range && state("underline"),
+    s: !!range && state("strikeThrough"),
+    code: !!range && closestIn(range.commonAncestorContainer, root, "code") !== null,
+    bullet: !!range && state("insertUnorderedList"),
+    number: !!range && state("insertOrderedList"),
+    link: !!range && closestIn(range.commonAncestorContainer, root, "a") !== null,
+  };
+}

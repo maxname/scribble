@@ -13,6 +13,7 @@ import {
 } from "./geometry";
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { MAX_BENDS } from "./polyline";
+import { parseRich, type RichParagraph } from "./rich-text";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
 // Page document layout (shared by everyone on the page):
@@ -24,16 +25,19 @@ import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 export const NODES = "nodes";
 export const ORDER = "order";
 
-// `text` is the shape's label ("" when none; lines have no label yet).
-export type StyledNode = CanvasNode & { style: NodeStyle; text: string };
+// `text` is the label's plain words ("" when none); blocks may also have
+// `rich`, the same words with formatting (rich-text.ts), drawn instead.
+export type StyledNode = CanvasNode & { style: NodeStyle; text: string; rich?: RichParagraph[] };
 export type NewNode = (Omit<ShapeNode, "id"> | Omit<LineNode, "id">) & {
   style?: Partial<NodeStyle>;
   text?: string;
+  rich?: RichParagraph[];
 };
 
 // Labels are short; the cap keeps a pasted novel from bloating the document.
 export const MAX_TEXT_LENGTH = 5000;
 const TEXT = "text";
+const RICH = "rich";
 export type GeometryPatch =
   | Partial<Omit<ShapeNode, "id" | "type">>
   | Partial<Omit<LineNode, "id" | "type">>;
@@ -54,11 +58,15 @@ const finite = (value: unknown): value is number =>
 export function parseNodeFields(id: string, get: (key: string) => unknown): StyledNode | null {
   const geometry = parseGeometry(id, get);
   const text = get(TEXT);
+  // Formatting is for blocks (not lines, not frame names).
+  const rich =
+    geometry && geometry.type !== "line" && geometry.type !== "frame" ? parseRich(get(RICH)) : null;
   return (
     geometry && {
       ...geometry,
       style: parseStyle(get),
       text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
+      ...(rich && { rich }),
     }
   );
 }
@@ -275,6 +283,29 @@ export function updateNodeStyle(doc: Y.Doc, id: string, patch: Partial<NodeStyle
 
 export function updateNodeText(doc: Y.Doc, id: string, text: string): void {
   writeFields(doc, id, { [TEXT]: text.slice(0, MAX_TEXT_LENGTH) });
+}
+
+// A block's label with formatting (null: plain), with its plain words.
+export function updateNodeRich(
+  doc: Y.Doc,
+  id: string,
+  rich: RichParagraph[] | null,
+  text: string,
+): void {
+  const map = nodesMap(doc).get(id);
+  if (!(map instanceof Y.Map)) {
+    return;
+  }
+  doc.transact(() => {
+    if (map.get(TEXT) !== text.slice(0, MAX_TEXT_LENGTH)) {
+      map.set(TEXT, text.slice(0, MAX_TEXT_LENGTH));
+    }
+    if (rich) {
+      if (JSON.stringify(map.get(RICH)) !== JSON.stringify(rich)) map.set(RICH, rich);
+    } else if (map.has(RICH)) {
+      map.delete(RICH);
+    }
+  });
 }
 
 function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): void {
