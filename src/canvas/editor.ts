@@ -1,4 +1,12 @@
-import { Application, Container, Graphics, Rectangle, Text, TextStyle } from "pixi.js";
+import {
+  Application,
+  CanvasTextMetrics,
+  Container,
+  Graphics,
+  Rectangle,
+  Text,
+  TextStyle,
+} from "pixi.js";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { type ArrangeOp, arrange } from "./arrange";
@@ -108,6 +116,7 @@ import {
   toCss,
 } from "./style";
 import {
+  ellipsize,
   LINE_HEIGHT,
   labelBox,
   lineLabelBox,
@@ -1382,13 +1391,30 @@ export class CanvasEditor {
       overflowWrap: "anywhere",
       zIndex: "1",
     });
+    // A frame's name is one line: Enter finishes it, pasted line breaks
+    // become spaces.
+    const oneLine = node.type === "frame";
+    if (oneLine) {
+      textarea.value = node.text.replace(/\s*\n\s*/g, " ");
+      textarea.style.whiteSpace = "pre";
+    }
     textarea.addEventListener("input", () => {
+      if (oneLine && /\n/.test(textarea.value)) {
+        const at = textarea.selectionStart;
+        textarea.value = textarea.value.replace(/\n/g, " ");
+        textarea.setSelectionRange(at, at);
+      }
       updateNodeText(this.doc, id, textarea.value);
       this.positionTextarea();
     });
     textarea.addEventListener("keydown", (event) => {
-      // Esc or ⌘/Ctrl+Enter leaves editing; plain Enter is a new line.
-      if (event.key === "Escape" || (event.key === "Enter" && (event.metaKey || event.ctrlKey))) {
+      // Esc or ⌘/Ctrl+Enter leaves editing; plain Enter is a new line
+      // (in a frame's name it leaves editing too).
+      if (
+        event.key === "Escape" ||
+        (event.key === "Enter" && (oneLine || event.metaKey || event.ctrlKey))
+      ) {
+        if (event.isComposing) return;
         event.preventDefault();
         this.finishEditing();
       }
@@ -1534,8 +1560,6 @@ export class CanvasEditor {
             ? FRAME_LABEL_COLOR.dark
             : FRAME_LABEL_COLOR.light;
       const fontWeight = selected || dropping ? "600" : "500";
-      const name = frame.text.trim().split("\n")[0] || "Фрейм";
-      if (text.text !== name) text.text = name;
       if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
         text.style = new TextStyle({
           fontFamily: FONT_STACKS.sans,
@@ -1544,10 +1568,17 @@ export class CanvasEditor {
           fill,
         });
       }
+      // No wider than the frame on screen, so neighbours' names never overlap.
+      const name = this.fitFrameLabel(
+        frame.text.trim().split("\n")[0] || "Фрейм",
+        frame.width * this.camera.zoom,
+        text.style,
+      );
+      if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
       text.position.set(corner.x, corner.y - text.height - FRAME_LABEL_GAP);
-      text.visible = frame.id !== this.editingId;
+      text.visible = frame.id !== this.editingId && name !== "";
       if (dropping && text.visible) {
         this.frameLabelChip
           .roundRect(text.x - 8, text.y - (20 - text.height) / 2 - 2, text.width + 16, 20, 5)
@@ -1559,6 +1590,24 @@ export class CanvasEditor {
       }
     }
     this.frameLabelRects = rects;
+  }
+
+  // A frame's name cut with an ellipsis to `maxWidth` screen px (cached:
+  // labels are refitted on every zoom step).
+  private readonly frameLabelFits = new Map<string, string>();
+  private fitFrameLabel(name: string, maxWidth: number, style: TextStyle): string {
+    const key = `${style.fontWeight}|${Math.floor(maxWidth)}|${name}`;
+    let fitted = this.frameLabelFits.get(key);
+    if (fitted === undefined) {
+      if (this.frameLabelFits.size > 2000) this.frameLabelFits.clear();
+      fitted = ellipsize(
+        name,
+        Math.floor(maxWidth),
+        (s) => CanvasTextMetrics.measureText(s, style).width,
+      );
+      this.frameLabelFits.set(key, fitted);
+    }
+    return fitted;
   }
 
   private renderSelection(): void {

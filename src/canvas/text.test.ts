@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ShapeNode } from "./geometry";
 import {
   blockOrigin,
+  ellipsize,
   ICON_GAP,
   iconBoxes,
   labelBox,
@@ -181,5 +182,24 @@ describe("icons in shapes", () => {
     expect(labelBox(rect, 0, 24, "bottom-right")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
     expect(labelBox(rect, 2, 24, "bottom-right")).toEqual({ x: 8, y: 8, width: 184, height: 76 });
     expect(labelBox(rect, 2, 24, "top-left")).toEqual({ x: 8, y: 36, width: 184, height: 76 });
+  });
+});
+
+describe("ellipsize", () => {
+  // One unit per character.
+  const measure = (s: string) => s.length;
+
+  it("keeps text that fits", () => {
+    expect(ellipsize("Платежи", 7, measure)).toBe("Платежи");
+  });
+
+  it("cuts with an ellipsis, without a space before it", () => {
+    expect(ellipsize("Платёжный шлюз", 8, measure)).toBe("Платёжн…");
+    expect(ellipsize("Платёжный шлюз", 11, measure)).toBe("Платёжный…");
+  });
+
+  it("gives nothing when not even a letter fits", () => {
+    expect(ellipsize("Шлюз", 1, measure)).toBe("");
+    expect(ellipsize("Шлюз", 2, measure)).toBe("Ш…");
   });
 });

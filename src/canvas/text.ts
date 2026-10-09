@@ -263,3 +263,24 @@ export function lineLabelBox(path: readonly Point[], t = 0.5, offset = 0): Box {
   const m = { x: point.x + normal.x * offset, y: point.y + normal.y * offset };
   return { x: m.x - LINE_LABEL_WIDTH / 2, y: m.y, width: LINE_LABEL_WIDTH, height: 0 };
 }
+
+// `text` cut to fit `maxWidth` with an ellipsis ("Платёжный шл…"), as measured
+// by `measure`; "" when not even the first letter and the ellipsis fit.
+export function ellipsize(text: string, maxWidth: number, measure: (s: string) => number): string {
+  if (measure(text) <= maxWidth) {
+    return text;
+  }
+  const chars = [...text];
+  let lo = 0;
+  let hi = chars.length - 1;
+  // The longest prefix that fits with the ellipsis.
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (measure(`${chars.slice(0, mid).join("").trimEnd()}…`) <= maxWidth) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo === 0 ? "" : `${chars.slice(0, lo).join("").trimEnd()}…`;
+}
