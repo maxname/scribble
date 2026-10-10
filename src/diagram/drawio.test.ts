@@ -1,6 +1,6 @@
 import { deflateSync, strToU8 } from "fflate";
 import { describe, expect, it } from "vitest";
-import { imageDataUrl, labelText, parseDrawio } from "./drawio";
+import { imageDataUrl, labelText, parseDrawio, stencilShape } from "./drawio";
 
 const model = `<mxGraphModel><root>
   <mxCell id="0"/><mxCell id="1" parent="0"/>
@@ -54,7 +54,7 @@ describe("parseDrawio", () => {
       box: "box:box",
       labelTop: true,
     });
-    expect(page?.unknown).toEqual(["AWS Lambda"]);
+    expect(page?.unknown).toEqual([{ label: "AWS Lambda", shape: "mxgraph.aws4.lambda" }]);
     expect(page?.images).toBe(1);
     expect(page?.diagram.nodes.find((n) => n.id === "logo")?.image).toBe(
       "data:image/png;base64,iVBORw0KGgo=",
@@ -104,5 +104,44 @@ describe("imageDataUrl", () => {
       "data:image/svg+xml,%3Csvg%3E%3C/svg%3E",
     );
     expect(imageDataUrl("https://example.com/a.png")).toBeUndefined();
+  });
+});
+
+describe("stencilShape", () => {
+  const pack = (xml: string) =>
+    btoa(String.fromCharCode(...deflateSync(strToU8(encodeURIComponent(xml)))));
+  const path = (body: string) =>
+    `<shape strokewidth="inherit"><foreground>${body}<fillstroke/></foreground></shape>`;
+  it("sees plain forms drawn as stencils", () => {
+    expect(
+      stencilShape(
+        pack(
+          path(
+            '<path><move x="0" y="100"/><line x="100" y="100"/><line x="100" y="0"/><line x="0" y="0"/><line x="0" y="100"/></path>',
+          ),
+        ),
+      ),
+    ).toBe("rect");
+    expect(
+      stencilShape(
+        pack(
+          path(
+            '<path><move x="100" y="89.3"/><arc rx="50" ry="10.7" x="0" y="89.3"/><line x="0" y="10.7"/><arc rx="50" ry="10.7" x="100" y="10.7"/><line x="100" y="89.3"/></path><path><move x="0" y="10.7"/><arc rx="50" ry="10.7" x="100" y="10.7"/></path>',
+          ),
+        ),
+      ),
+    ).toBe("database");
+  });
+  it("leaves real drawings and broken data alone", () => {
+    expect(
+      stencilShape(
+        pack(
+          path(
+            '<path><move x="9.3" y="40"/><line x="8.6" y="40.8"/><arc rx="17" ry="9" x="2" y="48"/></path>',
+          ),
+        ),
+      ),
+    ).toBeNull();
+    expect(stencilShape("not base64!")).toBeNull();
   });
 });

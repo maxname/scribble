@@ -13,7 +13,8 @@ export interface DrawioPage {
   name: string;
   diagram: Diagram;
   // Labels of shapes that became rectangles (no similar form in scribble).
-  unknown: string[];
+  // Shapes scribble has no form for (drawn as rectangles): label, draw.io shape.
+  unknown: { label: string; shape: string }[];
   // Embedded pictures (data URLs) by node id.
   images: number;
 }
@@ -46,12 +47,53 @@ function styleOf(style: string): Record<string, string> & { _first?: string } {
   return out;
 }
 
+// A stencil (a shape drawn inline, compressed — files converted from Visio
+// are full of them) that is really a plain form: a rectangle, an ellipse or
+// a cylinder in the stencil's 0…100 box; null for real drawings.
+export function stencilShape(stencil: string): ShapeId | null {
+  const xml = inflate(stencil);
+  const root = xml ? parseXml(xml) : null;
+  if (!root) return null;
+  const paths = [...walk(root)].filter((el) => el.name === "path");
+  const first = paths[0];
+  if (!first) return null;
+  const ops = first.children;
+  const num = (el: XmlElement, key: string) => Number(el.attrs[key]);
+  const edge = (v: number) => Math.abs(v) < 0.5 || Math.abs(v - 100) < 0.5;
+  if (
+    paths.length === 1 &&
+    ops.every((op) => op.name === "move" || op.name === "line" || op.name === "close") &&
+    ops.filter((op) => op.name !== "close").length >= 4 &&
+    ops.every((op) => op.name === "close" || (edge(num(op, "x")) && edge(num(op, "y"))))
+  ) {
+    return "rect";
+  }
+  const arcs = ops.filter((op) => op.name === "arc");
+  if (arcs.length === 0 || !arcs.every((a) => Math.abs(num(a, "rx") - 50) < 0.5)) return null;
+  if (
+    paths.length === 1 &&
+    ops.every((op) => op.name === "move" || op.name === "arc" || op.name === "close")
+  ) {
+    return arcs.every((a) => Math.abs(num(a, "ry") - 50) < 0.5) ? "ellipse" : null;
+  }
+  const sides = ops.filter((op) => op.name === "line").map((op) => num(op, "x"));
+  return arcs.every((a) => num(a, "ry") <= 25) &&
+    sides.some((x) => x < 0.5) &&
+    sides.some((x) => x > 99.5)
+    ? "database"
+    : null;
+}
+
 // draw.io shape → scribble form; null for unknown ones.
 function shapeFor(style: Record<string, string> & { _first?: string }): ShapeId | null {
+  if (style.shape?.startsWith("stencil(")) return stencilShape(style.shape.slice(8, -1));
   const shape = (style.shape ?? style._first ?? "").toLowerCase();
   if (!shape || shape === "rounded" || shape === "whitespace" || shape === "html") return "rect";
   const table: [RegExp, ShapeId][] = [
-    [/^ellipse$|doubleellipse|flowchart\.on-page|flowchart\.start_1/, "ellipse"],
+    [
+      /^ellipse$|doubleellipse|sumellipse|orellipse|flowchart\.on-page|flowchart\.start_1/,
+      "ellipse",
+    ],
     [/^rhombus$|flowchart\.decision/, "decision"],
     [
       /cylinder|datastore|flowchart\.database|flowchart\.stored_data|flowchart\.direct_data/,
@@ -61,21 +103,24 @@ function shapeFor(style: Record<string, string> & { _first?: string }): ShapeId 
     [/hexagon|flowchart\.preparation/, "service"],
     [/^triangle$|flowchart\.extract|flowchart\.merge/, "triangle"],
     [/^process$|flowchart\.process|flowchart\.predefined/, "process"],
-    [/^document$|flowchart\.document|flowchart\.multi-document|^note$/, "document"],
+    [/^document$|flowchart\.document|flowchart\.multi-document|^note2?$/, "document"],
     [/flowchart\.terminator|^stadium$/, "terminator"],
     [/manualinput|flowchart\.manual_input|^parallelogram$/, "manual-input"],
     [/^trapezoid$|flowchart\.manual_operation/, "storage"],
-    [/umlactor|mxgraph\.basic\.person|^actor$/, "user"],
+    [/umlactor|mxgraph\.basic\.person|mxgraph\.c4\.person|^actor$/, "user"],
     [/^cube$|isocube|container/, "container"],
     [
-      /^card$|^rect$|^rectangle$|^label$|^swimlane$|^table$|^text$|^image$|^group$|^step$|^square$/,
+      /^card$|^line$|^rect$|^rectangle$|^label$|^swimlane$|^table$|^text$|^image$|^group$|^step$|^square$/,
       "rect",
     ],
-    [/mxgraph\.cisco\.routers|router/, "router"],
+    [/mxgraph\.cisco\.routers|router|gateway/, "router"],
     [/mxgraph\.(?:cisco|network)\.(?:switches|switch)|switch/, "switch"],
     [/firewall/, "firewall"],
     [/load_balancer|loadbalancer|elastic_load/, "balancer"],
-    [/mxgraph\.(?:cisco|network)\.(?:servers|server)|\.server$/, "server"],
+    [
+      /mxgraph\.(?:cisco|network)\.(?:servers|server)|\.server$|server_|_server|server_farm/,
+      "server",
+    ],
     [/laptop/, "laptop"],
     [/mobile|phone|iphone/, "phone"],
     [/pc$|desktop|monitor|workstation/, "computer"],
@@ -121,7 +166,7 @@ const hex = (value: string | undefined) => {
 
 function pageDiagram(model: XmlElement): Omit<DrawioPage, "name"> {
   const diagram = emptyDiagram();
-  const unknown: string[] = [];
+  const unknown: { label: string; shape: string }[] = [];
   let images = 0;
   const cells = [...walk(model)].filter(
     (el) => el.name === "mxCell" || el.name === "UserObject" || el.name === "object",
@@ -194,7 +239,7 @@ function pageDiagram(model: XmlElement): Omit<DrawioPage, "name"> {
       }
       let shape = shapeFor(style);
       if (!shape) {
-        unknown.push(label || style.shape || "фигура");
+        unknown.push({ label, shape: style.shape ?? style._first ?? "" });
         shape = "rect";
       }
       const image = style.image ? imageDataUrl(style.image) : undefined;

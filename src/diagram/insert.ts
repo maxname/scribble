@@ -1,7 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useAuth } from "react-oidc-context";
 import { useNavigate } from "react-router";
-import { useCreatePage, useUploadAssets } from "@/api/queries";
+import { useApi } from "@/api/ApiProvider";
+import { keys, useCreatePage, useUploadAssets } from "@/api/queries";
+import type { AssetRecord } from "@/api/types";
 import { useActivePage } from "@/canvas/active-page";
 import { addNode, type NewNode } from "@/canvas/doc";
 import { openPageDoc } from "@/collab/open-page";
@@ -32,6 +35,14 @@ async function toPng(blob: Blob): Promise<Blob> {
   }
 }
 
+// A short fingerprint of a picture's data URL (SHA-256, 16 hex digits).
+async function fingerprint(url: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+  return [...new Uint8Array(digest).slice(0, 8)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 export interface Prepared {
   nodes: { id: string; node: NewNode }[];
   width: number;
@@ -45,14 +56,19 @@ export function useDiagramInsert(projectId: string) {
   const createPage = useCreatePage(projectId);
   const uploadAssets = useUploadAssets(projectId);
   const navigate = useNavigate();
+  const api = useApi();
+  const queryClient = useQueryClient();
   const auth = useAuth();
   const token = useRef("");
   token.current = auth.user?.access_token ?? "";
 
-  // Data URL → library image id, for every picture in the diagrams. The
-  // library takes PNG and safe SVG up to 512 KB: other pictures (JPEG, GIF,
-  // WebP, big ones, SVGs it refuses) go in redrawn as PNG; one that still
-  // fails is left out (its block stays without it) and counted.
+  // Data URL → library image id, for every picture in the diagrams. Each
+  // goes in named after a fingerprint of its data («drawio-<hash>»), so a
+  // picture already in the library (an earlier or failed import of the same
+  // file) is reused, not uploaded again. The library takes PNG and safe SVG
+  // up to 512 KB: other pictures (JPEG, GIF, WebP, big ones, SVGs it refuses)
+  // go in redrawn as PNG; one that still fails is left out (its block stays
+  // without it) and counted.
   const uploadImages = async (
     diagrams: readonly Diagram[],
   ): Promise<{ ids: Map<string, string>; skipped: number }> => {
@@ -61,8 +77,22 @@ export function useDiagramInsert(projectId: string) {
     ];
     const ids = new Map<string, string>();
     let skipped = 0;
-    for (const [i, url] of urls.entries()) {
-      const name = `drawio-${i + 1}`;
+    if (urls.length === 0) return { ids, skipped };
+    const library = await queryClient.fetchQuery({
+      queryKey: keys.assets(projectId),
+      queryFn: () => api.get<AssetRecord[]>(`/projects/${projectId}/assets`),
+      staleTime: 0,
+    });
+    const byName = new Map(
+      library.map((asset) => [asset.name.replace(/\.(png|svg)$/i, ""), asset.id]),
+    );
+    for (const url of urls) {
+      const name = `drawio-${await fingerprint(url)}`;
+      const known = byName.get(name);
+      if (known) {
+        ids.set(url, known);
+        continue;
+      }
       const upload = async (blob: Blob) => {
         const svg = blob.type === "image/svg+xml";
         const file = new File([blob], `${name}.${svg ? "svg" : "png"}`, {
@@ -78,8 +108,10 @@ export function useDiagramInsert(projectId: string) {
           blob.size <= MAX_IMAGE_BYTES;
         let id = fits ? await upload(blob).catch(() => undefined) : undefined;
         if (!id) id = await upload(await toPng(blob));
-        if (id) ids.set(url, id);
-        else skipped++;
+        if (id) {
+          ids.set(url, id);
+          byName.set(name, id);
+        } else skipped++;
       } catch {
         skipped++;
       }

@@ -555,6 +555,18 @@ function DrawioPanel({
   const chosen = pages.filter((_, i) => picked.has(i));
   const total = chosen.reduce((s, p) => s + p.diagram.nodes.length, 0);
   const unknown = chosen.flatMap((p) => p.unknown);
+  // The unknown ones by kind, most common first: «нарисованная» for shapes
+  // drawn inline in the file (stencils), else the draw.io shape name.
+  const unknownKinds = [
+    ...unknown
+      .reduce((m, u) => {
+        const kind = u.shape.startsWith("stencil(")
+          ? "нарисованные в файле"
+          : u.shape.replace(/^mxgraph\./, "") || "без формы";
+        return m.set(kind, (m.get(kind) ?? 0) + 1);
+      }, new Map<string, number>())
+      .entries(),
+  ].sort((a, b) => b[1] - a[1]);
   const containers = chosen.reduce((s, p) => s + p.diagram.boxes.length, 0);
   const images = chosen.reduce((s, p) => s + p.images, 0);
   const chosenLinks = chosen.reduce((s, p) => s + p.diagram.edges.length, 0);
@@ -657,17 +669,21 @@ function DrawioPanel({
             <div className="flex flex-col rounded-[10px] border px-3 py-1.5">
               <Row
                 ok
-                title={`Фигуры · ${total - unknown.length} из ${total}`}
-                text="Прямоугольники, цилиндры, ромбы, облака → фигуры scribble"
+                title={`Фигуры · ${total}`}
+                text={
+                  unknown.length > 0
+                    ? `Перенесутся все; ${total - unknown.length} — в похожие формы scribble (БД, серверы, ромбы, облака…)`
+                    : "Перенесутся все — в похожие формы scribble (БД, серверы, ромбы, облака…)"
+                }
               />
               {unknown.length > 0 && (
                 <Row
                   ok={false}
                   title={`${plural(unknown.length, "фигура", "фигуры", "фигур")} → прямоугольник`}
-                  text={`${unknown
+                  text={`Похожей формы в scribble нет — останутся прямоугольниками с тем же текстом, цветом и размером: ${unknownKinds
                     .slice(0, 3)
-                    .map((u) => `«${u}»`)
-                    .join(", ")}${unknown.length > 3 ? "…" : ""} — в scribble нет похожей формы`}
+                    .map(([kind, n]) => `${kind} · ${n}`)
+                    .join(", ")}${unknownKinds.length > 3 ? "…" : ""}`}
                 />
               )}
               <Row
