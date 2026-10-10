@@ -45,6 +45,7 @@ import {
   shapeMap,
   sidePoint,
 } from "./connectors";
+import { drawExtent, overlaps, viewBox } from "./cull";
 import {
   addNode,
   deleteNode,
@@ -548,6 +549,9 @@ export class CanvasEditor {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.textResTimer) {
+      clearTimeout(this.textResTimer);
+    }
     this.setAwareness(null, null);
     this.images?.destroy();
     this.stopObserving?.();
@@ -1702,6 +1706,31 @@ export class CanvasEditor {
     return page;
   }
 
+  // Label sharpness for the zoom, settled: while the zoom keeps changing the
+  // labels keep the last one (scaled, briefly soft) instead of every label
+  // being redrawn on every wheel step; 150ms after it stops they catch up.
+  private textRes = 0;
+  private textResTimer: ReturnType<typeof setTimeout> | null = null;
+  private settledTextResolution(): number {
+    const wanted = textResolution(this.camera.zoom, window.devicePixelRatio || 1);
+    if (this.textRes === 0) {
+      this.textRes = wanted;
+    }
+    if (wanted !== this.textRes) {
+      if (this.textResTimer) {
+        clearTimeout(this.textResTimer);
+      }
+      this.textResTimer = setTimeout(() => {
+        this.textResTimer = null;
+        this.textRes = textResolution(this.camera.zoom, window.devicePixelRatio || 1);
+        if (!this.destroyed) {
+          this.render();
+        }
+      }, 150);
+    }
+    return this.textRes;
+  }
+
   private render(): void {
     if (!this.ready) {
       return;
@@ -1709,12 +1738,15 @@ export class CanvasEditor {
     // The diagram keeps its print colours in the dark theme (no inversion);
     // only the canvas, frame names and selection follow the theme.
     const dark = false;
-    const resolution = textResolution(this.camera.zoom, window.devicePixelRatio || 1);
+    const resolution = this.settledTextResolution();
     this.world.position.set(this.camera.x, this.camera.y);
     this.world.scale.set(this.camera.zoom);
     this.paintBackground();
     this.renderCursors();
 
+    // Only what can show on screen (plus a margin) is drawn and kept up to
+    // date; the rest is hidden and catches up when it comes into view.
+    const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
     for (const node of this.nodes) {
       alive.add(node.id);
@@ -1722,6 +1754,11 @@ export class CanvasEditor {
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
+      }
+      const visible = overlaps(drawExtent(node), onScreen);
+      view.root.visible = visible;
+      if (!visible) {
+        continue;
       }
       view.draw(node, dark, {
         textResolution: resolution,
