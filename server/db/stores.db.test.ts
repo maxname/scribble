@@ -398,6 +398,7 @@ describe("project import", () => {
                 height: 32,
                 parent: "f",
                 icons: ["i1", "lost"],
+                iconLooks: { i1: { badge: "circle", scale: 60 } },
               },
             ],
           },
@@ -431,6 +432,9 @@ describe("project import", () => {
     ]);
     const nodes = stateNodes(doc.rows[0]?.data as Buffer);
     expect(nodes.find((node) => node.id === "a")?.icons).toEqual([asset?.id, "lost"]);
+    expect(nodes.find((node) => node.id === "a")?.iconLooks).toEqual({
+      [asset?.id ?? ""]: { badge: "circle", scale: 60 },
+    });
     expect(await listPresets(pool, result.projectId)).toEqual([]);
     expect((await listColors(pool, result.projectId)).map((c) => c.color)).toEqual(["#e6eefb"]);
   });

@@ -41,6 +41,7 @@ spec:
             - { name: SCRIBBLE_COLLAB_URL, value: /collab }
             - { name: SCRIBBLE_OIDC_AUTHORITY, value: {{ include "scribble.oidcAuthority" . | quote }} }
             - { name: SCRIBBLE_OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }} }
+            - { name: SCRIBBLE_ICONIFY_URL, value: {{ .Values.web.iconifyUrl | quote }} }
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5

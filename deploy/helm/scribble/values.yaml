@@ -41,6 +41,9 @@ server:
 
 web:
   replicaCount: 1
+  # Icon search in the icon picker (Iconify's public API or your own copy);
+  # "" hides it, e.g. where browsers cannot reach the internet.
+  iconifyUrl: https://api.iconify.design
   resources:
     requests: { cpu: 20m, memory: 32Mi }
     limits: { memory: 128Mi }

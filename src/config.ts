@@ -12,6 +12,9 @@ export interface RuntimeConfig {
   collabUrl: string;
   oidcAuthority: string;
   oidcClientId: string;
+  // Iconify's API for searching icons by name ("" = the Iconify tab is
+  // hidden, e.g. where the browser cannot reach the internet).
+  iconifyUrl: string;
 }
 
 declare global {
@@ -33,4 +36,9 @@ export const config: RuntimeConfig = {
     import.meta.env.VITE_OIDC_AUTHORITY ??
     "http://localhost:8080/realms/scribble",
   oidcClientId: runtime.oidcClientId ?? import.meta.env.VITE_OIDC_CLIENT_ID ?? "scribble-web",
+  iconifyUrl: (
+    runtime.iconifyUrl ??
+    import.meta.env.VITE_ICONIFY_URL ??
+    "https://api.iconify.design"
+  ).replace(/\/+$/, ""),
 };

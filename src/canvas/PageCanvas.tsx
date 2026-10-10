@@ -14,6 +14,7 @@ import {
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "react-oidc-context";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
@@ -42,6 +43,7 @@ import { CanvasMenu } from "./CanvasMenu";
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
+import { loadIconStyle } from "./icon-style";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
 import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
@@ -113,6 +115,8 @@ export function PageCanvas({
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<CanvasEditor | null>(null);
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
+  const userIdRef = useRef<string | undefined>(undefined);
+  userIdRef.current = useAuth().user?.profile.sub;
   // The shape library popover and the quick insert (canvas px) are open.
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
@@ -180,6 +184,7 @@ export function PageCanvas({
         onExport: () => void savePngRef.current(),
         loadAsset: (id) => loadAsset.current(id),
         uploadImages: (files) => uploadImages.current(files),
+        iconStyle: () => loadIconStyle(userIdRef.current),
         onNotice: (message) => toast.info(message),
         onShapeLibrary: () => setLibraryOpen(true),
         onQuickInsert: (screen) => setQuickAt(screen),
@@ -576,8 +581,17 @@ export function PageCanvas({
           icons={
             state.selection?.types.some((type) => type !== "line" && type !== "frame")
               ? {
+                  scope: state.selection.ids.join(" "),
                   ids: state.selection.icons,
                   onChange: (ids) => editorRef.current?.setIcons(ids),
+                  looks: state.selection.iconLooks,
+                  uses: state.selection.iconUses,
+                  iconSize: state.selection.style.iconSize,
+                  block: { style: state.selection.style, text: state.selection.text },
+                  onLook: (id, look, everywhere) =>
+                    editorRef.current?.setIconLook(id, look, everywhere),
+                  onSize: (iconSize) => changeStyle({ iconSize }),
+                  onReplace: (from, to) => editorRef.current?.replaceIcon(from, to),
                 }
               : undefined
           }

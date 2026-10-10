@@ -9,6 +9,8 @@ import {
   GRADIENT_DIRECTIONS,
   ICON_CORNERS,
   ICON_FLOWS,
+  ICON_SIZE_MAX,
+  ICON_SIZE_MIN,
   ICON_SIZES,
   MAX_FONT_SIZE,
   MAX_LINE_HEIGHT,
@@ -31,6 +33,8 @@ export {
   GRADIENT_DIRECTIONS,
   ICON_CORNERS,
   ICON_FLOWS,
+  ICON_SIZE_MAX,
+  ICON_SIZE_MIN,
   ICON_SIZES,
   MAX_FONT_SIZE,
   MAX_LINE_HEIGHT,
@@ -54,7 +58,8 @@ export type Routing = (typeof ROUTINGS)[number];
 export type FontFamily = (typeof FONT_FAMILIES)[number];
 export type TextAlign = (typeof TEXT_ALIGNS)[number];
 export type VerticalAlign = (typeof VERTICAL_ALIGNS)[number];
-export type IconSize = (typeof ICON_SIZES)[number];
+// Usually one of ICON_SIZES; any whole number in ICON_SIZE_MIN..MAX.
+export type IconSize = number;
 export type IconCorner = (typeof ICON_CORNERS)[number];
 export type IconFlow = (typeof ICON_FLOWS)[number];
 
@@ -292,7 +297,7 @@ export function mixColors(a: number, b: number, amount: number): number {
   return ((r as number) << 16) | ((g as number) << 8) | (bl as number);
 }
 
-function luminance(color: number): number {
+export function luminance(color: number): number {
   const [r, g, b] = channels(color);
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
@@ -339,7 +344,9 @@ const isFontFamily = oneOf(FONT_FAMILIES);
 const isTextAlign = oneOf(TEXT_ALIGNS);
 const isVerticalAlign = oneOf(VERTICAL_ALIGNS);
 const isIconSize = (value: unknown): value is IconSize =>
-  (ICON_SIZES as readonly unknown[]).includes(value);
+  Number.isInteger(value) &&
+  (value as number) >= ICON_SIZE_MIN &&
+  (value as number) <= ICON_SIZE_MAX;
 const isIconCorner = oneOf(ICON_CORNERS);
 const isIconFlow = oneOf(ICON_FLOWS);
 const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";

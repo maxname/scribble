@@ -21,6 +21,7 @@ import {
 } from "pixi.js";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
+import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
 import {
   arrowHead,
@@ -52,10 +53,12 @@ import {
   colorAlpha,
   FONT_STACKS,
   type GradientDirection,
+  luminance,
   type NodeStyle,
   resolveColor,
   resolveGradientEnd,
   resolveTextColor,
+  toCss,
 } from "./style";
 import {
   blockOrigin,
@@ -83,8 +86,9 @@ export interface DrawOptions {
   hideLabel?: boolean;
   // Lines: where to break the stroke for lines crossing over it (`jumps.ts`).
   gaps?: readonly Gap[];
-  // Shapes' icons: the library image for an asset id (null while loading).
-  image?: (id: string) => Texture | null;
+  // Shapes' icons: the library image for an asset id (null while loading),
+  // filled with `color` (#rrggbb) when given.
+  image?: (id: string, color?: string) => Texture | null;
   // Lines: the colour under the label (the canvas, or the frame it is in),
   // for the patch that keeps the line from striking through the text.
   surface?: number;
@@ -241,7 +245,8 @@ export class NodeView {
   }
 
   // A shape's icons: a row of sprites from the icon corner (iconBoxes), each
-  // image fitted into its square keeping its proportions.
+  // image fitted into its square keeping its proportions — on its badge
+  // when it has one (icon-look.ts).
   private drawIcons(node: StyledNode, image: DrawOptions["image"]): void {
     if (node.type === "line" || !node.icons || !image) {
       if (this.iconKey !== "") {
@@ -252,33 +257,59 @@ export class NodeView {
     }
     const { iconSize, iconCorner, iconFlow } = node.style;
     const boxes = iconBoxes(node, node.icons.length, iconSize, iconCorner, iconFlow);
-    const textures = boxes.map((_, i) => image(node.icons?.[i] ?? ""));
-    const key = JSON.stringify([boxes, textures.map((texture) => texture?.uid ?? null)]);
+    const icons = boxes.map((_, i) => {
+      const id = node.icons?.[i] ?? "";
+      const look = node.iconLooks?.[id] ?? PLAIN_LOOK;
+      const color = look.color ? toCss(resolveColor(look.color, false)) : undefined;
+      return { look, texture: image(id, color) };
+    });
+    const key = JSON.stringify([
+      boxes,
+      icons.map(({ look, texture }) => [look, texture?.uid ?? null]),
+    ]);
     if (key === this.iconKey) {
       return;
     }
     this.iconKey = key;
     this.clearIcons();
     boxes.forEach((box, i) => {
-      const texture = textures[i];
+      const icon = icons[i];
+      if (!icon) {
+        return;
+      }
+      const { look, texture } = icon;
+      const outline = badgeOutline(look.badge, box);
+      if (outline) {
+        const fill = resolveColor(look.fill ?? BADGE_FILL, false);
+        const badge = new Graphics().poly(outline.flatMap((p) => [p.x, p.y])).fill({
+          color: fill,
+          alpha: colorAlpha(look.fill ?? BADGE_FILL),
+        });
+        // A light badge gets a hairline so it does not melt into the paper.
+        if (luminance(fill) > 0.85) {
+          badge.stroke({ width: 0.75, color: 0x28211d, alpha: 0.18 });
+        }
+        this.icons.addChild(badge);
+      }
       if (!texture) {
         return;
       }
+      const glyph = glyphBox(look, box);
       const sprite = new Sprite(texture);
-      const scale = Math.min(box.width / texture.width, box.height / texture.height);
+      const scale = Math.min(glyph.width / texture.width, glyph.height / texture.height);
       sprite.scale.set(scale);
       sprite.position.set(
-        box.x + (box.width - texture.width * scale) / 2,
-        box.y + (box.height - texture.height * scale) / 2,
+        glyph.x + (glyph.width - texture.width * scale) / 2,
+        glyph.y + (glyph.height - texture.height * scale) / 2,
       );
       this.icons.addChild(sprite);
     });
   }
 
-  // Sprites only: the textures belong to the image cache.
+  // Sprites and badges only: the textures belong to the image cache.
   private clearIcons(): void {
-    for (const sprite of this.icons.removeChildren()) {
-      sprite.destroy();
+    for (const child of this.icons.removeChildren()) {
+      child.destroy();
     }
   }
 

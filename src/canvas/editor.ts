@@ -50,6 +50,7 @@ import {
   addNode,
   deleteNode,
   type GeometryPatch,
+  MAX_ICONS,
   makeFrame,
   type NewNode,
   observeNodes,
@@ -119,6 +120,7 @@ import {
   unitIds,
 } from "./groups";
 import { History } from "./history";
+import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
@@ -184,6 +186,10 @@ export interface Selection {
   style: NodeStyle;
   // The topmost selected shape's icons (asset ids); empty for lines.
   icons: string[];
+  // How they look (by asset id; plain ones absent).
+  iconLooks: Record<string, IconLook>;
+  // How many blocks on the page show each of them.
+  iconUses: Record<string, number>;
   // The topmost selected frame cuts off its content.
   clip: boolean;
   // The topmost selected node's label, first line (the panel's caption).
@@ -230,6 +236,8 @@ export interface EditorOptions {
   // Image files pasted while shapes are selected: the page uploads them to the
   // library and resolves with their asset ids (added to those shapes).
   uploadImages?(files: File[]): Promise<string[]>;
+  // The look icons get when added to a block (the user's icon style).
+  iconStyle?(): IconLook | null;
   // A short message for the user (e.g. why the selection cannot be grouped).
   onNotice?(message: string): void;
   // Shift+A: open the shape library; «/»: quick insert at `screen` (canvas
@@ -1375,7 +1383,8 @@ export class CanvasEditor {
     });
   }
 
-  // Sets the icons of the selected shapes (lines are skipped).
+  // Sets the icons of the selected shapes (lines are skipped). Icons new to a
+  // shape take the user's icon style; removed ones drop their look.
   setIcons(ids: readonly string[]): void {
     const shapes = this.selectedNodes().filter((node) => node.type !== "line");
     if (shapes.length === 0 || this.options.readOnly) {
@@ -1384,7 +1393,7 @@ export class CanvasEditor {
     this.history?.step();
     this.doc.transact(() => {
       for (const shape of shapes) {
-        updateNode(this.doc, shape.id, { icons: [...ids] });
+        this.writeIcons(shape, [...ids]);
       }
     });
   }
@@ -1400,12 +1409,86 @@ export class CanvasEditor {
         const shape = this.nodes.find((node) => node.id === id);
         if (shape && shape.type !== "line") {
           const icons = shape.icons ?? [];
-          updateNode(this.doc, id, {
-            icons: [...icons, ...assetIds.filter((asset) => !icons.includes(asset))],
-          });
+          this.writeIcons(shape, [...icons, ...assetIds.filter((asset) => !icons.includes(asset))]);
         }
       }
     });
+  }
+
+  private writeIcons(shape: StyledNode, icons: string[]): void {
+    if (shape.type === "line") {
+      return;
+    }
+    const before = shape.iconLooks ?? {};
+    const style = this.options.iconStyle?.() ?? null;
+    const looks: Record<string, IconLook> = {};
+    for (const id of icons) {
+      const look = before[id] ?? (!shape.icons?.includes(id) ? style : null);
+      if (look && !isPlain(look)) {
+        looks[id] = look;
+      }
+    }
+    updateNode(this.doc, shape.id, { icons: icons.slice(0, MAX_ICONS), iconLooks: looks });
+  }
+
+  // Sets how an icon looks (null: plain) in the selected blocks or, with
+  // `everywhere`, in every block of the page that shows it.
+  setIconLook(assetId: string, look: IconLook | null, everywhere: boolean): void {
+    if (this.options.readOnly) {
+      return;
+    }
+    const targets = (everywhere ? this.nodes : this.selectedNodes()).filter(
+      (node) => node.type !== "line" && node.icons?.includes(assetId),
+    );
+    if (targets.length === 0) {
+      return;
+    }
+    this.history?.step(`icon-look:${assetId}`);
+    this.doc.transact(() => {
+      for (const node of targets) {
+        if (node.type === "line") continue;
+        const { [assetId]: _, ...rest } = node.iconLooks ?? {};
+        updateNode(this.doc, node.id, {
+          iconLooks: look && !isPlain(look) ? { ...rest, [assetId]: look } : rest,
+        });
+      }
+    });
+  }
+
+  // Puts another image in an icon's place in the selected blocks (its look
+  // stays).
+  replaceIcon(from: string, to: string): void {
+    if (this.options.readOnly || from === to) {
+      return;
+    }
+    const targets = this.selectedNodes().filter(
+      (node) => node.type !== "line" && node.icons?.includes(from),
+    );
+    if (targets.length === 0) {
+      return;
+    }
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const node of targets) {
+        if (node.type === "line" || !node.icons) continue;
+        const icons = node.icons.flatMap((id) => (id === to ? [] : [id === from ? to : id]));
+        const { [from]: look, [to]: _, ...rest } = node.iconLooks ?? {};
+        updateNode(this.doc, node.id, { icons, iconLooks: look ? { ...rest, [to]: look } : rest });
+      }
+    });
+  }
+
+  // How many blocks on the page show each of these images.
+  private iconUses(ids: readonly string[]): Record<string, number> {
+    const uses: Record<string, number> = {};
+    for (const id of ids) uses[id] = 0;
+    for (const node of this.nodes) {
+      if (node.type === "line") continue;
+      for (const id of node.icons ?? []) {
+        if (id in uses) uses[id] = (uses[id] ?? 0) + 1;
+      }
+    }
+    return uses;
   }
 
   // An image dragged from the library and dropped at (clientX, clientY): added
@@ -1449,6 +1532,7 @@ export class CanvasEditor {
     const at = snapPoint({ x: world.x - width / 2, y: world.y - height / 2 });
     const basic = id === "rect" || id === "ellipse" || id === "triangle";
     const into = frameAt(this.nodes, this.tree, world);
+    const iconStyle = this.options.iconStyle?.();
     this.history?.step();
     const newId = addNode(this.doc, {
       ...(basic ? { type: id } : { type: "shape" as const, kind: id }),
@@ -1458,6 +1542,11 @@ export class CanvasEditor {
       height,
       ...(into && { parent: into }),
       ...(icons.length > 0 && { icons: [...icons] }),
+      ...(icons.length > 0 &&
+        iconStyle &&
+        !isPlain(iconStyle) && {
+          iconLooks: Object.fromEntries(icons.map((icon) => [icon, iconStyle])),
+        }),
       style: this.options.defaultStyle,
     });
     if (!basic) {
@@ -1658,6 +1747,8 @@ export class CanvasEditor {
             shapes: this.layoutUnits().length,
             style: top.style,
             icons: top.type === "line" ? [] : (top.icons ?? []),
+            iconLooks: top.type === "line" ? {} : (top.iconLooks ?? {}),
+            iconUses: top.type === "line" ? {} : this.iconUses(top.icons ?? []),
             clip: top.type === "frame" && top.clip !== false,
             text: top.text.trim().split("\n")[0] ?? "",
             // Orthogonal routes are computed: hand edits live in channels;
@@ -1691,7 +1782,7 @@ export class CanvasEditor {
     }
   }
 
-  private readonly image = (id: string) => this.images?.get(id) ?? null;
+  private readonly image = (id: string, color?: string) => this.images?.get(id, color) ?? null;
 
   // What a line's label sits on: the fill of the innermost frame it is in
   // that has one, else `page` (the canvas; white paper in exports).

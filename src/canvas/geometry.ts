@@ -1,5 +1,6 @@
 // Pure canvas geometry in world coordinates. Everything a user creates or
 // edits lands on the 16px grid.
+import type { IconLook } from "./icon-look";
 import type { ShapeKind } from "./shapes";
 
 export const GRID = 16;
@@ -36,6 +37,8 @@ export interface ShapeNode extends Box {
   // Images from the project library shown inside (asset ids, in order from
   // the icon corner).
   icons?: string[];
+  // How those icons look, by asset id (icon-look.ts; absent: plain).
+  iconLooks?: Record<string, IconLook>;
   // The frame this node is in (absent: on the page itself). Lines have no
   // stored parent: they belong to the frame holding both their ends.
   parent?: string | null;

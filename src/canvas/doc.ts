@@ -12,6 +12,7 @@ import {
   type Side,
 } from "./geometry";
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
+import { parseIconLooks } from "./icon-look";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
@@ -203,6 +204,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       return null;
     }
     const icons = parseIcons(get("icons"));
+    const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
     const clip = get("clip");
     // A shape of a kind this version does not know is drawn as a rectangle.
@@ -217,6 +219,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       width,
       height,
       ...(icons.length > 0 && type !== "frame" && { icons }),
+      ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&
         parent.length > 0 &&
         parent.length <= 100 &&
@@ -281,6 +284,7 @@ export function makeFrame(doc: Y.Doc, id: string): void {
     doc.transact(() => {
       map.set("type", "frame");
       map.delete("icons");
+      map.delete("iconLooks");
     });
   }
 }

@@ -84,6 +84,13 @@ export function importProject(
             if (!mapped) replaced.add(String(id));
             return mapped ?? id;
           }),
+          // Icon looks are keyed by asset id: they follow the new ids.
+          ...(typeof node.iconLooks === "object" &&
+            node.iconLooks !== null && {
+              iconLooks: Object.fromEntries(
+                Object.entries(node.iconLooks).map(([id, look]) => [assetIds.get(id) ?? id, look]),
+              ),
+            }),
         };
       });
       const inserted = await client.query<{ id: string }>(

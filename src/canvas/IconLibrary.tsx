@@ -1,8 +1,16 @@
 // The project's image library (icons inside shapes): thumbnails, upload,
 // picking icons for the selected shapes, dragging them onto the canvas.
-import { IconPhotoPlus, IconPlus, IconSearch, IconUpload, IconX } from "@tabler/icons-react";
+import {
+  IconPhotoPlus,
+  IconPlus,
+  IconSearch,
+  IconUpload,
+  IconWorldSearch,
+  IconX,
+} from "@tabler/icons-react";
 import { cn } from "cn";
 import { type ReactNode, useRef, useState } from "react";
+import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useAssets, useAssetUrl, useDeleteAsset, useUploadAssets } from "@/api/queries";
 import type { AssetRecord } from "@/api/types";
@@ -14,6 +22,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
+import { IconifyTab } from "./IconifyTab";
+import { IconSettings } from "./IconSettings";
+import type { IconLook } from "./icon-look";
+import { saveIconStyle } from "./icon-style";
+import { iconifyEnabled } from "./iconify";
+import type { NodeStyle } from "./style";
 
 // Drag payload: an asset id dropped onto a shape on the canvas.
 export const ASSET_DRAG_TYPE = "application/x-scribble-asset";
@@ -144,41 +158,133 @@ function LibraryGrid({
   );
 }
 
-// The icons of the selected shapes in the properties panel: remove one,
-// add from the library (or upload new ones, which are added right away).
+// The icons of the selected shapes in the properties panel: click one for its
+// settings («Иконка»), remove one, add from the library, Iconify or upload
+// new ones (added right away).
 export function ShapeIcons({
   projectId,
   ids,
   onChange,
   disabled,
+  looks = {},
+  uses = {},
+  iconSize = 24,
+  block,
+  onLook,
+  onSize,
+  onReplace,
 }: {
   projectId: string;
   ids: readonly string[];
   onChange(ids: string[]): void;
   disabled?: boolean;
+  looks?: Readonly<Record<string, IconLook>>;
+  uses?: Readonly<Record<string, number>>;
+  iconSize?: number;
+  block?: { style: NodeStyle; text: string };
+  onLook?(id: string, look: IconLook | null, everywhere: boolean): void;
+  onSize?(size: number): void;
+  onReplace?(from: string, to: string): void;
 }) {
   const assets = useAssets(projectId);
   const known = new Set((assets.data ?? []).map((asset) => asset.id));
   const add = (added: readonly string[]) =>
     onChange([...ids, ...added.filter((id) => !ids.includes(id))]);
   const picker = useUploadPicker(projectId, (records) => add(records.map((record) => record.id)));
+  const [editing, setEditing] = useState<string | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const [everywhere, setEverywhere] = useState(true);
+  const userId = useAuth().user?.profile.sub;
+  const replacePicker = useUploadPicker(projectId, (records) => {
+    const [record] = records;
+    if (record && editing) {
+      onReplace?.(editing, record.id);
+      setEditing(record.id);
+      setReplacing(false);
+    }
+  });
+  const editable = !disabled && !!onLook && !!block;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {ids.map((id) => (
         <div key={id} className="group/icon relative">
-          <div className="flex size-8 items-center justify-center rounded-lg border bg-card p-1">
-            {assets.isPending || known.has(id) ? (
-              <AssetImage projectId={projectId} assetId={id} className="size-5" />
-            ) : (
-              <span
-                title="Картинка удалена из библиотеки"
-                className="text-xs text-muted-foreground"
+          <Popover
+            open={editing === id}
+            onOpenChange={(open) => {
+              setEditing(open ? id : null);
+              setReplacing(false);
+            }}
+          >
+            <PopoverTrigger
+              disabled={!editable}
+              render={
+                <button
+                  type="button"
+                  aria-label="Настроить иконку"
+                  className={cn(
+                    "flex size-8 items-center justify-center rounded-lg border bg-card p-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 enabled:hover:border-input",
+                    editing === id && "shadow-[0_0_0_2px_var(--sidebar),0_0_0_3.5px_var(--ring)]",
+                  )}
+                />
+              }
+            >
+              {assets.isPending || known.has(id) ? (
+                <AssetImage projectId={projectId} assetId={id} className="size-5" />
+              ) : (
+                <span
+                  title="Картинка удалена из библиотеки"
+                  className="text-xs text-muted-foreground"
+                >
+                  ?
+                </span>
+              )}
+            </PopoverTrigger>
+            {editable && editing === id && (
+              <PopoverContent
+                side="left"
+                align="start"
+                sideOffset={12}
+                className="w-auto gap-0 overflow-hidden p-0"
               >
-                ?
-              </span>
+                {replacing ? (
+                  <div className="w-75 pt-3">
+                    <IconPicker
+                      projectId={projectId}
+                      picked={[id]}
+                      onToggle={(asset) => {
+                        onReplace?.(id, asset.id);
+                        setEditing(asset.id);
+                        setReplacing(false);
+                      }}
+                      picker={replacePicker}
+                    />
+                  </div>
+                ) : (
+                  <div className="w-75">
+                    <IconSettings
+                      projectId={projectId}
+                      assetId={id}
+                      look={looks[id]}
+                      uses={uses[id] ?? 1}
+                      iconSize={iconSize}
+                      block={block}
+                      onLook={(look) => onLook(id, look, everywhere && (uses[id] ?? 1) > 1)}
+                      onSize={(size) => onSize?.(size)}
+                      everywhere={everywhere}
+                      onEverywhere={setEverywhere}
+                      onReplace={() => setReplacing(true)}
+                      onSaveStyle={(look) => {
+                        saveIconStyle(userId, look);
+                        toast.success("Новые иконки будут оформлены так же");
+                      }}
+                      onClose={() => setEditing(null)}
+                    />
+                  </div>
+                )}
+              </PopoverContent>
             )}
-          </div>
+          </Popover>
           {!disabled && (
             <button
               type="button"
@@ -205,17 +311,19 @@ export function ShapeIcons({
         >
           <Icon icon={IconPlus} />
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-75 gap-0 overflow-hidden p-0">
-          <IconPicker
-            projectId={projectId}
-            picked={ids}
-            onToggle={(asset) =>
-              ids.includes(asset.id)
-                ? onChange(ids.filter((id) => id !== asset.id))
-                : add([asset.id])
-            }
-            picker={picker}
-          />
+        <PopoverContent align="start" className="w-auto gap-0 overflow-hidden p-0">
+          <div className="pt-3">
+            <IconPicker
+              projectId={projectId}
+              picked={ids}
+              onToggle={(asset) =>
+                ids.includes(asset.id)
+                  ? onChange(ids.filter((id) => id !== asset.id))
+                  : add([asset.id])
+              }
+              picker={picker}
+            />
+          </div>
         </PopoverContent>
       </Popover>
     </div>
@@ -290,7 +398,8 @@ export function IconLibrarySection({
 }
 
 // The «+» popover of a shape's icons: pick from the project library (search
-// by name; click toggles) or upload new images, which are added right away.
+// by name; click toggles), find one in Iconify (saved to the library) or
+// upload new images, which are added right away.
 function IconPicker({
   projectId,
   picked,
@@ -303,8 +412,8 @@ function IconPicker({
   picker: ReturnType<typeof useUploadPicker>;
 }) {
   const assets = useAssets(projectId);
-  const [tab, setTab] = useState<"library" | "upload">(
-    assets.data && assets.data.length === 0 ? "upload" : "library",
+  const [tab, setTab] = useState<"library" | "iconify" | "upload">(
+    assets.data && assets.data.length === 0 ? (iconifyEnabled() ? "iconify" : "upload") : "library",
   );
   const [query, setQuery] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -316,8 +425,8 @@ function IconPicker({
     "flex flex-1 items-center justify-center gap-1.5 rounded-md text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-card aria-selected:font-medium aria-selected:text-foreground aria-selected:shadow-control";
 
   return (
-    <>
-      <div className="flex flex-col gap-2.5 px-3 pt-3 pb-2.5">
+    <div className={cn("flex flex-col", tab === "iconify" ? "w-86" : "w-75")}>
+      <div className="flex flex-col gap-2.5 px-3 pb-2.5">
         <div
           role="tablist"
           aria-label="Иконки"
@@ -330,8 +439,20 @@ function IconPicker({
             className={tabClass}
             onClick={() => setTab("library")}
           >
-            Библиотека
+            Проект
           </button>
+          {iconifyEnabled() && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "iconify"}
+              className={tabClass}
+              onClick={() => setTab("iconify")}
+            >
+              <Icon icon={IconWorldSearch} className="size-3.5" />
+              Iconify
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -357,7 +478,16 @@ function IconPicker({
           </InputGroup>
         )}
       </div>
-      {tab === "library" ? (
+      {tab === "iconify" ? (
+        <IconifyTab
+          projectId={projectId}
+          picked={picked}
+          onPick={(assetId) => {
+            const asset = assets.data?.find((a) => a.id === assetId);
+            onToggle(asset ?? ({ id: assetId } as AssetRecord));
+          }}
+        />
+      ) : tab === "library" ? (
         <div className="flex max-h-72 flex-col overflow-y-auto">
           <span className="px-3 text-[11px] text-muted-foreground">
             Иконки проекта ·{" "}
@@ -430,21 +560,23 @@ function IconPicker({
           </button>
         </div>
       )}
-      <div className="flex items-center justify-between border-t px-3 py-2 text-muted-foreground text-xs">
-        <span>PNG или SVG, до 512 КБ</span>
-        <button
-          type="button"
-          onClick={() =>
-            document
-              .getElementById(PROJECT_ICONS_ID)
-              ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
-          }
-          className="font-medium text-primary outline-none hover:underline focus-visible:underline"
-        >
-          Управлять
-        </button>
-      </div>
+      {tab !== "iconify" && (
+        <div className="flex items-center justify-between border-t px-3 py-2 text-muted-foreground text-xs">
+          <span>PNG или SVG, до 512 КБ</span>
+          <button
+            type="button"
+            onClick={() =>
+              document
+                .getElementById(PROJECT_ICONS_ID)
+                ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+            }
+            className="font-medium text-primary outline-none hover:underline focus-visible:underline"
+          >
+            Управлять
+          </button>
+        </div>
+      )}
       {picker.element}
-    </>
+    </div>
   );
 }

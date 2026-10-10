@@ -96,9 +96,11 @@ export function iconBoxes(
 }
 
 // The area a shape's label wraps in, leaving room for the icons on the edge
-// they are on (a row on the top/bottom edge, a column on the left/right one).
-// Icons in the middle of a side or the centre leave the label where it is —
-// for blocks that are just a logo.
+// they are on: a row on the top/bottom edge or a column on the left/right
+// one takes a strip; a row from the middle of the left/right side (or a
+// column from the middle of the top/bottom) takes its length, so the label
+// sits beside it. Icons in the centre leave the label where it is — for
+// blocks that are just a logo.
 // Whether the label goes under the block (people, devices, drawn-in shapes);
 // it then hangs from the block's bottom (always aligned to the top).
 export function labelsBelow(node: ShapeNode): boolean {
@@ -127,10 +129,30 @@ export function labelBox(
   flow: IconFlow = "row",
 ): Box {
   const area = textBox(node);
-  if (labelsBelow(node) || iconBoxes(node, iconCount, size, position, flow).length === 0) {
+  const icons = labelsBelow(node) ? [] : iconBoxes(node, iconCount, size, position, flow);
+  if (icons.length === 0) {
     return area;
   }
   const [column, row] = iconCell(position);
+  const run = icons.length * (size + ICON_GAP);
+  if (flow === "row" && row === 1 && column !== 1) {
+    const room = Math.min(area.width - 1, run);
+    return {
+      x: column === 0 ? area.x + room : area.x,
+      y: area.y,
+      width: area.width - room,
+      height: area.height,
+    };
+  }
+  if (flow === "column" && column === 1 && row !== 1) {
+    const room = Math.min(area.height - 1, run);
+    return {
+      x: area.x,
+      y: row === 0 ? area.y + room : area.y,
+      width: area.width,
+      height: area.height - room,
+    };
+  }
   if (flow === "row" && row !== 1) {
     const room = Math.min(area.height - 1, size + ICON_GAP);
     return {

@@ -121,17 +121,21 @@ describe("icon style", () => {
       iconSize: 16,
       iconCorner: "top-left",
     });
-    expect(parseStyleObject({ iconSize: 20, iconCorner: "middle" })).toMatchObject({
+    // Any whole size from 12 to 64 (the icon's own settings).
+    expect(parseStyleObject({ iconSize: 20 })).toMatchObject({ iconSize: 20 });
+    expect(parseStyleObject({ iconSize: 20.5, iconCorner: "middle" })).toMatchObject({
       iconSize: 24,
       iconCorner: "bottom-right",
     });
+    expect(parseStyleObject({ iconSize: 80 })).toMatchObject({ iconSize: 24 });
   });
 
   it("accepts presets with or without icon settings", () => {
     const { iconSize: _s, iconCorner: _c, ...older } = DEFAULT_STYLE;
     expect(nodeStyleSchema.safeParse(older).success).toBe(true);
     expect(nodeStyleSchema.safeParse(DEFAULT_STYLE).success).toBe(true);
-    expect(nodeStyleSchema.safeParse({ ...DEFAULT_STYLE, iconSize: 20 }).success).toBe(false);
+    expect(nodeStyleSchema.safeParse({ ...DEFAULT_STYLE, iconSize: 20 }).success).toBe(true);
+    expect(nodeStyleSchema.safeParse({ ...DEFAULT_STYLE, iconSize: 8 }).success).toBe(false);
   });
 });
 

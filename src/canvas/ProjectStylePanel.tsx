@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { type ComponentProps, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useCreatePreset, useDeletePreset, usePresets } from "@/api/queries";
 import { NameDialog } from "@/components/name-dialog";
@@ -14,7 +14,8 @@ type Props = Omit<
 > & {
   projectId: string;
   // The selected shapes' icons (asset ids) and how to change them.
-  icons?: { ids: readonly string[]; onChange(ids: string[]): void };
+  // `scope` identifies the selection (the icon settings close when it changes).
+  icons?: Omit<ComponentProps<typeof ShapeIcons>, "projectId" | "disabled"> & { scope: string };
 };
 
 // The properties panel wired to the project's saved style presets.
@@ -41,16 +42,7 @@ export function ProjectStylePanel({ projectId, icons, ...props }: Props) {
     <ColorProjectContext.Provider value={colorProject}>
       <StylePanel
         {...props}
-        icons={
-          icons && (
-            <ShapeIcons
-              projectId={projectId}
-              ids={icons.ids}
-              onChange={icons.onChange}
-              disabled={props.disabled}
-            />
-          )
-        }
+        icons={icons && <ShapeIcons {...icons} projectId={projectId} disabled={props.disabled} />}
         projectPresets={projectPresets}
         onSavePreset={() => setSaving(true)}
         onDeletePreset={(preset) =>

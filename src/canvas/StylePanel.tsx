@@ -957,7 +957,7 @@ export function StylePanel({
                       disabled={disabled}
                       onChange={([next]) => {
                         const iconSize = Number(next) as IconSize;
-                        if (ICON_SIZES.includes(iconSize)) {
+                        if ((ICON_SIZES as readonly number[]).includes(iconSize)) {
                           onChange({ iconSize });
                         }
                       }}
@@ -1365,7 +1365,7 @@ function Section({
   );
 }
 
-function FieldLabel({ children, className }: { children: ReactNode; className?: string }) {
+export function FieldLabel({ children, className }: { children: ReactNode; className?: string }) {
   return <span className={cn("text-[11px] text-muted-foreground", className)}>{children}</span>;
 }
 
@@ -1377,7 +1377,7 @@ interface SegmentedItem {
 
 // Options on a muted track; the chosen one is raised. Single choice unless
 // `multiple`.
-function Segmented({
+export function Segmented({
   label,
   items,
   value,
@@ -1431,7 +1431,7 @@ function Segmented({
 
 // A number field with up/down buttons. With `steps`, the buttons move through
 // those values (a typed value in between is kept).
-function Stepper({
+export function Stepper({
   label,
   value,
   unit,

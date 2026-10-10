@@ -7,10 +7,16 @@ import { Texture } from "pixi.js";
 // sharp up to 4× zoom / export scale 2 on a retina screen).
 const RASTER = 128;
 
-type Entry = { texture: Texture | null; loading: Promise<Texture | null> };
+type Entry = {
+  texture: Texture | null;
+  canvas: HTMLCanvasElement | null;
+  loading: Promise<Texture | null>;
+};
 
 export class ImageCache {
   private readonly entries = new Map<string, Entry>();
+  // Recoloured copies (single-colour icons), by "id color".
+  private readonly tinted = new Map<string, Texture>();
   private destroyed = false;
 
   private readonly load: (id: string) => Promise<Blob>;
@@ -23,8 +29,20 @@ export class ImageCache {
   }
 
   // The texture, or null while it loads (or when it failed); starts loading.
-  get(id: string): Texture | null {
-    return this.entry(id).texture;
+  // With `color` (#rrggbb), the image filled with it where it is not
+  // transparent — a single-colour icon recoloured.
+  get(id: string, color?: string): Texture | null {
+    const entry = this.entry(id);
+    if (!color || !entry.canvas) {
+      return entry.texture;
+    }
+    const key = `${id} ${color}`;
+    let texture = this.tinted.get(key);
+    if (!texture) {
+      texture = Texture.from(tint(entry.canvas, color));
+      this.tinted.set(key, texture);
+    }
+    return texture;
   }
 
   // Waits for an image (e.g. before an export).
@@ -37,7 +55,11 @@ export class ImageCache {
     for (const { texture } of this.entries.values()) {
       texture?.destroy(true);
     }
+    for (const texture of this.tinted.values()) {
+      texture.destroy(true);
+    }
     this.entries.clear();
+    this.tinted.clear();
   }
 
   private entry(id: string): Entry {
@@ -47,12 +69,14 @@ export class ImageCache {
     }
     const entry: Entry = {
       texture: null,
+      canvas: null,
       loading: this.load(id)
         .then(rasterize)
         .then((canvas) => {
           if (this.destroyed) {
             return null;
           }
+          entry.canvas = canvas;
           entry.texture = Texture.from(canvas);
           this.onReady();
           return entry.texture;
@@ -89,4 +113,19 @@ async function rasterize(blob: Blob): Promise<HTMLCanvasElement> {
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+// A copy of `source` in one colour, keeping its transparency.
+function tint(source: HTMLCanvasElement, color: string): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = source.width;
+  canvas.height = source.height;
+  const context = canvas.getContext("2d");
+  if (context) {
+    context.drawImage(source, 0, 0);
+    context.globalCompositeOperation = "source-in";
+    context.fillStyle = color.slice(0, 7);
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  return canvas;
 }

@@ -22,6 +22,7 @@ entry() {
   entry collabUrl SCRIBBLE_COLLAB_URL
   entry oidcAuthority SCRIBBLE_OIDC_AUTHORITY
   entry oidcClientId SCRIBBLE_OIDC_CLIENT_ID
+  entry iconifyUrl SCRIBBLE_ICONIFY_URL
   printf '};\n'
 } > /tmp/scribble/config.js
 echo "scribble: wrote /tmp/scribble/config.js"

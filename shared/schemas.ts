@@ -83,6 +83,9 @@ export const MAX_PARAGRAPH_SPACING = 100;
 // Icons inside shapes (images from the project library): size in world px and
 // the corner their row starts from (it runs inwards along the edge).
 export const ICON_SIZES = [16, 24, 32] as const;
+// Any whole size in this range can be set by hand (the icon's own settings).
+export const ICON_SIZE_MIN = 12;
+export const ICON_SIZE_MAX = 64;
 // Where a shape's icons sit: a corner, the middle of a side, or the centre
 // (the name stays "corner": corners came first and are stored that way).
 export const ICON_CORNERS = [
@@ -133,9 +136,7 @@ export const nodeStyleSchema = z.object({
   // Optional: presets saved before these existed lack them.
   lineHeight: z.number().min(MIN_LINE_HEIGHT).max(MAX_LINE_HEIGHT).optional(),
   paragraphSpacing: z.number().min(0).max(MAX_PARAGRAPH_SPACING).optional(),
-  iconSize: z
-    .union([z.literal(ICON_SIZES[0]), z.literal(ICON_SIZES[1]), z.literal(ICON_SIZES[2])])
-    .optional(),
+  iconSize: z.number().int().min(ICON_SIZE_MIN).max(ICON_SIZE_MAX).optional(),
   iconCorner: z.enum(ICON_CORNERS).optional(),
   iconFlow: z.enum(ICON_FLOWS).optional(),
 });

@@ -167,7 +167,7 @@ describe("icons in shapes", () => {
     expect(iconBoxes(rect, 1, 24, "center")[0]).toMatchObject({ x: 88, y: 48 });
   });
 
-  it("moves the label off a column's edge, not off centred icons", () => {
+  it("moves the label off a column's edge or beside a side's row, not off centred icons", () => {
     expect(labelBox(rect, 2, 24, "top-left", "column")).toEqual({
       x: 36,
       y: 8,
@@ -175,7 +175,9 @@ describe("icons in shapes", () => {
       height: 104,
     });
     expect(labelBox(rect, 2, 24, "center")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
-    expect(labelBox(rect, 2, 24, "left")).toEqual({ x: 8, y: 8, width: 184, height: 104 });
+    // A row from the middle of the left side: the label sits to its right.
+    expect(labelBox(rect, 2, 24, "left")).toEqual({ x: 64, y: 8, width: 128, height: 104 });
+    expect(labelBox(rect, 1, 24, "top", "column")).toEqual({ x: 8, y: 36, width: 184, height: 76 });
   });
 
   it("moves the label off the icon row's edge", () => {
