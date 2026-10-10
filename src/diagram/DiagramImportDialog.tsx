@@ -215,7 +215,14 @@ export function DiagramImportDialog({
     setBusy(true);
     try {
       if (tab === "drawio") {
-        const icons = await insert.uploadImages(drawioPages.map((p) => p.diagram));
+        const { ids: icons, skipped } = await insert.uploadImages(
+          drawioPages.map((p) => p.diagram),
+        );
+        if (skipped > 0) {
+          toast.warning(
+            `${plural(skipped, "картинку", "картинки", "картинок")} не удалось перенести — блоки остались без них`,
+          );
+        }
         const opened: string[] = [];
         for (const page of drawioPages) {
           const converted = diagramToNodes(page.diagram, {

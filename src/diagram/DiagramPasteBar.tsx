@@ -47,7 +47,7 @@ export function DiagramPasteBar({
     if (!diagram) return;
     setBusy(true);
     try {
-      const icons = await insert.uploadImages([diagram]);
+      const { ids: icons } = await insert.uploadImages([diagram]);
       insert.onPage(
         diagramToNodes(diagram, {
           direction: diagram.direction,

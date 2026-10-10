@@ -1,6 +1,6 @@
 import { deflateSync, strToU8 } from "fflate";
 import { describe, expect, it } from "vitest";
-import { labelText, parseDrawio } from "./drawio";
+import { imageDataUrl, labelText, parseDrawio } from "./drawio";
 
 const model = `<mxGraphModel><root>
   <mxCell id="0"/><mxCell id="1" parent="0"/>
@@ -88,5 +88,21 @@ describe("parseDrawio", () => {
   it("refuses what is not a draw.io file", () => {
     expect(parseDrawio("<svg/>")).toEqual({ error: "Это не файл draw.io" });
     expect(labelText("<b>API</b><div>v2</div>")).toBe("API\nv2");
+  });
+});
+
+describe("imageDataUrl", () => {
+  it("restores the base64 marker draw.io drops, for any image type", () => {
+    expect(imageDataUrl("data:image/svg+xml,PHN2Zz48L3N2Zz4=")).toBe(
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    );
+    expect(imageDataUrl("data:image/jpeg,/9j/4AAQ")).toBe("data:image/jpeg;base64,/9j/4AAQ");
+    expect(imageDataUrl("data:image/png;base64,iVBO")).toBe("data:image/png;base64,iVBO");
+  });
+  it("keeps plain-text SVG and skips links", () => {
+    expect(imageDataUrl("data:image/svg+xml,%3Csvg%3E%3C/svg%3E")).toBe(
+      "data:image/svg+xml,%3Csvg%3E%3C/svg%3E",
+    );
+    expect(imageDataUrl("https://example.com/a.png")).toBeUndefined();
   });
 });

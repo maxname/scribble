@@ -7,6 +7,31 @@ import { addNode, type NewNode } from "@/canvas/doc";
 import { openPageDoc } from "@/collab/open-page";
 import type { Diagram } from "./model";
 
+const MAX_IMAGE_BYTES = 512 * 1024;
+
+// A picture redrawn as PNG (at most 256px on its longer side — icons show
+// at 32px). As an <img> an SVG runs no scripts and loads nothing else.
+async function toPng(blob: Blob): Promise<Blob> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = img.naturalWidth || 256;
+    const h = img.naturalHeight || 256;
+    const scale = Math.min(1, 256 / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("png"))), "image/png"),
+    );
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export interface Prepared {
   nodes: { id: string; node: NewNode }[];
   width: number;
@@ -24,25 +49,42 @@ export function useDiagramInsert(projectId: string) {
   const token = useRef("");
   token.current = auth.user?.access_token ?? "";
 
-  // Data URL → library image id, for every picture in the diagrams.
-  const uploadImages = async (diagrams: readonly Diagram[]): Promise<Map<string, string>> => {
+  // Data URL → library image id, for every picture in the diagrams. The
+  // library takes PNG and safe SVG up to 512 KB: other pictures (JPEG, GIF,
+  // WebP, big ones, SVGs it refuses) go in redrawn as PNG; one that still
+  // fails is left out (its block stays without it) and counted.
+  const uploadImages = async (
+    diagrams: readonly Diagram[],
+  ): Promise<{ ids: Map<string, string>; skipped: number }> => {
     const urls = [
       ...new Set(diagrams.flatMap((d) => d.nodes.flatMap((n) => (n.image ? [n.image] : [])))),
     ];
     const ids = new Map<string, string>();
-    if (urls.length === 0) return ids;
-    const files = await Promise.all(
-      urls.map(async (url, i) => {
-        const blob = await (await fetch(url)).blob();
-        const type = blob.type === "image/svg+xml" ? "image/svg+xml" : "image/png";
-        return new File([blob], `drawio-${i + 1}.${type === "image/png" ? "png" : "svg"}`, {
-          type,
+    let skipped = 0;
+    for (const [i, url] of urls.entries()) {
+      const name = `drawio-${i + 1}`;
+      const upload = async (blob: Blob) => {
+        const svg = blob.type === "image/svg+xml";
+        const file = new File([blob], `${name}.${svg ? "svg" : "png"}`, {
+          type: svg ? "image/svg+xml" : "image/png",
         });
-      }),
-    );
-    const records = await uploadAssets.mutateAsync(files);
-    for (const [i, record] of records.entries()) ids.set(urls[i] as string, record.id);
-    return ids;
+        const [record] = await uploadAssets.mutateAsync([file]);
+        return record?.id;
+      };
+      try {
+        const blob = await (await fetch(url)).blob();
+        const fits =
+          (blob.type === "image/png" || blob.type === "image/svg+xml") &&
+          blob.size <= MAX_IMAGE_BYTES;
+        let id = fits ? await upload(blob).catch(() => undefined) : undefined;
+        if (!id) id = await upload(await toPng(blob));
+        if (id) ids.set(url, id);
+        else skipped++;
+      } catch {
+        skipped++;
+      }
+    }
+    return { ids, skipped };
   };
 
   const onPage = (prepared: Prepared) => {

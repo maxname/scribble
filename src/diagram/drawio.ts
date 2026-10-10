@@ -103,6 +103,17 @@ export function labelText(value: string): string {
     .trim();
 }
 
+// draw.io drops ";base64" from data URLs (";" separates style entries):
+// "data:image/svg+xml,PHN2Zy…" is base64, "data:image/svg+xml,%3Csvg…" is
+// plain text. Anything but an image data URL (links to the web) is left out.
+export function imageDataUrl(value: string): string | undefined {
+  const m = /^data:(image\/[\w.+-]+)(;base64)?,(.*)$/s.exec(value.trim());
+  if (!m) return undefined;
+  const [, mime, base64, data = ""] = m;
+  if (base64 || !/^\s*(<|%3C)/i.test(data)) return `data:${mime};base64,${data}`;
+  return `data:${mime},${data}`;
+}
+
 const hex = (value: string | undefined) => {
   const v = value?.toLowerCase();
   return v && /^#[0-9a-f]{6}$/.test(v) ? v : undefined;
@@ -186,9 +197,7 @@ function pageDiagram(model: XmlElement): Omit<DrawioPage, "name"> {
         unknown.push(label || style.shape || "фигура");
         shape = "rect";
       }
-      const image = style.image?.startsWith("data:image/")
-        ? style.image.replace(/^data:image\/(\w+),/, "data:image/$1;base64,")
-        : undefined;
+      const image = style.image ? imageDataUrl(style.image) : undefined;
       if (image) images++;
       const node: DiagramNode = {
         id,
