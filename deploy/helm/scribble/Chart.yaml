@@ -2,13 +2,15 @@ apiVersion: v2
 name: scribble
 description: Collaborative architecture diagrams — web app, REST API and collab server
 type: application
-# Bumped by release-please together with the app (release-please-config.json).
-version: 0.0.0
-appVersion: "0.0.0"
+version: 0.1.0
+appVersion: 0.1.0
 home: https://github.com/maxname/scribble
 sources:
   - https://github.com/maxname/scribble
-keywords: [diagrams, collaboration, yjs]
+keywords:
+  - diagrams
+  - collaboration
+  - yjs
 dependencies:
   - name: postgresql
     version: 18.x.x
