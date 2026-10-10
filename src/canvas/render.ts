@@ -10,7 +10,6 @@ import "@fontsource-variable/ibm-plex-sans/standard-italic.css";
 import {
   BlurFilter,
   CanvasTextMetrics,
-  Color,
   Container,
   FillGradient,
   fontStringFromTextStyle,
@@ -133,6 +132,34 @@ const GRADIENT_AXIS: Record<GradientDirection, [Point, Point]> = {
   ],
 };
 
+// Fill gradients, shared by every node with the same colours and direction
+// and never freed: Pixi keeps each texture it has drawn in a cache of its own
+// and warns when one is destroyed, and the set in use is small.
+const gradients = new Map<string, FillGradient>();
+function fillGradient(
+  direction: keyof typeof GRADIENT_AXIS,
+  from: number,
+  to: number,
+): FillGradient {
+  const key = `${direction}:${from}:${to}`;
+  let gradient = gradients.get(key);
+  if (!gradient) {
+    const [start, end] = GRADIENT_AXIS[direction];
+    gradient = new FillGradient({
+      type: "linear",
+      start,
+      end,
+      textureSpace: "local",
+      colorStops: [
+        { offset: 0, color: from },
+        { offset: 1, color: to },
+      ],
+    });
+    gradients.set(key, gradient);
+  }
+  return gradient;
+}
+
 const flat = (points: readonly Point[]) => points.flatMap((p) => [p.x, p.y]);
 
 // Fills that hide what is behind them (and so cast a solid shadow).
@@ -159,9 +186,6 @@ export class NodeView {
   private readonly icons = new Container();
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
-  private gradient: FillGradient | null = null;
-  // Gradients of line fades under crossing lines (freed on redraw).
-  private fades: FillGradient[] = [];
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
   // (and re-rasterizing text) only when something visible changed.
   private shapeKey = "";
@@ -498,36 +522,21 @@ export class NodeView {
     for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
       graphics.clear();
     }
-    this.gradient?.destroy();
-    this.gradient = null;
-    for (const fade of this.fades) {
-      fade.destroy();
-    }
-    this.fades = [];
 
     const outline = nodeOutline(node, style.radius);
     const isLine = node.type === "line";
     const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
     if (isLine) {
-      drawLine(this.stroke, outline, style, strokeColor, gaps, this.fades);
+      drawLine(this.stroke, outline, style, strokeColor, gaps);
     } else if (node.type === "shape") {
       this.drawLibraryShape(node, dark, fillColor, strokeColor, patterned);
     } else {
       if (style.fillStyle === "solid") {
         this.fill.poly(flat(outline.points)).fill(fillColor);
       } else if (style.fillStyle === "gradient") {
-        const [start, end] = GRADIENT_AXIS[style.gradientDirection];
-        this.gradient = new FillGradient({
-          type: "linear",
-          start,
-          end,
-          textureSpace: "local",
-          colorStops: [
-            { offset: 0, color: fillColor },
-            { offset: 1, color: resolveGradientEnd(style, dark) },
-          ],
-        });
-        this.fill.poly(flat(outline.points)).fill(this.gradient);
+        this.fill
+          .poly(flat(outline.points))
+          .fill(fillGradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark)));
       } else if (patterned) {
         this.patternMask.poly(flat(outline.points)).fill(0xffffff);
         drawPattern(this.pattern, nodeBounds(node), style.fillStyle, fillColor);
@@ -551,14 +560,7 @@ export class NodeView {
         this.shadow.poly(flat(outline.points)).fill(SHADOW_COLOR);
       }
       if (isLine) {
-        drawLine(
-          this.shadow,
-          outline,
-          { ...style, strokeStyle: "solid" },
-          SHADOW_COLOR,
-          gaps,
-          this.fades,
-        );
+        drawLine(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR, gaps);
       } else if (style.strokeStyle !== "none") {
         strokeOutline(this.shadow, outline, { ...style, strokeStyle: "solid" }, SHADOW_COLOR);
       }
@@ -594,18 +596,7 @@ export class NodeView {
     const opaque = style.fillStyle === "solid" || style.fillStyle === "gradient";
     let fill: number | FillGradient = fillColor;
     if (style.fillStyle === "gradient") {
-      const [start, end] = GRADIENT_AXIS[style.gradientDirection];
-      this.gradient = new FillGradient({
-        type: "linear",
-        start,
-        end,
-        textureSpace: "local",
-        colorStops: [
-          { offset: 0, color: fillColor },
-          { offset: 1, color: resolveGradientEnd(style, dark) },
-        ],
-      });
-      fill = this.gradient;
+      fill = fillGradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark));
     }
     const inOrder =
       opaque && colorAlpha(style.fillColor) === 1 && colorAlpha(style.strokeColor) === 1;
@@ -664,10 +655,6 @@ export class NodeView {
   destroy(): void {
     this.root.destroy({ children: true });
     this.blur?.destroy();
-    this.gradient?.destroy();
-    for (const fade of this.fades) {
-      fade.destroy();
-    }
   }
 }
 
@@ -700,7 +687,6 @@ function drawLine(
   style: NodeStyle,
   color: number,
   gaps: readonly Gap[],
-  gradients: FillGradient[],
 ): void {
   const path = outline.points;
   const start = path[0] as Point;
@@ -718,21 +704,30 @@ function drawLine(
     for (const piece of cutPath(drawn, gaps)) {
       strokeOutline(g, { points: piece, closed: false }, lineStyle, color);
     }
+    // Each fade is drawn as 1px steps of interpolated opacity rather than a
+    // gradient: no texture per crossing to create and free on every redraw.
     for (const piece of fadeRuns(drawn, gaps, JUMP_MIN_ALPHA)) {
-      const fill = new FillGradient({
-        type: "linear",
-        start: piece.from,
-        end: piece.to,
-        textureSpace: "global",
-        colorStops: [
-          { offset: 0, color: new Color(color).setAlpha(piece.alphaFrom).toRgbaString() },
-          { offset: 1, color: new Color(color).setAlpha(piece.alphaTo).toRgbaString() },
-        ],
-      });
-      gradients.push(fill);
-      g.moveTo(piece.from.x, piece.from.y)
-        .lineTo(piece.to.x, piece.to.y)
-        .stroke({ width: lineStyle.strokeWidth, fill, cap: "butt" }); // pieces abut
+      const length = Math.hypot(piece.to.x - piece.from.x, piece.to.y - piece.from.y);
+      const steps =
+        Math.abs(piece.alphaTo - piece.alphaFrom) < 0.01 ? 1 : Math.max(1, Math.ceil(length));
+      for (let k = 0; k < steps; k++) {
+        const a = k / steps;
+        const b = (k + 1) / steps;
+        g.moveTo(
+          piece.from.x + (piece.to.x - piece.from.x) * a,
+          piece.from.y + (piece.to.y - piece.from.y) * a,
+        )
+          .lineTo(
+            piece.from.x + (piece.to.x - piece.from.x) * b,
+            piece.from.y + (piece.to.y - piece.from.y) * b,
+          )
+          .stroke({
+            width: lineStyle.strokeWidth,
+            color,
+            alpha: piece.alphaFrom + (piece.alphaTo - piece.alphaFrom) * ((a + b) / 2),
+            cap: "butt", // pieces abut
+          });
+      }
     }
   } else {
     // Dashes and dots fade badly: a plain gap; each piece is stroked on its
