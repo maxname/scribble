@@ -5,6 +5,7 @@ import {
   IconLock,
   IconLogout,
   IconPencil,
+  IconSitemap,
   IconTrash,
   IconUsers,
   IconX,
@@ -34,6 +35,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DiagramImportDialog } from "@/diagram/DiagramImportDialog";
 import { errorMessage } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
@@ -116,9 +118,9 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const sidebar = usePanelRef();
   const [collapsed, setCollapsed] = useState(false);
   const presence = useProjectPresence(project.id, pageId);
-  const [dialog, setDialog] = useState<"share" | "rename" | "delete" | "leave" | "export" | null>(
-    null,
-  );
+  const [dialog, setDialog] = useState<
+    "share" | "rename" | "delete" | "leave" | "export" | "diagram" | null
+  >(null);
 
   const tab = useTabs((state) => state.tabs.find((item) => item.projectId === project.id));
   const isOwner = project.role === "owner";
@@ -218,6 +220,13 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
                   <Icon icon={IconDownload} />
                   Экспортировать проект…
                 </DropdownMenuItem>
+                {canEdit && (
+                  <DropdownMenuItem onClick={() => setDialog("diagram")}>
+                    <Icon icon={IconSitemap} />
+                    <span className="flex-1">Импорт диаграммы…</span>
+                    <span className="text-[11px] text-muted-foreground">Mermaid, draw.io</span>
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => actions.close(project.id)}>
                   <Icon icon={IconX} />
                   Закрыть вкладку
@@ -285,9 +294,14 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
       />
       <ProjectDialogs
         project={project}
-        action={dialog === "share" ? null : dialog}
+        action={dialog === "share" || dialog === "diagram" ? null : dialog}
         pageId={pageId}
         onClose={() => setDialog(null)}
+      />
+      <DiagramImportDialog
+        projectId={project.id}
+        open={dialog === "diagram"}
+        onOpenChange={(open) => setDialog(open ? "diagram" : null)}
       />
     </div>
   );

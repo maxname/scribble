@@ -1,0 +1,92 @@
+import { deflateSync, strToU8 } from "fflate";
+import { describe, expect, it } from "vitest";
+import { labelText, parseDrawio } from "./drawio";
+
+const model = `<mxGraphModel><root>
+  <mxCell id="0"/><mxCell id="1" parent="0"/>
+  <mxCell id="box" value="Контур PROD" style="swimlane;fillColor=#dae8fc;" vertex="1" parent="1">
+    <mxGeometry x="100" y="100" width="400" height="200" as="geometry"/>
+  </mxCell>
+  <mxCell id="db" value="Postgres&lt;br&gt;Pro" style="shape=cylinder3;whiteSpace=wrap;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="box">
+    <mxGeometry x="20" y="40" width="120" height="80" as="geometry"/>
+  </mxCell>
+  <mxCell id="fn" value="AWS Lambda" style="shape=mxgraph.aws4.lambda;" vertex="1" parent="1">
+    <mxGeometry x="600" y="140" width="80" height="80" as="geometry"/>
+  </mxCell>
+  <mxCell id="logo" value="" style="shape=image;image=data:image/png,iVBORw0KGgo=;" vertex="1" parent="1">
+    <mxGeometry x="0" y="0" width="32" height="32" as="geometry"/>
+  </mxCell>
+  <mxCell id="e1" value="load" style="edgeStyle=orthogonalEdgeStyle;dashed=1;endArrow=classic;" edge="1" parent="1" source="db" target="fn">
+    <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="400" y="180"/></Array></mxGeometry>
+  </mxCell>
+</root></mxGraphModel>`;
+
+describe("parseDrawio", () => {
+  it("reads vertices with absolute positions, containers, edges and pictures", () => {
+    const file = parseDrawio(`<mxfile><diagram name="Общая схема">${model}</diagram></mxfile>`);
+    if ("error" in file) throw new Error(file.error);
+    const [page] = file.pages;
+    expect(page?.name).toBe("Общая схема");
+    const db = page?.diagram.nodes.find((n) => n.id === "db");
+    expect(db).toMatchObject({
+      label: "Postgres\nPro",
+      shape: "database",
+      x: 120,
+      y: 140,
+      width: 120,
+      height: 80,
+      fill: "#dae8fc",
+      box: "box:box",
+    });
+    expect(page?.diagram.boxes).toEqual([
+      {
+        id: "box:box",
+        label: "Контур PROD",
+        frame: false,
+        x: 100,
+        y: 100,
+        width: 400,
+        height: 200,
+      },
+    ]);
+    // The visible container is also a block in its group.
+    expect(page?.diagram.nodes.find((n) => n.id === "box")).toMatchObject({
+      box: "box:box",
+      labelTop: true,
+    });
+    expect(page?.unknown).toEqual(["AWS Lambda"]);
+    expect(page?.images).toBe(1);
+    expect(page?.diagram.nodes.find((n) => n.id === "logo")?.image).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    expect(page?.diagram.edges).toEqual([
+      {
+        from: "db",
+        to: "fn",
+        label: "load",
+        dashed: true,
+        endArrow: true,
+        points: [{ x: 400, y: 180 }],
+      },
+    ]);
+  });
+
+  it("reads compressed pages", () => {
+    const packed = btoa(
+      String.fromCharCode(...deflateSync(strToU8(encodeURIComponent(model)), { level: 9 })),
+    );
+    const file = parseDrawio(
+      `<mxfile><diagram name="A">${packed}</diagram><diagram name="B">${model}</diagram></mxfile>`,
+    );
+    if ("error" in file) throw new Error(file.error);
+    expect(file.pages.map((p) => [p.name, p.diagram.nodes.length])).toEqual([
+      ["A", 4],
+      ["B", 4],
+    ]);
+  });
+
+  it("refuses what is not a draw.io file", () => {
+    expect(parseDrawio("<svg/>")).toEqual({ error: "Это не файл draw.io" });
+    expect(labelText("<b>API</b><div>v2</div>")).toBe("API\nv2");
+  });
+});

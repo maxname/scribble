@@ -30,6 +30,8 @@ import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DiagramPasteBar } from "@/diagram/DiagramPasteBar";
+import type { DiagramFormat } from "@/diagram/detect";
 import { coverFrameId } from "@/home/thumbnails";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
@@ -114,6 +116,8 @@ export function PageCanvas({
   // The shape library popover and the quick insert (canvas px) are open.
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
+  // Diagram code pasted on the canvas (the offer to put it in as a diagram).
+  const [pasted, setPasted] = useState<{ text: string; format: DiagramFormat } | null>(null);
   // The paragraphs under the caret while a block's text is edited.
   const paragraph = useParagraphState((state) => state.paragraph);
   const savePng = async () => {
@@ -179,6 +183,7 @@ export function PageCanvas({
         onNotice: (message) => toast.info(message),
         onShapeLibrary: () => setLibraryOpen(true),
         onQuickInsert: (screen) => setQuickAt(screen),
+        onDiagramPaste: (text, format) => setPasted({ text, format }),
       });
       editorRef.current = editor;
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
@@ -343,6 +348,19 @@ export function PageCanvas({
             onDelete={() => editorRef.current?.deleteSelection()}
           />
         </ContextMenu>
+
+        {pasted && !locked && (
+          <DiagramPasteBar
+            projectId={projectId}
+            text={pasted.text}
+            format={pasted.format}
+            onText={() => {
+              editorRef.current?.insertText(pasted.text);
+              setPasted(null);
+            }}
+            onClose={() => setPasted(null)}
+          />
+        )}
 
         {quickAt && editorRef.current && !locked && (
           <QuickInsert

@@ -1,9 +1,7 @@
-import { HocuspocusProvider } from "@hocuspocus/provider";
 import { zipSync } from "fflate";
-import * as Y from "yjs";
 import { pngFileName } from "@/canvas/export-name";
 import { DEFAULT_STYLE } from "@/canvas/style";
-import { COLLAB_URL } from "@/collab/config";
+import { openPageDoc } from "@/collab/open-page";
 
 export interface ArchivePage {
   id: string;
@@ -25,43 +23,6 @@ interface ArchiveOptions {
   loadAsset(id: string): Promise<Blob>;
   onProgress?(progress: ArchiveProgress): void;
   signal?: AbortSignal;
-}
-
-const SYNC_TIMEOUT = 20_000;
-
-// Opens a page document read-only-ish (nothing is written) and resolves once
-// it is in.
-function openPage(id: string, token: () => string): Promise<{ doc: Y.Doc; close(): void }> {
-  const doc = new Y.Doc();
-  return new Promise((resolve, reject) => {
-    const provider = new HocuspocusProvider({
-      url: COLLAB_URL,
-      name: `page:${id}`,
-      document: doc,
-      token,
-      onSynced: () => {
-        clearTimeout(timer);
-        resolve({
-          doc,
-          close: () => {
-            provider.destroy();
-            doc.destroy();
-          },
-        });
-      },
-      onAuthenticationFailed: () => {
-        clearTimeout(timer);
-        provider.destroy();
-        doc.destroy();
-        reject(new Error("Нет доступа к странице"));
-      },
-    });
-    const timer = setTimeout(() => {
-      provider.destroy();
-      doc.destroy();
-      reject(new Error("Страница не загрузилась"));
-    }, SYNC_TIMEOUT);
-  });
 }
 
 // A name not yet used in the archive: "Схема.png", "Схема (2).png"…
@@ -92,7 +53,7 @@ export async function buildPngArchive({
 
   for (const [pageIndex, page] of pages.entries()) {
     signal?.throwIfAborted();
-    const { doc, close } = await openPage(page.id, token);
+    const { doc, close } = await openPageDoc(page.id, token);
     const host = document.createElement("div");
     Object.assign(host.style, {
       position: "fixed",

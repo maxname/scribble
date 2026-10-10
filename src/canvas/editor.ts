@@ -9,6 +9,8 @@ import {
 } from "pixi.js";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+import { type DiagramFormat, detectFormat } from "../diagram/detect";
+import { offsetNodes } from "../diagram/to-nodes";
 import {
   type AlignOp,
   alignDeltas,
@@ -48,6 +50,7 @@ import {
   deleteNode,
   type GeometryPatch,
   makeFrame,
+  type NewNode,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -232,6 +235,9 @@ export interface EditorOptions {
   // px, where the pointer was).
   onShapeLibrary?(): void;
   onQuickInsert?(screen: Point): void;
+  // Pasted text that is diagram code (Mermaid, PlantUML, draw.io): the page
+  // offers to put it in as a diagram.
+  onDiagramPaste?(text: string, format: DiagramFormat): void;
 }
 
 // PNG export: pixels per world px and the longest side allowed (keeps within
@@ -1460,6 +1466,85 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // Imported nodes (a diagram, `width` × `height` from their top-left
+  // corner) put on this page: to the right of what is there (or in the
+  // middle of the view on an empty page), selected and brought into view.
+  insertImported(
+    items: readonly { id: string; node: NewNode }[],
+    width: number,
+    height: number,
+  ): void {
+    if (!this.ready || this.options.readOnly || items.length === 0) {
+      return;
+    }
+    const tops = this.nodes.filter(
+      (node) => !this.tree.parent.has(node.id) && node.type !== "line",
+    );
+    const content = unionBounds(tops.map(nodeBounds));
+    let at: Point;
+    if (content) {
+      at = snapPoint({ x: content.x + content.width + 128, y: content.y });
+    } else {
+      const view = this.visibleWorld();
+      at = snapPoint({
+        x: view.x + (view.width - width) / 2,
+        y: view.y + (view.height - height) / 2,
+      });
+    }
+    const placed = offsetNodes(items, at.x, at.y);
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const { id, node } of placed) addNode(this.doc, node, id);
+    });
+    const ids = new Set(placed.map((item) => item.id));
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = placed
+      .filter(({ node }) => node.type === "line" || !node.parent || !ids.has(node.parent))
+      .filter(({ node }) => node.type !== "line")
+      .map((item) => item.id);
+    this.reveal(this.selectedIds, true);
+    this.render();
+    this.emit();
+  }
+
+  // Text put on the page as a borderless block in the middle of the view
+  // («Как текст» for pasted code).
+  insertText(text: string): void {
+    if (!this.ready || this.options.readOnly) {
+      return;
+    }
+    const lines = text.split("\n");
+    const longest = Math.max(...lines.map((line) => line.length));
+    const width = Math.min(640, Math.max(160, Math.ceil((longest * 7.6 + 32) / GRID) * GRID));
+    const height = Math.max(48, Math.ceil((lines.length * 18 + 24) / GRID) * GRID);
+    const view = this.visibleWorld();
+    const at = snapPoint({
+      x: view.x + (view.width - width) / 2,
+      y: view.y + (view.height - height) / 2,
+    });
+    this.history?.step();
+    const id = addNode(this.doc, {
+      type: "rect",
+      ...at,
+      width,
+      height,
+      text,
+      style: {
+        ...this.options.defaultStyle,
+        fillStyle: "none",
+        strokeStyle: "none",
+        textAlign: "left",
+        verticalAlign: "top",
+        fontFamily: "mono",
+      },
+    });
+    this.tool = "select";
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
+  }
+
   // A shape dragged from the library onto the canvas (client coordinates).
   dropShape(clientX: number, clientY: number, id: ShapeId): void {
     const rect = this.app.canvas.getBoundingClientRect();
@@ -1709,6 +1794,15 @@ export class CanvasEditor {
       return;
     }
     const data = event.clipboardData?.getData(CLIPBOARD_TYPE);
+    if (!data && !this.options.readOnly && this.ownsClipboard()) {
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      const format = text ? detectFormat(text) : null;
+      if (format && this.options.onDiagramPaste) {
+        event.preventDefault();
+        this.options.onDiagramPaste(text, format);
+        return;
+      }
+    }
     if (!data || this.options.readOnly || !this.ownsClipboard()) {
       return;
     }
