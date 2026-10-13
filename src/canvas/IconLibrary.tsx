@@ -108,7 +108,14 @@ function LibraryGrid({
   onDelete?(asset: AssetRecord): void;
 }) {
   return (
-    <ul className={cn("grid gap-1", compact ? "grid-cols-6" : "grid-cols-5")}>
+    // Compact (the sidebar): as many 32px+ columns as fit, so a wider sidebar
+    // gets more columns rather than bigger cells.
+    <ul
+      className={cn(
+        "grid gap-1",
+        compact ? "grid-cols-[repeat(auto-fill,minmax(32px,1fr))]" : "grid-cols-5",
+      )}
+    >
       {assets.map((asset) => (
         <li key={asset.id} className="group/asset relative">
           <Tooltip>
