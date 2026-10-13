@@ -6,6 +6,7 @@ import { type ChatStream, LlmError } from "../../agent/llm.ts";
 import { describePage } from "../../agent/page-text.ts";
 import { agentSystem } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
+import { can } from "../../permissions.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { HttpError, notFound } from "../errors.ts";
 import { parseInput } from "../validate.ts";
@@ -34,7 +35,7 @@ export function registerAgentRoutes(
   app.post("/api/projects/:pid/pages/:id/agent", async (c) => {
     const projectId = pathId(c, "pid", "project");
     const pageId = pathId(c, "id", "page");
-    await requireRole(c, store, projectId, "agent:ask");
+    const role = await requireRole(c, store, projectId, "agent:ask");
     if (!agent) {
       throw new HttpError(503, "agent_disabled", "the agent is not configured");
     }
@@ -43,7 +44,12 @@ export function registerAgentRoutes(
     if (!page) {
       throw notFound("page");
     }
-    const system = agentSystem(describePage(page.name, await agent.readPage(pageId), selection));
+    // Editors get proposals (applied in the browser, through their own
+    // connection, so the collab permissions still hold).
+    const system = agentSystem(
+      describePage(page.name, await agent.readPage(pageId), selection),
+      can(role, "page:edit"),
+    );
     const signal = c.req.raw.signal;
     c.header("content-type", "application/x-ndjson; charset=utf-8");
     c.header("cache-control", "no-store");

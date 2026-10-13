@@ -27,7 +27,8 @@ export class LlmError extends Error {
   }
 }
 
-const MAX_TOKENS = 4096;
+// Room for a proposal of a hundred-odd edits after the words.
+const MAX_TOKENS = 12_000;
 
 // The `data:` payloads of an event stream, as they arrive.
 export async function* sseData(body: ReadableStream<Uint8Array>): AsyncIterable<string> {

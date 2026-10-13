@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { addNode, readNodes, updateNodeRich } from "@/canvas/doc";
+import { describeProposal, type Proposal, resolver, splitAnswer, writeProposal } from "./edits";
+
+const A = "aaaaaaaa-0000-4000-8000-000000000001";
+const B = "bbbbbbbb-0000-4000-8000-000000000002";
+const F = "ffffffff-0000-4000-8000-000000000003";
+const L = "cccccccc-0000-4000-8000-000000000004";
+
+function page() {
+  const doc = new Y.Doc();
+  addNode(doc, { type: "frame", x: 0, y: 0, width: 800, height: 400, text: "DEV" }, F);
+  addNode(doc, { type: "rect", x: 32, y: 32, width: 160, height: 64, parent: F, text: "Nginx" }, A);
+  addNode(doc, { type: "rect", x: 320, y: 32, width: 160, height: 64, parent: F, text: "API" }, B);
+  addNode(
+    doc,
+    {
+      type: "line",
+      x1: 0,
+      y1: 0,
+      x2: 0,
+      y2: 0,
+      startBinding: { nodeId: A, side: null },
+      endBinding: { nodeId: B, side: null },
+      style: { strokeColor: "#123456", routing: "orthogonal" },
+    },
+    L,
+  );
+  return doc;
+}
+
+const byId = (doc: Y.Doc) => new Map(readNodes(doc).map((node) => [node.id, node]));
+
+describe("splitAnswer", () => {
+  it("keeps answers without edits as they are", () => {
+    expect(splitAnswer("Всё хорошо.")).toEqual({
+      text: "Всё хорошо.",
+      open: false,
+      proposal: null,
+    });
+  });
+
+  it("hides a block that is still streaming", () => {
+    expect(splitAnswer('Подпишу линии.\n<edits>\n[{"op"')).toEqual({
+      text: "Подпишу линии.",
+      open: true,
+      proposal: null,
+    });
+  });
+
+  it("takes the edits out, keeping the steps after them", () => {
+    let n = 0;
+    const answer = [
+      "Подпишу линию и добавлю базу.",
+      "<edits>",
+      '```json\n[{"op":"set","id":"cccccccc","text":"HTTPS"},',
+      '{"op":"add","key":"db","type":"shape","kind":"database","text":"БД","x":0,"y":0,"width":160,"height":64},',
+      '{"op":"wat"}, {"op":"connect","from":"db","to":"bbbbbbbb"}]\n```',
+      "</edits>",
+      ">> Проверить подписи",
+    ].join("\n");
+    const { text, proposal } = splitAnswer(answer, () => `new-${++n}`);
+    expect(text).toBe("Подпишу линию и добавлю базу.\n\n>> Проверить подписи");
+    expect(proposal?.edits.map((edit) => edit.op)).toEqual(["set", "add", "connect"]);
+    expect(proposal?.skipped).toBe(1);
+    expect(proposal?.ids).toEqual({ db: "new-1" });
+  });
+
+  it("gives no proposal for broken JSON or no valid edits", () => {
+    expect(splitAnswer("x <edits>[{]</edits>").proposal).toBeNull();
+    expect(splitAnswer('x <edits>[{"op":"set"}]</edits>').proposal).toBeNull();
+  });
+});
+
+describe("resolver", () => {
+  it("resolves keys, ids and unique prefixes", () => {
+    const resolve = resolver([{ id: A }, { id: B }, { id: "aaaaaaab-x" }], { n1: "new" });
+    expect(resolve("n1")).toBe("new");
+    expect(resolve(B)).toBe(B);
+    expect(resolve("bbbbbbbb")).toBe(B);
+    expect(resolve("aaaaaaa")).toBeNull(); // two ids start with it
+    expect(resolve("bbb")).toBeNull(); // too short to trust
+  });
+});
+
+describe("writeProposal", () => {
+  it("changes labels, styles and boxes (snapped to the grid)", () => {
+    const doc = page();
+    const touched = writeProposal(doc, {
+      edits: [
+        { op: "set", id: "cccccccc", text: "HTTPS" },
+        {
+          op: "set",
+          id: A,
+          style: { fillColor: "#fdebdd", fillStyle: "solid" },
+          x: 37,
+          width: 170,
+        },
+        { op: "set", id: "ffffffff", text: "PROD\ncontour" },
+      ],
+      ids: {},
+      skipped: 0,
+    });
+    const nodes = byId(doc);
+    expect(nodes.get(L)?.text).toBe("HTTPS");
+    expect(nodes.get(A)).toMatchObject({ x: 32, width: 176, style: { fillColor: "#fdebdd" } });
+    expect(nodes.get(F)?.text).toBe("PROD contour");
+    expect(touched).toEqual([L, A, F]);
+  });
+
+  it("replaces formatted text with the new plain words", () => {
+    const doc = page();
+    updateNodeRich(doc, A, [{ runs: [{ text: "Nginx", b: true }] }], "Nginx");
+    writeProposal(doc, { edits: [{ op: "set", id: A, text: "Ingress" }], ids: {}, skipped: 0 });
+    expect(byId(doc).get(A)).toMatchObject({ text: "Ingress" });
+    expect(byId(doc).get(A)?.rich).toBeUndefined();
+  });
+
+  it("adds blocks into frames and connects them with lines like the page's", () => {
+    const doc = page();
+    const proposal: Proposal = {
+      edits: [
+        {
+          op: "add",
+          key: "db",
+          type: "shape",
+          kind: "database",
+          text: "БД",
+          x: 320,
+          y: 160,
+          width: 160,
+          height: 64,
+          parent: "ffffffff",
+        },
+        { op: "connect", key: "l", from: "bbbbbbbb", to: "db", text: "SQL" },
+        { op: "add", key: "odd", type: "shape", kind: "nope", x: 0, y: 0, width: 16, height: 16 },
+      ],
+      ids: { db: "new-db", l: "new-line", odd: "new-odd" },
+      skipped: 0,
+    };
+    expect(writeProposal(doc, proposal)).toEqual(["new-db", "new-line", "new-odd"]);
+    const nodes = byId(doc);
+    expect(nodes.get("new-db")).toMatchObject({ type: "shape", kind: "database", parent: F });
+    expect(nodes.get("new-line")).toMatchObject({
+      type: "line",
+      text: "SQL",
+      startBinding: { nodeId: B },
+      endBinding: { nodeId: "new-db" },
+      style: { strokeColor: "#123456", routing: "orthogonal" },
+    });
+    // An unknown kind is a plain block.
+    expect(nodes.get("new-odd")?.type).toBe("rect");
+  });
+
+  it("deletes frames with their content and blocks with their lines", () => {
+    const doc = page();
+    writeProposal(doc, { edits: [{ op: "delete", id: "aaaaaaaa" }], ids: {}, skipped: 0 });
+    expect([...byId(doc).keys()]).toEqual([F, B]);
+    writeProposal(doc, { edits: [{ op: "delete", id: F }], ids: {}, skipped: 0 });
+    expect(readNodes(doc)).toEqual([]);
+  });
+
+  it("skips edits whose elements are gone, in one undoable transaction", () => {
+    const doc = page();
+    const undo = new Y.UndoManager([doc.getMap("nodes"), doc.getArray("order")]);
+    const touched = writeProposal(doc, {
+      edits: [
+        { op: "set", id: "deadbeef", text: "?" },
+        { op: "connect", from: A, to: "deadbeef" },
+        { op: "set", id: A, text: "Nginx 2" },
+        { op: "add", key: "n", type: "rect", x: 0, y: 0, width: 64, height: 64 },
+      ],
+      ids: { n: "new" },
+      skipped: 0,
+    });
+    expect(touched).toEqual([A, "new"]);
+    undo.undo();
+    expect(byId(doc).get(A)?.text).toBe("Nginx");
+    expect(byId(doc).has("new")).toBe(false);
+  });
+});
+
+describe("describeProposal", () => {
+  it("names what changes where", () => {
+    const doc = page();
+    const rows = describeProposal(readNodes(doc), {
+      edits: [
+        { op: "set", id: "cccccccc", text: "HTTPS" },
+        { op: "set", id: A, style: { fillColor: "#ffffff", strokeColor: "#000000" } },
+        { op: "add", key: "db", type: "frame", text: "PROD", x: 0, y: 0, width: 64, height: 64 },
+        { op: "connect", from: "db", to: B },
+        { op: "delete", id: B },
+      ],
+      ids: { db: "new-db" },
+      skipped: 0,
+    });
+    expect(rows).toEqual([
+      { op: "set", name: "Nginx → API", detail: "«HTTPS»" },
+      { op: "set", name: "Nginx", detail: "заливка, граница" },
+      { op: "add", name: "PROD", detail: "фрейм" },
+      { op: "connect", name: "PROD → API", detail: "связь" },
+      { op: "delete", name: "API", detail: "удалить" },
+    ]);
+  });
+});

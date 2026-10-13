@@ -19,7 +19,9 @@ import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { AgentCommand } from "@/agent/AgentCommand";
 import { AgentPanel, PanelTabs } from "@/agent/AgentPanel";
-import { useAgent } from "@/agent/agent-store";
+import { pendingProposal, useAgent } from "@/agent/agent-store";
+import { writeProposal } from "@/agent/edits";
+import { ProposalBar } from "@/agent/Proposal";
 import { useApi } from "@/api/ApiProvider";
 import {
   useAgentStatus,
@@ -267,6 +269,17 @@ export function PageCanvas({
     return () => window.clearInterval(timer);
   }, [focusFrame, status, setSearchParams]);
 
+  // The agent's proposal waiting on this page, shown on the canvas (editors).
+  const conversation = useAgent((agent) => agent.conversations[pageId]);
+  const pending = useMemo(() => pendingProposal(conversation), [conversation]);
+  const proposal = canEdit && !readOnly ? pending?.proposal : undefined;
+  const activeEditor = useActivePage((page) => page.editor);
+  useEffect(() => {
+    activeEditor?.setProposal(
+      proposal ? (target) => writeProposal(target, proposal, initial.current.defaultStyle) : null,
+    );
+  }, [activeEditor, proposal]);
+
   // The selection, for the sidebar's page outline.
   const selectedIds = state.selection?.ids;
   useEffect(() => {
@@ -431,6 +444,10 @@ export function PageCanvas({
             onAsk={askAgent}
             onClose={() => setCommand(null)}
           />
+        )}
+
+        {proposal && pending && (
+          <ProposalBar pageId={pageId} messageId={pending.id} count={proposal.edits.length} />
         )}
 
         {state.editing?.rich && editorRef.current && (
@@ -613,6 +630,7 @@ export function PageCanvas({
           pageId={pageId}
           pageName={pageName ?? "Страница"}
           tabs={panelTabs}
+          canEdit={canEdit && !readOnly}
         />
       )}
       {showProperties && (

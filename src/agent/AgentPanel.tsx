@@ -18,6 +18,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useOutline } from "@/project/outline-store";
 import { type AgentMessage, useAgent } from "./agent-store";
 import { type Inline, parseAnswer } from "./answer";
+import { splitAnswer } from "./edits";
+import { ProposalCard } from "./Proposal";
 
 const EMPTY: readonly AgentMessage[] = [];
 
@@ -103,7 +105,9 @@ function ElementChip({ id, nodes }: { id: string; nodes: Map<string, StyledNode>
       type="button"
       onClick={() => editor?.selectIds([node.id])}
       title={
-        node.text.trim() ? `${chipName(node, nodes)} · ${node.text.trim()}` : chipName(node, nodes)
+        node.text.trim() && node.text.trim() !== chipName(node, nodes)
+          ? `${chipName(node, nodes)} · ${node.text.trim()}`
+          : chipName(node, nodes)
       }
       className="mx-0.5 inline-flex h-5 max-w-45 items-center gap-1 rounded-[5px] border bg-card px-1.5 align-middle font-medium text-xs hover:border-ring"
     >
@@ -142,13 +146,19 @@ function Answer({
   nodes,
   last,
   onStep,
+  pageId,
+  canEdit,
 }: {
   message: AgentMessage;
   nodes: Map<string, StyledNode>;
   last: boolean;
   onStep(text: string): void;
+  pageId: string;
+  canEdit: boolean;
 }) {
-  const { blocks, suggestions } = useMemo(() => parseAnswer(message.text), [message.text]);
+  // The edits block is not for reading: the proposal card shows it.
+  const { text, open } = useMemo(() => splitAnswer(message.text, () => ""), [message.text]);
+  const { blocks, suggestions } = useMemo(() => parseAnswer(text), [text]);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5 font-semibold text-primary text-xs">
@@ -184,6 +194,21 @@ function Answer({
           </List>
         ),
       )}
+      {message.streaming && open && (
+        <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground" role="status">
+          <span className="size-1.5 animate-pulse rounded-full bg-success" />
+          Готовлю правки…
+        </div>
+      )}
+      {message.proposal && (
+        <ProposalCard
+          message={message}
+          proposal={message.proposal}
+          nodes={nodes}
+          pageId={pageId}
+          canEdit={canEdit}
+        />
+      )}
       {message.error && (
         <div className="rounded-lg bg-destructive/10 px-2.5 py-2 text-[12.5px] text-destructive leading-snug">
           {message.error}
@@ -203,7 +228,7 @@ function Answer({
           ))}
         </div>
       )}
-      {!message.streaming && !message.error && (
+      {!message.streaming && !message.error && !message.proposal && !open && (
         <span className="text-[11.5px] text-muted-foreground">Только анализ, схему не менял.</span>
       )}
     </div>
@@ -233,17 +258,20 @@ function List({
 }
 
 // Talks with the agent about the open page: it sees the page and the
-// selection and, for now, only reads and advises.
+// selection, advises and proposes edits (previewed on the canvas, applied by
+// an editor).
 export function AgentPanel({
   projectId,
   pageId,
   pageName,
   tabs,
+  canEdit,
 }: {
   projectId: string;
   pageId: string;
   pageName: string;
   tabs: boolean;
+  canEdit: boolean;
 }) {
   const api = useApi();
   const messages = useAgent((state) => state.conversations[pageId] ?? EMPTY);
@@ -312,7 +340,7 @@ export function AgentPanel({
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-3.5 px-3 py-3.5">
-          {messages.length === 0 && <Intro onPick={send} />}
+          {messages.length === 0 && <Intro onPick={send} canEdit={canEdit} />}
           {messages.map((message, index) =>
             message.role === "user" ? (
               <div
@@ -333,6 +361,8 @@ export function AgentPanel({
                 nodes={nodes}
                 last={index === messages.length - 1}
                 onStep={send}
+                pageId={pageId}
+                canEdit={canEdit}
               />
             ),
           )}
@@ -404,16 +434,22 @@ const STARTERS = [
   "Опиши схему в двух абзацах",
   "Найди блоки без связей",
 ];
+const EDIT_STARTERS = [
+  "Что можно улучшить на этой схеме?",
+  "Подпиши линии без подписей",
+  "Найди блоки без связей",
+];
 
-function Intro({ onPick }: { onPick(text: string): void }) {
+function Intro({ onPick, canEdit }: { onPick(text: string): void; canEdit: boolean }) {
   return (
     <div className="flex flex-col gap-2.5 pt-1">
       <p className="text-[13px] text-muted-foreground leading-normal">
-        Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не
-        хватает. Изменять схему он научится позже.
+        {canEdit
+          ? "Агент видит эту страницу и выделение. Спросите, что на схеме и где ошибки, или попросите поправить: правки сначала покажутся на холсте, применяете их вы."
+          : "Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не хватает."}
       </p>
       <div className="flex flex-col items-start gap-1.5">
-        {STARTERS.map((text) => (
+        {(canEdit ? EDIT_STARTERS : STARTERS).map((text) => (
           <Button
             key={text}
             variant="outline"

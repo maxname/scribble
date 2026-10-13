@@ -8,7 +8,7 @@ import {
   TextStyle,
 } from "pixi.js";
 import type { Awareness } from "y-protocols/awareness";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { type DiagramFormat, detectFormat } from "../diagram/detect";
 import { offsetNodes } from "../diagram/to-nodes";
 import {
@@ -271,6 +271,13 @@ const ANCHOR_REACH = 12; // screen px
 const LABEL_SNAP = 6; // screen px
 // Selection and handles: the theme's ring (violet), on screen only.
 const RING = { light: 0x6d28d9, dark: 0x8b5cf6 };
+// The agent's proposal on the canvas: what it adds or changes, what it deletes.
+const PROPOSAL_COLORS = { added: 0x059669, deleted: 0xdc2626 };
+
+// Writes the agent's proposal into a page document (the real one, or a copy
+// for the preview); returns the elements it added or changed.
+export type ProposalWriter = (doc: Y.Doc) => string[];
+type ProposalMark = "added" | "changed" | "deleted";
 const SELECTION_WIDTH = 1.5; // screen px
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
@@ -469,6 +476,11 @@ export class CanvasEditor {
   private history: History | null = null;
   // Shape a line end would attach to (highlighted while drawing/dragging ends).
   private connectTarget: ConnectTarget | null = null;
+  // The agent's proposal, previewed: written into a copy of the page that is
+  // drawn instead (the canvas is locked meanwhile), what it adds, changes
+  // and deletes outlined.
+  private proposal: ProposalWriter | null = null;
+  private marks = new Map<string, ProposalMark>();
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -622,7 +634,7 @@ export class CanvasEditor {
   // --- public controls (toolbar) ---
 
   setTool(tool: Tool, kind?: ShapeKind): void {
-    if (this.options.readOnly && tool !== "select") {
+    if (this.locked && tool !== "select") {
       return;
     }
     this.tool = tool;
@@ -647,6 +659,79 @@ export class CanvasEditor {
     }
     this.render();
     this.emit();
+  }
+
+  // Shows the agent's proposal on the canvas (null: back to the page as it
+  // is). Editing waits until it is applied or dropped.
+  setProposal(write: ProposalWriter | null): void {
+    if (write === this.proposal) return;
+    this.proposal = write;
+    if (write) {
+      this.tool = "select";
+      this.selectedIds = [];
+      this.cancelInteraction();
+      if (this.editingId) this.finishEditing();
+    }
+    if (!this.ready) return;
+    this.sync();
+    // Brought into view, so the user sees what would change.
+    if (write) this.reveal([...this.marks.keys()]);
+  }
+
+  // Writes the previewed proposal into the page as one undo step and selects
+  // what it added or changed.
+  applyProposal(): boolean {
+    const write = this.proposal;
+    if (!write || this.options.readOnly || !this.history) return false;
+    this.proposal = null;
+    this.history.step();
+    const touched = write(this.doc);
+    this.sync();
+    // What it touched, a frame standing for its content.
+    const alive = new Set(this.nodes.map((node) => node.id));
+    const picked = new Set(touched.filter((id) => alive.has(id)));
+    this.selectedIds = [...picked].filter(
+      (id) => !ancestors(this.tree, id).some((frame) => picked.has(frame)),
+    );
+    this.context = [];
+    this.render();
+    this.emit();
+    return true;
+  }
+
+  private get locked(): boolean {
+    return this.options.readOnly || this.proposal !== null;
+  }
+
+  // The page's nodes, or with a proposal those it would leave plus those it
+  // deletes (in place, marked), with what it adds on top.
+  private proposedNodes(): StyledNode[] {
+    const real = readNodes(this.doc);
+    this.marks.clear();
+    if (!this.proposal) return real;
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.doc));
+    this.proposal(copy);
+    const after = readNodes(copy);
+    copy.destroy();
+    const byId = new Map(after.map((node) => [node.id, node]));
+    const out: StyledNode[] = [];
+    for (const node of real) {
+      const next = byId.get(node.id);
+      if (!next) {
+        this.marks.set(node.id, "deleted");
+        out.push(node);
+      } else {
+        if (JSON.stringify(next) !== JSON.stringify(node)) this.marks.set(node.id, "changed");
+        out.push(next);
+        byId.delete(node.id);
+      }
+    }
+    for (const node of byId.values()) {
+      this.marks.set(node.id, "added");
+      out.push(node);
+    }
+    return out;
   }
 
   setDark(dark: boolean): void {
@@ -709,7 +794,7 @@ export class CanvasEditor {
   selectIds(ids: readonly string[]): void {
     const alive = new Set(this.nodes.map((node) => node.id));
     const picked = ids.filter((id) => alive.has(id));
-    if (!this.options.readOnly) {
+    if (!this.locked) {
       this.tool = "select";
       this.selectedIds = picked;
       // Inside the groups they share, so exactly these nodes are selected.
@@ -735,7 +820,7 @@ export class CanvasEditor {
     if (members.length === 0) {
       return;
     }
-    if (!this.options.readOnly) {
+    if (!this.locked) {
       this.tool = "select";
       this.context = groupPath(this.nodes, id);
       this.selectedIds = members;
@@ -749,7 +834,7 @@ export class CanvasEditor {
   // its members brought together in the z-order. False (with a notice) when
   // the selected nodes are in different frames.
   groupSelection(): boolean {
-    if (this.selectedIds.length === 0 || this.options.readOnly) {
+    if (this.selectedIds.length === 0 || this.locked) {
       return false;
     }
     const ids = outermost(this.tree, this.selectedIds);
@@ -793,7 +878,7 @@ export class CanvasEditor {
     const groups = selectedUnits(this.nodes, this.selectedIds, this.context).filter(
       (unit) => unit.group,
     );
-    if (groups.length === 0 || this.options.readOnly) {
+    if (groups.length === 0 || this.locked) {
       return false;
     }
     this.history?.step();
@@ -811,7 +896,7 @@ export class CanvasEditor {
 
   renameGroup(id: string, name: string): void {
     const trimmed = name.trim().slice(0, MAX_GROUP_NAME);
-    if (!trimmed || this.options.readOnly) {
+    if (!trimmed || this.locked) {
       return;
     }
     this.history?.step(`group-name:${id}`);
@@ -1021,7 +1106,7 @@ export class CanvasEditor {
   // Applies style changes to every selected node (the panel also updates the
   // defaults, so the next node is drawn the same way).
   applyStyle(patch: Partial<NodeStyle>): void {
-    if (this.selectedIds.length === 0 || this.options.readOnly) {
+    if (this.selectedIds.length === 0 || this.locked) {
       return;
     }
     // Repeated changes of the same properties on the same selection (a slider
@@ -1039,7 +1124,7 @@ export class CanvasEditor {
   // is out of view); other nodes a grid step down-right.
   duplicateSelection(): void {
     const nodes = this.withContent(this.selectedIds);
-    if (nodes.length === 0 || this.options.readOnly) {
+    if (nodes.length === 0 || this.locked) {
       return;
     }
     const frame = nodes.find((node) => node.type === "frame" && this.selectedIds.includes(node.id));
@@ -1064,7 +1149,7 @@ export class CanvasEditor {
   }
 
   deleteSelection(): void {
-    if (this.selectedIds.length === 0 || this.options.readOnly) {
+    if (this.selectedIds.length === 0 || this.locked) {
       return;
     }
     this.history?.step();
@@ -1118,7 +1203,7 @@ export class CanvasEditor {
   // Lines the selected shapes up on an edge or centre line of the box round them.
   alignSelection(op: AlignOp): void {
     const units = this.layoutUnits();
-    if (units.length > 1 && !this.options.readOnly) {
+    if (units.length > 1 && !this.locked) {
       this.moveUnits(
         units,
         alignDeltas(
@@ -1132,7 +1217,7 @@ export class CanvasEditor {
   // Evens the gaps between the selected shapes along an axis.
   distributeSelection(axis: "x" | "y"): void {
     const units = this.layoutUnits();
-    if (units.length > 2 && !this.options.readOnly) {
+    if (units.length > 2 && !this.locked) {
       this.moveUnits(
         units,
         distributeDeltas(
@@ -1145,7 +1230,7 @@ export class CanvasEditor {
 
   // Z-order of the selection (front, forward, backward, back).
   arrangeSelection(op: ArrangeOp): void {
-    if (this.selectedIds.length === 0 || this.options.readOnly) {
+    if (this.selectedIds.length === 0 || this.locked) {
       return;
     }
     const next = arrange(this.nodes, new Set(this.selectedIds), op);
@@ -1164,7 +1249,7 @@ export class CanvasEditor {
   }
 
   private travel(direction: "undo" | "redo"): void {
-    if (this.options.readOnly || !this.history) {
+    if (this.locked || !this.history) {
       return;
     }
     this.finishEditing();
@@ -1182,7 +1267,7 @@ export class CanvasEditor {
   // stays where it is.
   resetConnectors(): void {
     const lines = this.selectedNodes().filter((node): node is StyledLine => node.type === "line");
-    if (lines.length === 0 || this.options.readOnly) {
+    if (lines.length === 0 || this.locked) {
       return;
     }
     const reattach = (binding: Binding | null | undefined, end: Point, other?: string) => {
@@ -1336,7 +1421,7 @@ export class CanvasEditor {
   // Whether the selected frames cut off their content.
   setClip(clip: boolean): void {
     const frames = this.selectedNodes().filter((node) => node.type === "frame");
-    if (frames.length === 0 || this.options.readOnly) {
+    if (frames.length === 0 || this.locked) {
       return;
     }
     this.history?.step();
@@ -1351,7 +1436,7 @@ export class CanvasEditor {
   // shapes and frames fully inside, drawn above it, on the same level.
   convertToFrames(): void {
     const rects = this.selectedNodes().filter((node) => node.type === "rect");
-    if (rects.length === 0 || this.options.readOnly) {
+    if (rects.length === 0 || this.locked) {
       return;
     }
     this.history?.step();
@@ -1424,7 +1509,7 @@ export class CanvasEditor {
   // shape take the user's icon style; removed ones drop their look.
   setIcons(ids: readonly string[]): void {
     const shapes = this.selectedNodes().filter((node) => node.type !== "line");
-    if (shapes.length === 0 || this.options.readOnly) {
+    if (shapes.length === 0 || this.locked) {
       return;
     }
     this.history?.step();
@@ -1437,7 +1522,7 @@ export class CanvasEditor {
 
   // Appends icons to the given shapes (each keeps its own, no repeats).
   private addIcons(shapeIds: readonly string[], assetIds: readonly string[]): void {
-    if (this.options.readOnly || assetIds.length === 0) {
+    if (this.locked || assetIds.length === 0) {
       return;
     }
     this.history?.step();
@@ -1471,7 +1556,7 @@ export class CanvasEditor {
   // Sets how an icon looks (null: plain) in the selected blocks or, with
   // `everywhere`, in every block of the page that shows it.
   setIconLook(assetId: string, look: IconLook | null, everywhere: boolean): void {
-    if (this.options.readOnly) {
+    if (this.locked) {
       return;
     }
     const targets = (everywhere ? this.nodes : this.selectedNodes()).filter(
@@ -1495,7 +1580,7 @@ export class CanvasEditor {
   // Puts another image in an icon's place in the selected blocks (its look
   // stays).
   replaceIcon(from: string, to: string): void {
-    if (this.options.readOnly || from === to) {
+    if (this.locked || from === to) {
       return;
     }
     const targets = this.selectedNodes().filter(
@@ -1540,7 +1625,7 @@ export class CanvasEditor {
         node.type === "triangle" ||
         node.type === "shape",
     );
-    if (blocks.length === 0 || this.options.readOnly) {
+    if (blocks.length === 0 || this.locked) {
       return;
     }
     this.history?.step();
@@ -1562,7 +1647,7 @@ export class CanvasEditor {
   // drop from the library), optionally with library images in it, and
   // selects it.
   insertShape(id: ShapeId, world: Point, icons: readonly string[] = []): void {
-    if (!this.ready || this.options.readOnly) {
+    if (!this.ready || this.locked) {
       return;
     }
     const [width, height] = shapeInfo(id).size;
@@ -1604,7 +1689,7 @@ export class CanvasEditor {
     width: number,
     height: number,
   ): void {
-    if (!this.ready || this.options.readOnly || items.length === 0) {
+    if (!this.ready || this.locked || items.length === 0) {
       return;
     }
     const tops = this.nodes.filter(
@@ -1641,7 +1726,7 @@ export class CanvasEditor {
   // Text put on the page as a borderless block in the middle of the view
   // («Как текст» for pasted code).
   insertText(text: string): void {
-    if (!this.ready || this.options.readOnly) {
+    if (!this.ready || this.locked) {
       return;
     }
     const lines = text.split("\n");
@@ -1696,7 +1781,7 @@ export class CanvasEditor {
   }
 
   dropIcon(clientX: number, clientY: number, assetId: string): boolean {
-    if (!this.ready || this.options.readOnly) {
+    if (!this.ready || this.locked) {
       return false;
     }
     const rect = this.app.canvas.getBoundingClientRect();
@@ -1713,7 +1798,7 @@ export class CanvasEditor {
   }
 
   selectAll(): void {
-    if (this.options.readOnly) {
+    if (this.locked) {
       return;
     }
     this.tool = "select";
@@ -1728,7 +1813,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const resolved = resolveConnectors(readNodes(this.doc));
+    const resolved = resolveConnectors(this.proposedNodes());
     this.tree = frameTree(resolved);
     // Drawing order: each frame's content right after it (hit tests go
     // backwards through it).
@@ -1809,8 +1894,8 @@ export class CanvasEditor {
       editing: this.editingId
         ? { id: this.editingId, rich: this.textarea instanceof HTMLDivElement }
         : null,
-      canUndo: !this.options.readOnly && (this.history?.canUndo ?? false),
-      canRedo: !this.options.readOnly && (this.history?.canRedo ?? false),
+      canUndo: !this.locked && (this.history?.canUndo ?? false),
+      canRedo: !this.locked && (this.history?.canRedo ?? false),
     };
     const key = JSON.stringify(state);
     if (key !== this.lastEmitted) {
@@ -1890,6 +1975,7 @@ export class CanvasEditor {
         continue;
       }
       view.draw(node, dark, {
+        alpha: this.marks.get(node.id) === "deleted" ? 0.3 : 1,
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
@@ -1909,6 +1995,7 @@ export class CanvasEditor {
 
     this.renderPreview();
     this.renderSelection();
+    this.renderProposalMarks();
     this.positionTextarea();
   }
 
@@ -1951,7 +2038,7 @@ export class CanvasEditor {
       images.length > 0 &&
       shapes.length > 0 &&
       this.options.uploadImages &&
-      !this.options.readOnly &&
+      !this.locked &&
       this.ownsClipboard()
     ) {
       event.preventDefault();
@@ -1960,7 +2047,7 @@ export class CanvasEditor {
       return;
     }
     const data = event.clipboardData?.getData(CLIPBOARD_TYPE);
-    if (!data && !this.options.readOnly && this.ownsClipboard()) {
+    if (!data && !this.locked && this.ownsClipboard()) {
       const text = event.clipboardData?.getData("text/plain") ?? "";
       const format = text ? detectFormat(text) : null;
       if (format && this.options.onDiagramPaste) {
@@ -1969,7 +2056,7 @@ export class CanvasEditor {
         return;
       }
     }
-    if (!data || this.options.readOnly || !this.ownsClipboard()) {
+    if (!data || this.locked || !this.ownsClipboard()) {
       return;
     }
     event.preventDefault();
@@ -2040,7 +2127,7 @@ export class CanvasEditor {
 
   private startEditing(id: string): void {
     const node = this.nodes.find((candidate) => candidate.id === id);
-    if (!node || this.options.readOnly) {
+    if (!node || this.locked) {
       return;
     }
     this.finishEditing();
@@ -2506,7 +2593,7 @@ export class CanvasEditor {
             )
             .stroke({ width: SELECTION_WIDTH, color: this.ring, alignment: 1 });
         }
-        if (single && !this.options.readOnly) {
+        if (single && !this.locked) {
           this.drawLineHandles(node, path);
         }
       } else {
@@ -2532,7 +2619,7 @@ export class CanvasEditor {
       } else {
         this.dashScreenBox(many, MULTI_PAD, 6);
       }
-      if (!this.options.readOnly) {
+      if (!this.locked) {
         for (const handle of BOX_HANDLES) {
           this.drawHandle(this.multiHandlePoint(many, handle));
         }
@@ -2727,8 +2814,39 @@ export class CanvasEditor {
       .stroke({ width: SELECTION_WIDTH, color: this.ring });
   }
 
+  // The proposal's elements: green dashes round what it adds or changes (a
+  // line's new label, else the line), red round what it deletes.
+  private renderProposalMarks(): void {
+    if (this.marks.size === 0) return;
+    const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 64);
+    for (const node of this.nodes) {
+      const mark = this.marks.get(node.id);
+      if (!mark || !overlaps(drawExtent(node), onScreen)) continue;
+      const color = mark === "deleted" ? PROPOSAL_COLORS.deleted : PROPOSAL_COLORS.added;
+      if (node.type !== "line") {
+        this.dashScreenBox(nodeBounds(node), 4, 6, color, 1.5);
+        continue;
+      }
+      const path = linePath(node);
+      if (mark === "changed" && node.text.trim()) {
+        const patch =
+          this.shapes.get(node.id)?.labelPatch ?? lineLabelBox(path, node.labelT, node.labelOffset);
+        this.dashScreenBox(patch, 3, 5, color, 1.5);
+        continue;
+      }
+      const screen = path.map((p) => worldToScreen(this.camera, p));
+      for (const dash of dashSegments({ points: screen, closed: false }, [6, 4])) {
+        this.overlay.poly(
+          dash.flatMap((p) => [p.x, p.y]),
+          false,
+        );
+      }
+      this.overlay.stroke({ width: 2.5, color, alpha: 0.85, cap: "round" });
+    }
+  }
+
   // A world box outlined on screen with 1px dashes, grown by `pad` screen px.
-  private dashScreenBox(box: Box, pad: number, radius: number): void {
+  private dashScreenBox(box: Box, pad: number, radius: number, color = this.ring, width = 1): void {
     const b = this.screenBox(box);
     const corners = [
       { x: b.x - pad, y: b.y - pad },
@@ -2743,7 +2861,7 @@ export class CanvasEditor {
         false,
       );
     }
-    this.overlay.stroke({ width: 1, color: this.ring });
+    this.overlay.stroke({ width, color });
   }
 
   // The selected group's name on a ring chip above the top-left of its box,
@@ -2920,7 +3038,7 @@ export class CanvasEditor {
   // `screen`.
   private runAt(screen: Point): { line: StyledLine; axis: "x" | "y" } | null {
     const line = this.selectedNode();
-    if (line?.type !== "line" || this.options.readOnly || line.style.routing !== "orthogonal") {
+    if (line?.type !== "line" || this.locked || line.style.routing !== "orthogonal") {
       return null;
     }
     for (const run of this.movableRuns(line)) {
@@ -2935,7 +3053,7 @@ export class CanvasEditor {
   // The bend (or segment midpoint) of the single selected line under `screen`.
   private bendAt(screen: Point): { line: LineNode; index: number; insert: boolean } | null {
     const line = this.selectedNode();
-    if (line?.type !== "line" || this.options.readOnly || line.style.routing === "orthogonal") {
+    if (line?.type !== "line" || this.locked || line.style.routing === "orthogonal") {
       return null;
     }
     const near = (world: Point, reach: number) => {
@@ -3049,11 +3167,11 @@ export class CanvasEditor {
     const near = (p: Point) =>
       Math.abs(p.x - screen.x) <= HANDLE_SIZE && Math.abs(p.y - screen.y) <= HANDLE_SIZE;
     const many = this.multiBox();
-    if (many && !this.options.readOnly) {
+    if (many && !this.locked) {
       return BOX_HANDLES.find((handle) => near(this.multiHandlePoint(many, handle))) ?? null;
     }
     const node = this.selectedNode();
-    if (!node || this.options.readOnly) {
+    if (!node || this.locked) {
       return null;
     }
     if (node.type === "line") {
@@ -3159,7 +3277,7 @@ export class CanvasEditor {
     if (interaction.kind === "channel")
       return interaction.axis === "x" ? "col-resize" : "row-resize";
     if (interaction.kind === "resize") return handleCursor(interaction.handle);
-    if (!screen || this.options.readOnly) return "default";
+    if (!screen || this.locked) return "default";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
     const run = this.runAt(screen);
@@ -3199,7 +3317,7 @@ export class CanvasEditor {
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
       return;
-    } else if (this.options.readOnly) {
+    } else if (this.locked) {
       // Viewers can only look around: dragging pans.
       this.interaction = {
         kind: "pan",
@@ -3576,7 +3694,7 @@ export class CanvasEditor {
   };
 
   private readonly onDoubleClick = (event: MouseEvent): void => {
-    if (this.options.readOnly || this.tool !== "select") {
+    if (this.locked || this.tool !== "select") {
       return;
     }
     const screen = this.localPoint(event);
@@ -3632,7 +3750,7 @@ export class CanvasEditor {
   // empty space clears it.
   private readonly onContextMenu = (event: MouseEvent): void => {
     event.preventDefault();
-    if (this.options.readOnly || this.tool !== "select" || this.interaction.kind !== "idle") {
+    if (this.locked || this.tool !== "select" || this.interaction.kind !== "idle") {
       return;
     }
     const screen = this.localPoint(event);
@@ -3728,12 +3846,12 @@ export class CanvasEditor {
       return;
     }
     // Shift+A: the shape library; «/»: quick insert under the pointer.
-    if (!this.options.readOnly && event.shiftKey && event.code === "KeyA") {
+    if (!this.locked && event.shiftKey && event.code === "KeyA") {
       event.preventDefault();
       this.options.onShapeLibrary?.();
       return;
     }
-    if (!this.options.readOnly && event.key === "/") {
+    if (!this.locked && event.key === "/") {
       event.preventDefault();
       this.options.onQuickInsert?.(this.pointerOrCenter());
       return;

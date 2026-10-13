@@ -80,6 +80,21 @@ describe("agent routes", () => {
     expect(seen?.messages).toEqual(ask.messages);
     expect(seen?.system).toContain("n1 · прямоугольник «API»");
     expect(seen?.system).toContain("Выделено: n1.");
+    // Viewers get no edits.
+    expect(seen?.system).not.toContain("<edits>");
+  });
+
+  it("lets editors' agent propose edits", async () => {
+    let seen: ChatRequest | undefined;
+    const request = setup(
+      "editor",
+      fakeAgent(async function* (req) {
+        seen = req;
+        yield "";
+      }),
+    );
+    await (await request("POST", PATH, ask)).text();
+    expect(seen?.system).toContain("<edits>");
   });
 
   it("passes the vendor's error on as a line", async () => {

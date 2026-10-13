@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { type ApiClient, ApiError } from "@/api/client";
+import { type Proposal, splitAnswer } from "./edits";
 
 // The conversation with the agent on each page, for this tab only (history
 // across sessions comes later). The answer streams into the last message.
@@ -14,7 +15,13 @@ export interface AgentMessage {
   streaming?: boolean;
   // Why the answer stopped short (Russian, for the user).
   error?: string;
+  // The edits the answer proposes, and what the user did with them.
+  proposal?: Proposal;
+  decision?: Decision;
 }
+
+// "dropped": a newer question came before the proposal was decided.
+export type Decision = "pending" | "applied" | "rejected" | "dropped";
 
 interface AgentState {
   conversations: Record<string, AgentMessage[]>;
@@ -27,7 +34,20 @@ interface AgentState {
   }): void;
   stop(pageId: string): void;
   reset(pageId: string): void;
+  decide(pageId: string, messageId: string, decision: Decision): void;
 }
+
+// The proposal still waiting on the page, if any.
+export function pendingProposal(messages: readonly AgentMessage[] | undefined) {
+  const message = messages?.findLast((m) => m.proposal && m.decision === "pending");
+  return message?.proposal ? { id: message.id, proposal: message.proposal } : null;
+}
+
+const DECISION_NOTES: Partial<Record<Decision, string>> = {
+  applied: "(Пользователь применил эти правки.)",
+  rejected: "(Пользователь отклонил эти правки.)",
+  dropped: "(Правки не применялись.)",
+};
 
 const MAX_SENT = 40;
 const controllers = new Map<string, AbortController>();
@@ -54,7 +74,8 @@ export function upstreamMessage(status: number | undefined, message: string): st
 export function outgoing(messages: readonly AgentMessage[]) {
   const out: { role: "user" | "assistant"; text: string }[] = [];
   for (const message of messages) {
-    const text = message.text.trim();
+    const note = message.decision && DECISION_NOTES[message.decision];
+    const text = (note ? `${message.text.trim()}\n\n${note}` : message.text).trim();
     if (!text) continue;
     const last = out.at(-1);
     if (last?.role === message.role) last.text = `${last.text}\n\n${text}`;
@@ -88,7 +109,9 @@ export const useAgent = create<AgentState>()((set, get) => {
     conversations: {},
     ask: ({ api, projectId, pageId, text, selection }) => {
       get().stop(pageId);
-      const before = get().conversations[pageId] ?? [];
+      const before = (get().conversations[pageId] ?? []).map((message) =>
+        message.decision === "pending" ? { ...message, decision: "dropped" as const } : message,
+      );
       const question: AgentMessage = {
         id: nextId(),
         role: "user",
@@ -128,17 +151,22 @@ export const useAgent = create<AgentState>()((set, get) => {
         })
         .finally(() => {
           if (controllers.get(pageId) === controller) controllers.delete(pageId);
-          patch(pageId, answer.id, () => ({
-            streaming: false,
-            ...(failed && { error: failed }),
-            ...(controller.signal.aborted && { error: "Остановлено." }),
-          }));
+          patch(pageId, answer.id, (last) => {
+            const { proposal } = splitAnswer(last.text);
+            return {
+              streaming: false,
+              ...(failed && { error: failed }),
+              ...(controller.signal.aborted && { error: "Остановлено." }),
+              ...(proposal && { proposal, decision: "pending" as const }),
+            };
+          });
         });
     },
     stop: (pageId) => {
       controllers.get(pageId)?.abort();
       controllers.delete(pageId);
     },
+    decide: (pageId, messageId, decision) => patch(pageId, messageId, () => ({ decision })),
     reset: (pageId) => {
       get().stop(pageId);
       set((state) => {
