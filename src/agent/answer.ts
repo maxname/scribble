@@ -9,7 +9,9 @@ export type Inline =
   | { kind: "code"; text: string }
   | { kind: "ref"; id: string };
 
-export type Block = { kind: "p"; inlines: Inline[] } | { kind: "ol" | "ul"; items: Inline[][] };
+export type Block =
+  | { kind: "p"; inlines: Inline[] }
+  | { kind: "ol" | "ul"; items: Inline[][]; start?: number };
 
 export interface Answer {
   blocks: Block[];
@@ -41,7 +43,9 @@ export function parseAnswer(text: string): Answer {
   const blocks: Block[] = [];
   const suggestions: string[] = [];
   let paragraph: string[] = [];
-  let list: { kind: "ol" | "ul"; items: string[] } | null = null;
+  let list: { kind: "ol" | "ul"; items: string[]; start: number } | null = null;
+  // A blank line inside a list: the list goes on if the next line is an item.
+  let gap = false;
 
   const flush = () => {
     if (paragraph.length > 0) {
@@ -49,9 +53,15 @@ export function parseAnswer(text: string): Answer {
       paragraph = [];
     }
     if (list) {
-      blocks.push({ kind: list.kind, items: list.items.map((item) => parseInline(item)) });
+      const items = list.items.map((item) => parseInline(item));
+      blocks.push(
+        list.kind === "ol" && list.start !== 1
+          ? { kind: "ol", items, start: list.start }
+          : { kind: list.kind, items },
+      );
       list = null;
     }
+    gap = false;
   };
 
   for (const raw of text.split("\n")) {
@@ -65,7 +75,8 @@ export function parseAnswer(text: string): Answer {
       continue;
     }
     if (!line.trim()) {
-      flush();
+      if (list) gap = true;
+      else flush();
       continue;
     }
     const ordered = ORDERED.exec(line);
@@ -74,9 +85,10 @@ export function parseAnswer(text: string): Answer {
     if (item) {
       const kind = ordered ? "ol" : "ul";
       if (paragraph.length > 0 || (list && list.kind !== kind)) flush();
-      list ??= { kind, items: [] };
+      gap = false;
+      list ??= { kind, items: [], start: ordered ? Number(/\d+/.exec(line)?.[0] ?? 1) : 1 };
       list.items.push(item[1] ?? "");
-    } else if (list && /^\s+/.test(raw)) {
+    } else if (list && !gap && /^\s+/.test(raw)) {
       // An indented line continues the list item above it.
       const last = list.items.length - 1;
       list.items[last] = `${list.items[last]} ${line.trim()}`;

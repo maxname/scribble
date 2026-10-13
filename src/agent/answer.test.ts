@@ -59,3 +59,14 @@ describe("parseAnswer", () => {
     expect(parseAnswer(">> a\n>> b\n>> c\n>> d").suggestions).toEqual(["a", "b", "c"]);
   });
 });
+
+describe("parseAnswer lists", () => {
+  it("keeps one list across blank lines between items and its first number", () => {
+    const { blocks } = parseAnswer("1. a\n\n2. b\n\nконец\n\n3. c");
+    expect(blocks).toEqual([
+      { kind: "ol", items: [[{ kind: "text", text: "a" }], [{ kind: "text", text: "b" }]] },
+      { kind: "p", inlines: [{ kind: "text", text: "конец" }] },
+      { kind: "ol", items: [[{ kind: "text", text: "c" }]], start: 3 },
+    ]);
+  });
+});

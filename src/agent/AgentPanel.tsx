@@ -80,6 +80,16 @@ function findNode(nodes: Map<string, StyledNode>, id: string): StyledNode | unde
   return found.length === 1 ? found[0] : undefined;
 }
 
+// A line reads as what it connects ("Nginx → Airflow"); anything else by its name.
+function chipName(node: StyledNode, nodes: Map<string, StyledNode>): string {
+  if (node.type !== "line") return layerName(node);
+  const end = (id: string | undefined) => {
+    const other = id ? nodes.get(id) : undefined;
+    return other ? layerName(other) : "точка";
+  };
+  return `${end(node.startBinding?.nodeId)} → ${end(node.endBinding?.nodeId)}`;
+}
+
 // An element the agent named: a chip with its colour and name; a click
 // selects it on the canvas and brings it into view.
 function ElementChip({ id, nodes }: { id: string; nodes: Map<string, StyledNode> }) {
@@ -92,10 +102,13 @@ function ElementChip({ id, nodes }: { id: string; nodes: Map<string, StyledNode>
     <button
       type="button"
       onClick={() => editor?.selectIds([node.id])}
+      title={
+        node.text.trim() ? `${chipName(node, nodes)} · ${node.text.trim()}` : chipName(node, nodes)
+      }
       className="mx-0.5 inline-flex h-5 max-w-45 items-center gap-1 rounded-[5px] border bg-card px-1.5 align-middle font-medium text-xs hover:border-ring"
     >
       <span className="size-[7px] shrink-0 rounded-[2px]" style={{ background: chipColor(node) }} />
-      <span className="truncate">{layerName(node)}</span>
+      <span className="truncate">{chipName(node, nodes)}</span>
     </button>
   );
 }
@@ -161,7 +174,7 @@ function Answer({
           </p>
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: blocks only grow at the end
-          <List key={index} ordered={block.kind === "ol"}>
+          <List key={index} ordered={block.kind === "ol"} start={block.start}>
             {block.items.map((item, at) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: items only grow at the end
               <li key={at}>
@@ -197,13 +210,23 @@ function Answer({
   );
 }
 
-function List({ ordered, children }: { ordered: boolean; children: ReactNode }) {
+function List({
+  ordered,
+  start,
+  children,
+}: {
+  ordered: boolean;
+  start?: number;
+  children: ReactNode;
+}) {
   const className = cn(
     "m-0 flex flex-col gap-2 pl-[18px] text-[13px] leading-normal",
     ordered ? "list-decimal" : "list-disc",
   );
   return ordered ? (
-    <ol className={className}>{children}</ol>
+    <ol className={className} start={start}>
+      {children}
+    </ol>
   ) : (
     <ul className={className}>{children}</ul>
   );
