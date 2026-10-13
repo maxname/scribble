@@ -12,7 +12,6 @@ import {
   deleteConversation,
   getConversation,
   listConversations,
-  MAX_CONVERSATIONS,
   saveConversation,
 } from "./agent.ts";
 import { createAsset, deleteAsset, getAssetFile, listAssets } from "./assets.ts";
@@ -560,47 +559,75 @@ describe("image library (assets)", () => {
 });
 
 describe("agent conversations", () => {
-  it("keeps each user's own conversations per page, newest first, gone with the page", async () => {
+  it("are the project's: listed with author, page and outcome, filtered, deleted by the author", async () => {
     const owner = await newUser("agent");
     const other = await newUser("agent-other");
     const { project } = await newProject(owner);
+    await changeMember(
+      pool,
+      project.id,
+      { type: "add", userId: other.id, role: "editor" },
+      owner.id,
+    );
     const [page] = await listPages(pool, project.id);
     const pageId = (page as { id: string }).id;
+    const second = await createPage(pool, project.id, "Milestones", owner.id);
     const id = randomUUID();
-    const input = {
+    const base = {
       id,
       projectId: project.id,
       pageId,
       userId: owner.id,
-      title: "Что тут?",
-      messages: [{ id: "m1", role: "user", text: "Что тут?" }],
+      title: "PROD как DEV",
+      messages: [{ id: "m1", role: "user", text: "Сделай PROD как DEV" }],
+      outcome: "edits" as const,
+      edits: 6,
     };
-    expect(await saveConversation(pool, input)).toBe(true);
+    expect(await saveConversation(pool, base)).toBe(true);
+    // Another member continues it; the author stays.
     expect(
-      await saveConversation(pool, { ...input, messages: [...input.messages, { id: "m2" }] }),
+      await saveConversation(pool, {
+        ...base,
+        userId: other.id,
+        messages: [...base.messages, { id: "m2" }],
+        outcome: "rolledback",
+      }),
     ).toBe(true);
-    // Another user cannot take it over.
-    expect(await saveConversation(pool, { ...input, userId: other.id })).toBe(false);
-    expect(await listConversations(pool, pageId, other.id)).toEqual([]);
-    const [summary] = await listConversations(pool, pageId, owner.id);
-    expect(summary).toMatchObject({ id, title: "Что тут?", messages: 2 });
-    expect((await getConversation(pool, pageId, owner.id, id))?.content).toHaveLength(2);
-    expect(await getConversation(pool, pageId, other.id, id)).toBeNull();
+    await saveConversation(pool, {
+      ...base,
+      id: randomUUID(),
+      pageId: second.id,
+      userId: other.id,
+      title: "Схема из docker-compose",
+      messages: [{ id: "m1", role: "user", text: "Нарисуй compose" }],
+      outcome: "answer",
+      edits: 0,
+    });
+    const list = await listConversations(pool, project.id);
+    expect(list.map((item) => item.title)).toEqual(["Схема из docker-compose", "PROD как DEV"]);
+    expect(list[1]).toMatchObject({
+      author: { id: owner.id, name: owner.name },
+      pageId,
+      pageName: (page as { name: string }).name,
+      messages: 2,
+      outcome: "rolledback",
+      edits: 6,
+    });
+    expect((await listConversations(pool, project.id, { userId: owner.id })).length).toBe(1);
+    expect((await listConversations(pool, project.id, { pageId: second.id })).length).toBe(1);
+    expect((await listConversations(pool, project.id, { query: "PROD как" })).length).toBe(1);
+    expect((await listConversations(pool, project.id, { query: "50%_" })).length).toBe(0);
+    expect((await getConversation(pool, project.id, id))?.content).toHaveLength(2);
 
-    // Only the newest MAX_CONVERSATIONS stay.
-    for (let i = 0; i < MAX_CONVERSATIONS; i++) {
-      await saveConversation(pool, { ...input, id: randomUUID(), title: `#${i}` });
-    }
-    const list = await listConversations(pool, pageId, owner.id);
-    expect(list).toHaveLength(MAX_CONVERSATIONS);
-    expect(list.some((item) => item.id === id)).toBe(false);
+    // Not in another project.
+    const { project: foreign } = await newProject(owner);
+    expect(await getConversation(pool, foreign.id, id)).toBeNull();
+    expect(await saveConversation(pool, { ...base, projectId: foreign.id })).toBe(false);
 
-    const kept = list[0] as { id: string };
-    expect(await deleteConversation(pool, pageId, other.id, kept.id)).toBe(false);
-    expect(await deleteConversation(pool, pageId, owner.id, kept.id)).toBe(true);
+    expect(await deleteConversation(pool, project.id, other.id, id)).toBe(false);
+    expect(await deleteConversation(pool, project.id, owner.id, id)).toBe(true);
 
-    await createPage(pool, project.id, "Page 2", owner.id);
-    await deletePage(pool, project.id, pageId);
-    expect(await listConversations(pool, pageId, owner.id)).toEqual([]);
+    await deletePage(pool, project.id, second.id);
+    expect(await listConversations(pool, project.id)).toEqual([]);
   });
 });

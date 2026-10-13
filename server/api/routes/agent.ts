@@ -15,6 +15,9 @@ import type { AgentProvider } from "../../config.ts";
 import { can } from "../../permissions.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { HttpError, notFound } from "../errors.ts";
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 import { parseInput } from "../validate.ts";
 
 export interface AgentDeps {
@@ -104,26 +107,29 @@ export function registerAgentRoutes(
     });
   });
 
-  // Each member's own conversations with the agent on a page.
-  const conversationPage = async (c: Parameters<typeof pathId>[0]) => {
+  // The project's conversations with the agent: every member reads them and
+  // continues them; their author deletes them.
+  const projectOf = async (c: Parameters<typeof pathId>[0]) => {
     const projectId = pathId(c, "pid", "project");
-    const pageId = pathId(c, "id", "page");
     await requireRole(c, store, projectId, "agent:ask");
-    if (!(await store.getPage(projectId, pageId))) {
-      throw notFound("page");
-    }
-    return { projectId, pageId, userId: c.get("user").id };
+    return { projectId, userId: c.get("user").id };
   };
 
-  app.get("/api/projects/:pid/pages/:id/agent/conversations", async (c) => {
-    const { pageId, userId } = await conversationPage(c);
-    return c.json(await store.listConversations(pageId, userId));
+  app.get("/api/projects/:pid/agent/conversations", async (c) => {
+    const { projectId, userId } = await projectOf(c);
+    const page = c.req.query("page");
+    return c.json(
+      await store.listConversations(projectId, {
+        ...(page && uuidPattern.test(page) && { pageId: page }),
+        ...(c.req.query("mine") === "1" && { userId }),
+        query: (c.req.query("q") ?? "").slice(0, 200),
+      }),
+    );
   });
 
-  app.get("/api/projects/:pid/pages/:id/agent/conversations/:cid", async (c) => {
-    const { pageId, userId } = await conversationPage(c);
-    const id = pathId(c, "cid", "conversation");
-    const found = await store.getConversation(pageId, userId, id);
+  app.get("/api/projects/:pid/agent/conversations/:cid", async (c) => {
+    const { projectId } = await projectOf(c);
+    const found = await store.getConversation(projectId, pathId(c, "cid", "conversation"));
     if (!found) {
       throw notFound("conversation");
     }
@@ -134,17 +140,14 @@ export function registerAgentRoutes(
     "/api/projects/:pid/pages/:id/agent/conversations/:cid",
     limit(16 * 1024 * 1024),
     async (c) => {
-      const { projectId, pageId, userId } = await conversationPage(c);
+      const { projectId, userId } = await projectOf(c);
+      const pageId = pathId(c, "id", "page");
+      if (!(await store.getPage(projectId, pageId))) {
+        throw notFound("page");
+      }
       const id = pathId(c, "cid", "conversation");
-      const { title, messages } = parseInput(agentConversationSchema, await readBody(c));
-      const saved = await store.saveConversation({
-        id,
-        projectId,
-        pageId,
-        userId,
-        title,
-        messages,
-      });
+      const body = parseInput(agentConversationSchema, await readBody(c));
+      const saved = await store.saveConversation({ id, projectId, pageId, userId, ...body });
       if (!saved) {
         throw notFound("conversation");
       }
@@ -152,10 +155,9 @@ export function registerAgentRoutes(
     },
   );
 
-  app.delete("/api/projects/:pid/pages/:id/agent/conversations/:cid", async (c) => {
-    const { pageId, userId } = await conversationPage(c);
-    const id = pathId(c, "cid", "conversation");
-    if (!(await store.deleteConversation(pageId, userId, id))) {
+  app.delete("/api/projects/:pid/agent/conversations/:cid", async (c) => {
+    const { projectId, userId } = await projectOf(c);
+    if (!(await store.deleteConversation(projectId, userId, pathId(c, "cid", "conversation")))) {
       throw notFound("conversation");
     }
     return c.body(null, 204);

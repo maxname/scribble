@@ -198,7 +198,9 @@ export function ResultCard({
                 Откатить всё
               </Button>
             ) : (
-              message.decision !== "applied" && (
+              // A conversation from history has one «Применить снова» for all.
+              message.decision !== "applied" &&
+              !message.restored && (
                 <Button variant="outline" onClick={() => reapply(pageId, message.id)}>
                   <Icon icon={IconRotate} data-icon="inline-start" />
                   Применить снова

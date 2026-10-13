@@ -10,37 +10,44 @@ const PID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 const PAGE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const PATH = `/api/projects/${PID}/pages/${PAGE}/agent`;
 
-// Saved conversations of the fake store, by id (owner u).
-const saved = new Map<string, { userId: string; title: string; messages: unknown[] }>();
+// Saved conversations of the fake store, by id.
+const saved = new Map<
+  string,
+  { projectId: string; userId: string; title: string; messages: unknown[] }
+>();
 
 function setup(role: Role | null, agent?: AgentDeps) {
   const store = {
     upsertUser: async () => {},
     getProjectRole: async () => role,
     getPage: async (_: string, id: string) => (id === PAGE ? { id, name: "Page 1" } : null),
-    listConversations: async (_page: string, userId: string) =>
+    listConversations: async (projectId: string, filter: { userId?: string }) =>
       [...saved.entries()]
-        .filter(([, item]) => item.userId === userId)
+        .filter(([, item]) => item.projectId === projectId)
+        .filter(([, item]) => !filter.userId || item.userId === filter.userId)
         .map(([id, item]) => ({ id, title: item.title, messages: item.messages.length })),
-    getConversation: async (_page: string, userId: string, id: string) => {
+    getConversation: async (projectId: string, id: string) => {
       const item = saved.get(id);
-      return item && item.userId === userId
+      return item && item.projectId === projectId
         ? { id, title: item.title, content: item.messages }
         : null;
     },
     saveConversation: async (input: {
       id: string;
+      projectId: string;
       userId: string;
       title: string;
       messages: unknown[];
     }) => {
       const item = saved.get(input.id);
-      if (item && item.userId !== input.userId) return false;
-      saved.set(input.id, input);
+      if (item && item.projectId !== input.projectId) return false;
+      saved.set(input.id, { ...input, userId: item?.userId ?? input.userId });
       return true;
     },
-    deleteConversation: async (_page: string, userId: string, id: string) =>
-      saved.get(id)?.userId === userId && saved.delete(id),
+    deleteConversation: async (projectId: string, userId: string, id: string) => {
+      const item = saved.get(id);
+      return item?.projectId === projectId && item.userId === userId && saved.delete(id);
+    },
   } as unknown as ApiStore;
   const app = createApp({
     verifyToken: async () => ({ id: "u", name: "u", email: "u@x" }),
@@ -219,33 +226,47 @@ describe("agent routes", () => {
     expect((await request("POST", PATH, huge)).status).toBe(400);
   });
 
-  it("keeps each member's conversations, theirs only", async () => {
+  it("keeps the project's conversations for every member", async () => {
     saved.clear();
     const request = setup("viewer");
-    const base = `/api/projects/${PID}/pages/${PAGE}/agent/conversations`;
+    const list = `/api/projects/${PID}/agent/conversations`;
     const id = "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const put = `/api/projects/${PID}/pages/${PAGE}/agent/conversations/${id}`;
     const body = {
       title: "Что тут?",
+      outcome: "edits",
+      edits: 1,
       messages: [
-        { id: "m1", role: "user", text: "Что тут?" },
+        { id: "m1", role: "user", text: "Что тут?", author: { id: "u", name: "u" }, at: 1 },
         { id: "m2", role: "assistant", text: "API.", decision: "applied", proposal: { edits: [] } },
       ],
     };
-    expect((await request("PUT", `${base}/${id}`, body)).status).toBe(204);
-    expect(await (await request("GET", base)).json()).toEqual([
+    expect((await request("PUT", put, body)).status).toBe(204);
+    // Someone else's conversation in this project is listed and readable.
+    saved.set("8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", {
+      projectId: PID,
+      userId: "other",
+      title: "Чужой",
+      messages: [],
+    });
+    expect(
+      (await (await request("GET", list)).json()).map((c: { title: string }) => c.title),
+    ).toEqual(["Что тут?", "Чужой"]);
+    expect(await (await request("GET", `${list}?mine=1`)).json()).toEqual([
       { id, title: "Что тут?", messages: 2 },
     ]);
-    expect((await (await request("GET", `${base}/${id}`)).json()).content).toEqual(body.messages);
-    // Someone else's conversation with the same id is not overwritten.
-    saved.set(id, { userId: "other", title: "", messages: [] });
-    expect((await request("PUT", `${base}/${id}`, body)).status).toBe(404);
-    expect((await request("GET", `${base}/${id}`)).status).toBe(404);
-    expect((await request("DELETE", `${base}/${id}`)).status).toBe(404);
-    saved.clear();
-    expect((await request("PUT", `${base}/${id}`, { title: "x", messages: [{}] })).status).toBe(
-      400,
+    expect((await (await request("GET", `${list}/${id}`)).json()).content).toEqual(body.messages);
+    // Only the author deletes.
+    expect((await request("DELETE", `${list}/8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d`)).status).toBe(
+      404,
     );
-    expect((await request("GET", base.replace(PAGE, PID))).status).toBe(404);
+    expect((await request("DELETE", `${list}/${id}`)).status).toBe(204);
+    // A conversation of another project keeps its id.
+    saved.set(id, { projectId: "elsewhere", userId: "u", title: "", messages: [] });
+    expect((await request("PUT", put, body)).status).toBe(404);
+    expect((await request("GET", `${list}/${id}`)).status).toBe(404);
+    expect((await request("PUT", put, { title: "x", messages: [{}] })).status).toBe(400);
+    expect((await setup(null)("GET", list)).status).toBe(404);
   });
 
   it("refuses when off, for strangers, for other pages and for bad conversations", async () => {

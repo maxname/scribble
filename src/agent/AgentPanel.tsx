@@ -1,30 +1,36 @@
 import type { AgentAttachment } from "@shared/schemas";
 import { isImageAttachment, MAX_AGENT_ATTACHMENTS } from "@shared/schemas";
 import {
+  IconArrowLeft,
   IconArrowUp,
   IconGripVertical,
+  IconHistory,
   IconMessagePlus,
   IconMinus,
   IconPaperclip,
   IconPlayerStopFilled,
+  IconRotate,
   IconSparkles,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { layerName } from "@/canvas/layers";
 import { colorToCss } from "@/canvas/style";
+import { useMe } from "@/collab/usePresence";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOutline } from "@/project/outline-store";
+import { projectPath } from "@/tabs/model";
 import { AttachmentChip, imageUrl, MentionButton } from "./AgentAttach";
-import { HistoryButton } from "./AgentHistory";
+import { HistoryView, when } from "./AgentHistory";
 import { partialEdits } from "./activity";
 import { type AgentMessage, useAgent } from "./agent-store";
 import { type Inline, parseAnswer, parseInline } from "./answer";
@@ -308,7 +314,27 @@ export function AgentPanel({
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const busy = messages.at(-1)?.streaming === true;
-  const title = messages.find((message) => message.role === "user")?.text ?? "Новый диалог";
+  const [view, setView] = useState<"chat" | "history">("chat");
+  const me = useMe();
+  const navigate = useNavigate();
+  const open = useAgent((state) => state.open);
+  const reapply = useAgent((state) => state.reapply);
+  const first = messages.find((message) => message.role === "user");
+  const title = view === "history" ? "История диалогов" : (first?.text ?? "Новый диалог");
+  // A conversation opened from history (someone else's, or before a reload).
+  const past = messages.length > 0 && messages.every((message) => message.restored);
+  const rolledBack = past
+    ? messages.findLast((message) => message.decision === "rolledback" && message.rollback)
+    : undefined;
+  const subtitle =
+    view === "history"
+      ? "Все диалоги проекта"
+      : past && first?.author && first.at
+        ? `${first.author.id === me?.id ? "Вы" : first.author.name} · ${when(new Date(first.at).toISOString(), Date.now()).group.toLowerCase()}, ${new Date(first.at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`
+        : "Видит страницу и выделение";
+  const notApplied = messages.filter(
+    (message) => (message.proposal?.edits.length ?? 0) > 0 && message.decision !== "applied",
+  );
 
   // The latest saved conversation on this page comes back after a reload.
   const restore = useAgent((state) => state.restore);
@@ -319,8 +345,18 @@ export function AgentPanel({
 
   const send = (text: string) => {
     const question = text.trim() || (files.length > 0 ? "Посмотри прикреплённые файлы." : "");
-    if (!question || busy) return;
-    ask({ api, projectId, pageId, text: question, selection: selectedIds, attachments: files });
+    if (!question) return;
+    // While the agent works, a message is a correction: it stops that answer
+    // (what it applied stays) and asks again.
+    ask({
+      api,
+      projectId,
+      pageId,
+      text: question,
+      selection: selectedIds,
+      attachments: files,
+      ...(me && { author: { id: me.id, name: me.name } }),
+    });
     setDraft("");
     setFiles([]);
   };
@@ -439,11 +475,35 @@ export function AgentPanel({
         className="flex shrink-0 cursor-grab items-center gap-1.5 border-sidebar-border border-b py-2 pr-1.5 pl-2 active:cursor-grabbing"
       >
         <Icon icon={IconGripVertical} className="size-4 shrink-0 text-muted-foreground/70" />
+        {(view === "history" || past) && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Назад к диалогу"
+            title="Назад"
+            onClick={() => {
+              if (view === "history") setView("chat");
+              else reset(pageId);
+            }}
+          >
+            <Icon icon={IconArrowLeft} />
+          </Button>
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold text-[13px] leading-tight">{title}</span>
-          <span className="text-[11.5px] text-muted-foreground">Видит страницу и выделение</span>
+          <span className="truncate text-[11.5px] text-muted-foreground">{subtitle}</span>
         </div>
-        <HistoryButton projectId={projectId} pageId={pageId} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="История диалогов"
+          title="История диалогов"
+          aria-pressed={view === "history"}
+          onClick={() => setView(view === "history" ? "chat" : "history")}
+          className="aria-pressed:bg-primary/13 aria-pressed:text-primary"
+        >
+          <Icon icon={IconHistory} />
+        </Button>
         <Tooltip>
           <TooltipTrigger
             render={
@@ -454,6 +514,7 @@ export function AgentPanel({
                 disabled={messages.length === 0}
                 onClick={() => {
                   reset(pageId);
+                  setView("chat");
                   field.current?.focus();
                 }}
               />
@@ -481,136 +542,199 @@ export function AgentPanel({
           </TooltipContent>
         </Tooltip>
       </div>
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-3.5 px-3 py-3.5">
-          {messages.length === 0 && <Intro onPick={send} canEdit={canEdit} />}
-          {messages.map((message, index) =>
-            message.role === "user" ? (
-              <div
-                key={message.id}
-                className="max-w-[86%] self-end whitespace-pre-line rounded-[10px_10px_2px_10px] bg-primary/10 px-2.5 py-2 text-[13px] leading-snug"
-              >
-                <Inlines inlines={parseInline(message.text)} nodes={nodes} />
-                {message.attachments && message.attachments.length > 0 && (
-                  <span className="mt-1.5 flex flex-wrap gap-1 whitespace-normal">
-                    {message.attachments.map((file) => {
-                      const url = imageUrl(file);
-                      return url ? (
-                        <img
-                          key={file.name}
-                          src={url}
-                          alt={file.name}
-                          title={file.name}
-                          className="max-h-28 max-w-full rounded-md border bg-card object-contain"
-                        />
-                      ) : (
-                        <AttachmentChip key={file.name} file={file} />
-                      );
-                    })}
-                  </span>
-                )}
-                {message.selected !== undefined && (
-                  <span className="mt-1 block text-[11px] text-muted-foreground">
-                    Выделено: {message.selected}
-                  </span>
-                )}
+      {view === "history" ? (
+        <HistoryView
+          projectId={projectId}
+          pageId={pageId}
+          onOpen={(item) => {
+            setView("chat");
+            void open({ api, projectId, pageId: item.pageId, id: item.id });
+            if (item.pageId !== pageId) void navigate(projectPath(projectId, item.pageId));
+          }}
+        />
+      ) : (
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="flex flex-col gap-3.5 px-3 py-3.5">
+            {messages.length === 0 && <Intro onPick={send} canEdit={canEdit} />}
+            {rolledBack?.rollback && (
+              <div className="flex items-start gap-2 rounded-lg bg-warning/10 px-2.5 py-2 text-[12px] text-warning leading-snug">
+                <Icon icon={IconRotate} className="mt-px size-3.5 shrink-0" />
+                <span>
+                  Правки этого диалога откатил(а) {rolledBack.rollback.by}{" "}
+                  {when(rolledBack.rollback.at, Date.now()).group.toLowerCase()} в{" "}
+                  {new Date(rolledBack.rollback.at).toLocaleTimeString("ru", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
               </div>
-            ) : (
-              <Answer
-                key={message.id}
-                message={message}
-                nodes={nodes}
-                last={index === messages.length - 1}
-                onStep={send}
-                pageId={pageId}
-                canEdit={canEdit}
-              />
-            ),
-          )}
-          <div ref={end} />
-        </div>
-      </ScrollArea>
-      <div className="flex shrink-0 flex-col gap-2 border-sidebar-border border-t px-3 pt-2.5 pb-3">
-        <div className="flex flex-wrap gap-1">
-          <ScopeChip>{pageName}</ScopeChip>
-          {selectedIds.length > 0 ? (
-            <ScopeChip active>Выделено: {selectedIds.length}</ScopeChip>
-          ) : (
-            <ScopeChip>Вся страница</ScopeChip>
-          )}
-        </div>
-        <div className="flex min-h-19 flex-col gap-1.5 rounded-[9px] border border-input bg-card py-2 pr-2 pl-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20">
-          {files.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {files.map((file) => (
-                <AttachmentChip
-                  key={file.name}
-                  file={file}
-                  onRemove={() => setFiles((list) => list.filter((item) => item !== file))}
+            )}
+            {messages.map((message, index) =>
+              message.role === "user" ? (
+                <div
+                  key={message.id}
+                  className="flex max-w-[86%] flex-col items-end gap-1 self-end"
+                >
+                  {message.author && message.at && (past || message.author.id !== me?.id) && (
+                    <span className="text-[11px] text-muted-foreground">
+                      {message.author.id === me?.id ? "Вы" : message.author.name} ·{" "}
+                      {new Date(message.at).toLocaleTimeString("ru", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  )}
+                  <div className="whitespace-pre-line rounded-[10px_10px_2px_10px] bg-primary/10 px-2.5 py-2 text-[13px] leading-snug">
+                    <Inlines inlines={parseInline(message.text)} nodes={nodes} />
+                    {message.attachments && message.attachments.length > 0 && (
+                      <span className="mt-1.5 flex flex-wrap gap-1 whitespace-normal">
+                        {message.attachments.map((file) => {
+                          const url = imageUrl(file);
+                          return url ? (
+                            <img
+                              key={file.name}
+                              src={url}
+                              alt={file.name}
+                              title={file.name}
+                              className="max-h-28 max-w-full rounded-md border bg-card object-contain"
+                            />
+                          ) : (
+                            <AttachmentChip key={file.name} file={file} />
+                          );
+                        })}
+                      </span>
+                    )}
+                    {message.selected !== undefined && (
+                      <span className="mt-1 block text-[11px] text-muted-foreground">
+                        Выделено: {message.selected}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <Answer
+                  key={message.id}
+                  message={message}
+                  nodes={nodes}
+                  last={index === messages.length - 1}
+                  onStep={send}
+                  pageId={pageId}
+                  canEdit={canEdit}
                 />
-              ))}
-            </div>
-          )}
-          <textarea
-            ref={field}
-            value={draft}
-            rows={2}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={onKeyDown}
-            onPaste={(event) => {
-              if (event.clipboardData.files.length === 0) return;
-              event.preventDefault();
-              void attach(event.clipboardData.files);
-            }}
-            placeholder={busy ? "Агент отвечает…" : "Спросите о схеме…"}
-            aria-label="Сообщение агенту"
-            className="max-h-40 min-h-0 flex-1 resize-none bg-transparent text-[13px] leading-snug outline-none [field-sizing:content] placeholder:text-muted-foreground"
-          />
-          <div className="flex items-center gap-0.5">
-            <input
-              ref={picker}
-              type="file"
-              multiple
-              accept={ATTACH_ACCEPT}
-              hidden
-              onChange={(event) => {
-                if (event.target.files) void attach([...event.target.files]);
-                event.target.value = "";
-              }}
-            />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Прикрепить файл: схема, скриншот, docker-compose, Terraform"
-              title="Прикрепить файл: схема, скриншот, docker-compose, Terraform"
-              onClick={() => picker.current?.click()}
-            >
-              <Icon icon={IconPaperclip} />
-            </Button>
-            <MentionButton nodes={nodes} onPick={mention} />
-            <span className="flex-1" />
-            {busy ? (
-              <Button
-                variant="secondary"
-                size="icon-sm"
-                aria-label="Остановить"
-                onClick={() => stop(pageId)}
-              >
-                <Icon icon={IconPlayerStopFilled} />
-              </Button>
+              ),
+            )}
+            {past && !busy && (
+              <div className="flex flex-wrap gap-1.5">
+                {canEdit && notApplied.length > 0 && (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      for (const message of notApplied) reapply(pageId, message.id);
+                    }}
+                  >
+                    Применить снова
+                  </Button>
+                )}
+                <Button variant="ghost" onClick={() => field.current?.focus()}>
+                  Продолжить диалог
+                </Button>
+              </div>
+            )}
+            <div ref={end} />
+          </div>
+        </ScrollArea>
+      )}
+      {view === "chat" && (
+        <div className="flex shrink-0 flex-col gap-2 border-sidebar-border border-t px-3 pt-2.5 pb-3">
+          <div className="flex flex-wrap gap-1">
+            <ScopeChip>{pageName}</ScopeChip>
+            {selectedIds.length > 0 ? (
+              <ScopeChip active>Выделено: {selectedIds.length}</ScopeChip>
             ) : (
-              <Button
-                size="icon-sm"
-                aria-label="Отправить"
-                disabled={!draft.trim() && files.length === 0}
-                onClick={() => send(draft)}
-              >
-                <Icon icon={IconArrowUp} />
-              </Button>
+              <ScopeChip>Вся страница</ScopeChip>
             )}
           </div>
+          <div className="flex min-h-19 flex-col gap-1.5 rounded-[9px] border border-input bg-card py-2 pr-2 pl-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20">
+            {files.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {files.map((file) => (
+                  <AttachmentChip
+                    key={file.name}
+                    file={file}
+                    onRemove={() => setFiles((list) => list.filter((item) => item !== file))}
+                  />
+                ))}
+              </div>
+            )}
+            <textarea
+              ref={field}
+              value={draft}
+              rows={2}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={onKeyDown}
+              onPaste={(event) => {
+                if (event.clipboardData.files.length === 0) return;
+                event.preventDefault();
+                void attach(event.clipboardData.files);
+              }}
+              placeholder={
+                past
+                  ? "Продолжить этот диалог…"
+                  : busy
+                    ? "Агент работает… можно дописать уточнение"
+                    : canEdit
+                      ? "Попросите нарисовать или изменить схему…"
+                      : "Спросите о схеме…"
+              }
+              aria-label="Сообщение агенту"
+              className="max-h-40 min-h-0 flex-1 resize-none bg-transparent text-[13px] leading-snug outline-none [field-sizing:content] placeholder:text-muted-foreground"
+            />
+            <div className="flex items-center gap-0.5">
+              <input
+                ref={picker}
+                type="file"
+                multiple
+                accept={ATTACH_ACCEPT}
+                hidden
+                onChange={(event) => {
+                  if (event.target.files) void attach([...event.target.files]);
+                  event.target.value = "";
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Прикрепить файл: схема, скриншот, docker-compose, Terraform"
+                title="Прикрепить файл: схема, скриншот, docker-compose, Terraform"
+                onClick={() => picker.current?.click()}
+              >
+                <Icon icon={IconPaperclip} />
+              </Button>
+              <MentionButton nodes={nodes} onPick={mention} />
+              <span className="flex-1" />
+              {busy ? (
+                <Button
+                  variant="secondary"
+                  size="icon-sm"
+                  aria-label="Остановить"
+                  onClick={() => stop(pageId)}
+                >
+                  <Icon icon={IconPlayerStopFilled} />
+                </Button>
+              ) : (
+                <Button
+                  size="icon-sm"
+                  aria-label="Отправить"
+                  disabled={!draft.trim() && files.length === 0}
+                  onClick={() => send(draft)}
+                >
+                  <Icon icon={IconArrowUp} />
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </aside>
   );
 }

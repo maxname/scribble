@@ -4,6 +4,8 @@ import type { AssetMime } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
 import { listProjectDocumentNames } from "../db/access.ts";
 import {
+  type ConversationFilter,
+  type ConversationOutcome,
   type ConversationRecord,
   type ConversationSummary,
   deleteConversation,
@@ -115,8 +117,8 @@ export interface ApiStore {
   ): Promise<PresetRecord>;
   deletePreset(projectId: string, presetId: string): Promise<boolean>;
 
-  listConversations(pageId: string, userId: string): Promise<ConversationSummary[]>;
-  getConversation(pageId: string, userId: string, id: string): Promise<ConversationRecord | null>;
+  listConversations(projectId: string, filter: ConversationFilter): Promise<ConversationSummary[]>;
+  getConversation(projectId: string, id: string): Promise<ConversationRecord | null>;
   saveConversation(input: {
     id: string;
     projectId: string;
@@ -124,8 +126,10 @@ export interface ApiStore {
     userId: string;
     title: string;
     messages: unknown[];
+    outcome: ConversationOutcome;
+    edits: number;
   }): Promise<boolean>;
-  deleteConversation(pageId: string, userId: string, id: string): Promise<boolean>;
+  deleteConversation(projectId: string, userId: string, id: string): Promise<boolean>;
 
   listColors(projectId: string): Promise<ColorRecord[]>;
   createColor(projectId: string, color: string, userId: string): Promise<ColorRecord>;
@@ -182,10 +186,10 @@ export function createPgStore(pool: Pool): ApiStore {
       createPreset(pool, projectId, name, style, userId),
     deletePreset: (projectId, presetId) => deletePreset(pool, projectId, presetId),
 
-    listConversations: (pageId, userId) => listConversations(pool, pageId, userId),
-    getConversation: (pageId, userId, id) => getConversation(pool, pageId, userId, id),
+    listConversations: (projectId, filter) => listConversations(pool, projectId, filter),
+    getConversation: (projectId, id) => getConversation(pool, projectId, id),
     saveConversation: (input) => saveConversation(pool, input),
-    deleteConversation: (pageId, userId, id) => deleteConversation(pool, pageId, userId, id),
+    deleteConversation: (projectId, userId, id) => deleteConversation(pool, projectId, userId, id),
     listColors: (projectId) => listColors(pool, projectId),
     createColor: (projectId, color, userId) => createColor(pool, projectId, color, userId),
     deleteColor: (projectId, colorId) => deleteColor(pool, projectId, colorId),

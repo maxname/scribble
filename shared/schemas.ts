@@ -258,12 +258,18 @@ export type AgentRequest = z.infer<typeof agentRequestSchema>;
 export const MAX_SAVED_AGENT_MESSAGES = 100;
 export const agentConversationSchema = z.object({
   title: z.string().trim().max(200),
+  // For the list: edits on the page, only an answer, or rolled back.
+  outcome: z.enum(["answer", "edits", "rolledback"]).default("answer"),
+  edits: z.number().int().min(0).max(100_000).default(0),
   messages: z
     .array(
       z.object({
         id: z.string().min(1).max(100),
         role: z.enum(["user", "assistant"]),
         text: z.string().max(MAX_AGENT_MESSAGE * 3),
+        // Who asked, and when (ms): the history is the project's.
+        author: z.object({ id: z.string().max(200), name: z.string().max(200) }).optional(),
+        at: z.number().optional(),
         selected: z.number().int().min(0).max(100_000).optional(),
         error: z.string().max(500).optional(),
         attachments: attachmentsSchema(false).optional(),

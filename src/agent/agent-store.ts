@@ -27,6 +27,9 @@ export interface AgentMessage {
   selected?: number;
   // Files attached to a question, as text.
   attachments?: AgentAttachment[];
+  // Who asked, and when (ms).
+  author?: { id: string; name: string };
+  at?: number;
   // The answer is still coming.
   streaming?: boolean;
   // Why the answer stopped short (Russian, for the user).
@@ -90,6 +93,8 @@ interface AgentState {
   conversationIds: Record<string, string>;
   ask(
     input: Where & {
+      // Who asks (the history is the project's).
+      author?: { id: string; name: string };
       text: string;
       selection: readonly string[];
       attachments?: AgentAttachment[];
@@ -109,11 +114,31 @@ interface AgentState {
   remove(where: Where & { id: string }): Promise<void>;
 }
 
+// A conversation in the project's history (GET /agent/conversations).
 export interface SavedConversation {
   id: string;
   title: string;
+  author: { id: string; name: string };
+  pageId: string;
+  pageName: string;
   messages: number;
+  outcome: "answer" | "edits" | "rolledback";
+  edits: number;
   updatedAt: string;
+}
+
+// What a conversation did, for the history list.
+export function outcomeOf(messages: readonly AgentMessage[]) {
+  const answers = messages.filter((m) => (m.proposal?.edits.length ?? 0) > 0);
+  const live = answers.filter((m) => m.decision === "applied" || m.decision === "partial");
+  const edits = live.reduce(
+    (sum, m) => sum + (m.proposal?.edits.length ?? 0) - (m.rolledBack?.length ?? 0),
+    0,
+  );
+  if (answers.length === 0) return { outcome: "answer" as const, edits: 0 };
+  return live.length === 0 || edits === 0
+    ? { outcome: "rolledback" as const, edits: 0 }
+    : { outcome: "edits" as const, edits };
 }
 
 // The agent's question waiting for an answer: the last message asks one.
@@ -150,8 +175,11 @@ const nextId = () => crypto.randomUUID();
 const places = new Map<string, Where>();
 const restored = new Set<string>();
 
-const conversationsPath = ({ projectId, pageId }: Where) =>
-  `/projects/${projectId}/pages/${pageId}/agent/conversations`;
+// Conversations are the project's (listed, read, deleted there) and saved
+// from their page.
+const historyPath = (projectId: string) => `/projects/${projectId}/agent/conversations`;
+const savePath = ({ projectId, pageId }: Where, id: string) =>
+  `/projects/${projectId}/pages/${pageId}/agent/conversations/${id}`;
 
 // Messages as saved: no half-streamed answers, nothing undecided left
 // pending (a reload drops the preview).
@@ -213,6 +241,10 @@ export function loadedMessages(value: unknown): AgentMessage[] {
         role: raw.role,
         text: raw.text,
         ...(typeof raw.selected === "number" && { selected: raw.selected }),
+        ...(typeof (raw.author as { name?: unknown } | undefined)?.name === "string" && {
+          author: raw.author as { id: string; name: string },
+        }),
+        ...(typeof raw.at === "number" && { at: raw.at }),
         ...(typeof raw.error === "string" && { error: raw.error }),
         ...(attachments.length > 0 && { attachments }),
         ...(proposal && { proposal, decision }),
@@ -326,8 +358,9 @@ export const useAgent = create<AgentState>()((set, get) => {
     if (!where || !id || messages.length === 0) return;
     const title = messages.find((message) => message.role === "user")?.text.trim() ?? "";
     void where.api
-      .put(`${conversationsPath(where)}/${id}`, {
+      .put(savePath(where, id), {
         title: title.slice(0, 200),
+        ...outcomeOf(messages),
         messages: savedMessages(messages),
       })
       .catch(() => {});
@@ -336,7 +369,7 @@ export const useAgent = create<AgentState>()((set, get) => {
   return {
     conversations: {},
     conversationIds: {},
-    ask: ({ api, projectId, pageId, text, selection, attachments = [] }) => {
+    ask: ({ api, projectId, pageId, text, selection, attachments = [], author }) => {
       get().stop(pageId);
       places.set(pageId, { api, projectId, pageId });
       restored.add(pageId);
@@ -352,6 +385,8 @@ export const useAgent = create<AgentState>()((set, get) => {
         text,
         ...(selection.length > 0 && { selected: selection.length }),
         ...(attachments.length > 0 && { attachments }),
+        ...(author && { author }),
+        at: Date.now(),
       };
       const answer: AgentMessage = {
         id: nextId(),
@@ -502,7 +537,7 @@ export const useAgent = create<AgentState>()((set, get) => {
       restored.add(pageId);
       try {
         const found = await where.api.get<{ content: unknown }>(
-          `${conversationsPath(where)}/${id}`,
+          `${historyPath(where.projectId)}/${id}`,
         );
         get().stop(pageId);
         set((state) => ({
@@ -520,7 +555,10 @@ export const useAgent = create<AgentState>()((set, get) => {
       restored.add(pageId);
       places.set(pageId, where);
       try {
-        const list = await where.api.get<SavedConversation[]>(conversationsPath(where));
+        // My latest conversation on this page.
+        const list = await where.api.get<SavedConversation[]>(
+          `${historyPath(where.projectId)}?page=${pageId}&mine=1`,
+        );
         const latest = list[0];
         // Asked something meanwhile: that conversation stays.
         if (latest && !get().conversations[pageId]?.length) {
@@ -531,7 +569,7 @@ export const useAgent = create<AgentState>()((set, get) => {
       }
     },
     remove: async (where) => {
-      await where.api.delete(`${conversationsPath(where)}/${where.id}`);
+      await where.api.delete(`${historyPath(where.projectId)}/${where.id}`);
       if (get().conversationIds[where.pageId] === where.id) get().reset(where.pageId);
     },
   };
