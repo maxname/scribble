@@ -13,16 +13,17 @@ import {
   IconZoomOut,
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { AgentBubble, type BubbleStatus } from "@/agent/AgentBubble";
 import { AgentCommand } from "@/agent/AgentCommand";
-import { AgentPanel, PanelTabs } from "@/agent/AgentPanel";
+import { AgentPanel } from "@/agent/AgentPanel";
 import { agentWork, partialEdits } from "@/agent/activity";
 import { pendingProposal, useAgent } from "@/agent/agent-store";
 import { writeProposal } from "@/agent/edits";
-import { ProposalBar } from "@/agent/Proposal";
+import { CHANGES, ProposalBar, plural } from "@/agent/Proposal";
 import { useApi } from "@/api/ApiProvider";
 import {
   useAgentStatus,
@@ -123,7 +124,8 @@ export function PageCanvas({
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
   const propertiesOpen = useSection("properties").open;
-  const panel = useOutline((state) => state.panel);
+  const agentWindow = useOutline((state) => state.agent.open);
+  const agentHintSeen = useOutline((state) => state.agentHintSeen);
   const agentOn = useAgentStatus().data?.enabled === true;
   const agentOnRef = useRef(agentOn);
   agentOnRef.current = agentOn;
@@ -295,6 +297,57 @@ export function PageCanvas({
   }, [activeEditor, doc, drafting, proposal]);
   useEffect(() => () => activeEditor?.setAgent(null), [activeEditor]);
 
+  // The agent's window (⌘J) or, folded, its bubble with what it is doing.
+  const [agentDone, setAgentDone] = useState<string | null>(null);
+  const openAgent = useCallback((open: boolean) => {
+    const outline = useOutline.getState();
+    outline.setAgent({ open });
+    if (open) {
+      outline.setAgentHintSeen();
+      setAgentDone(null);
+    }
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!agentOnRef.current || event.shiftKey || event.altKey) return;
+      if ((event.metaKey || event.ctrlKey) && event.code === "KeyJ") {
+        event.preventDefault();
+        openAgent(!useOutline.getState().agent.open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openAgent]);
+  const streaming = lastAnswer?.role === "assistant" && lastAnswer.streaming === true;
+  // An answer that came while the window was folded: the bubble says so.
+  const wasStreaming = useRef(false);
+  useEffect(() => {
+    if (wasStreaming.current && !streaming && lastAnswer && !lastAnswer.error) {
+      if (!useOutline.getState().agent.open) {
+        const count = lastAnswer.proposal?.edits.length ?? 0;
+        setAgentDone(count > 0 ? `${count} ${plural(count, CHANGES)}` : "ответ готов");
+      }
+    }
+    wasStreaming.current = streaming;
+  }, [streaming, lastAnswer]);
+  const workLabel = useMemo(() => {
+    if (drafting === null || !doc) return "отвечает";
+    const edits = partialEdits(drafting);
+    return edits.length > 0 ? agentWork(readNodes(doc), edits).label : "отвечает";
+  }, [drafting, doc]);
+  const bubble: BubbleStatus = streaming
+    ? { kind: "working", detail: workLabel }
+    : pending && proposal
+      ? {
+          kind: "ask",
+          detail: `предлагает ${proposal.edits.length} ${plural(proposal.edits.length, CHANGES)}`,
+        }
+      : agentDone
+        ? { kind: "done", detail: agentDone }
+        : agentHintSeen
+          ? { kind: "idle" }
+          : { kind: "hint" };
+
   // The selection, for the sidebar's page outline.
   const selectedIds = state.selection?.ids;
   useEffect(() => {
@@ -336,15 +389,11 @@ export function PageCanvas({
         })()
       : undefined;
 
-  // The right panel: the agent when picked (anyone, when it is configured),
-  // else the properties (editors).
-  const showAgent = agentOn && panel === "agent" && propertiesOpen;
-  const showProperties = canEdit && !readOnly && propertiesOpen && !showAgent;
-  const panelTabs = agentOn && canEdit && !readOnly;
+  // The properties panel (editors); the agent floats over the canvas.
+  const showProperties = canEdit && !readOnly && propertiesOpen;
   const askAgent = (text: string) => {
     setCommand(null);
-    useOutline.getState().setPanel("agent");
-    useOutline.getState().setSection("properties", true);
+    openAgent(true);
     useAgent.getState().ask({
       api,
       projectId,
@@ -464,6 +513,19 @@ export function PageCanvas({
         {proposal && pending && (
           <ProposalBar pageId={pageId} messageId={pending.id} count={proposal.edits.length} />
         )}
+
+        {agentOn &&
+          (agentWindow ? (
+            <AgentPanel
+              projectId={projectId}
+              pageId={pageId}
+              pageName={pageName ?? "Страница"}
+              canEdit={canEdit && !readOnly}
+              onCollapse={() => openAgent(false)}
+            />
+          ) : (
+            <AgentBubble status={bubble} onOpen={() => openAgent(true)} />
+          ))}
 
         {state.editing?.rich && editorRef.current && (
           <TextToolbar key={state.editing.id} editor={editorRef.current} />
@@ -639,18 +701,8 @@ export function PageCanvas({
           </Tooltip>
         </div>
       </div>
-      {showAgent && (
-        <AgentPanel
-          projectId={projectId}
-          pageId={pageId}
-          pageName={pageName ?? "Страница"}
-          tabs={panelTabs}
-          canEdit={canEdit && !readOnly}
-        />
-      )}
       {showProperties && (
         <ProjectStylePanel
-          header={panelTabs ? <PanelTabs /> : undefined}
           projectId={projectId}
           target={panelTarget(state)}
           onResetRouting={

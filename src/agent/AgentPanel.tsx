@@ -2,7 +2,9 @@ import type { AgentAttachment } from "@shared/schemas";
 import { isImageAttachment, MAX_AGENT_ATTACHMENTS } from "@shared/schemas";
 import {
   IconArrowUp,
+  IconGripVertical,
   IconMessagePlus,
+  IconMinus,
   IconPaperclip,
   IconPlayerStopFilled,
   IconSparkles,
@@ -17,6 +19,7 @@ import { layerName } from "@/canvas/layers";
 import { colorToCss } from "@/canvas/style";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOutline } from "@/project/outline-store";
@@ -28,6 +31,7 @@ import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
 import { type AgentEdit, splitAnswer } from "./edits";
 import { DraftSteps, ProposalCard } from "./Proposal";
+import { clampWindow, useWindowBox, WINDOW_BOTTOM } from "./window-box";
 
 const EMPTY: readonly AgentMessage[] = [];
 
@@ -42,36 +46,6 @@ function uniqueName(name: string, taken: readonly { name: string }[]): string {
   return `${base} ${n}${ext}`;
 }
 const NO_EDITS: AgentEdit[] = [];
-
-// The panel's «Свойства | Агент» switch (editors have both).
-export function PanelTabs() {
-  const panel = useOutline((state) => state.panel);
-  const setPanel = useOutline((state) => state.setPanel);
-  const tab = (value: "properties" | "agent", children: ReactNode) => (
-    <button
-      type="button"
-      aria-pressed={panel === value}
-      onClick={() => setPanel(value)}
-      className="flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-control"
-    >
-      {children}
-    </button>
-  );
-  return (
-    <div className="shrink-0 px-3 pt-2.5">
-      <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
-        {tab("properties", "Свойства")}
-        {tab(
-          "agent",
-          <>
-            <Icon icon={IconSparkles} className="size-3.5 text-primary" />
-            Агент
-          </>,
-        )}
-      </div>
-    </div>
-  );
-}
 
 // The page's nodes by id (labels and colours for element chips), kept in
 // step with the document.
@@ -286,14 +260,14 @@ export function AgentPanel({
   projectId,
   pageId,
   pageName,
-  tabs,
   canEdit,
+  onCollapse,
 }: {
   projectId: string;
   pageId: string;
   pageName: string;
-  tabs: boolean;
   canEdit: boolean;
+  onCollapse(): void;
 }) {
   const api = useApi();
   const messages = useAgent((state) => state.conversations[pageId] ?? EMPTY);
@@ -375,10 +349,39 @@ export function AgentPanel({
     }
   };
 
+  const box = useOutline((state) => state.agent);
+  const self = useRef<HTMLElement>(null);
+  const { onMoveStart, onResizeStart } = useWindowBox(() => self.current?.parentElement ?? null);
+  // Kept inside the canvas when it gets smaller.
+  useEffect(() => {
+    const parent = self.current?.parentElement;
+    if (!parent) return;
+    const keepInside = () => {
+      const current = useOutline.getState().agent;
+      const next = clampWindow(current, parent.getBoundingClientRect());
+      if (next.width !== current.width || next.right !== current.right || next.top !== current.top)
+        useOutline.getState().setAgent(next);
+    };
+    keepInside();
+    const observer = new ResizeObserver(keepInside);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <aside
+      ref={self}
       aria-label="Агент"
-      className="relative flex h-full w-72 shrink-0 flex-col border-sidebar-border border-l bg-sidebar"
+      style={{ right: box.right, top: box.top, bottom: WINDOW_BOTTOM, width: box.width }}
+      className="absolute z-30 flex flex-col overflow-hidden rounded-[14px] border bg-sidebar shadow-[0_18px_48px_rgb(40_33_29/.22),0_2px_6px_rgb(40_33_29/.08)]"
+      onKeyDown={(event) => {
+        // Esc folds the window (not while a popover inside is open: it closes that).
+        const inPopover = (event.target as HTMLElement).closest('[role="dialog"]');
+        if (event.key === "Escape" && !event.defaultPrevented && !inPopover) {
+          event.preventDefault();
+          onCollapse();
+        }
+      }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -399,8 +402,18 @@ export function AgentPanel({
           Отпустите, чтобы прикрепить файл к вопросу
         </div>
       )}
-      {tabs && <PanelTabs />}
-      <div className="flex shrink-0 items-center gap-2 border-sidebar-border border-b py-2.5 pr-2 pl-3">
+      {/* The left edge changes the width. */}
+      <div
+        aria-hidden="true"
+        onPointerDown={onResizeStart}
+        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-ew-resize"
+      />
+      <div
+        title="Перетащите, чтобы переместить окно"
+        onPointerDown={onMoveStart}
+        className="flex shrink-0 cursor-grab items-center gap-1.5 border-sidebar-border border-b py-2 pr-1.5 pl-2 active:cursor-grabbing"
+      >
+        <Icon icon={IconGripVertical} className="size-4 shrink-0 text-muted-foreground/70" />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold text-[13px] leading-tight">{title}</span>
           <span className="text-[11.5px] text-muted-foreground">Видит страницу и выделение</span>
@@ -424,6 +437,23 @@ export function AgentPanel({
             <Icon icon={IconMessagePlus} />
           </TooltipTrigger>
           <TooltipContent>Новый диалог</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Свернуть в кружок"
+                onClick={onCollapse}
+              />
+            }
+          >
+            <Icon icon={IconMinus} />
+          </TooltipTrigger>
+          <TooltipContent>
+            Свернуть <Kbd>Esc</Kbd>
+          </TooltipContent>
         </Tooltip>
       </div>
       <ScrollArea className="min-h-0 flex-1">

@@ -15,16 +15,33 @@ interface OutlineState {
   views: Record<string, Camera>;
   // The project sidebar's width (px) and whether it is hidden.
   sidebar: { width: number; hidden: boolean };
-  // What the canvas' right panel shows.
-  panel: RightPanel;
+  // The agent's window over the canvas: open or folded into its bubble, its
+  // width and where it was dragged (px from the canvas' right and top edges).
+  agent: AgentWindow;
+  // The bubble's «Спросить агента ⌘J» hint was seen (shown until then).
+  agentHintSeen: boolean;
   setOpen(pageId: string, ids: readonly string[]): void;
   setSection(name: string, open: boolean): void;
   setView(pageId: string, camera: Camera): void;
   setSidebar(patch: Partial<OutlineState["sidebar"]>): void;
-  setPanel(panel: RightPanel): void;
+  setAgent(patch: Partial<AgentWindow>): void;
+  setAgentHintSeen(): void;
 }
 
-export type RightPanel = "properties" | "agent";
+export interface AgentWindow {
+  open: boolean;
+  width: number;
+  right: number;
+  top: number;
+}
+
+export const AGENT_WINDOW = { width: 340, min: 300, max: 560, right: 16, top: 12 };
+const DEFAULT_AGENT: AgentWindow = {
+  open: false,
+  width: AGENT_WINDOW.width,
+  right: AGENT_WINDOW.right,
+  top: AGENT_WINDOW.top,
+};
 
 export const SIDEBAR_WIDTH = { default: 240, min: 180, max: 420 };
 const DEFAULT_SIDEBAR = { width: SIDEBAR_WIDTH.default, hidden: false };
@@ -50,11 +67,23 @@ const entriesOf = (value: unknown) =>
 
 function sanitize(
   value: unknown,
-): Pick<OutlineState, "open" | "sections" | "views" | "sidebar" | "panel"> {
-  const { open, sections, views, sidebar, panel } = (value ?? {}) as Record<string, unknown>;
+): Pick<OutlineState, "open" | "sections" | "views" | "sidebar" | "agent" | "agentHintSeen"> {
+  const { open, sections, views, sidebar, agent, agentHintSeen } = (value ?? {}) as Record<
+    string,
+    unknown
+  >;
   const { width, hidden } = (sidebar ?? {}) as { width?: unknown; hidden?: unknown };
+  const box = (agent ?? {}) as Partial<Record<keyof AgentWindow, unknown>>;
+  const num = (n: unknown, min: number, max: number, fallback: number) =>
+    typeof n === "number" && Number.isFinite(n) && n >= min && n <= max ? n : fallback;
   return {
-    panel: panel === "agent" ? "agent" : "properties",
+    agent: {
+      open: box.open === true,
+      width: num(box.width, AGENT_WINDOW.min, AGENT_WINDOW.max, AGENT_WINDOW.width),
+      right: num(box.right, 0, 4000, AGENT_WINDOW.right),
+      top: num(box.top, 0, 4000, AGENT_WINDOW.top),
+    },
+    agentHintSeen: agentHintSeen === true,
     views: Object.fromEntries(entriesOf(views).filter(([, camera]) => isCamera(camera))),
     sidebar: {
       width:
@@ -77,8 +106,10 @@ export const useOutline = create<OutlineState>()(
       sections: {},
       views: {},
       sidebar: DEFAULT_SIDEBAR,
-      panel: "properties",
-      setPanel: (panel) => set({ panel }),
+      agent: DEFAULT_AGENT,
+      agentHintSeen: false,
+      setAgent: (patch) => set((state) => ({ agent: { ...state.agent, ...patch } })),
+      setAgentHintSeen: () => set({ agentHintSeen: true }),
       setOpen: (pageId, ids) =>
         set((state) => ({ open: remember(state.open, pageId, ids.length > 0 ? [...ids] : null) })),
       setView: (pageId, camera) =>
@@ -91,12 +122,13 @@ export const useOutline = create<OutlineState>()(
       name: "scribble-outline",
       version: 1,
       storage: createJSONStorage(() => localStorage),
-      partialize: ({ open, sections, views, sidebar, panel }) => ({
+      partialize: ({ open, sections, views, sidebar, agent, agentHintSeen }) => ({
         open,
         sections,
         views,
         sidebar,
-        panel,
+        agent,
+        agentHintSeen,
       }),
       merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),
     },
