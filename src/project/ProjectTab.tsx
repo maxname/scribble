@@ -41,7 +41,7 @@ import { errorMessage } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
-import { useSection } from "./outline-store";
+import { SIDEBAR_WIDTH, useOutline, useSection } from "./outline-store";
 import { PagesSidebar } from "./PagesSidebar";
 import { PresenceStack } from "./PresenceStack";
 import { ProjectDialogs } from "./ProjectDialogs";
@@ -118,7 +118,10 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const actions = useTabActions();
   const pages = usePages(project.id);
   const sidebar = usePanelRef();
-  const [collapsed, setCollapsed] = useState(false);
+  // The sidebar opens as it was left (read once: the panel owns it after).
+  const [saved] = useState(() => useOutline.getState().sidebar);
+  const setSidebar = useOutline((state) => state.setSidebar);
+  const [collapsed, setCollapsed] = useState(saved.hidden);
   const presence = useProjectPresence(project.id, pageId);
   const [dialog, setDialog] = useState<
     "share" | "rename" | "delete" | "leave" | "export" | "diagram" | null
@@ -153,7 +156,8 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
 
   const toggleSidebar = () => {
     if (sidebar.current?.isCollapsed()) {
-      sidebar.current.expand();
+      // Back to the width it had (not the minimum, when it opened hidden).
+      sidebar.current.resize(`${useOutline.getState().sidebar.width}px`);
     } else {
       sidebar.current?.collapse();
     }
@@ -280,12 +284,17 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <ResizablePanel
           id="sidebar"
           panelRef={sidebar}
-          defaultSize={240}
-          minSize={180}
-          maxSize={420}
+          defaultSize={saved.hidden ? 0 : saved.width}
+          minSize={SIDEBAR_WIDTH.min}
+          maxSize={SIDEBAR_WIDTH.max}
           collapsible
           collapsedSize={0}
-          onResize={(size) => setCollapsed(size.inPixels === 0)}
+          onResize={(size) => {
+            const hidden = size.inPixels === 0;
+            setCollapsed(hidden);
+            // Remembered for the next time a project opens.
+            setSidebar(hidden ? { hidden } : { hidden, width: Math.round(size.inPixels) });
+          }}
           className="bg-sidebar"
         >
           <PagesSidebar

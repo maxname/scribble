@@ -37,7 +37,7 @@ import { coverFrameId } from "@/home/thumbnails";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
-import { useSection } from "@/project/outline-store";
+import { useOutline, useSection } from "@/project/outline-store";
 import { useActivePage } from "./active-page";
 import { CanvasMenu } from "./CanvasMenu";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
@@ -191,6 +191,9 @@ export function PageCanvas({
         onShapeLibrary: () => setLibraryOpen(true),
         onQuickInsert: (screen) => setQuickAt(screen),
         onDiagramPaste: (text, format) => setPasted({ text, format }),
+        // Opens where this page was left.
+        camera: useOutline.getState().views[pageId],
+        onCamera: (camera) => useOutline.getState().setView(pageId, camera),
       });
       editorRef.current = editor;
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);

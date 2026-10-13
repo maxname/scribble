@@ -247,6 +247,10 @@ export interface EditorOptions {
   // Pasted text that is diagram code (Mermaid, PlantUML, draw.io): the page
   // offers to put it in as a diagram.
   onDiagramPaste?(text: string, format: DiagramFormat): void;
+  // The view to open with (where the page was left), and where it is now
+  // (reported a moment after it stops moving, and on destroy).
+  camera?: Camera;
+  onCamera?(camera: Camera): void;
 }
 
 // PNG export: pixels per world px and the longest side allowed (keeps within
@@ -435,6 +439,9 @@ export class CanvasEditor {
   private frameLabelRects = new Map<string, Box>();
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
+  private reportedCamera: Camera | null = null;
+  private pendingCamera: Camera | null = null;
+  private cameraTimer = 0;
   private nodes: StyledNode[] = [];
   // Where lines are broken for lines crossing over them (`lineGaps`).
   private gaps = new Map<string, Gap[]>();
@@ -471,6 +478,9 @@ export class CanvasEditor {
     this.host = host;
     this.doc = doc;
     this.options = options;
+    if (options.camera) {
+      this.camera = { ...options.camera };
+    }
     this.images = options.loadAsset ? new ImageCache(options.loadAsset, () => this.render()) : null;
   }
 
@@ -555,7 +565,32 @@ export class CanvasEditor {
     this.render();
   };
 
+  // Tells the page where the view is, once it has settled (redraws that do
+  // not move it don't put that off).
+  private scheduleCameraReport(): void {
+    const { camera } = this;
+    const same = (other: Camera | null) =>
+      other !== null && other.x === camera.x && other.y === camera.y && other.zoom === camera.zoom;
+    if (!this.options.onCamera || same(this.pendingCamera ?? this.reportedCamera)) {
+      return;
+    }
+    this.pendingCamera = { ...camera };
+    window.clearTimeout(this.cameraTimer);
+    this.cameraTimer = window.setTimeout(() => this.reportCamera(), 300);
+  }
+
+  private reportCamera(): void {
+    window.clearTimeout(this.cameraTimer);
+    this.cameraTimer = 0;
+    this.pendingCamera = null;
+    this.reportedCamera = { ...this.camera };
+    this.options.onCamera?.(this.reportedCamera);
+  }
+
   destroy(): void {
+    if (this.cameraTimer) {
+      this.reportCamera();
+    }
     this.destroyed = true;
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
@@ -1832,6 +1867,7 @@ export class CanvasEditor {
     const resolution = this.settledTextResolution();
     this.world.position.set(this.camera.x, this.camera.y);
     this.world.scale.set(this.camera.zoom);
+    this.scheduleCameraReport();
     this.paintBackground();
     this.renderCursors();
 
