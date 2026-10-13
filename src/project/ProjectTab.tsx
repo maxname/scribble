@@ -7,15 +7,17 @@ import {
   IconLogout,
   IconPencil,
   IconSitemap,
+  IconSparkles,
   IconTrash,
   IconUsers,
   IconX,
 } from "@tabler/icons-react";
+import { cn } from "cn";
 import { useEffect, useState } from "react";
 import { usePanelRef } from "react-resizable-panels";
 import { useNavigate, useParams } from "react-router";
 import { ApiError } from "@/api/client";
-import { usePages, useProject } from "@/api/queries";
+import { useAgentStatus, usePages, useProject } from "@/api/queries";
 import type { Project } from "@/api/types";
 import { PageCanvas } from "@/canvas/PageCanvas";
 import { useProjectPresence } from "@/collab/usePresence";
@@ -31,6 +33,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Kbd } from "@/components/ui/kbd";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -132,6 +135,20 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const canEdit = project.role !== "viewer";
   // The canvas' properties panel, shown until hidden (remembered).
   const properties = useSection("properties");
+  // The agent's panel takes the right panel's place while open.
+  const agentOn = useAgentStatus().data?.enabled === true;
+  const agentOpen = useOutline((state) => state.panel === "agent") && properties.open;
+  const toggleAgent = () => {
+    const outline = useOutline.getState();
+    if (agentOpen) {
+      outline.setPanel("properties");
+      // Viewers have no properties panel: closing the agent hides the panel.
+      if (!canEdit) outline.setSection("properties", false);
+    } else {
+      outline.setPanel("agent");
+      outline.setSection("properties", true);
+    }
+  };
   const activePage = pages.data?.find((page) => page.id === pageId);
 
   // Keep the tab's title in sync (the tab may appear only after hydration).
@@ -199,6 +216,29 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
         <div className="ml-auto flex items-center gap-2.5">
           <PresenceStack project={project} presence={presence} />
           <Separator orientation="vertical" className="h-5 data-vertical:self-center" />
+          {agentOn && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    aria-pressed={agentOpen}
+                    onClick={toggleAgent}
+                    className={cn(
+                      agentOpen &&
+                        "bg-primary/13 text-primary hover:bg-primary/18 hover:text-primary",
+                    )}
+                  />
+                }
+              >
+                <Icon icon={IconSparkles} data-icon="inline-start" />
+                Агент
+              </TooltipTrigger>
+              <TooltipContent>
+                {agentOpen ? "Закрыть агента" : "Спросить агента о схеме"} <Kbd>⌘K</Kbd>
+              </TooltipContent>
+            </Tooltip>
+          )}
           <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={IconUsers} data-icon="inline-start" />
             Поделиться

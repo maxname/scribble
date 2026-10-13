@@ -3,6 +3,7 @@ import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
 import { serve } from "@hono/node-server";
 import pg from "pg";
+import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
 import type { CollabNotifier } from "./api/context.ts";
 import { createPgStore } from "./api/store.ts";
@@ -12,6 +13,7 @@ import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { backfillPreviews } from "./db/previews.ts";
 import { runMigrations } from "./migrate.ts";
+import { documentNodes, stateNodes } from "./page-doc.ts";
 import { documentPreview } from "./preview.ts";
 import { createDocumentStore } from "./storage.ts";
 
@@ -69,11 +71,30 @@ const notifier: CollabNotifier = {
   closeDocuments: (names) => void closeDocumentSockets(collabServer.hocuspocus, names),
 };
 
+// The agent reads a page from the open document when someone has it open
+// (fresher than what was last stored), else from the database.
+const agent = config.agent && {
+  provider: config.agent.provider,
+  model: config.agent.model,
+  chat: createChatStream(config.agent),
+  readPage: async (pageId: string) => {
+    const name = `page:${pageId}`;
+    const open = collabServer.hocuspocus.documents.get(name);
+    if (open) return documentNodes(open);
+    const state = await documents.fetch(name);
+    return state ? stateNodes(state) : [];
+  },
+};
+if (config.agent) {
+  console.log(`agent: ${config.agent.provider} · ${config.agent.model}`);
+}
+
 const app = createApp({
   verifyToken,
   store: createPgStore(pool),
   notifier,
   corsOrigins: config.api.corsOrigins,
+  ...(agent && { agent }),
 });
 const api = serve({ fetch: app.fetch, hostname: config.api.host, port: config.api.port }, (info) =>
   console.log(`REST API: http://${config.api.host}:${info.port}/api`),

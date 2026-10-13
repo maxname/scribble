@@ -5,7 +5,25 @@ export interface ServerConfig {
   redis: { host: string; port: number; password?: string };
   oidc: { issuer: string; clientId: string };
   api: { host: string; port: number; corsOrigins: string[] };
+  // The editor's agent, off (null) until the administrator gives it a key.
+  agent: AgentConfig | null;
 }
+
+export const AGENT_PROVIDERS = ["anthropic", "openai"] as const;
+export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
+
+export interface AgentConfig {
+  provider: AgentProvider;
+  apiKey: string;
+  model: string;
+  // The API's address: the vendor's by default, or a gateway speaking its protocol.
+  baseUrl: string;
+}
+
+const AGENT_DEFAULTS: Record<AgentProvider, { model: string; baseUrl: string }> = {
+  anthropic: { model: "claude-sonnet-5-5", baseUrl: "https://api.anthropic.com" },
+  openai: { model: "gpt-5", baseUrl: "https://api.openai.com/v1" },
+};
 
 type Env = Record<string, string | undefined>;
 
@@ -28,6 +46,40 @@ function parseList(value: string | undefined, fallback: string[]): string[] {
     .split(",")
     .map((item) => item.trim())
     .filter((item) => item !== "");
+}
+
+// AGENT_PROVIDER picks the vendor (anthropic | openai | none); unset, the
+// first one with a key wins. AGENT_MODEL and ANTHROPIC_BASE_URL /
+// OPENAI_BASE_URL override the vendor's defaults.
+function loadAgent(env: Env): AgentConfig | null {
+  const keys: Record<AgentProvider, string | undefined> = {
+    anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
+    openai: env.OPENAI_API_KEY?.trim() || undefined,
+  };
+  const chosen = env.AGENT_PROVIDER?.trim().toLowerCase() || undefined;
+  if (chosen === "none") {
+    return null;
+  }
+  if (chosen !== undefined && !(AGENT_PROVIDERS as readonly string[]).includes(chosen)) {
+    throw new Error(`AGENT_PROVIDER must be anthropic, openai or none, got "${chosen}"`);
+  }
+  const provider =
+    (chosen as AgentProvider | undefined) ?? AGENT_PROVIDERS.find((name) => keys[name]);
+  if (!provider) {
+    return null;
+  }
+  const apiKey = keys[provider];
+  if (!apiKey) {
+    const name = provider === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
+    throw new Error(`AGENT_PROVIDER is ${provider}, but ${name} is not set`);
+  }
+  const baseUrl = provider === "anthropic" ? env.ANTHROPIC_BASE_URL : env.OPENAI_BASE_URL;
+  return {
+    provider,
+    apiKey,
+    model: env.AGENT_MODEL?.trim() || AGENT_DEFAULTS[provider].model,
+    baseUrl: (baseUrl?.trim() || AGENT_DEFAULTS[provider].baseUrl).replace(/\/+$/, ""),
+  };
 }
 
 // Defaults match docker-compose.yml, so `pnpm dev:server` works out of the box.
@@ -57,5 +109,6 @@ export function loadConfig(env: Env): ServerConfig {
       port: parsePort(env.API_PORT, 3000, "API_PORT"),
       corsOrigins: parseList(env.CORS_ORIGINS, ["http://localhost:5173", "http://127.0.0.1:5173"]),
     },
+    agent: loadAgent(env),
   };
 }

@@ -39,6 +39,20 @@ server:
   tolerations: []
   affinity: {}
 
+# The editor's agent (answers questions about the open page). Off unless a
+# provider is set; the administrator picks the vendor and brings the key.
+agent:
+  # "" (off), anthropic or openai.
+  provider: ""
+  # Empty: the vendor's default (claude-sonnet-5-5 / gpt-5).
+  model: ""
+  # Empty: the vendor's API; or a gateway speaking the same protocol.
+  baseUrl: ""
+  # The API key, kept in the chart's Secret; or take it from an existing one.
+  apiKey: ""
+  existingSecret: ""
+  existingSecretKey: api-key
+
 web:
   replicaCount: 1
   # Icon search in the icon picker (Iconify's public API or your own copy);

@@ -82,6 +82,27 @@ spec:
                   key: {{ .Values.externalRedis.existingSecretKey }}
             {{- end }}
             {{- end }}
+            {{- with .Values.agent }}
+            {{- if .provider }}
+            {{- if not (has .provider (list "anthropic" "openai")) }}
+            {{- fail "agent.provider must be anthropic, openai or empty" }}
+            {{- end }}
+            - { name: AGENT_PROVIDER, value: {{ .provider | quote }} }
+            {{- if .model }}
+            - { name: AGENT_MODEL, value: {{ .model | quote }} }
+            {{- end }}
+            {{- if .baseUrl }}
+            - { name: {{ ternary "ANTHROPIC_BASE_URL" "OPENAI_BASE_URL" (eq .provider "anthropic") }}, value: {{ .baseUrl | quote }} }
+            {{- end }}
+            - name: {{ ternary "ANTHROPIC_API_KEY" "OPENAI_API_KEY" (eq .provider "anthropic") }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $fullname .existingSecret }}
+                  key: {{ ternary .existingSecretKey "agent-api-key" (not (empty .existingSecret)) }}
+            {{- else }}
+            - { name: AGENT_PROVIDER, value: none }
+            {{- end }}
+            {{- end }}
             {{- with .Values.server.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

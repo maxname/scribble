@@ -5,6 +5,7 @@ import type { AuthUser } from "../auth.ts";
 import { StoreError } from "../db/errors.ts";
 import type { CollabNotifier, Env } from "./context.ts";
 import { type ErrorBody, HttpError, STORE_ERROR_STATUS, unauthorized } from "./errors.ts";
+import { type AgentDeps, registerAgentRoutes } from "./routes/agent.ts";
 import { registerAssetRoutes } from "./routes/assets.ts";
 import { registerColorRoutes } from "./routes/colors.ts";
 import { registerComponentRoutes } from "./routes/components.ts";
@@ -20,6 +21,8 @@ export interface AppDeps {
   store: ApiStore;
   notifier: CollabNotifier;
   corsOrigins: readonly string[];
+  // Absent when the administrator has not configured the agent.
+  agent?: AgentDeps;
 }
 
 function toHttpError(error: unknown): HttpError {
@@ -38,7 +41,7 @@ function toHttpError(error: unknown): HttpError {
   return new HttpError(500, "internal", "internal server error");
 }
 
-export function createApp({ verifyToken, store, notifier, corsOrigins }: AppDeps) {
+export function createApp({ verifyToken, store, notifier, corsOrigins, agent }: AppDeps) {
   const app = new Hono<Env>();
 
   // Before auth, so CORS preflight requests are answered without a token.
@@ -82,6 +85,7 @@ export function createApp({ verifyToken, store, notifier, corsOrigins }: AppDeps
   registerPresetRoutes(app, deps);
   registerColorRoutes(app, deps);
   registerAssetRoutes(app, deps);
+  registerAgentRoutes(app, { ...deps, agent });
 
   app.notFound((c) =>
     c.json<ErrorBody>({ error: { code: "not_found", message: "route not found" } }, 404),

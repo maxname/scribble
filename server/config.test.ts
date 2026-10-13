@@ -14,7 +14,41 @@ describe("loadConfig", () => {
         port: 3000,
         corsOrigins: ["http://localhost:5173", "http://127.0.0.1:5173"],
       },
+      agent: null,
     });
+  });
+
+  it("turns the agent on with the first vendor that has a key", () => {
+    expect(loadConfig({ OPENAI_API_KEY: "sk-o" }).agent).toEqual({
+      provider: "openai",
+      apiKey: "sk-o",
+      model: "gpt-5",
+      baseUrl: "https://api.openai.com/v1",
+    });
+    expect(loadConfig({ OPENAI_API_KEY: "sk-o", ANTHROPIC_API_KEY: "sk-a" }).agent).toMatchObject({
+      provider: "anthropic",
+      apiKey: "sk-a",
+      model: "claude-sonnet-5-5",
+    });
+  });
+
+  it("lets the administrator pick the vendor, model and gateway", () => {
+    const env = {
+      AGENT_PROVIDER: "OpenAI",
+      AGENT_MODEL: "gpt-x",
+      OPENAI_API_KEY: "sk-o",
+      ANTHROPIC_API_KEY: "sk-a",
+      OPENAI_BASE_URL: "https://llm.corp/v1/",
+    };
+    expect(loadConfig(env).agent).toEqual({
+      provider: "openai",
+      apiKey: "sk-o",
+      model: "gpt-x",
+      baseUrl: "https://llm.corp/v1",
+    });
+    expect(loadConfig({ ...env, AGENT_PROVIDER: "none" }).agent).toBeNull();
+    expect(() => loadConfig({ AGENT_PROVIDER: "anthropic" })).toThrow(/ANTHROPIC_API_KEY/);
+    expect(() => loadConfig({ AGENT_PROVIDER: "gemini" })).toThrow(/AGENT_PROVIDER/);
   });
 
   it("reads the API listener and CORS origins from the environment", () => {

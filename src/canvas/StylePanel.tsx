@@ -267,6 +267,8 @@ function previewCss(partial: Partial<NodeStyle>, dark: boolean): CSSProperties {
 
 export interface StylePanelProps {
   target: StyleTarget;
+  // Above the panel's content (the «Свойства | Агент» switch).
+  header?: ReactNode;
   // Overrides the heading (e.g. "Выбрано: 3").
   title?: string;
   // Under the heading: the selected element's label.
@@ -342,6 +344,7 @@ export function StylePanel({
   group,
   paragraph,
   form,
+  header,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -451,6 +454,7 @@ export function StylePanel({
       aria-label="Свойства"
       className="flex h-full w-62 shrink-0 flex-col border-sidebar-border border-l bg-sidebar"
     >
+      {header}
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-2.5 p-3">
           <div className="flex items-center gap-2.5">

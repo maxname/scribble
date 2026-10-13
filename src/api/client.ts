@@ -18,6 +18,7 @@ const CODE_MESSAGES: Record<string, string> = {
   user_not_found:
     "Пользователь с таким email не зарегистрирован. Ему нужно хотя бы раз войти в scribble.",
   internal: "Внутренняя ошибка сервера. Попробуйте позже.",
+  agent_disabled: "Агент не настроен: администратору нужно указать ключ API на сервере.",
 };
 
 // not_found messages are "<what> not found" on the server.
@@ -188,6 +189,13 @@ export function createApiClient({
       onLine: (line: unknown) => void,
       signal?: AbortSignal,
     ) => request<T>("POST", path, undefined, { file, onLine, signal }),
+    // A JSON body posted, the NDJSON response read as it streams (the agent).
+    postLines: <T>(
+      path: string,
+      body: unknown,
+      onLine: (line: unknown) => void,
+      signal?: AbortSignal,
+    ) => request<T>("POST", path, body, { onLine, signal }),
     delete: (path: string) => request<void>("DELETE", path),
     // A binary response (images).
     getBlob: (path: string) => request<Blob>("GET", path, undefined, { blob: true }),

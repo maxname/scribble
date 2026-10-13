@@ -244,6 +244,8 @@ export interface EditorOptions {
   // px, where the pointer was).
   onShapeLibrary?(): void;
   onQuickInsert?(screen: Point): void;
+  // ⌘K on the canvas: the agent's command bar.
+  onCommand?(): void;
   // Pasted text that is diagram code (Mermaid, PlantUML, draw.io): the page
   // offers to put it in as a diagram.
   onDiagramPaste?(text: string, format: DiagramFormat): void;
@@ -2204,6 +2206,15 @@ export class CanvasEditor {
     return node?.style.fontSize ?? DEFAULT_STYLE.fontSize;
   }
 
+  // The selection's box on screen (the agent's command bar goes under it).
+  selectionScreenBox(): Box | null {
+    const ids = new Set(this.selectedIds);
+    const box = unionBounds(
+      this.nodes.filter((node) => ids.has(node.id)).map((node) => nodeBounds(node)),
+    );
+    return box ? this.screenBox(box) : null;
+  }
+
   // The block being edited, on screen (the toolbar goes above it).
   editingScreenBox(): Box | null {
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
@@ -3694,6 +3705,18 @@ export class CanvasEditor {
       } else {
         this.groupSelection();
       }
+      return;
+    }
+    // ⌘K: ask the agent about the selection (viewers too).
+    if (
+      mod &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.code === "KeyK" &&
+      this.options.onCommand
+    ) {
+      event.preventDefault();
+      this.options.onCommand();
       return;
     }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {

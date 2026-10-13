@@ -14,6 +14,7 @@ import type {
 } from "./types";
 
 export const keys = {
+  agent: ["agent"] as const,
   projects: ["projects"] as const,
   project: (projectId: string) => ["projects", projectId] as const,
   pages: (projectId: string) => ["projects", projectId, "pages"] as const,
@@ -44,6 +45,24 @@ function useApiMutation<Input, Output>(
           queryClient.invalidateQueries({ queryKey, exact: true }),
         ),
       ),
+  });
+}
+
+// --- agent ---
+
+export interface AgentStatus {
+  enabled: boolean;
+  provider?: "anthropic" | "openai";
+  model?: string;
+}
+
+// Whether the administrator turned the editor's agent on (set at server start).
+export function useAgentStatus() {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.agent,
+    queryFn: () => api.get<AgentStatus>("/agent"),
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }
 

@@ -15,11 +15,16 @@ interface OutlineState {
   views: Record<string, Camera>;
   // The project sidebar's width (px) and whether it is hidden.
   sidebar: { width: number; hidden: boolean };
+  // What the canvas' right panel shows.
+  panel: RightPanel;
   setOpen(pageId: string, ids: readonly string[]): void;
   setSection(name: string, open: boolean): void;
   setView(pageId: string, camera: Camera): void;
   setSidebar(patch: Partial<OutlineState["sidebar"]>): void;
+  setPanel(panel: RightPanel): void;
 }
+
+export type RightPanel = "properties" | "agent";
 
 export const SIDEBAR_WIDTH = { default: 240, min: 180, max: 420 };
 const DEFAULT_SIDEBAR = { width: SIDEBAR_WIDTH.default, hidden: false };
@@ -43,10 +48,13 @@ const isStrings = (value: unknown): value is string[] =>
 const entriesOf = (value: unknown) =>
   Object.entries(typeof value === "object" && value !== null ? value : {});
 
-function sanitize(value: unknown): Pick<OutlineState, "open" | "sections" | "views" | "sidebar"> {
-  const { open, sections, views, sidebar } = (value ?? {}) as Record<string, unknown>;
+function sanitize(
+  value: unknown,
+): Pick<OutlineState, "open" | "sections" | "views" | "sidebar" | "panel"> {
+  const { open, sections, views, sidebar, panel } = (value ?? {}) as Record<string, unknown>;
   const { width, hidden } = (sidebar ?? {}) as { width?: unknown; hidden?: unknown };
   return {
+    panel: panel === "agent" ? "agent" : "properties",
     views: Object.fromEntries(entriesOf(views).filter(([, camera]) => isCamera(camera))),
     sidebar: {
       width:
@@ -69,6 +77,8 @@ export const useOutline = create<OutlineState>()(
       sections: {},
       views: {},
       sidebar: DEFAULT_SIDEBAR,
+      panel: "properties",
+      setPanel: (panel) => set({ panel }),
       setOpen: (pageId, ids) =>
         set((state) => ({ open: remember(state.open, pageId, ids.length > 0 ? [...ids] : null) })),
       setView: (pageId, camera) =>
@@ -81,7 +91,13 @@ export const useOutline = create<OutlineState>()(
       name: "scribble-outline",
       version: 1,
       storage: createJSONStorage(() => localStorage),
-      partialize: ({ open, sections, views, sidebar }) => ({ open, sections, views, sidebar }),
+      partialize: ({ open, sections, views, sidebar, panel }) => ({
+        open,
+        sections,
+        views,
+        sidebar,
+        panel,
+      }),
       merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),
     },
   ),

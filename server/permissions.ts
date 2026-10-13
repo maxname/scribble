@@ -32,7 +32,8 @@ export type Action =
   | "color:delete"
   | "asset:read"
   | "asset:create"
-  | "asset:delete";
+  | "asset:delete"
+  | "agent:ask";
 
 const EVERYONE: readonly Role[] = ["owner", "editor", "viewer"];
 const EDITORS: readonly Role[] = ["owner", "editor"];
@@ -73,6 +74,8 @@ const MATRIX: Record<Action, readonly Role[]> = {
   "asset:read": EVERYONE,
   "asset:create": EDITORS,
   "asset:delete": EDITORS,
+  // The agent only reads the page for now, so anyone who sees it may ask.
+  "agent:ask": EVERYONE,
 };
 
 export const ACTIONS = Object.keys(MATRIX) as Action[];

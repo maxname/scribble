@@ -17,8 +17,17 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { AgentCommand } from "@/agent/AgentCommand";
+import { AgentPanel, PanelTabs } from "@/agent/AgentPanel";
+import { useAgent } from "@/agent/agent-store";
 import { useApi } from "@/api/ApiProvider";
-import { usePage, useProject, useSetProjectCover, useUploadAssets } from "@/api/queries";
+import {
+  useAgentStatus,
+  usePage,
+  useProject,
+  useSetProjectCover,
+  useUploadAssets,
+} from "@/api/queries";
 import { COLLAB_URL } from "@/collab/config";
 import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
@@ -110,6 +119,10 @@ export function PageCanvas({
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
   const propertiesOpen = useSection("properties").open;
+  const panel = useOutline((state) => state.panel);
+  const agentOn = useAgentStatus().data?.enabled === true;
+  const agentOnRef = useRef(agentOn);
+  agentOnRef.current = agentOn;
   // Editing waits for authentication: until then we don't know whether the
   // connection is read-only, and the server would drop a viewer's edits anyway.
   const locked = readOnly || status !== "synced";
@@ -122,6 +135,10 @@ export function PageCanvas({
   // The shape library popover and the quick insert (canvas px) are open.
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
+  // The agent's ⌘K bar (canvas px: under the selection).
+  const [command, setCommand] = useState<{
+    around: { x: number; y: number; width: number; height: number } | null;
+  } | null>(null);
   // Diagram code pasted on the canvas (the offer to put it in as a diagram).
   const [pasted, setPasted] = useState<{ text: string; format: DiagramFormat } | null>(null);
   // The paragraphs under the caret while a block's text is edited.
@@ -190,6 +207,10 @@ export function PageCanvas({
         onNotice: (message) => toast.info(message),
         onShapeLibrary: () => setLibraryOpen(true),
         onQuickInsert: (screen) => setQuickAt(screen),
+        onCommand: () => {
+          if (!agentOnRef.current || !editor) return;
+          setCommand({ around: editor.selectionScreenBox() });
+        },
         onDiagramPaste: (text, format) => setPasted({ text, format }),
         // Opens where this page was left.
         camera: useOutline.getState().views[pageId],
@@ -287,6 +308,24 @@ export function PageCanvas({
         })()
       : undefined;
 
+  // The right panel: the agent when picked (anyone, when it is configured),
+  // else the properties (editors).
+  const showAgent = agentOn && panel === "agent" && propertiesOpen;
+  const showProperties = canEdit && !readOnly && propertiesOpen && !showAgent;
+  const panelTabs = agentOn && canEdit && !readOnly;
+  const askAgent = (text: string) => {
+    setCommand(null);
+    useOutline.getState().setPanel("agent");
+    useOutline.getState().setSection("properties", true);
+    useAgent.getState().ask({
+      api,
+      projectId,
+      pageId,
+      text,
+      selection: state.selection?.ids ?? [],
+    });
+  };
+
   const changeStyle = (patch: Partial<NodeStyle>) => {
     updateDefaultStyle(patch);
     editorRef.current?.applyStyle(patch);
@@ -382,6 +421,15 @@ export function PageCanvas({
               setQuickAt(null);
             }}
             onClose={() => setQuickAt(null)}
+          />
+        )}
+
+        {command && (
+          <AgentCommand
+            around={command.around}
+            selected={state.selection?.ids.length ?? 0}
+            onAsk={askAgent}
+            onClose={() => setCommand(null)}
           />
         )}
 
@@ -559,8 +607,17 @@ export function PageCanvas({
           </Tooltip>
         </div>
       </div>
-      {canEdit && !readOnly && propertiesOpen && (
+      {showAgent && (
+        <AgentPanel
+          projectId={projectId}
+          pageId={pageId}
+          pageName={pageName ?? "Страница"}
+          tabs={panelTabs}
+        />
+      )}
+      {showProperties && (
         <ProjectStylePanel
+          header={panelTabs ? <PanelTabs /> : undefined}
           projectId={projectId}
           target={panelTarget(state)}
           onResetRouting={

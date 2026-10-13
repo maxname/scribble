@@ -1,0 +1,406 @@
+import {
+  IconArrowUp,
+  IconMessagePlus,
+  IconPlayerStopFilled,
+  IconSparkles,
+} from "@tabler/icons-react";
+import { cn } from "cn";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useApi } from "@/api/ApiProvider";
+import { useActivePage } from "@/canvas/active-page";
+import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
+import { layerName } from "@/canvas/layers";
+import { colorToCss } from "@/canvas/style";
+import { Icon } from "@/components/icon";
+import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useOutline } from "@/project/outline-store";
+import { type AgentMessage, useAgent } from "./agent-store";
+import { type Inline, parseAnswer } from "./answer";
+
+const EMPTY: readonly AgentMessage[] = [];
+
+// The panel's «Свойства | Агент» switch (editors have both).
+export function PanelTabs() {
+  const panel = useOutline((state) => state.panel);
+  const setPanel = useOutline((state) => state.setPanel);
+  const tab = (value: "properties" | "agent", children: ReactNode) => (
+    <button
+      type="button"
+      aria-pressed={panel === value}
+      onClick={() => setPanel(value)}
+      className="flex h-full min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-control"
+    >
+      {children}
+    </button>
+  );
+  return (
+    <div className="shrink-0 px-3 pt-2.5">
+      <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
+        {tab("properties", "Свойства")}
+        {tab(
+          "agent",
+          <>
+            <Icon icon={IconSparkles} className="size-3.5 text-primary" />
+            Агент
+          </>,
+        )}
+      </div>
+    </div>
+  );
+}
+
+// The page's nodes by id (labels and colours for element chips), kept in
+// step with the document.
+function useNodeIndex(): Map<string, StyledNode> {
+  const doc = useActivePage((state) => state.doc);
+  const [version, setVersion] = useState(0);
+  useEffect(() => (doc ? observeNodes(doc, () => setVersion((v) => v + 1)) : undefined), [doc]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` marks document changes
+  return useMemo(
+    () => new Map(doc ? readNodes(doc).map((node) => [node.id, node]) : []),
+    [doc, version],
+  );
+}
+
+function chipColor(node: StyledNode): string {
+  const { fillStyle, fillColor, strokeColor, strokeStyle } = node.style;
+  const colour = fillStyle !== "none" && fillColor !== "paper" ? fillColor : strokeColor;
+  return strokeStyle === "none" && fillStyle === "none"
+    ? "var(--muted-foreground)"
+    : colorToCss(colour, false);
+}
+
+// The agent sees ids shortened to their start (server/agent/page-text.ts).
+function findNode(nodes: Map<string, StyledNode>, id: string): StyledNode | undefined {
+  const exact = nodes.get(id);
+  if (exact || id.length < 6) return exact;
+  const found = [...nodes.values()].filter((node) => node.id.startsWith(id));
+  return found.length === 1 ? found[0] : undefined;
+}
+
+// An element the agent named: a chip with its colour and name; a click
+// selects it on the canvas and brings it into view.
+function ElementChip({ id, nodes }: { id: string; nodes: Map<string, StyledNode> }) {
+  const editor = useActivePage((state) => state.editor);
+  const node = findNode(nodes, id);
+  if (!node) {
+    return <span className="text-muted-foreground line-through">элемент удалён</span>;
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => editor?.selectIds([node.id])}
+      className="mx-0.5 inline-flex h-5 max-w-45 items-center gap-1 rounded-[5px] border bg-card px-1.5 align-middle font-medium text-xs hover:border-ring"
+    >
+      <span className="size-[7px] shrink-0 rounded-[2px]" style={{ background: chipColor(node) }} />
+      <span className="truncate">{layerName(node)}</span>
+    </button>
+  );
+}
+
+function Inlines({ inlines, nodes }: { inlines: Inline[]; nodes: Map<string, StyledNode> }) {
+  return inlines.map((inline, index) => {
+    const key = `${index}`;
+    switch (inline.kind) {
+      case "bold":
+        return (
+          <strong key={key} className="font-semibold">
+            {inline.text}
+          </strong>
+        );
+      case "code":
+        return (
+          <code key={key} className="rounded bg-muted px-1 font-mono text-[12px]">
+            {inline.text}
+          </code>
+        );
+      case "ref":
+        return <ElementChip key={key} id={inline.id} nodes={nodes} />;
+      default:
+        return <span key={key}>{inline.text}</span>;
+    }
+  });
+}
+
+function Answer({
+  message,
+  nodes,
+  last,
+  onStep,
+}: {
+  message: AgentMessage;
+  nodes: Map<string, StyledNode>;
+  last: boolean;
+  onStep(text: string): void;
+}) {
+  const { blocks, suggestions } = useMemo(() => parseAnswer(message.text), [message.text]);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-1.5 font-semibold text-primary text-xs">
+        <Icon icon={IconSparkles} className="size-3.5" />
+        Агент
+      </div>
+      {message.streaming && !message.text && (
+        <div className="flex gap-1 py-1" role="status" aria-label="Агент думает">
+          {[0, 1, 2].map((dot) => (
+            <span
+              key={dot}
+              className="size-1.5 animate-pulse rounded-full bg-muted-foreground/60"
+              style={{ animationDelay: `${dot * 160}ms` }}
+            />
+          ))}
+        </div>
+      )}
+      {blocks.map((block, index) =>
+        block.kind === "p" ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: blocks only grow at the end
+          <p key={index} className="whitespace-pre-line text-[13px] leading-normal">
+            <Inlines inlines={block.inlines} nodes={nodes} />
+          </p>
+        ) : (
+          // biome-ignore lint/suspicious/noArrayIndexKey: blocks only grow at the end
+          <List key={index} ordered={block.kind === "ol"}>
+            {block.items.map((item, at) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: items only grow at the end
+              <li key={at}>
+                <Inlines inlines={item} nodes={nodes} />
+              </li>
+            ))}
+          </List>
+        ),
+      )}
+      {message.error && (
+        <div className="rounded-lg bg-destructive/10 px-2.5 py-2 text-[12.5px] text-destructive leading-snug">
+          {message.error}
+        </div>
+      )}
+      {!message.streaming && last && suggestions.length > 0 && (
+        <div className="mt-0.5 flex flex-wrap gap-1.5">
+          {suggestions.map((step) => (
+            <Button
+              key={step}
+              variant="outline"
+              className="h-7 rounded-[7px] px-2.5 text-[12.5px]"
+              onClick={() => onStep(step)}
+            >
+              {step}
+            </Button>
+          ))}
+        </div>
+      )}
+      {!message.streaming && !message.error && (
+        <span className="text-[11.5px] text-muted-foreground">Только анализ, схему не менял.</span>
+      )}
+    </div>
+  );
+}
+
+function List({ ordered, children }: { ordered: boolean; children: ReactNode }) {
+  const className = cn(
+    "m-0 flex flex-col gap-2 pl-[18px] text-[13px] leading-normal",
+    ordered ? "list-decimal" : "list-disc",
+  );
+  return ordered ? (
+    <ol className={className}>{children}</ol>
+  ) : (
+    <ul className={className}>{children}</ul>
+  );
+}
+
+// Talks with the agent about the open page: it sees the page and the
+// selection and, for now, only reads and advises.
+export function AgentPanel({
+  projectId,
+  pageId,
+  pageName,
+  tabs,
+}: {
+  projectId: string;
+  pageId: string;
+  pageName: string;
+  tabs: boolean;
+}) {
+  const api = useApi();
+  const messages = useAgent((state) => state.conversations[pageId] ?? EMPTY);
+  const ask = useAgent((state) => state.ask);
+  const stop = useAgent((state) => state.stop);
+  const reset = useAgent((state) => state.reset);
+  const selectedIds = useActivePage((state) => state.selectedIds);
+  const nodes = useNodeIndex();
+  const [draft, setDraft] = useState("");
+  const end = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const busy = messages.at(-1)?.streaming === true;
+  const title = messages.find((message) => message.role === "user")?.text ?? "Новый диалог";
+
+  const send = (text: string) => {
+    const question = text.trim();
+    if (!question || busy) return;
+    ask({ api, projectId, pageId, text: question, selection: selectedIds });
+    setDraft("");
+  };
+
+  // Follow the answer as it streams in.
+  const lastText = messages.at(-1)?.text;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on every new piece
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, lastText]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      send(draft);
+    }
+  };
+
+  return (
+    <aside
+      aria-label="Агент"
+      className="flex h-full w-72 shrink-0 flex-col border-sidebar-border border-l bg-sidebar"
+    >
+      {tabs && <PanelTabs />}
+      <div className="flex shrink-0 items-center gap-2 border-sidebar-border border-b py-2.5 pr-2 pl-3">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate font-semibold text-[13px] leading-tight">{title}</span>
+          <span className="text-[11.5px] text-muted-foreground">Видит страницу и выделение</span>
+        </div>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Новый диалог"
+                disabled={messages.length === 0}
+                onClick={() => {
+                  reset(pageId);
+                  field.current?.focus();
+                }}
+              />
+            }
+          >
+            <Icon icon={IconMessagePlus} />
+          </TooltipTrigger>
+          <TooltipContent>Новый диалог</TooltipContent>
+        </Tooltip>
+      </div>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="flex flex-col gap-3.5 px-3 py-3.5">
+          {messages.length === 0 && <Intro onPick={send} />}
+          {messages.map((message, index) =>
+            message.role === "user" ? (
+              <div
+                key={message.id}
+                className="max-w-[86%] self-end whitespace-pre-line rounded-[10px_10px_2px_10px] bg-primary/10 px-2.5 py-2 text-[13px] leading-snug"
+              >
+                {message.text}
+                {message.selected !== undefined && (
+                  <span className="mt-1 block text-[11px] text-muted-foreground">
+                    Выделено: {message.selected}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <Answer
+                key={message.id}
+                message={message}
+                nodes={nodes}
+                last={index === messages.length - 1}
+                onStep={send}
+              />
+            ),
+          )}
+          <div ref={end} />
+        </div>
+      </ScrollArea>
+      <div className="flex shrink-0 flex-col gap-2 border-sidebar-border border-t px-3 pt-2.5 pb-3">
+        <div className="flex flex-wrap gap-1">
+          <ScopeChip>{pageName}</ScopeChip>
+          {selectedIds.length > 0 ? (
+            <ScopeChip active>Выделено: {selectedIds.length}</ScopeChip>
+          ) : (
+            <ScopeChip>Вся страница</ScopeChip>
+          )}
+        </div>
+        <div className="flex min-h-19 flex-col gap-1.5 rounded-[9px] border border-input bg-card py-2 pr-2 pl-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20">
+          <textarea
+            ref={field}
+            value={draft}
+            rows={2}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder={busy ? "Агент отвечает…" : "Спросите о схеме…"}
+            aria-label="Сообщение агенту"
+            className="max-h-40 min-h-0 flex-1 resize-none bg-transparent text-[13px] leading-snug outline-none [field-sizing:content] placeholder:text-muted-foreground"
+          />
+          <div className="flex items-center justify-end">
+            {busy ? (
+              <Button
+                variant="secondary"
+                size="icon-sm"
+                aria-label="Остановить"
+                onClick={() => stop(pageId)}
+              >
+                <Icon icon={IconPlayerStopFilled} />
+              </Button>
+            ) : (
+              <Button
+                size="icon-sm"
+                aria-label="Отправить"
+                disabled={!draft.trim()}
+                onClick={() => send(draft)}
+              >
+                <Icon icon={IconArrowUp} />
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function ScopeChip({ active, children }: { active?: boolean; children: ReactNode }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-[22px] max-w-full items-center truncate rounded-md border px-2 font-medium text-[11.5px]",
+        active ? "border-transparent bg-ring/12 text-ring" : "bg-card text-muted-foreground",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+const STARTERS = [
+  "Что можно улучшить на этой схеме?",
+  "Опиши схему в двух абзацах",
+  "Найди блоки без связей",
+];
+
+function Intro({ onPick }: { onPick(text: string): void }) {
+  return (
+    <div className="flex flex-col gap-2.5 pt-1">
+      <p className="text-[13px] text-muted-foreground leading-normal">
+        Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не
+        хватает. Изменять схему он научится позже.
+      </p>
+      <div className="flex flex-col items-start gap-1.5">
+        {STARTERS.map((text) => (
+          <Button
+            key={text}
+            variant="outline"
+            className="h-7 rounded-[7px] px-2.5 text-[12.5px]"
+            onClick={() => onPick(text)}
+          >
+            {text}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}

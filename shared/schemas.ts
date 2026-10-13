@@ -155,3 +155,29 @@ export const createColorSchema = z.object({
     .regex(/^#[0-9a-f]{6}([0-9a-f]{2})?$/i, "Цвет должен быть #rrggbb или #rrggbbaa"),
 });
 export type CreateColor = z.infer<typeof createColorSchema>;
+
+// A question to the editor's agent: the conversation so far (ending with the
+// user's message) and what is selected on the page.
+export const MAX_AGENT_MESSAGES = 40;
+export const MAX_AGENT_MESSAGE = 20_000;
+export const agentRequestSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        text: z
+          .string()
+          .trim()
+          .min(1, "Пустое сообщение")
+          .max(MAX_AGENT_MESSAGE, "Слишком длинное сообщение"),
+      }),
+    )
+    .min(1)
+    .max(MAX_AGENT_MESSAGES, "Слишком длинный диалог — начните новый")
+    .refine(
+      (messages) => messages.at(-1)?.role === "user",
+      "Последним должно быть сообщение пользователя",
+    ),
+  selection: z.array(z.string().max(100)).max(5000).default([]),
+});
+export type AgentRequest = z.infer<typeof agentRequestSchema>;
