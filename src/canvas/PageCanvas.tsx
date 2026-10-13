@@ -37,6 +37,7 @@ import { coverFrameId } from "@/home/thumbnails";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
+import { useSection } from "@/project/outline-store";
 import { useActivePage } from "./active-page";
 import { CanvasMenu } from "./CanvasMenu";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
@@ -108,6 +109,7 @@ export function PageCanvas({
   const api = useApi();
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
+  const propertiesOpen = useSection("properties").open;
   // Editing waits for authentication: until then we don't know whether the
   // connection is read-only, and the server would drop a viewer's edits anyway.
   const locked = readOnly || status !== "synced";
@@ -554,7 +556,7 @@ export function PageCanvas({
           </Tooltip>
         </div>
       </div>
-      {canEdit && !readOnly && (
+      {canEdit && !readOnly && propertiesOpen && (
         <ProjectStylePanel
           projectId={projectId}
           target={panelTarget(state)}

@@ -164,7 +164,7 @@ export function LayersList() {
                 : "text-sidebar-foreground hover:bg-sidebar-accent/60",
               row.type === "frame" && "font-medium",
             )}
-            style={{ paddingLeft: 4 + row.depth * 14 }}
+            style={{ paddingLeft: 20 + row.depth * 14 }}
             onMouseEnter={() => editor?.setHover(row.id)}
           >
             <button

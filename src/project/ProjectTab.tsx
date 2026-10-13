@@ -2,6 +2,7 @@ import {
   IconDots,
   IconDownload,
   IconLayoutSidebar,
+  IconLayoutSidebarRight,
   IconLock,
   IconLogout,
   IconPencil,
@@ -40,6 +41,7 @@ import { errorMessage } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
+import { useSection } from "./outline-store";
 import { PagesSidebar } from "./PagesSidebar";
 import { PresenceStack } from "./PresenceStack";
 import { ProjectDialogs } from "./ProjectDialogs";
@@ -125,6 +127,8 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const tab = useTabs((state) => state.tabs.find((item) => item.projectId === project.id));
   const isOwner = project.role === "owner";
   const canEdit = project.role !== "viewer";
+  // The canvas' properties panel, shown until hidden (remembered).
+  const properties = useSection("properties");
   const activePage = pages.data?.find((page) => page.id === pageId);
 
   // Keep the tab's title in sync (the tab may appear only after hydration).
@@ -247,6 +251,28 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
+          {canEdit && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={
+                      properties.open ? "Скрыть панель свойств" : "Показать панель свойств"
+                    }
+                    aria-pressed={properties.open}
+                    onClick={() => properties.onOpenChange(!properties.open)}
+                  />
+                }
+              >
+                <Icon icon={IconLayoutSidebarRight} />
+              </TooltipTrigger>
+              <TooltipContent>
+                {properties.open ? "Скрыть панель свойств" : "Показать панель свойств"}
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
 

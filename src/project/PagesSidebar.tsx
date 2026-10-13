@@ -233,7 +233,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
   const row = (
     <div
       className={cn(
-        "group/page flex h-7.5 items-center gap-1 rounded-[7px] pr-1 pl-2.5 text-[13px]",
+        "group/page flex h-7.5 items-center gap-1 rounded-[7px] pr-1 pl-5 text-[13px]",
         active
           ? "bg-sidebar-accent font-medium text-foreground"
           : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
@@ -352,7 +352,7 @@ function ComponentsSection({ projectId }: { projectId: string }) {
             {components.data.map((component) => (
               <li
                 key={component.id}
-                className="flex h-7.5 items-center gap-2 rounded-[7px] px-2.5 text-[13px] text-muted-foreground"
+                className="flex h-7.5 items-center gap-2 rounded-[7px] pr-2.5 pl-5 text-[13px] text-muted-foreground"
               >
                 <Icon icon={IconComponents} className="size-3.5 shrink-0" />
                 <span className="truncate">{component.name}</span>
@@ -386,5 +386,5 @@ function SectionTrigger({ children, count }: { children: string; count?: number 
 }
 
 function SectionDivider() {
-  return <div aria-hidden className="mx-1 my-2 h-px bg-sidebar-border" />;
+  return <div aria-hidden className="-mx-2 my-2 h-px bg-sidebar-border" />;
 }
