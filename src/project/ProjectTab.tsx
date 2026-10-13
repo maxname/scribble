@@ -13,9 +13,10 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { usePanelRef } from "react-resizable-panels";
 import { useNavigate, useParams } from "react-router";
+import { activityOf, useAgent } from "@/agent/agent-store";
 import { ApiError } from "@/api/client";
 import { useAgentStatus, usePages, useProject } from "@/api/queries";
 import type { Project } from "@/api/types";
@@ -125,7 +126,21 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const [saved] = useState(() => useOutline.getState().sidebar);
   const setSidebar = useOutline((state) => state.setSidebar);
   const [collapsed, setCollapsed] = useState(saved.hidden);
-  const presence = useProjectPresence(project.id, pageId);
+  // My agent at work on one of this project's pages («pageId|label»: a
+  // string, so the store's other changes do not re-render).
+  const agentAt = useAgent((state) => {
+    for (const page of pages.data ?? []) {
+      const label = activityOf(state.conversations[page.id]);
+      if (label) return `${page.id}|${label}`;
+    }
+    return "";
+  });
+  const [agentPage = "", agentLabel = ""] = agentAt.split("|");
+  const myAgent = useMemo(
+    () => (agentPage && agentLabel ? { pageId: agentPage, label: agentLabel } : null),
+    [agentPage, agentLabel],
+  );
+  const presence = useProjectPresence(project.id, pageId, myAgent);
   const [dialog, setDialog] = useState<
     "share" | "rename" | "delete" | "leave" | "export" | "diagram" | null
   >(null);

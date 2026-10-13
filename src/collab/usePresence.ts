@@ -4,7 +4,7 @@ import { COLLAB_URL } from "./config";
 import { groupPresence, type Presence, type PresenceUser } from "./presence";
 import { useCollabDoc } from "./useCollabDoc";
 
-const NOBODY: Presence = { here: [], elsewhere: [] };
+const NOBODY: Presence = { here: [], elsewhere: [], agents: [] };
 
 // The signed-in user as others see them in presence and cursors.
 export function useMe(): PresenceUser | null {
@@ -22,18 +22,29 @@ export function useMe(): PresenceUser | null {
   );
 }
 
-// Joins the project's presence document, publishing who I am and which page
-// I look at, and returns everybody else grouped by page.
-export function useProjectPresence(projectId: string, pageId: string | undefined): Presence {
+// Joins the project's presence document, publishing who I am, which page I
+// look at and what my agent is doing, and returns everybody else grouped by
+// page, with the agents at work.
+export function useProjectPresence(
+  projectId: string,
+  pageId: string | undefined,
+  agent: { pageId: string; label: string } | null = null,
+): Presence {
   const { awareness } = useCollabDoc(`project:${projectId}`, COLLAB_URL);
   const me = useMe();
   const [presence, setPresence] = useState<Presence>(NOBODY);
 
+  const agentPage = agent?.pageId;
+  const agentLabel = agent?.label;
   useEffect(() => {
     if (awareness && me) {
-      awareness.setLocalState({ user: me, pageId: pageId ?? null });
+      awareness.setLocalState({
+        user: me,
+        pageId: pageId ?? null,
+        ...(agentPage && agentLabel && { agent: { pageId: agentPage, label: agentLabel } }),
+      });
     }
-  }, [awareness, me, pageId]);
+  }, [awareness, me, pageId, agentPage, agentLabel]);
 
   useEffect(() => {
     if (!awareness || !me) {

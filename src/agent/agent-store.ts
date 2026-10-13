@@ -43,6 +43,15 @@ export function pendingProposal(messages: readonly AgentMessage[] | undefined) {
   return message?.proposal ? { id: message.id, proposal: message.proposal } : null;
 }
 
+// What the agent is doing on a page, for «Кто онлайн» (null: nothing).
+export function activityOf(messages: readonly AgentMessage[] | undefined): string | null {
+  const last = messages?.at(-1);
+  if (last?.role === "assistant" && last.streaming) {
+    return last.text.includes("<edits>") ? "готовит правки" : "отвечает";
+  }
+  return pendingProposal(messages) ? "ждёт решения по правкам" : null;
+}
+
 const DECISION_NOTES: Partial<Record<Decision, string>> = {
   applied: "(Пользователь применил эти правки.)",
   rejected: "(Пользователь отклонил эти правки.)",

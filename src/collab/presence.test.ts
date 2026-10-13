@@ -27,4 +27,16 @@ describe("groupPresence", () => {
     expect(presence.here).toEqual([]);
     expect(presence.elsewhere).toHaveLength(1);
   });
+
+  it("lists agents at work, mine too, those on my page first", () => {
+    const states = new Map<number, unknown>([
+      [1, { ...state("me", "Я", "p1"), agent: { pageId: "p2", label: "отвечает" } }],
+      [2, { ...state("anna", "Анна", "p1"), agent: { pageId: "p1", label: "готовит правки" } }],
+      [3, { ...state("igor", "Игорь", "p1"), agent: { label: 5 } }],
+    ]);
+    expect(groupPresence(states, "me", "p1").agents).toEqual([
+      { owner: { id: "anna", name: "Анна" }, pageId: "p1", label: "готовит правки", mine: false },
+      { owner: { id: "me", name: "Я" }, pageId: "p2", label: "отвечает", mine: true },
+    ]);
+  });
 });

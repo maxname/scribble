@@ -137,6 +137,18 @@ export const DEFAULT_STYLE: NodeStyle = {
 };
 
 // The sizes the panel and the text toolbar step through.
+// New frames: a white sheet with a light border (like Figma), whatever the
+// default style of new shapes is.
+export const FRAME_STYLE: NodeStyle = {
+  ...DEFAULT_STYLE,
+  strokeColor: "#ddd8d5",
+  strokeWidth: 1,
+  strokeStyle: "solid",
+  fillStyle: "solid",
+  fillColor: "paper",
+  shadow: true, // drawn as a sheet's shadow-xs (render.ts)
+};
+
 export const FONT_SIZES: readonly number[] = [
   10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96,
 ];

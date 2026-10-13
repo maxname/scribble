@@ -14,7 +14,7 @@ import {
 } from "@/canvas/doc";
 import { type Box, snap } from "@/canvas/geometry";
 import { isShapeKind } from "@/canvas/shapes";
-import type { NodeStyle } from "@/canvas/style";
+import { FRAME_STYLE, type NodeStyle } from "@/canvas/style";
 
 // The agent's proposals: a block of edits at the end of its answer,
 //   <edits>[{"op":"set","id":"a1b2c3d4","text":"HTTPS"}, …]</edits>
@@ -233,11 +233,8 @@ export function writeProposal(
             edit.type === "frame"
               ? (edit.text ?? "").replace(/\s+/g, " ").trim()
               : (edit.text ?? ""),
-          style: {
-            ...defaults,
-            ...(edit.type === "frame" && { shadow: true }),
-            ...edit.style,
-          },
+          // Frames are sheets, like the ones the frame tool draws.
+          style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
         };
         addNode(doc, node, id);
         boxes.set(id, { ...box, frame: edit.type === "frame" });

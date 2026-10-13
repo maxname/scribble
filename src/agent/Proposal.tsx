@@ -1,6 +1,7 @@
 import {
   IconArrowRight,
   IconCheck,
+  IconLock,
   IconMinus,
   IconPencil,
   IconPlus,
@@ -11,6 +12,7 @@ import { useActivePage } from "@/canvas/active-page";
 import type { StyledNode } from "@/canvas/doc";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { agentWork } from "./activity";
 import { type AgentMessage, type Decision, useAgent } from "./agent-store";
 import { describeProposal, type Proposal, type ProposalRow } from "./edits";
 
@@ -158,6 +160,13 @@ export function ProposalCard({
           Применится одной записью в истории, отменяется ⌘Z.
         </span>
       )}
+      {pending && canEdit && (
+        <LockNote
+          nodes={nodes}
+          edits={proposal.edits}
+          until="пока вы не примете или не отклоните правки"
+        />
+      )}
     </div>
   );
 }
@@ -189,5 +198,83 @@ export function ProposalBar({
       </Button>
       <Button onClick={() => decideAs(messageId, "applied")}>Применить всё</Button>
     </section>
+  );
+}
+
+// «Фрейм «PROD» закрыт для правок других, пока …» — the agent's area
+// (src/agent/activity.ts), when it works inside frames.
+export function LockNote({
+  nodes,
+  edits,
+  until,
+}: {
+  nodes: Map<string, StyledNode>;
+  edits: Proposal["edits"];
+  until: string;
+}) {
+  const { place, area } = useMemo(() => agentWork([...nodes.values()], edits), [nodes, edits]);
+  if (area.length === 0) return null;
+  const what = place
+    ? `${area.length > 1 ? "Фреймы" : "Фрейм"} ${place} ${area.length > 1 ? "закрыты" : "закрыт"}`
+    : "Эти элементы закрыты";
+  return (
+    <div className="flex items-start gap-2 text-[11.5px] text-muted-foreground leading-snug">
+      <Icon icon={IconLock} className="mt-px size-3.5 shrink-0" />
+      <span>
+        {what} для правок других, {until}.
+      </span>
+    </div>
+  );
+}
+
+// The agent's progress while it writes edits.
+export function DraftSteps({
+  nodes,
+  edits,
+  onStop,
+}: {
+  nodes: Map<string, StyledNode>;
+  edits: Proposal["edits"];
+  onStop(): void;
+}) {
+  const blocks = [...nodes.values()].filter((node) => node.type !== "line").length;
+  const lines = nodes.size - blocks;
+  const step = (state: "done" | "now" | "next", text: string) => (
+    <div
+      className={
+        state === "now"
+          ? "flex items-start gap-2 text-[12.5px] text-foreground leading-snug"
+          : "flex items-start gap-2 text-[12.5px] text-muted-foreground leading-snug"
+      }
+    >
+      {state === "done" ? (
+        <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
+          <Icon icon={IconCheck} className="size-3" />
+        </span>
+      ) : state === "now" ? (
+        <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-primary/25 border-t-primary" />
+      ) : (
+        <span className="size-4 shrink-0 rounded-full border-[1.5px] border-input border-dashed" />
+      )}
+      <span>{text}</span>
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-2" role="status">
+      <div className="flex flex-col gap-1.5">
+        {step(
+          "done",
+          `Прочитал страницу: ${blocks} ${plural(blocks, ["блок", "блока", "блоков"])}, ${lines} ${plural(lines, ["линия", "линии", "линий"])}`,
+        )}
+        {step("now", edits.length > 0 ? `Готовлю правки · ${edits.length}` : "Готовлю правки…")}
+        {step("next", "Покажу их на холсте до применения")}
+      </div>
+      <LockNote nodes={nodes} edits={edits} until="пока я работаю" />
+      <div>
+        <Button variant="outline" onClick={onStop}>
+          Остановить
+        </Button>
+      </div>
+    </div>
   );
 }

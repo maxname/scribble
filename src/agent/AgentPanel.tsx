@@ -16,12 +16,14 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOutline } from "@/project/outline-store";
+import { partialEdits } from "./activity";
 import { type AgentMessage, useAgent } from "./agent-store";
 import { type Inline, parseAnswer } from "./answer";
-import { splitAnswer } from "./edits";
-import { ProposalCard } from "./Proposal";
+import { type AgentEdit, splitAnswer } from "./edits";
+import { DraftSteps, ProposalCard } from "./Proposal";
 
 const EMPTY: readonly AgentMessage[] = [];
+const NO_EDITS: AgentEdit[] = [];
 
 // The panel's «Свойства | Агент» switch (editors have both).
 export function PanelTabs() {
@@ -159,6 +161,11 @@ function Answer({
   // The edits block is not for reading: the proposal card shows it.
   const { text, open } = useMemo(() => splitAnswer(message.text, () => ""), [message.text]);
   const { blocks, suggestions } = useMemo(() => parseAnswer(text), [text]);
+  const stop = useAgent((state) => state.stop);
+  const drafted = useMemo(
+    () => (message.streaming && open ? partialEdits(message.text) : NO_EDITS),
+    [message.streaming, open, message.text],
+  );
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5 font-semibold text-primary text-xs">
@@ -195,10 +202,7 @@ function Answer({
         ),
       )}
       {message.streaming && open && (
-        <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground" role="status">
-          <span className="size-1.5 animate-pulse rounded-full bg-success" />
-          Готовлю правки…
-        </div>
+        <DraftSteps nodes={nodes} edits={drafted} onStop={() => stop(pageId)} />
       )}
       {message.proposal && (
         <ProposalCard

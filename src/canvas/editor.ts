@@ -148,6 +148,7 @@ import {
   canvasBackground,
   DEFAULT_STYLE,
   FONT_STACKS,
+  FRAME_STYLE,
   type NodeStyle,
   resolveColor,
   resolveTextColor,
@@ -302,21 +303,52 @@ interface CursorView {
   text: Text;
 }
 
+// The editor's agent at work on this page (src/agent/activity.ts), as shared
+// through the page's awareness: what it locks, its box and cursor.
+export interface AgentPresence {
+  label: string;
+  area: string[];
+  box: Box | null;
+  cursor: Point | null;
+}
+
+interface AgentView {
+  root: Container;
+  frame: Graphics;
+  chip: Graphics;
+  text: Text;
+  cursor: CursorView;
+}
+
+const AGENT_COLOR = 0x6d28d9;
+const MAX_AGENT_AREA = 500;
+
+const finitePoint = (value: unknown): value is Point =>
+  typeof value === "object" &&
+  value !== null &&
+  Number.isFinite((value as Point).x) &&
+  Number.isFinite((value as Point).y);
+
+// Another client's agent state, checked (awareness is untrusted).
+function parseAgent(value: unknown): AgentPresence | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { label, area, box, cursor } = value as Record<string, unknown>;
+  if (typeof label !== "string" || !Array.isArray(area)) return null;
+  const okBox =
+    finitePoint(box) && Number.isFinite((box as Box).width) && Number.isFinite((box as Box).height);
+  return {
+    label: label.slice(0, 80),
+    area: area.filter((id): id is string => typeof id === "string").slice(0, MAX_AGENT_AREA),
+    box: okBox ? (box as Box) : null,
+    cursor: finitePoint(cursor) ? cursor : null,
+  };
+}
+
 // Frame names: muted, in the ring colour when selected.
 const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
 // Frame names above frames (screen px).
 const FRAME_LABEL_SIZE = 12;
 const FRAME_LABEL_GAP = 4;
-// New frames: a white sheet with a light border (like Figma), whatever the
-// default style of new shapes is.
-const FRAME_STYLE: NodeStyle = {
-  ...DEFAULT_STYLE,
-  strokeColor: "#ddd8d5",
-  strokeWidth: 1,
-  fillStyle: "solid",
-  fillColor: "paper",
-  shadow: true, // drawn as a sheet's shadow-xs (render.ts)
-};
 
 const TOOL_KEYS: Record<string, Tool> = {
   v: "select",
@@ -441,6 +473,11 @@ export class CanvasEditor {
   private me: CursorUser | null = null;
   private readonly cursorLayer = new Container();
   private readonly cursorViews = new Map<number, CursorView>();
+  // Agents at work on this page (mine too), and what others' agents lock.
+  private readonly agentViews = new Map<number, AgentView>();
+  private agentLocks = new Set<string>();
+  private agentLockKey = "";
+  private myAgent: AgentPresence | null = null;
   private pendingCursor: Point | null | undefined;
   private cursorFrame = 0;
   // The dot grid painted behind the (transparent) canvas: last CSS applied.
@@ -1001,15 +1038,76 @@ export class CanvasEditor {
     if (this.awareness) {
       this.awareness.off("change", this.renderCursors);
       this.awareness.setLocalStateField("cursor", null);
+      if (this.awareness !== awareness) this.awareness.setLocalStateField("agent", null);
     }
     cancelAnimationFrame(this.cursorFrame);
     this.awareness = awareness;
     this.me = me;
     if (awareness && me) {
       awareness.setLocalStateField("user", me);
+      awareness.setLocalStateField("agent", this.myAgent);
       awareness.on("change", this.renderCursors);
     }
     this.renderCursors();
+  }
+
+  // Shares what my agent is working on (null: it is not), so others see it
+  // and leave its area alone.
+  setAgent(work: AgentPresence | null): void {
+    const value = work && {
+      ...work,
+      area: work.area.slice(0, MAX_AGENT_AREA),
+      box: work.box && {
+        x: Math.round(work.box.x),
+        y: Math.round(work.box.y),
+        width: Math.round(work.box.width),
+        height: Math.round(work.box.height),
+      },
+      cursor: work.cursor && { x: Math.round(work.cursor.x), y: Math.round(work.cursor.y) },
+    };
+    if (JSON.stringify(this.myAgent) === JSON.stringify(value)) return;
+    this.myAgent = value;
+    this.awareness?.setLocalStateField("agent", value);
+    this.renderCursors();
+  }
+
+  // Whether another user's agent holds this element.
+  private agentLocked(id: string): boolean {
+    return this.agentLocks.has(id);
+  }
+
+  // Others' agents' areas: their frames with everything in them, and the
+  // lines attached to any of it.
+  private updateAgentLocks(): void {
+    const area: string[] = [];
+    for (const [clientId, state] of this.awareness?.getStates() ?? []) {
+      if (clientId === this.awareness?.clientID) continue;
+      const agent = parseAgent((state as Record<string, unknown>).agent);
+      if (agent) area.push(...agent.area);
+    }
+    const locked = new Set(area);
+    for (const id of descendants(this.tree, area)) locked.add(id);
+    for (const node of this.nodes) {
+      if (
+        node.type === "line" &&
+        [node.startBinding?.nodeId, node.endBinding?.nodeId].some((end) => end && locked.has(end))
+      ) {
+        locked.add(node.id);
+      }
+    }
+    const key = [...locked].sort().join(",");
+    if (key === this.agentLockKey) return;
+    this.agentLockKey = key;
+    this.agentLocks = locked;
+    if (locked.size === 0) return;
+    // What I had in hand there is let go.
+    if (this.editingId && locked.has(this.editingId)) this.finishEditing();
+    if (this.selectedIds.some((id) => locked.has(id))) {
+      this.cancelInteraction();
+      this.selectedIds = this.selectedIds.filter((id) => !locked.has(id));
+      this.render();
+      this.emit();
+    }
   }
 
   // Throttled to a frame: the world point under my pointer, or null.
@@ -1089,7 +1187,104 @@ export class CanvasEditor {
         this.cursorViews.delete(clientId);
       }
     }
+    this.renderAgents(states);
+    this.updateAgentLocks();
   };
+
+  // Each agent at work: a dashed box round its area with «Агент · …» on a
+  // chip above it, and its cursor.
+  private renderAgents(states: Map<number, Record<string, unknown>>): void {
+    const alive = new Set<number>();
+    for (const [clientId, state] of states) {
+      const agent = parseAgent(state.agent);
+      if (!agent || (!agent.box && !agent.cursor)) continue;
+      alive.add(clientId);
+      let view = this.agentViews.get(clientId);
+      if (!view) {
+        const textStyle = new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: 11,
+          fontWeight: "600",
+          fill: 0xffffff,
+        });
+        view = {
+          root: new Container(),
+          frame: new Graphics(),
+          chip: new Graphics(),
+          text: new Text({ text: "", style: textStyle }),
+          cursor: {
+            root: new Container(),
+            shape: new Graphics(),
+            text: new Text({ text: "Агент", style: textStyle }),
+          },
+        };
+        view.cursor.root.addChild(view.cursor.shape, view.cursor.text);
+        view.root.addChild(view.frame, view.chip, view.text, view.cursor.root);
+        this.cursorLayer.addChildAt(view.root, 0);
+        this.agentViews.set(clientId, view);
+      }
+      const resolution = window.devicePixelRatio || 1;
+      view.frame.clear();
+      view.chip.clear();
+      view.text.visible = agent.box !== null;
+      if (agent.box) {
+        const b = this.screenBox(agent.box);
+        const pad = 8;
+        const corners = [
+          { x: b.x - pad, y: b.y - pad },
+          { x: b.x + b.width + pad, y: b.y - pad },
+          { x: b.x + b.width + pad, y: b.y + b.height + pad },
+          { x: b.x - pad, y: b.y + b.height + pad },
+        ];
+        view.frame
+          .roundRect(b.x - pad, b.y - pad, b.width + 2 * pad, b.height + 2 * pad, 9)
+          .fill({ color: AGENT_COLOR, alpha: 0.04 });
+        const outline = { points: roundedPolygon(corners, 9), closed: true };
+        for (const dash of dashSegments(outline, [5, 4])) {
+          view.frame.poly(
+            dash.flatMap((p) => [p.x, p.y]),
+            false,
+          );
+        }
+        view.frame.stroke({ width: 1.5, color: AGENT_COLOR });
+        const label = `✦ Агент · ${agent.label}`;
+        if (view.text.text !== label) view.text.text = label;
+        view.text.resolution = resolution;
+        // Above a top-level frame's name when the box starts at that frame.
+        const named = this.nodes.some(
+          (node) =>
+            node.type === "frame" &&
+            !this.tree.parent.has(node.id) &&
+            Math.abs(node.y - (agent.box as Box).y) < 1,
+        );
+        const chipX = Math.round(b.x - pad);
+        const chipY = Math.round(b.y - pad - 24 - (named ? FRAME_LABEL_SIZE + FRAME_LABEL_GAP : 0));
+        view.chip.roundRect(chipX, chipY, view.text.width + 14, 20, 5).fill(AGENT_COLOR);
+        view.text.position.set(chipX + 7, chipY + (20 - view.text.height) / 2);
+      }
+      const cursor = view.cursor;
+      cursor.root.visible = agent.cursor !== null;
+      if (agent.cursor) {
+        cursor.text.resolution = resolution;
+        cursor.text.position.set(21, 13 + (20 - cursor.text.height) / 2);
+        cursor.shape
+          .clear()
+          .poly(CURSOR_PATH.map((v) => v * CURSOR_SCALE))
+          .fill(AGENT_COLOR)
+          .stroke({ width: 1.5, color: 0xffffff, join: "round" })
+          .roundRect(14, 13, cursor.text.width + 14, 20, 5)
+          .fill(AGENT_COLOR);
+        const p = worldToScreen(this.camera, agent.cursor);
+        cursor.root.position.set(Math.round(p.x - 3), Math.round(p.y - 2));
+      }
+    }
+    for (const [clientId, view] of this.agentViews) {
+      if (!alive.has(clientId)) {
+        view.root.destroy({ children: true });
+        this.agentViews.delete(clientId);
+      }
+    }
+  }
 
   setHover(id: string | null): void {
     if (this.hoverId !== id) {
@@ -1653,7 +1848,7 @@ export class CanvasEditor {
     const [width, height] = shapeInfo(id).size;
     const at = snapPoint({ x: world.x - width / 2, y: world.y - height / 2 });
     const basic = id === "rect" || id === "ellipse" || id === "triangle";
-    const into = frameAt(this.nodes, this.tree, world);
+    const into = frameAt(this.nodes, this.tree, world, this.agentLocks);
     const iconStyle = this.options.iconStyle?.();
     this.history?.step();
     const newId = addNode(this.doc, {
@@ -1819,6 +2014,7 @@ export class CanvasEditor {
     // backwards through it).
     this.nodes = drawOrder(resolved, this.tree);
     this.gaps = lineGaps(this.nodes);
+    this.updateAgentLocks();
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
     if (this.selectedIds.some((id) => !alive.has(id))) {
@@ -1993,6 +2189,9 @@ export class CanvasEditor {
     }
     this.renderFrameLabels();
 
+    if (this.agentLocks.size > 0 && this.selectedIds.some((id) => this.agentLocked(id))) {
+      this.selectedIds = this.selectedIds.filter((id) => !this.agentLocked(id));
+    }
     this.renderPreview();
     this.renderSelection();
     this.renderProposalMarks();
@@ -3338,6 +3537,17 @@ export class CanvasEditor {
         startBinding,
         endBinding: null,
       };
+    } else if (this.tool === "select" && this.agentLockAt(screen)) {
+      // Another user's agent is working there: look, but do not touch.
+      this.options.onNotice?.(
+        "Здесь работает агент — править можно будет, когда его правки примут или отклонят",
+      );
+      this.interaction = {
+        kind: "pan",
+        pointerId: event.pointerId,
+        start: screen,
+        camera: this.camera,
+      };
     } else {
       const handle = this.handleAt(screen);
       const selected = this.selectedNode();
@@ -3451,6 +3661,12 @@ export class CanvasEditor {
     this.render();
   };
 
+  private agentLockAt(screen: Point): boolean {
+    if (this.agentLocks.size === 0) return false;
+    const node = this.nodeAt(screen) ?? this.labelAt(screen);
+    return node !== undefined && node !== null && this.agentLocked(node.id);
+  }
+
   private readonly onPointerMove = (event: PointerEvent): void => {
     const screen = this.localPoint(event);
     const world = screenToWorld(this.camera, screen);
@@ -3511,7 +3727,7 @@ export class CanvasEditor {
           this.nodes,
           this.tree,
           world,
-          new Set(interaction.originals.map((node) => node.id)),
+          new Set([...interaction.originals.map((node) => node.id), ...this.agentLocks]),
         );
         // A connector dragged on its own stays attached: its bound ends keep
         // following their shapes, only its bends and free ends move. (Ends
@@ -3658,7 +3874,9 @@ export class CanvasEditor {
       const { id: _draft, ...drafted } = this.draftNode(interaction);
       // A shape or frame drawn inside a frame goes into it.
       const into =
-        drafted.type === "line" ? null : frameAt(this.nodes, this.tree, interaction.start);
+        drafted.type === "line"
+          ? null
+          : frameAt(this.nodes, this.tree, interaction.start, this.agentLocks);
       const node = into ? { ...drafted, parent: into } : drafted;
       this.doc.transact(() => {
         for (const [target, end] of [

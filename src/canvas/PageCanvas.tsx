@@ -19,6 +19,7 @@ import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { AgentCommand } from "@/agent/AgentCommand";
 import { AgentPanel, PanelTabs } from "@/agent/AgentPanel";
+import { agentWork, partialEdits } from "@/agent/activity";
 import { pendingProposal, useAgent } from "@/agent/agent-store";
 import { writeProposal } from "@/agent/edits";
 import { ProposalBar } from "@/agent/Proposal";
@@ -30,6 +31,7 @@ import {
   useSetProjectCover,
   useUploadAssets,
 } from "@/api/queries";
+import { readNodes } from "@/canvas/doc";
 import { COLLAB_URL } from "@/collab/config";
 import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
@@ -279,6 +281,19 @@ export function PageCanvas({
       proposal ? (target) => writeProposal(target, proposal, initial.current.defaultStyle) : null,
     );
   }, [activeEditor, proposal]);
+  // While it writes edits and while they wait, the agent is shown at work
+  // (to me and to others) and its area is closed to others' edits.
+  const lastAnswer = conversation?.at(-1);
+  const drafting =
+    canEdit && !readOnly && lastAnswer?.role === "assistant" && lastAnswer.streaming
+      ? lastAnswer.text
+      : null;
+  useEffect(() => {
+    if (!activeEditor || !doc) return;
+    const edits = drafting !== null ? partialEdits(drafting) : (proposal?.edits ?? []);
+    activeEditor.setAgent(drafting !== null || proposal ? agentWork(readNodes(doc), edits) : null);
+  }, [activeEditor, doc, drafting, proposal]);
+  useEffect(() => () => activeEditor?.setAgent(null), [activeEditor]);
 
   // The selection, for the sidebar's page outline.
   const selectedIds = state.selection?.ids;
