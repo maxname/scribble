@@ -3129,7 +3129,9 @@ export class CanvasEditor {
   // --- input ---
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (event.button === 2 || this.interaction.kind !== "idle") {
+    // A press something else claimed (the sidebar's resize handle reaches a
+    // few pixels over the canvas) starts nothing here.
+    if (event.button === 2 || event.defaultPrevented || this.interaction.kind !== "idle") {
       return;
     }
     const screen = this.localPoint(event);
@@ -3291,6 +3293,16 @@ export class CanvasEditor {
     this.publishCursor(world);
     this.shiftDown = event.shiftKey;
     const interaction = this.interaction;
+    // The button went up where we did not hear it: the drag is over.
+    if (
+      interaction.kind !== "idle" &&
+      event.pointerType === "mouse" &&
+      event.buttons === 0 &&
+      interaction.pointerId === event.pointerId
+    ) {
+      this.onPointerUp(event);
+      return;
+    }
 
     switch (interaction.kind) {
       case "idle": {
