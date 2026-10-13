@@ -2,7 +2,12 @@ import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
 import type { RawNode } from "../../../shared/preview.ts";
-import { agentConversationSchema, agentRequestSchema } from "../../../shared/schemas.ts";
+import {
+  type AgentTextAttachment,
+  agentConversationSchema,
+  agentRequestSchema,
+  isImageAttachment,
+} from "../../../shared/schemas.ts";
 import { type ChatStream, LlmError } from "../../agent/llm.ts";
 import { describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
@@ -42,7 +47,7 @@ export function registerAgentRoutes(
 
   // Answers about a page. The response streams NDJSON: {delta} pieces of the
   // answer, then {done} or {error}. Closing the request stops the model.
-  app.post("/api/projects/:pid/pages/:id/agent", limit(4 * 1024 * 1024), async (c) => {
+  app.post("/api/projects/:pid/pages/:id/agent", limit(16 * 1024 * 1024), async (c) => {
     const projectId = pathId(c, "pid", "project");
     const pageId = pathId(c, "id", "page");
     const role = await requireRole(c, store, projectId, "agent:ask");
@@ -66,10 +71,21 @@ export function registerAgentRoutes(
     return stream(c, async (out) => {
       const send = (line: unknown) => out.write(`${JSON.stringify(line)}\n`);
       try {
-        const sent = messages.map(({ role, text, attachments }) => ({
-          role,
-          text: withAttachments(text, attachments),
-        }));
+        const sent = messages.map(({ role, text, attachments = [] }) => {
+          const images = attachments.filter(isImageAttachment);
+          const files = attachments.filter(
+            (file): file is AgentTextAttachment => !isImageAttachment(file),
+          );
+          return {
+            role,
+            text: withAttachments(
+              text,
+              files,
+              images.map((image) => image.name),
+            ),
+            ...(images.length > 0 && { images: images.map((image) => image.image) }),
+          };
+        });
         for await (const delta of agent.chat({ system, messages: sent, signal })) {
           if (out.aborted) return;
           await send({ delta });
@@ -116,7 +132,7 @@ export function registerAgentRoutes(
 
   app.put(
     "/api/projects/:pid/pages/:id/agent/conversations/:cid",
-    limit(8 * 1024 * 1024),
+    limit(16 * 1024 * 1024),
     async (c) => {
       const { projectId, pageId, userId } = await conversationPage(c);
       const id = pathId(c, "cid", "conversation");

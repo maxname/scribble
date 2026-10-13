@@ -166,19 +166,58 @@ export const MAX_AGENT_ATTACHMENTS = 5;
 // All attached text in one request (≈ 90k tokens).
 export const MAX_AGENT_ATTACHED = 300_000;
 
-export const agentAttachmentSchema = z.object({
-  name: z.string().trim().min(1).max(200),
+// A picture (a screenshot, an exported diagram), scaled down in the browser:
+// base64 of PNG, JPEG, WebP or GIF.
+export const AGENT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+export const MAX_AGENT_IMAGE = 2_000_000;
+export const MAX_AGENT_IMAGES = 6;
+
+const attachmentName = z.string().trim().min(1).max(200);
+const textAttachment = z.object({
+  name: attachmentName,
   text: z.string().max(MAX_AGENT_ATTACHMENT, "Файл слишком большой"),
 });
-export type AgentAttachment = z.infer<typeof agentAttachmentSchema>;
+const imageAttachment = (kept: boolean) =>
+  z.object({
+    name: attachmentName,
+    image: z.object({
+      mime: z.enum(AGENT_IMAGE_TYPES),
+      // Saved conversations keep only their newest pictures (older: "").
+      data: z
+        .string()
+        .min(kept ? 1 : 0)
+        .max(MAX_AGENT_IMAGE, "Картинка слишком большая")
+        .regex(/^[A-Za-z0-9+/]*={0,2}$/, "Картинка повреждена"),
+    }),
+  });
 
-const attachmentsSchema = z
-  .array(agentAttachmentSchema)
-  .max(MAX_AGENT_ATTACHMENTS, `Не больше ${MAX_AGENT_ATTACHMENTS} файлов в сообщении`);
+export const agentAttachmentSchema = z.union([textAttachment, imageAttachment(true)]);
+export type AgentTextAttachment = z.infer<typeof textAttachment>;
+export type AgentImageAttachment = z.infer<ReturnType<typeof imageAttachment>>;
+export type AgentAttachment = AgentTextAttachment | AgentImageAttachment;
 
-const attachedLength = (messages: readonly { attachments?: { text: string }[] }[]) =>
+export const isImageAttachment = (file: AgentAttachment): file is AgentImageAttachment =>
+  "image" in file;
+
+const attachmentsSchema = (kept: boolean) =>
+  z
+    .array(z.union([textAttachment, imageAttachment(kept)]))
+    .max(MAX_AGENT_ATTACHMENTS, `Не больше ${MAX_AGENT_ATTACHMENTS} файлов в сообщении`);
+
+type Attached = readonly { attachments?: readonly AgentAttachment[] }[];
+const attachedLength = (messages: Attached) =>
   messages.reduce(
-    (sum, message) => sum + (message.attachments ?? []).reduce((n, file) => n + file.text.length, 0),
+    (sum, message) =>
+      sum +
+      (message.attachments ?? []).reduce(
+        (n, file) => n + (isImageAttachment(file) ? 0 : file.text.length),
+        0,
+      ),
+    0,
+  );
+const imageCount = (messages: Attached) =>
+  messages.reduce(
+    (sum, message) => sum + (message.attachments ?? []).filter(isImageAttachment).length,
     0,
   );
 
@@ -192,7 +231,7 @@ export const agentRequestSchema = z.object({
           .trim()
           .min(1, "Пустое сообщение")
           .max(MAX_AGENT_MESSAGE, "Слишком длинное сообщение"),
-        attachments: attachmentsSchema.optional(),
+        attachments: attachmentsSchema(true).optional(),
       }),
     )
     .min(1)
@@ -204,6 +243,10 @@ export const agentRequestSchema = z.object({
     .refine(
       (messages) => attachedLength(messages) <= MAX_AGENT_ATTACHED,
       "Вложения слишком большие — начните новый диалог или прикрепите меньше",
+    )
+    .refine(
+      (messages) => imageCount(messages) <= MAX_AGENT_IMAGES,
+      `Не больше ${MAX_AGENT_IMAGES} картинок в диалоге`,
     ),
   selection: z.array(z.string().max(100)).max(5000).default([]),
 });
@@ -223,7 +266,7 @@ export const agentConversationSchema = z.object({
         text: z.string().max(MAX_AGENT_MESSAGE * 3),
         selected: z.number().int().min(0).max(100_000).optional(),
         error: z.string().max(500).optional(),
-        attachments: attachmentsSchema.optional(),
+        attachments: attachmentsSchema(false).optional(),
         proposal: z.unknown().optional(),
         decision: z.enum(["pending", "applied", "rejected", "dropped"]).optional(),
       }),
@@ -232,6 +275,13 @@ export const agentConversationSchema = z.object({
     .refine(
       (messages) => attachedLength(messages) <= MAX_AGENT_ATTACHED * 2,
       "Вложения слишком большие",
+    )
+    .refine(
+      (messages) =>
+        messages
+          .flatMap((message) => message.attachments ?? [])
+          .filter((file) => isImageAttachment(file) && file.image.data).length <= MAX_AGENT_IMAGES,
+      "Слишком много картинок",
     ),
 });
 export type AgentConversation = z.infer<typeof agentConversationSchema>;

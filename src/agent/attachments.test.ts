@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { drawioText, isDrawio, looksBinary, readAttachment } from "./attachments";
+import { drawioText, fitImage, isDrawio, looksBinary, readAttachment } from "./attachments";
 
 const DRAWIO = `<mxfile><diagram name="Схема"><mxGraphModel><root>
 <mxCell id="0"/><mxCell id="1" parent="0"/>
@@ -50,6 +50,19 @@ describe("attachments", () => {
     expect(await readAttachment(new File(["  "], "e.txt"))).toEqual({
       ok: false,
       error: "«e.txt» пустой",
+    });
+  });
+
+  it("scales pictures down to the side the models read best, never up", () => {
+    expect(fitImage(3136, 1000)).toEqual({ width: 1568, height: 500 });
+    expect(fitImage(800, 600)).toEqual({ width: 800, height: 600 });
+    expect(fitImage(1000, 4000)).toEqual({ width: 392, height: 1568 });
+  });
+
+  it("refuses pictures of other kinds", async () => {
+    expect(await readAttachment(new File(["x"], "a.bmp", { type: "image/bmp" }))).toEqual({
+      ok: false,
+      error: "«a.bmp»: подойдут PNG, JPEG, WebP или GIF",
     });
   });
 });

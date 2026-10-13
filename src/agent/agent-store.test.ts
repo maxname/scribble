@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type AgentMessage,
   loadedMessages,
   outgoing,
   pendingProposal,
@@ -101,6 +102,54 @@ describe("attachments and saving", () => {
         decision: "dropped",
         restored: true,
       },
+    ]);
+  });
+
+  const picture = (name: string, data = "AAAA") => ({
+    name,
+    image: { mime: "image/png" as const, data },
+  });
+
+  it("sends the newest pictures that still have their data", () => {
+    const messages: AgentMessage[] = Array.from({ length: 4 }, (_, i) => [
+      {
+        id: `u${i}`,
+        role: "user" as const,
+        text: `Вопрос ${i}`,
+        attachments: [picture(`${i}a.png`), picture(`${i}b.png`)],
+      },
+      { id: `a${i}`, role: "assistant" as const, text: "Ответ" },
+    ]).flat();
+    messages[6] = {
+      ...(messages[6] as AgentMessage),
+      attachments: [picture("old.png", ""), picture("3b.png")],
+    };
+    const sent = outgoing(messages);
+    const names = sent.flatMap((m) => m.attachments?.map((f) => f.name) ?? []);
+    expect(names).toEqual(["0a.png", "1a.png", "1b.png", "2a.png", "2b.png", "3b.png"]);
+    expect(sent[0]?.text).toContain("«0b.png» не отправлены");
+    expect(sent[6]?.text).toContain("«old.png» не отправлены");
+  });
+
+  it("keeps the data of the newest pictures only when saving", () => {
+    const messages = Array.from({ length: 4 }, (_, i) => ({
+      id: `u${i}`,
+      role: "user" as const,
+      text: "?",
+      attachments: [picture(`${i}a.png`), picture(`${i}b.png`)],
+    }));
+    const kept = savedMessages(messages).flatMap((m) =>
+      (m.attachments ?? []).map((f) => ("image" in f && f.image.data ? f.name : `-${f.name}`)),
+    );
+    expect(kept).toEqual([
+      "-0a.png",
+      "-0b.png",
+      "1a.png",
+      "1b.png",
+      "2a.png",
+      "2b.png",
+      "3a.png",
+      "3b.png",
     ]);
   });
 });

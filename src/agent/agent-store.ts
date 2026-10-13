@@ -1,7 +1,9 @@
 import {
   type AgentAttachment,
+  isImageAttachment,
   MAX_AGENT_ATTACHED,
   MAX_AGENT_ATTACHMENTS,
+  MAX_AGENT_IMAGES,
   MAX_SAVED_AGENT_MESSAGES,
 } from "@shared/schemas";
 import { create } from "zustand";
@@ -102,11 +104,27 @@ const conversationsPath = ({ projectId, pageId }: Where) =>
 
 // Messages as saved: no half-streamed answers, nothing undecided left
 // pending (a reload drops the preview).
+// Only the newest MAX_AGENT_IMAGES pictures keep their data (older ones keep
+// their names).
 export function savedMessages(messages: readonly AgentMessage[]) {
+  let pictures = MAX_AGENT_IMAGES;
   return messages
     .filter((message) => !message.streaming)
     .slice(-MAX_SAVED_AGENT_MESSAGES)
-    .map(({ streaming: _, restored: __, ...message }) => message);
+    .reverse()
+    .map(({ streaming: _, restored: __, ...message }) => {
+      if (!message.attachments?.some(isImageAttachment)) return message;
+      const attachments = [...message.attachments].reverse().map((file) => {
+        if (!isImageAttachment(file) || !file.image.data) return file;
+        if (pictures > 0) {
+          pictures--;
+          return file;
+        }
+        return { ...file, image: { ...file.image, data: "" } };
+      });
+      return { ...message, attachments: attachments.reverse() };
+    })
+    .reverse();
 }
 
 // A saved conversation's messages, checked (they come back from the server
@@ -124,7 +142,9 @@ export function loadedMessages(value: unknown): AgentMessage[] {
     const attachments = Array.isArray(raw.attachments)
       ? raw.attachments.filter(
           (file): file is AgentAttachment =>
-            typeof file?.name === "string" && typeof file?.text === "string",
+            typeof file?.name === "string" &&
+            (typeof file.text === "string" ||
+              (typeof file.image?.mime === "string" && typeof file.image?.data === "string")),
         )
       : [];
     return [
@@ -185,15 +205,20 @@ export function outgoing(messages: readonly AgentMessage[]): Outgoing[] {
   const sent = out.slice(-MAX_SENT);
   const trimmed = sent[0]?.role === "assistant" ? sent.slice(1) : sent;
   let room = MAX_AGENT_ATTACHED;
+  let pictures = MAX_AGENT_IMAGES;
   for (let i = trimmed.length - 1; i >= 0; i--) {
     const message = trimmed[i] as Outgoing;
     if (!message.attachments) continue;
     const kept: AgentAttachment[] = [];
     const left: string[] = [];
     for (const file of message.attachments) {
-      if (kept.length < MAX_AGENT_ATTACHMENTS && file.text.length <= room) {
+      const fits = isImageAttachment(file)
+        ? file.image.data.length > 0 && pictures > 0
+        : file.text.length <= room;
+      if (kept.length < MAX_AGENT_ATTACHMENTS && fits) {
         kept.push(file);
-        room -= file.text.length;
+        if (isImageAttachment(file)) pictures--;
+        else room -= file.text.length;
       } else {
         left.push(file.name);
       }

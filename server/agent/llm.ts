@@ -4,9 +4,42 @@ import type { AgentConfig } from "../config.ts";
 // Plain fetch + server-sent events: both APIs are small enough not to need
 // their SDKs.
 
+export interface ChatImage {
+  mime: string;
+  // base64
+  data: string;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  // Pictures attached to a user message.
+  images?: readonly ChatImage[];
+}
+
+// A message in each vendor's format: plain text, or the pictures then the text.
+export function anthropicContent({ text, images = [] }: ChatMessage) {
+  return images.length === 0
+    ? text
+    : [
+        ...images.map((image) => ({
+          type: "image",
+          source: { type: "base64", media_type: image.mime, data: image.data },
+        })),
+        { type: "text", text },
+      ];
+}
+
+export function openaiContent({ text, images = [] }: ChatMessage) {
+  return images.length === 0
+    ? text
+    : [
+        { type: "text", text },
+        ...images.map((image) => ({
+          type: "image_url",
+          image_url: { url: `data:${image.mime};base64,${image.data}` },
+        })),
+      ];
 }
 
 export interface ChatRequest {
@@ -79,7 +112,10 @@ function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
         max_tokens: MAX_TOKENS,
         // The page description repeats on every turn of a conversation: cached.
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-        messages: messages.map(({ role, text }) => ({ role, content: text })),
+        messages: messages.map((message) => ({
+          role: message.role,
+          content: anthropicContent(message),
+        })),
         stream: true,
       }),
       signal,
@@ -114,7 +150,7 @@ function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
         model: config.model,
         messages: [
           { role: "system", content: system },
-          ...messages.map(({ role, text }) => ({ role, content: text })),
+          ...messages.map((message) => ({ role: message.role, content: openaiContent(message) })),
         ],
         stream: true,
       }),

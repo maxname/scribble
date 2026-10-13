@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig } from "../config.ts";
-import { createChatStream, LlmError, sseData } from "./llm.ts";
+import { anthropicContent, createChatStream, LlmError, openaiContent, sseData } from "./llm.ts";
 
 const body = (...chunks: string[]) =>
   new ReadableStream<Uint8Array>({
@@ -92,5 +92,37 @@ describe("createChatStream", () => {
     await expect(collect(chat({ system: "", messages: [] }))).rejects.toEqual(
       new LlmError(401, "bad key"),
     );
+  });
+});
+
+describe("pictures", () => {
+  const message = {
+    role: "user" as const,
+    text: "Что на скриншоте?",
+    images: [{ mime: "image/png", data: "iVBORw0K" }],
+  };
+
+  it("puts them before the text for Anthropic and after it for OpenAI", () => {
+    expect(anthropicContent(message)).toEqual([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0K" } },
+      { type: "text", text: "Что на скриншоте?" },
+    ]);
+    expect(openaiContent(message)).toEqual([
+      { type: "text", text: "Что на скриншоте?" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0K" } },
+    ]);
+    expect(anthropicContent({ role: "user", text: "x" })).toBe("x");
+  });
+
+  it("sends them in the request body", async () => {
+    let sent: { messages: { content: unknown }[] } | undefined;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return new Response(body('data: {"type":"message_stop"}\n\n'));
+    }) as unknown as typeof fetch;
+    await collect(
+      createChatStream(config("anthropic"), fetchImpl)({ system: "s", messages: [message] }),
+    );
+    expect(sent?.messages[0]?.content).toEqual(anthropicContent(message));
   });
 });

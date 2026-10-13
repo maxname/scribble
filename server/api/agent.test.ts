@@ -162,6 +162,55 @@ describe("agent routes", () => {
         text: 'Сверь\n\n<attachment name="compose.yml">\nservices: {}\n</attachment>',
       },
     ]);
+    const picture = {
+      messages: [
+        {
+          role: "user",
+          text: "Сверь",
+          attachments: [{ name: "shot.png", image: { mime: "image/png", data: "iVBORw0K" } }],
+        },
+      ],
+    };
+    await (await request("POST", PATH, picture)).text();
+    expect(seen?.messages).toEqual([
+      {
+        role: "user",
+        text: "Сверь\n\n(Прикреплены картинки: «shot.png».)",
+        images: [{ mime: "image/png", data: "iVBORw0K" }],
+      },
+    ]);
+    const broken = {
+      messages: [
+        {
+          role: "user",
+          text: "x",
+          attachments: [{ name: "a.png", image: { mime: "image/png", data: "не base64" } }],
+        },
+      ],
+    };
+    expect((await request("POST", PATH, broken)).status).toBe(400);
+    const tooMany = {
+      messages: [
+        {
+          role: "user",
+          text: "x",
+          attachments: Array.from({ length: 4 }, (_, i) => ({
+            name: `${i}.png`,
+            image: { mime: "image/png", data: "AAAA" },
+          })),
+        },
+        { role: "assistant", text: "ok" },
+        {
+          role: "user",
+          text: "y",
+          attachments: Array.from({ length: 3 }, (_, i) => ({
+            name: `${i}.png`,
+            image: { mime: "image/png", data: "AAAA" },
+          })),
+        },
+      ],
+    };
+    expect((await request("POST", PATH, tooMany)).status).toBe(400);
     const huge = {
       messages: [
         { role: "user", text: "x", attachments: [{ name: "a", text: "y".repeat(100_001) }] },

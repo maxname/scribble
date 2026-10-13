@@ -1,5 +1,5 @@
-import type { AgentAttachment } from "@shared/schemas";
-import { IconAt, IconFileText, IconX } from "@tabler/icons-react";
+import { type AgentAttachment, isImageAttachment } from "@shared/schemas";
+import { IconAt, IconFileText, IconPhoto, IconX } from "@tabler/icons-react";
 import { useMemo, useState } from "react";
 import type { StyledNode } from "@/canvas/doc";
 import { layerName } from "@/canvas/layers";
@@ -7,8 +7,16 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
-const size = (text: string) =>
-  text.length >= 1000 ? `${Math.round(text.length / 1000)} тыс. знаков` : `${text.length} знаков`;
+const size = (file: AgentAttachment) => {
+  if (isImageAttachment(file)) return file.image.data ? "картинка" : "картинка не сохранилась";
+  const { length } = file.text;
+  return length >= 1000 ? `${Math.round(length / 1000)} тыс. знаков` : `${length} знаков`;
+};
+
+export const imageUrl = (file: AgentAttachment) =>
+  isImageAttachment(file) && file.image.data
+    ? `data:${file.image.mime};base64,${file.image.data}`
+    : null;
 
 // An attached file: in the composer (with ×) and in a sent question.
 export function AttachmentChip({
@@ -20,10 +28,21 @@ export function AttachmentChip({
 }) {
   return (
     <span
-      title={`${file.name} · ${size(file.text)}`}
+      title={`${file.name} · ${size(file)}`}
       className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border bg-card pr-1 pl-1.5 text-xs"
     >
-      <Icon icon={IconFileText} className="size-3.5 shrink-0 text-muted-foreground" />
+      {imageUrl(file) ? (
+        <img
+          src={imageUrl(file) as string}
+          alt=""
+          className="size-4 shrink-0 rounded-[3px] object-cover"
+        />
+      ) : (
+        <Icon
+          icon={isImageAttachment(file) ? IconPhoto : IconFileText}
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+      )}
       <span className="truncate">{file.name}</span>
       {onRemove ? (
         <button
@@ -35,7 +54,7 @@ export function AttachmentChip({
           <Icon icon={IconX} className="size-3" />
         </button>
       ) : (
-        <span className="shrink-0 pr-0.5 text-muted-foreground">{size(file.text)}</span>
+        <span className="shrink-0 pr-0.5 text-muted-foreground">{size(file)}</span>
       )}
     </span>
   );

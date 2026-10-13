@@ -1,4 +1,9 @@
-import { type AgentAttachment, MAX_AGENT_ATTACHMENT } from "@shared/schemas";
+import {
+  AGENT_IMAGE_TYPES,
+  type AgentAttachment,
+  MAX_AGENT_ATTACHMENT,
+  MAX_AGENT_IMAGE,
+} from "@shared/schemas";
 import { parseDrawio } from "@/diagram/drawio";
 import type { Diagram } from "@/diagram/model";
 
@@ -6,11 +11,14 @@ import type { Diagram } from "@/diagram/model";
 // code as they are (docker-compose, Terraform, Kubernetes, Mermaid,
 // PlantUML…), draw.io diagrams as a short list of their blocks, containers
 // and connections (the XML would be mostly styles and coordinates).
+// Pictures go as images, scaled down to MAX_IMAGE_SIDE (what the models read
+// best) and kept small.
 
 // Bigger files are not read at all.
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
 export const ATTACH_ACCEPT = [
+  ...AGENT_IMAGE_TYPES,
   ".yml",
   ".yaml",
   ".tf",
@@ -106,10 +114,75 @@ export function drawioText(source: string): string | null {
   ].join("\n");
 }
 
+export const MAX_IMAGE_SIDE = 1568;
+// Pictures bigger than this (bytes) are re-encoded.
+const IMAGE_TARGET = 1_400_000;
+const MAX_IMAGE_FILE = 25 * 1024 * 1024;
+
+// The size a picture is scaled down to (never up).
+export function fitImage(width: number, height: number, max = MAX_IMAGE_SIDE) {
+  const scale = Math.min(1, max / Math.max(width, height, 1));
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+const base64 = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+async function readImage(file: File): Promise<AttachResult> {
+  if (!(AGENT_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+    return { ok: false, error: `«${file.name}»: подойдут PNG, JPEG, WebP или GIF` };
+  }
+  if (file.size > MAX_IMAGE_FILE) return { ok: false, error: `«${file.name}» больше 25 МБ` };
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return { ok: false, error: `«${file.name}» не открывается как картинка` };
+  }
+  const size = fitImage(bitmap.width, bitmap.height);
+  let blob: Blob = file;
+  if (size.width !== bitmap.width || file.size > IMAGE_TARGET) {
+    // Diagrams stay sharp as PNG; photos and big screenshots become JPEG.
+    const canvas = document.createElement("canvas");
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext("2d");
+    if (!context) return { ok: false, error: `«${file.name}» не удалось уменьшить` };
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, size.width, size.height);
+    context.drawImage(bitmap, 0, 0, size.width, size.height);
+    const encode = (type: string, quality?: number) =>
+      new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
+    blob = (await encode("image/png")) ?? file;
+    for (const quality of [0.88, 0.75, 0.6]) {
+      if (blob.size <= IMAGE_TARGET) break;
+      blob = (await encode("image/jpeg", quality)) ?? blob;
+    }
+  }
+  bitmap.close();
+  const data = await base64(blob);
+  if (data.length > MAX_AGENT_IMAGE) {
+    return { ok: false, error: `«${file.name}» не удалось сжать достаточно` };
+  }
+  const mime = (AGENT_IMAGE_TYPES as readonly string[]).includes(blob.type)
+    ? (blob.type as (typeof AGENT_IMAGE_TYPES)[number])
+    : "image/png";
+  return { ok: true, file: { name: file.name, image: { mime, data } } };
+}
+
 export type AttachResult = { ok: true; file: AgentAttachment } | { ok: false; error: string };
 
 // Reads a picked or dropped file (Russian errors for the user).
 export async function readAttachment(file: File): Promise<AttachResult> {
+  if (file.type.startsWith("image/")) return readImage(file);
   if (file.size > MAX_ATTACHMENT_BYTES) {
     return { ok: false, error: `«${file.name}» больше 5 МБ` };
   }

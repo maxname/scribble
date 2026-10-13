@@ -1,5 +1,5 @@
 import type { AgentAttachment } from "@shared/schemas";
-import { MAX_AGENT_ATTACHMENTS } from "@shared/schemas";
+import { isImageAttachment, MAX_AGENT_ATTACHMENTS } from "@shared/schemas";
 import {
   IconArrowUp,
   IconMessagePlus,
@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOutline } from "@/project/outline-store";
-import { AttachmentChip, MentionButton } from "./AgentAttach";
+import { AttachmentChip, imageUrl, MentionButton } from "./AgentAttach";
 import { HistoryButton } from "./AgentHistory";
 import { partialEdits } from "./activity";
 import { type AgentMessage, useAgent } from "./agent-store";
@@ -30,6 +30,17 @@ import { type AgentEdit, splitAnswer } from "./edits";
 import { DraftSteps, ProposalCard } from "./Proposal";
 
 const EMPTY: readonly AgentMessage[] = [];
+
+// «image.png», «image 2.png»…
+function uniqueName(name: string, taken: readonly { name: string }[]): string {
+  const names = new Set(taken.map((file) => file.name));
+  if (!names.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  let n = 2;
+  while (names.has(`${base} ${n}${ext}`)) n++;
+  return `${base} ${n}${ext}`;
+}
 const NO_EDITS: AgentEdit[] = [];
 
 // The panel's «Свойства | Агент» switch (editors have both).
@@ -329,7 +340,12 @@ export function AgentPanel({
           });
           return list;
         }
-        return [...list.filter((item) => item.name !== result.file.name), result.file];
+        // The same text file again replaces it; pictures (pasted screenshots
+        // are all «image.png») get a number instead.
+        if (!isImageAttachment(result.file)) {
+          return [...list.filter((item) => item.name !== result.file.name), result.file];
+        }
+        return [...list, { ...result.file, name: uniqueName(result.file.name, list) }];
       });
     }
   };
@@ -422,9 +438,20 @@ export function AgentPanel({
                 <Inlines inlines={parseInline(message.text)} nodes={nodes} />
                 {message.attachments && message.attachments.length > 0 && (
                   <span className="mt-1.5 flex flex-wrap gap-1 whitespace-normal">
-                    {message.attachments.map((file) => (
-                      <AttachmentChip key={file.name} file={file} />
-                    ))}
+                    {message.attachments.map((file) => {
+                      const url = imageUrl(file);
+                      return url ? (
+                        <img
+                          key={file.name}
+                          src={url}
+                          alt={file.name}
+                          title={file.name}
+                          className="max-h-28 max-w-full rounded-md border bg-card object-contain"
+                        />
+                      ) : (
+                        <AttachmentChip key={file.name} file={file} />
+                      );
+                    })}
                   </span>
                 )}
                 {message.selected !== undefined && (
@@ -499,8 +526,8 @@ export function AgentPanel({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Прикрепить файл: схема, docker-compose, Terraform"
-              title="Прикрепить файл: схема, docker-compose, Terraform"
+              aria-label="Прикрепить файл: схема, скриншот, docker-compose, Terraform"
+              title="Прикрепить файл: схема, скриншот, docker-compose, Terraform"
               onClick={() => picker.current?.click()}
             >
               <Icon icon={IconPaperclip} />
@@ -562,8 +589,8 @@ function Intro({ onPick, canEdit }: { onPick(text: string): void; canEdit: boole
     <div className="flex flex-col gap-2.5 pt-1">
       <p className="text-[13px] text-muted-foreground leading-normal">
         {canEdit
-          ? "Агент видит эту страницу и выделение. Спросите, что на схеме и где ошибки, или попросите поправить: правки сначала покажутся на холсте, применяете их вы. Можно прикрепить docker-compose, Terraform или схему draw.io — агент сверит их со страницей."
-          : "Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не хватает. Можно прикрепить docker-compose, Terraform или схему draw.io — агент сверит их со страницей."}
+          ? "Агент видит эту страницу и выделение. Спросите, что на схеме и где ошибки, или попросите поправить: правки сначала покажутся на холсте, применяете их вы. Можно прикрепить docker-compose, Terraform, схему draw.io или скриншот — агент сверит их со страницей."
+          : "Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не хватает. Можно прикрепить docker-compose, Terraform, схему draw.io или скриншот — агент сверит их со страницей."}
       </p>
       <div className="flex flex-col items-start gap-1.5">
         {(canEdit ? EDIT_STARTERS : STARTERS).map((text) => (
