@@ -3,7 +3,7 @@ import {
   type AgentMessage,
   loadedMessages,
   outgoing,
-  pendingProposal,
+  pendingAsk,
   savedMessages,
   upstreamMessage,
 } from "./agent-store";
@@ -42,21 +42,22 @@ describe("proposals", () => {
       ]).map((message) => message.text),
     ).toEqual([
       "Удали",
-      "Удаляю.\n\n(Пользователь применил эти правки.)",
+      "Удаляю.\n\n(Эти правки применены.)",
       "И ещё",
       "Удаляю.\n\n(Пользователь отклонил эти правки.)",
       "Ладно",
     ]);
   });
 
-  it("finds the proposal still waiting", () => {
-    expect(pendingProposal(undefined)).toBeNull();
-    expect(
-      pendingProposal([
-        { id: "1", role: "assistant", text: "", proposal, decision: "applied" },
-        { id: "2", role: "assistant", text: "", proposal, decision: "pending" },
-      ]),
-    ).toEqual({ id: "2", proposal });
+  it("finds the question still waiting", () => {
+    expect(pendingAsk(undefined)).toBeNull();
+    const asked = {
+      id: "2",
+      role: "assistant" as const,
+      text: '<ask step="1">Так?\n>> Да\n</ask>',
+    };
+    expect(pendingAsk([asked])?.ask).toEqual({ step: 1, question: "Так?", options: ["Да"] });
+    expect(pendingAsk([asked, { id: "3", role: "user", text: "Да" }])).toBeNull();
   });
 });
 

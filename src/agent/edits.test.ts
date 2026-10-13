@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { addNode, readNodes, updateNodeRich } from "@/canvas/doc";
-import { describeProposal, type Proposal, resolver, splitAnswer, writeProposal } from "./edits";
+import {
+  describeProposal,
+  type Proposal,
+  resolver,
+  rollbackEdits,
+  writeEdits,
+  writeProposal,
+} from "./edits";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -31,47 +38,6 @@ function page() {
 }
 
 const byId = (doc: Y.Doc) => new Map(readNodes(doc).map((node) => [node.id, node]));
-
-describe("splitAnswer", () => {
-  it("keeps answers without edits as they are", () => {
-    expect(splitAnswer("Всё хорошо.")).toEqual({
-      text: "Всё хорошо.",
-      open: false,
-      proposal: null,
-    });
-  });
-
-  it("hides a block that is still streaming", () => {
-    expect(splitAnswer('Подпишу линии.\n<edits>\n[{"op"')).toEqual({
-      text: "Подпишу линии.",
-      open: true,
-      proposal: null,
-    });
-  });
-
-  it("takes the edits out, keeping the steps after them", () => {
-    let n = 0;
-    const answer = [
-      "Подпишу линию и добавлю базу.",
-      "<edits>",
-      '```json\n[{"op":"set","id":"cccccccc","text":"HTTPS"},',
-      '{"op":"add","key":"db","type":"shape","kind":"database","text":"БД","x":0,"y":0,"width":160,"height":64},',
-      '{"op":"wat"}, {"op":"connect","from":"db","to":"bbbbbbbb"}]\n```',
-      "</edits>",
-      ">> Проверить подписи",
-    ].join("\n");
-    const { text, proposal } = splitAnswer(answer, () => `new-${++n}`);
-    expect(text).toBe("Подпишу линию и добавлю базу.\n\n>> Проверить подписи");
-    expect(proposal?.edits.map((edit) => edit.op)).toEqual(["set", "add", "connect"]);
-    expect(proposal?.skipped).toBe(1);
-    expect(proposal?.ids).toEqual({ db: "new-1" });
-  });
-
-  it("gives no proposal for broken JSON or no valid edits", () => {
-    expect(splitAnswer("x <edits>[{]</edits>").proposal).toBeNull();
-    expect(splitAnswer('x <edits>[{"op":"set"}]</edits>').proposal).toBeNull();
-  });
-});
 
 describe("resolver", () => {
   it("resolves keys, ids and unique prefixes", () => {
@@ -202,5 +168,36 @@ describe("describeProposal", () => {
       { op: "connect", name: "PROD → API", detail: "связь" },
       { op: "delete", name: "API", detail: "удалить" },
     ]);
+  });
+});
+
+describe("rollbackEdits", () => {
+  it("undoes chosen edits only, restoring deleted elements in place", () => {
+    const doc = page();
+    const before = readNodes(doc);
+    const { records } = writeEdits(
+      doc,
+      [
+        { op: "set", id: A, text: "Ingress", style: { fillColor: "#e6eefb" } },
+        { op: "add", key: "n", type: "rect", x: 0, y: 480, width: 64, height: 64, text: "New" },
+        { op: "delete", id: B },
+      ],
+      { n: "new" },
+    );
+    expect(records.map((record) => record.index)).toEqual([0, 1, 2]);
+    // B went with its line.
+    expect(byId(doc).has(L)).toBe(false);
+    rollbackEdits(
+      doc,
+      records.filter((record) => record.index !== 1),
+    );
+    expect(byId(doc).get("new")?.text).toBe("New");
+    const after = readNodes(doc).filter((node) => node.id !== "new");
+    expect(after).toEqual(before);
+    rollbackEdits(
+      doc,
+      records.filter((record) => record.index === 1),
+    );
+    expect(byId(doc).has("new")).toBe(false);
   });
 });

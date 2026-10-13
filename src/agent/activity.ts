@@ -21,10 +21,14 @@ export interface AgentWork {
 // The edits that have arrived so far: the complete objects of the array in
 // an edits block that may still be streaming.
 export function partialEdits(answer: string): AgentEdit[] {
-  const start = answer.indexOf("<edits>");
-  if (start === -1) return [];
-  const end = answer.indexOf("</edits>", start);
-  const body = answer.slice(start + 7, end === -1 ? undefined : end);
+  const edits: AgentEdit[] = [];
+  for (const match of answer.matchAll(/<edits[^>]*>([\s\S]*?)(?:<\/edits>|$)/g)) {
+    edits.push(...completeObjects(match[1] ?? ""));
+  }
+  return edits;
+}
+
+function completeObjects(body: string): AgentEdit[] {
   const edits: AgentEdit[] = [];
   let depth = 0;
   let from = -1;

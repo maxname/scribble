@@ -5,16 +5,20 @@ import {
   IconMinus,
   IconPencil,
   IconPlus,
-  IconSparkles,
+  IconRotate,
+  IconX,
 } from "@tabler/icons-react";
+import { cn } from "cn";
 import { useMemo, useRef } from "react";
-import { useActivePage } from "@/canvas/active-page";
 import type { StyledNode } from "@/canvas/doc";
+import { useMe } from "@/collab/usePresence";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { agentWork } from "./activity";
-import { type AgentMessage, type Decision, useAgent } from "./agent-store";
-import { describeProposal, type Proposal, type ProposalRow } from "./edits";
+import { type AgentMessage, canRollBack, useAgent } from "./agent-store";
+import { type AgentEdit, describeProposal, type ProposalRow } from "./edits";
+import type { AgentAsk, AgentWorkText, StepState } from "./work";
+import { stepStates } from "./work";
 
 export function plural(n: number, [one, few, many]: readonly [string, string, string]): string {
   const tens = n % 100;
@@ -24,18 +28,7 @@ export function plural(n: number, [one, few, many]: readonly [string, string, st
   return many;
 }
 
-export const CHANGES = ["изменение", "изменения", "изменений"] as const;
-
-// Applies or drops the proposal of an answer: the canvas shows the page's
-// pending proposal (PageCanvas), so applying is the editor's step.
-export function useDecide(pageId: string) {
-  const decide = useAgent((state) => state.decide);
-  const editor = useActivePage((state) => state.editor);
-  return (messageId: string, decision: Exclude<Decision, "pending" | "dropped">) => {
-    if (decision === "applied" && !editor?.applyProposal()) return;
-    decide(pageId, messageId, decision);
-  };
-}
+export const CHANGES = ["правка", "правки", "правок"] as const;
 
 const OP_ICONS = {
   set: IconPencil,
@@ -46,89 +39,138 @@ const OP_ICONS = {
 
 const MAX_ROWS = 8;
 
+interface Row extends ProposalRow {
+  // The edits it stands for (indices in the answer).
+  indices: number[];
+}
+
 // Rows of the same change on the same element(s) read as one («×2»).
-function grouped(rows: readonly ProposalRow[]) {
-  const out: (ProposalRow & { count: number })[] = [];
-  for (const row of rows) {
+function grouped(rows: readonly ProposalRow[]): Row[] {
+  const out: Row[] = [];
+  rows.forEach((row, index) => {
     const same = out.find(
       (other) => other.op === row.op && other.name === row.name && other.detail === row.detail,
     );
-    if (same) same.count++;
-    else out.push({ ...row, count: 1 });
-  }
+    if (same) same.indices.push(index);
+    else out.push({ ...row, indices: [index] });
+  });
   return out;
 }
 
-const DONE: Partial<Record<Decision, string>> = {
-  applied: "Применено. Отменить — ⌘Z.",
-  rejected: "Отклонено, схема не менялась.",
-  dropped: "Не применялось.",
-};
+const seconds = (message: AgentMessage) =>
+  message.startedAt && message.finishedAt
+    ? `${Math.max(1, Math.round((message.finishedAt - message.startedAt) / 1000))} с`
+    : "";
 
-// The proposal under the agent's answer: what changes, Отклонить / Применить.
-export function ProposalCard({
+const time = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
+
+// What an answer did to the diagram: «Готово · 6 правок», each change with
+// its own rollback, «Показать на холсте» and «Откатить всё»; after a reload
+// (or a rollback) «Применить снова».
+export function ResultCard({
   message,
-  proposal,
   nodes,
   pageId,
   canEdit,
 }: {
   message: AgentMessage;
-  proposal: Proposal;
   nodes: Map<string, StyledNode>;
   pageId: string;
   canEdit: boolean;
 }) {
-  const decideAs = useDecide(pageId);
-  const pending = message.decision === "pending";
+  const me = useMe();
+  const rollBack = useAgent((state) => state.rollBack);
+  const reapply = useAgent((state) => state.reapply);
+  const show = useAgent((state) => state.show);
+  const proposal = message.proposal;
   const fresh = useMemo(
-    () => grouped(describeProposal([...nodes.values()], proposal)),
+    () => (proposal ? grouped(describeProposal([...nodes.values()], proposal)) : []),
     [nodes, proposal],
   );
-  // Names as they were before the decision (deleted elements keep theirs).
+  // Names as they were while the edits were being made (deleted elements
+  // keep theirs).
   const kept = useRef(fresh);
-  if (pending) kept.current = fresh;
-  const rows = pending ? fresh : kept.current;
+  if (message.streaming || kept.current.length === 0) kept.current = fresh;
+  const rows = kept.current;
+  if (!proposal) return null;
   const count = proposal.edits.length;
+  const back = new Set(message.rolledBack ?? []);
+  const live = message.decision === "applied" || message.decision === "partial";
+  const undoable = canEdit && live && canRollBack(message.id);
+  const by = me?.name ?? "Вы";
+  const status =
+    message.decision === "rolledback"
+      ? "Откачено"
+      : message.decision === "partial"
+        ? `Готово · ${count - back.size} из ${count} ${plural(count, CHANGES)}`
+        : live
+          ? `Готово · ${count} ${plural(count, CHANGES)}`
+          : message.decision === "rejected"
+            ? "Отклонено"
+            : "Не применялось";
   return (
     <div className="flex flex-col gap-1.5">
-      {pending && (
-        <p className="text-[12.5px] text-muted-foreground leading-snug">
-          Правки видны на холсте, схема пока не изменена.
-        </p>
-      )}
       <div className="flex flex-col rounded-[10px] border bg-card p-1.5 shadow-control">
         <div className="flex items-center justify-between px-1.5 pt-0.5 pb-1.5 text-xs">
-          <span className="font-semibold">Предложение</span>
-          <span className="text-muted-foreground">
-            {count} {plural(count, CHANGES)}
-          </span>
-        </div>
-        {rows.slice(0, MAX_ROWS).map((row) => (
-          <div
-            key={`${row.op}:${row.name}:${row.detail}`}
-            className="flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[12.5px]"
-          >
-            <Icon
-              icon={OP_ICONS[row.op]}
-              className={
-                row.op === "delete"
-                  ? "size-3.5 shrink-0 text-destructive"
-                  : "size-3.5 shrink-0 text-success"
-              }
-            />
-            <span className="min-w-0 flex-1 truncate" title={row.name}>
-              {row.name}
-            </span>
+          <span className="flex items-center gap-1.5 font-semibold">
             <span
-              className="max-w-[45%] shrink-0 truncate text-muted-foreground"
-              title={row.detail}
+              className={cn(
+                "size-1.75 rounded-full",
+                live ? "bg-success" : "bg-muted-foreground/50",
+              )}
+            />
+            {status}
+          </span>
+          <span className="text-muted-foreground">{live ? seconds(message) : ""}</span>
+        </div>
+        {rows.slice(0, MAX_ROWS).map((row) => {
+          const gone = row.indices.every((index) => back.has(index));
+          return (
+            <div
+              key={`${row.op}:${row.name}:${row.detail}`}
+              className="group flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] hover:bg-accent/60"
             >
-              {row.detail}
-              {row.count > 1 && ` ×${row.count}`}
-            </span>
-          </div>
-        ))}
+              <Icon
+                icon={OP_ICONS[row.op]}
+                className={cn(
+                  "size-3.5 shrink-0",
+                  gone
+                    ? "text-muted-foreground"
+                    : row.op === "delete"
+                      ? "text-destructive"
+                      : "text-success",
+                )}
+              />
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  gone && "text-muted-foreground line-through",
+                )}
+                title={row.name}
+              >
+                {row.name}
+              </span>
+              <span
+                className="max-w-[40%] shrink-0 truncate text-muted-foreground"
+                title={row.detail}
+              >
+                {gone ? "откачено" : row.detail}
+                {!gone && row.indices.length > 1 && ` ×${row.indices.length}`}
+              </span>
+              {undoable && !gone && (
+                <button
+                  type="button"
+                  aria-label="Откатить эту правку"
+                  title="Откатить эту правку"
+                  onClick={() => rollBack(pageId, message.id, by, row.indices)}
+                  className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Icon icon={IconX} className="size-3.5" />
+                </button>
+              )}
+            </div>
+          );
+        })}
         {rows.length > MAX_ROWS && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">
             и ещё {rows.length - MAX_ROWS}
@@ -139,69 +181,39 @@ export function ProposalCard({
             Пропущено непонятных правок: {proposal.skipped}
           </div>
         )}
-        {pending && canEdit ? (
-          <div className="mt-1 flex justify-end gap-1.5 border-t px-0.5 pt-1.5">
-            <Button variant="ghost" onClick={() => decideAs(message.id, "rejected")}>
-              Отклонить
-            </Button>
-            <Button onClick={() => decideAs(message.id, "applied")}>Применить</Button>
+        {message.decision === "rolledback" && message.rollback && (
+          <div className="px-1.5 py-1 text-[12px] text-muted-foreground">
+            Откатил(а) {message.rollback.by} в {time.format(new Date(message.rollback.at))}
           </div>
-        ) : (
-          <div className="mt-1 flex items-center gap-1.5 border-t px-1.5 pt-1.5 pb-0.5 text-[12px] text-muted-foreground">
-            {message.decision === "applied" && (
-              <Icon icon={IconCheck} className="size-3.5 text-success" />
+        )}
+        {canEdit && !message.streaming && (
+          <div className="mt-1 flex justify-end gap-1.5 border-t px-0.5 pt-1.5">
+            {live && message.touched && message.touched.length > 0 && (
+              <Button variant="ghost" onClick={() => show(pageId, message.id)}>
+                Показать на холсте
+              </Button>
             )}
-            {pending
-              ? "Применить правки может редактор."
-              : message.decision === "applied" && message.restored
-                ? "Применено."
-                : DONE[message.decision ?? "dropped"]}
+            {undoable ? (
+              <Button variant="outline" onClick={() => rollBack(pageId, message.id, by)}>
+                Откатить всё
+              </Button>
+            ) : (
+              message.decision !== "applied" && (
+                <Button variant="outline" onClick={() => reapply(pageId, message.id)}>
+                  <Icon icon={IconRotate} data-icon="inline-start" />
+                  Применить снова
+                </Button>
+              )
+            )}
           </div>
         )}
       </div>
-      {pending && canEdit && (
+      {undoable && (
         <span className="text-[11.5px] text-muted-foreground">
-          Применится одной записью в истории, отменяется ⌘Z.
+          Одна запись в истории · ⌘Z откатывает весь ответ.
         </span>
       )}
-      {pending && canEdit && (
-        <LockNote
-          nodes={nodes}
-          edits={proposal.edits}
-          until="пока вы не примете или не отклоните правки"
-        />
-      )}
     </div>
-  );
-}
-
-// Over the canvas while a proposal is previewed.
-export function ProposalBar({
-  pageId,
-  messageId,
-  count,
-}: {
-  pageId: string;
-  messageId: string;
-  count: number;
-}) {
-  const decideAs = useDecide(pageId);
-  return (
-    <section
-      aria-label="Предложение агента"
-      className="absolute bottom-18 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-[11px] border bg-card py-1.5 pr-1.5 pl-3 shadow-float"
-    >
-      <Icon icon={IconSparkles} className="size-4 text-primary" />
-      <span className="font-semibold text-[13px]">Предложение агента</span>
-      <span className="text-[12.5px] text-muted-foreground">
-        {count} {plural(count, CHANGES)}
-      </span>
-      <span className="h-5 w-px bg-border" />
-      <Button variant="ghost" onClick={() => decideAs(messageId, "rejected")}>
-        Отклонить
-      </Button>
-      <Button onClick={() => decideAs(messageId, "applied")}>Применить всё</Button>
-    </section>
   );
 }
 
@@ -213,7 +225,7 @@ export function LockNote({
   until,
 }: {
   nodes: Map<string, StyledNode>;
-  edits: Proposal["edits"];
+  edits: readonly AgentEdit[];
   until: string;
 }) {
   const { place, area } = useMemo(() => agentWork([...nodes.values()], edits), [nodes, edits]);
@@ -231,54 +243,90 @@ export function LockNote({
   );
 }
 
-// The agent's progress while it writes edits.
-export function DraftSteps({
-  nodes,
-  edits,
-  onStop,
-}: {
-  nodes: Map<string, StyledNode>;
-  edits: Proposal["edits"];
-  onStop(): void;
-}) {
-  const blocks = [...nodes.values()].filter((node) => node.type !== "line").length;
-  const lines = nodes.size - blocks;
-  const step = (state: "done" | "now" | "next", text: string) => (
-    <div
-      className={
-        state === "now"
-          ? "flex items-start gap-2 text-[12.5px] text-foreground leading-snug"
-          : "flex items-start gap-2 text-[12.5px] text-muted-foreground leading-snug"
-      }
-    >
-      {state === "done" ? (
-        <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
-          <Icon icon={IconCheck} className="size-3" />
-        </span>
-      ) : state === "now" ? (
-        <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-primary/25 border-t-primary" />
-      ) : (
-        <span className="size-4 shrink-0 rounded-full border-[1.5px] border-input border-dashed" />
-      )}
-      <span>{text}</span>
+function StepIcon({ state }: { state: StepState }) {
+  if (state === "done") {
+    return (
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
+        <Icon icon={IconCheck} className="size-3" />
+      </span>
+    );
+  }
+  if (state === "now") {
+    return (
+      <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-primary/25 border-t-primary" />
+    );
+  }
+  if (state === "ask") {
+    return (
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-warning font-bold text-[10px] text-background">
+        ?
+      </span>
+    );
+  }
+  return (
+    <span className="size-4 shrink-0 rounded-full border-[1.5px] border-input border-dashed" />
+  );
+}
+
+// The agent's plan, step by step, while it works (and up to its question).
+export function WorkSteps({ work, streaming }: { work: AgentWorkText; streaming: boolean }) {
+  const states = stepStates(work, streaming);
+  if (work.plan.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5" role="status">
+      {work.plan.map((step, index) => (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: the plan only grows at the end
+          key={index}
+          className={cn(
+            "flex items-start gap-2 text-[12.5px] leading-snug",
+            states[index] === "now" ? "text-foreground" : "text-muted-foreground",
+          )}
+        >
+          <StepIcon state={states[index] ?? "next"} />
+          <span>{states[index] === "ask" ? `${step}: нужен ответ` : step}</span>
+        </div>
+      ))}
     </div>
   );
+}
+
+// The agent's question: the options as buttons (the answer becomes the next
+// message); the rest of the work is already on the page.
+export function AskCard({
+  ask,
+  active,
+  applied,
+  onPick,
+}: {
+  ask: AgentAsk;
+  active: boolean;
+  applied: boolean;
+  onPick(text: string): void;
+}) {
   return (
-    <div className="flex flex-col gap-2" role="status">
-      <div className="flex flex-col gap-1.5">
-        {step(
-          "done",
-          `Прочитал страницу: ${blocks} ${plural(blocks, ["блок", "блока", "блоков"])}, ${lines} ${plural(lines, ["линия", "линии", "линий"])}`,
-        )}
-        {step("now", edits.length > 0 ? `Готовлю правки · ${edits.length}` : "Готовлю правки…")}
-        {step("next", "Покажу их на холсте до применения")}
-      </div>
-      <LockNote nodes={nodes} edits={edits} until="пока я работаю" />
-      <div>
-        <Button variant="outline" onClick={onStop}>
-          Остановить
-        </Button>
-      </div>
+    <div className="flex flex-col gap-2 rounded-[10px] border border-warning/40 bg-card p-2.5 shadow-control">
+      <span className="whitespace-pre-line text-[13px] leading-snug">{ask.question}</span>
+      {ask.options.length > 0 && (
+        <div className="flex flex-col items-start gap-1.5">
+          {ask.options.map((option) => (
+            <Button
+              key={option}
+              variant="outline"
+              disabled={!active}
+              className="h-auto min-h-7 justify-start whitespace-normal rounded-[7px] px-2.5 py-1 text-left text-[12.5px]"
+              onClick={() => onPick(option)}
+            >
+              {option}
+            </Button>
+          ))}
+        </div>
+      )}
+      {active && (
+        <span className="text-[11.5px] text-muted-foreground">
+          Или напишите свой вариант ниже.{applied ? " Остальное агент уже применил." : ""}
+        </span>
+      )}
     </div>
   );
 }

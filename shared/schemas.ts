@@ -268,7 +268,14 @@ export const agentConversationSchema = z.object({
         error: z.string().max(500).optional(),
         attachments: attachmentsSchema(false).optional(),
         proposal: z.unknown().optional(),
-        decision: z.enum(["pending", "applied", "rejected", "dropped"]).optional(),
+        decision: z
+          .enum(["pending", "applied", "partial", "rolledback", "rejected", "dropped"])
+          .optional(),
+        rolledBack: z.array(z.number().int().min(0).max(1000)).max(1000).optional(),
+        rollback: z.object({ by: z.string().max(200), at: z.string().max(40) }).optional(),
+        touched: z.array(z.string().max(100)).max(2000).optional(),
+        startedAt: z.number().optional(),
+        finishedAt: z.number().optional(),
       }),
     )
     .max(MAX_SAVED_AGENT_MESSAGES)

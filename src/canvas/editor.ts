@@ -8,7 +8,8 @@ import {
   TextStyle,
 } from "pixi.js";
 import type { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import type * as Y from "yjs";
+import { type EditRecord, rollbackEdits } from "@/agent/edits";
 import { type DiagramFormat, detectFormat } from "../diagram/detect";
 import { offsetNodes } from "../diagram/to-nodes";
 import {
@@ -272,13 +273,14 @@ const ANCHOR_REACH = 12; // screen px
 const LABEL_SNAP = 6; // screen px
 // Selection and handles: the theme's ring (violet), on screen only.
 const RING = { light: 0x6d28d9, dark: 0x8b5cf6 };
-// The agent's proposal on the canvas: what it adds or changes, what it deletes.
-const PROPOSAL_COLORS = { added: 0x059669, deleted: 0xdc2626 };
+// The agent's edits on the canvas, outlined until the next action.
+const AGENT_MARK_COLOR = 0x059669;
 
-// Writes the agent's proposal into a page document (the real one, or a copy
-// for the preview); returns the elements it added or changed.
-export type ProposalWriter = (doc: Y.Doc) => string[];
-type ProposalMark = "added" | "changed" | "deleted";
+// Writes the agent's edits into the page; returns what they touched and how
+// to undo each (src/agent/edits.ts).
+export type AgentWriteResult = { touched: string[]; records: EditRecord[] };
+export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
+type AgentMark = "added" | "changed";
 const SELECTION_WIDTH = 1.5; // screen px
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
@@ -513,11 +515,9 @@ export class CanvasEditor {
   private history: History | null = null;
   // Shape a line end would attach to (highlighted while drawing/dragging ends).
   private connectTarget: ConnectTarget | null = null;
-  // The agent's proposal, previewed: written into a copy of the page that is
-  // drawn instead (the canvas is locked meanwhile), what it adds, changes
-  // and deletes outlined.
-  private proposal: ProposalWriter | null = null;
-  private marks = new Map<string, ProposalMark>();
+  // What the agent's last edits added or changed, outlined in green until
+  // the next action.
+  private marks = new Map<string, AgentMark>();
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
   private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
 
@@ -698,77 +698,86 @@ export class CanvasEditor {
     this.emit();
   }
 
-  // Shows the agent's proposal on the canvas (null: back to the page as it
-  // is). Editing waits until it is applied or dropped.
-  setProposal(write: ProposalWriter | null): void {
-    if (write === this.proposal) return;
-    this.proposal = write;
-    if (write) {
-      this.tool = "select";
-      this.selectedIds = [];
-      this.cancelInteraction();
-      if (this.editingId) this.finishEditing();
+  // Writes the agent's edits into the page (one undo step for an answer:
+  // `newStep` for its first block, later blocks join it) and outlines what
+  // they added or changed in green until the next action. Null for viewers.
+  applyAgentEdits(write: AgentWriter, newStep: boolean): AgentWriteResult | null {
+    if (this.options.readOnly || !this.history) return null;
+    if (newStep) this.history.step();
+    const result = write(this.doc);
+    for (const record of result.records) {
+      for (const snap of record.before) {
+        if (snap.fields === null) this.marks.set(snap.id, "added");
+        else if (!this.marks.has(snap.id)) this.marks.set(snap.id, "changed");
+      }
     }
-    if (!this.ready) return;
-    this.sync();
-    // Brought into view, so the user sees what would change.
-    if (write) this.reveal([...this.marks.keys()]);
+    this.render();
+    return result;
   }
 
-  // Writes the previewed proposal into the page as one undo step and selects
-  // what it added or changed.
-  applyProposal(): boolean {
-    const write = this.proposal;
-    if (!write || this.options.readOnly || !this.history) return false;
-    this.proposal = null;
+  // Undoes some of the agent's edits (from their records) as a new undo step.
+  rollbackAgentEdits(records: readonly EditRecord[]): void {
+    if (this.options.readOnly || !this.history || records.length === 0) return;
     this.history.step();
-    const touched = write(this.doc);
-    this.sync();
-    // What it touched, a frame standing for its content.
+    rollbackEdits(this.doc, records);
+    for (const record of records) for (const snap of record.before) this.marks.delete(snap.id);
+    this.render();
+  }
+
+  // The agent's last edits outlined again and brought into view.
+  showAgentEdits(ids: readonly string[]): void {
     const alive = new Set(this.nodes.map((node) => node.id));
-    const picked = new Set(touched.filter((id) => alive.has(id)));
-    this.selectedIds = [...picked].filter(
-      (id) => !ancestors(this.tree, id).some((frame) => picked.has(frame)),
+    const present = ids.filter((id) => alive.has(id));
+    for (const id of present) if (!this.marks.has(id)) this.marks.set(id, "changed");
+    this.reveal(present);
+    this.render();
+  }
+
+  // The green outlines go away at the next action on the canvas.
+  private clearAgentMarks(): void {
+    if (this.marks.size === 0) return;
+    this.marks.clear();
+    this.render();
+  }
+
+  // Brings a world box into the part of the canvas not covered (screen px
+  // from each edge, e.g. the agent's window), zooming out if it does not fit.
+  revealBox(
+    box: Box,
+    cover: { left?: number; right?: number; top?: number; bottom?: number },
+  ): void {
+    const { width, height } = this.host.getBoundingClientRect();
+    const margin = 32;
+    const area = {
+      x: (cover.left ?? 0) + margin,
+      y: (cover.top ?? 0) + margin,
+      width: width - (cover.left ?? 0) - (cover.right ?? 0) - 2 * margin,
+      height: height - (cover.top ?? 0) - (cover.bottom ?? 0) - 2 * margin,
+    };
+    if (area.width < 80 || area.height < 80) return;
+    const screen = this.screenBox(box);
+    const inside =
+      screen.x >= area.x &&
+      screen.y >= area.y &&
+      screen.x + screen.width <= area.x + area.width &&
+      screen.y + screen.height <= area.y + area.height;
+    if (inside) return;
+    const zoom = Math.min(
+      this.camera.zoom,
+      area.width / Math.max(1, box.width),
+      area.height / Math.max(1, box.height),
     );
-    this.context = [];
+    this.camera = {
+      zoom,
+      x: area.x + area.width / 2 - (box.x + box.width / 2) * zoom,
+      y: area.y + area.height / 2 - (box.y + box.height / 2) * zoom,
+    };
     this.render();
     this.emit();
-    return true;
   }
 
   private get locked(): boolean {
-    return this.options.readOnly || this.proposal !== null;
-  }
-
-  // The page's nodes, or with a proposal those it would leave plus those it
-  // deletes (in place, marked), with what it adds on top.
-  private proposedNodes(): StyledNode[] {
-    const real = readNodes(this.doc);
-    this.marks.clear();
-    if (!this.proposal) return real;
-    const copy = new Y.Doc();
-    Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.doc));
-    this.proposal(copy);
-    const after = readNodes(copy);
-    copy.destroy();
-    const byId = new Map(after.map((node) => [node.id, node]));
-    const out: StyledNode[] = [];
-    for (const node of real) {
-      const next = byId.get(node.id);
-      if (!next) {
-        this.marks.set(node.id, "deleted");
-        out.push(node);
-      } else {
-        if (JSON.stringify(next) !== JSON.stringify(node)) this.marks.set(node.id, "changed");
-        out.push(next);
-        byId.delete(node.id);
-      }
-    }
-    for (const node of byId.values()) {
-      this.marks.set(node.id, "added");
-      out.push(node);
-    }
-    return out;
+    return this.options.readOnly;
   }
 
   setDark(dark: boolean): void {
@@ -2008,7 +2017,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const resolved = resolveConnectors(this.proposedNodes());
+    const resolved = resolveConnectors(readNodes(this.doc));
     this.tree = frameTree(resolved);
     // Drawing order: each frame's content right after it (hit tests go
     // backwards through it).
@@ -2171,7 +2180,6 @@ export class CanvasEditor {
         continue;
       }
       view.draw(node, dark, {
-        alpha: this.marks.get(node.id) === "deleted" ? 0.3 : 1,
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
@@ -2194,7 +2202,7 @@ export class CanvasEditor {
     }
     this.renderPreview();
     this.renderSelection();
-    this.renderProposalMarks();
+    this.renderAgentMarks();
     this.positionTextarea();
   }
 
@@ -3013,15 +3021,15 @@ export class CanvasEditor {
       .stroke({ width: SELECTION_WIDTH, color: this.ring });
   }
 
-  // The proposal's elements: green dashes round what it adds or changes (a
-  // line's new label, else the line), red round what it deletes.
-  private renderProposalMarks(): void {
+  // The agent's edits: green dashes round what they added or changed (a
+  // line's label when it has one and only changed, else the line).
+  private renderAgentMarks(): void {
     if (this.marks.size === 0) return;
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 64);
+    const color = AGENT_MARK_COLOR;
     for (const node of this.nodes) {
       const mark = this.marks.get(node.id);
       if (!mark || !overlaps(drawExtent(node), onScreen)) continue;
-      const color = mark === "deleted" ? PROPOSAL_COLORS.deleted : PROPOSAL_COLORS.added;
       if (node.type !== "line") {
         this.dashScreenBox(nodeBounds(node), 4, 6, color, 1.5);
         continue;
@@ -3502,6 +3510,7 @@ export class CanvasEditor {
     const world = screenToWorld(this.camera, screen);
     this.shiftDown = event.shiftKey;
     this.app.canvas.setPointerCapture(event.pointerId);
+    this.clearAgentMarks();
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -3989,6 +3998,7 @@ export class CanvasEditor {
     if (isTypingTarget(event.target)) {
       return;
     }
+    if (!["Meta", "Control", "Shift", "Alt"].includes(event.key)) this.clearAgentMarks();
     // ⌘/Ctrl+D duplicates (and keeps the browser from bookmarking the page).
     if (
       (event.metaKey || event.ctrlKey) &&

@@ -21,9 +21,10 @@ import { AgentBubble, type BubbleStatus } from "@/agent/AgentBubble";
 import { AgentCommand } from "@/agent/AgentCommand";
 import { AgentPanel } from "@/agent/AgentPanel";
 import { agentWork, partialEdits } from "@/agent/activity";
-import { pendingProposal, useAgent } from "@/agent/agent-store";
-import { writeProposal } from "@/agent/edits";
-import { CHANGES, ProposalBar, plural } from "@/agent/Proposal";
+import { canRollBack, pendingAsk, registerApplier, useAgent } from "@/agent/agent-store";
+import { writeEdits } from "@/agent/edits";
+import { CHANGES, plural } from "@/agent/Proposal";
+import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
   useAgentStatus,
@@ -33,6 +34,7 @@ import {
   useUploadAssets,
 } from "@/api/queries";
 import { readNodes } from "@/canvas/doc";
+import type { Box } from "@/canvas/geometry";
 import { COLLAB_URL } from "@/collab/config";
 import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
@@ -273,28 +275,46 @@ export function PageCanvas({
     return () => window.clearInterval(timer);
   }, [focusFrame, status, setSearchParams]);
 
-  // The agent's proposal waiting on this page, shown on the canvas (editors).
+  // The agent writes its edits into this page as they come (editors).
   const conversation = useAgent((agent) => agent.conversations[pageId]);
-  const pending = useMemo(() => pendingProposal(conversation), [conversation]);
-  const proposal = canEdit && !readOnly ? pending?.proposal : undefined;
   const activeEditor = useActivePage((page) => page.editor);
   useEffect(() => {
-    activeEditor?.setProposal(
-      proposal ? (target) => writeProposal(target, proposal, initial.current.defaultStyle) : null,
-    );
-  }, [activeEditor, proposal]);
-  // While it writes edits and while they wait, the agent is shown at work
-  // (to me and to others) and its area is closed to others' edits.
+    if (!activeEditor || !canEdit || readOnly) return;
+    return registerApplier(pageId, {
+      write: (edits, ids, first, newStep) =>
+        activeEditor.applyAgentEdits(
+          (target) => writeEdits(target, edits, ids, initial.current.defaultStyle, first),
+          newStep,
+        ),
+      rollback: (records) => activeEditor.rollbackAgentEdits(records),
+      show: (ids) => activeEditor.showAgentEdits(ids),
+    });
+  }, [activeEditor, pageId, canEdit, readOnly]);
+  // While it works and while it waits for an answer, the agent is shown at
+  // work (to me and to others) and its area is closed to others' edits.
   const lastAnswer = conversation?.at(-1);
+  const asking = useMemo(() => pendingAsk(conversation), [conversation]);
   const drafting =
     canEdit && !readOnly && lastAnswer?.role === "assistant" && lastAnswer.streaming
       ? lastAnswer.text
       : null;
+  const askedEdits = canEdit && !readOnly ? asking?.message.proposal?.edits : undefined;
+  const work = useMemo(() => {
+    if (!doc || (drafting === null && !asking)) return null;
+    const edits = drafting !== null ? partialEdits(drafting) : (askedEdits ?? []);
+    return agentWork(readNodes(doc), edits);
+  }, [doc, drafting, asking, askedEdits]);
   useEffect(() => {
-    if (!activeEditor || !doc) return;
-    const edits = drafting !== null ? partialEdits(drafting) : (proposal?.edits ?? []);
-    activeEditor.setAgent(drafting !== null || proposal ? agentWork(readNodes(doc), edits) : null);
-  }, [activeEditor, doc, drafting, proposal]);
+    activeEditor?.setAgent(work);
+  }, [activeEditor, work]);
+  // The open window does not cover what the agent works on.
+  const workBox = work?.box ? JSON.stringify(work.box) : "";
+  useEffect(() => {
+    const box = workBox ? (JSON.parse(workBox) as Box) : null;
+    const agentBox = useOutline.getState().agent;
+    if (!box || !agentBox.open) return;
+    activeEditor?.revealBox(box, { right: agentBox.right + agentBox.width + 16 });
+  }, [workBox, activeEditor]);
   useEffect(() => () => activeEditor?.setAgent(null), [activeEditor]);
 
   // The agent's window (⌘J) or, folded, its bubble with what it is doing.
@@ -330,20 +350,32 @@ export function PageCanvas({
     }
     wasStreaming.current = streaming;
   }, [streaming, lastAnswer]);
-  const workLabel = useMemo(() => {
-    if (drafting === null || !doc) return "отвечает";
-    const edits = partialEdits(drafting);
-    return edits.length > 0 ? agentWork(readNodes(doc), edits).label : "отвечает";
-  }, [drafting, doc]);
+  const workDetail = useMemo(() => {
+    if (!streaming || !lastAnswer) return "отвечает";
+    const parsed = parseWork(lastAnswer.text);
+    const now = stepStates(parsed, true).indexOf("now");
+    const label = work?.box ? work.label : "работает";
+    if (parsed.plan.length > 0 && now >= 0) {
+      return `${label} · шаг ${now + 1} из ${parsed.plan.length}`;
+    }
+    return parsed.plan.length > 0 || parsed.blocks.length > 0 ? label : "отвечает";
+  }, [streaming, lastAnswer, work]);
   const bubble: BubbleStatus = streaming
-    ? { kind: "working", detail: workLabel }
-    : pending && proposal
-      ? {
-          kind: "ask",
-          detail: `предлагает ${proposal.edits.length} ${plural(proposal.edits.length, CHANGES)}`,
-        }
+    ? { kind: "working", detail: workDetail }
+    : asking
+      ? { kind: "ask", detail: work?.place ? `1 вопрос про ${work.place}` : "1 вопрос" }
       : agentDone
-        ? { kind: "done", detail: agentDone }
+        ? {
+            kind: "done",
+            detail: agentDone,
+            ...(lastAnswer &&
+              canRollBack(lastAnswer.id) && {
+                onRollback: () => {
+                  useAgent.getState().rollBack(pageId, lastAnswer.id, me?.name ?? "Вы");
+                  setAgentDone(null);
+                },
+              }),
+          }
         : agentHintSeen
           ? { kind: "idle" }
           : { kind: "hint" };
@@ -508,10 +540,6 @@ export function PageCanvas({
             onAsk={askAgent}
             onClose={() => setCommand(null)}
           />
-        )}
-
-        {proposal && pending && (
-          <ProposalBar pageId={pageId} messageId={pending.id} count={proposal.edits.length} />
         )}
 
         {agentOn &&

@@ -29,9 +29,10 @@ import { partialEdits } from "./activity";
 import { type AgentMessage, useAgent } from "./agent-store";
 import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
-import { type AgentEdit, splitAnswer } from "./edits";
-import { DraftSteps, ProposalCard } from "./Proposal";
+import type { AgentEdit } from "./edits";
+import { AskCard, LockNote, ResultCard, WorkSteps } from "./Proposal";
 import { clampWindow, useWindowBox, WINDOW_BOTTOM } from "./window-box";
+import { parseWork } from "./work";
 
 const EMPTY: readonly AgentMessage[] = [];
 
@@ -150,13 +151,17 @@ function Answer({
   pageId: string;
   canEdit: boolean;
 }) {
-  // The edits block is not for reading: the proposal card shows it.
-  const { text, open } = useMemo(() => splitAnswer(message.text, () => ""), [message.text]);
-  const { blocks, suggestions } = useMemo(() => parseAnswer(text), [text]);
+  // The plan, edits and question are not for reading as text: the steps,
+  // result and question cards show them.
+  const work = useMemo(() => parseWork(message.text), [message.text]);
+  const { blocks, suggestions } = useMemo(() => parseAnswer(work.text), [work.text]);
   const stop = useAgent((state) => state.stop);
+  const streaming = message.streaming === true;
+  const asking = last && !streaming && work.ask !== null;
+  const working = streaming && (work.plan.length > 0 || work.blocks.length > 0 || work.open);
   const drafted = useMemo(
-    () => (message.streaming && open ? partialEdits(message.text) : NO_EDITS),
-    [message.streaming, open, message.text],
+    () => (streaming ? partialEdits(message.text) : (message.proposal?.edits ?? NO_EDITS)),
+    [streaming, message.text, message.proposal],
   );
   return (
     <div className="flex flex-col gap-2">
@@ -193,24 +198,44 @@ function Answer({
           </List>
         ),
       )}
-      {message.streaming && open && (
-        <DraftSteps nodes={nodes} edits={drafted} onStop={() => stop(pageId)} />
+      {(streaming || asking) && <WorkSteps work={work} streaming={streaming} />}
+      {working && work.plan.length === 0 && (
+        <div className="flex items-center gap-2 text-[12.5px] text-muted-foreground" role="status">
+          <span className="size-1.5 animate-pulse rounded-full bg-success" />
+          Готовлю правки…
+        </div>
       )}
-      {message.proposal && (
-        <ProposalCard
-          message={message}
-          proposal={message.proposal}
+      {(working || asking) && canEdit && (
+        <LockNote
           nodes={nodes}
-          pageId={pageId}
-          canEdit={canEdit}
+          edits={drafted}
+          until={asking ? "пока агент ждёт ответа" : "пока я работаю"}
         />
+      )}
+      {working && (
+        <div>
+          <Button variant="outline" onClick={() => stop(pageId)}>
+            Остановить
+          </Button>
+        </div>
+      )}
+      {work.ask && (
+        <AskCard
+          ask={work.ask}
+          active={asking}
+          applied={(message.proposal?.edits.length ?? 0) > 0}
+          onPick={onStep}
+        />
+      )}
+      {message.proposal && !streaming && (
+        <ResultCard message={message} nodes={nodes} pageId={pageId} canEdit={canEdit} />
       )}
       {message.error && (
         <div className="rounded-lg bg-destructive/10 px-2.5 py-2 text-[12.5px] text-destructive leading-snug">
           {message.error}
         </div>
       )}
-      {!message.streaming && last && suggestions.length > 0 && (
+      {!streaming && last && !work.ask && suggestions.length > 0 && (
         <div className="mt-0.5 flex flex-wrap gap-1.5">
           {suggestions.map((step) => (
             <Button
@@ -224,7 +249,7 @@ function Answer({
           ))}
         </div>
       )}
-      {!message.streaming && !message.error && !message.proposal && !open && (
+      {!streaming && !message.error && !message.proposal && !work.ask && work.plan.length === 0 && (
         <span className="text-[11.5px] text-muted-foreground">Только анализ, схему не менял.</span>
       )}
     </div>

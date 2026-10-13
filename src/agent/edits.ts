@@ -1,11 +1,13 @@
 import { nodeStyleSchema } from "@shared/schemas";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { z } from "zod";
 import {
   addNode,
   deleteNode,
   MAX_TEXT_LENGTH,
   type NewNode,
+  NODES,
+  ORDER,
   readNodes,
   type StyledNode,
   updateNodeRich,
@@ -78,67 +80,6 @@ export interface Proposal {
   skipped: number;
 }
 
-export interface SplitAnswer {
-  // The answer without the edits block.
-  text: string;
-  // The block has started but not ended yet (still streaming).
-  open: boolean;
-  proposal: Proposal | null;
-}
-
-const OPEN = "<edits>";
-const CLOSE = "</edits>";
-
-// Separates the edits block from the words of an answer.
-export function splitAnswer(answer: string, newId: () => string = () => crypto.randomUUID()) {
-  const start = answer.indexOf(OPEN);
-  if (start === -1) return { text: answer, open: false, proposal: null } satisfies SplitAnswer;
-  const end = answer.indexOf(CLOSE, start);
-  const before = answer.slice(0, start).trimEnd();
-  if (end === -1) return { text: before, open: true, proposal: null } satisfies SplitAnswer;
-  const after = answer.slice(end + CLOSE.length).trim();
-  return {
-    text: after ? `${before}\n\n${after}` : before,
-    open: false,
-    proposal: parseEdits(answer.slice(start + OPEN.length, end), newId),
-  } satisfies SplitAnswer;
-}
-
-function parseEdits(body: string, newId: () => string): Proposal | null {
-  const json = body
-    .trim()
-    .replace(/^```(?:json)?\s*/, "")
-    .replace(/```$/, "");
-  let raw: unknown;
-  try {
-    raw = JSON.parse(json);
-  } catch {
-    return null;
-  }
-  const list = Array.isArray(raw)
-    ? raw
-    : Array.isArray((raw as { edits?: unknown })?.edits)
-      ? (raw as { edits: unknown[] }).edits
-      : null;
-  if (!list) return null;
-  const edits: AgentEdit[] = [];
-  let skipped = 0;
-  for (const item of list.slice(0, MAX_EDITS)) {
-    const parsed = agentEditSchema.safeParse(item);
-    if (parsed.success) edits.push(parsed.data);
-    else skipped++;
-  }
-  skipped += Math.max(0, list.length - MAX_EDITS);
-  if (edits.length === 0) return null;
-  const ids: Record<string, string> = {};
-  for (const edit of edits) {
-    if ((edit.op === "add" || edit.op === "connect") && edit.key && !ids[edit.key]) {
-      ids[edit.key] = newId();
-    }
-  }
-  return { edits, ids, skipped };
-}
-
 // A proposal saved with a conversation, checked again (null: unusable).
 export function restoreProposal(value: unknown): Proposal | null {
   if (typeof value !== "object" || value === null) return null;
@@ -180,17 +121,70 @@ const LINE_DEFAULTS: Partial<NodeStyle> = {
   fillStyle: "none",
 };
 
-// Writes a proposal into a page document (the real one, or a copy for the
-// preview), in one transaction. Edits whose elements are gone are skipped.
-// Returns the elements added or changed (to select afterwards).
-export function writeProposal(
+// How the elements an edit touched were before it (null: it did not exist),
+// with their place in the z-order: enough to undo just that edit.
+export interface NodeSnapshot {
+  id: string;
+  fields: Record<string, unknown> | null;
+  index: number;
+}
+
+export interface EditRecord {
+  // The edit's position in the answer's edits.
+  index: number;
+  before: NodeSnapshot[];
+}
+
+function snapshot(doc: Y.Doc, ids: Iterable<string>): NodeSnapshot[] {
+  const map = doc.getMap<Y.Map<unknown>>(NODES);
+  const order = doc.getArray<string>(ORDER).toArray();
+  return [...ids].map((id) => {
+    const node = map.get(id);
+    return {
+      id,
+      fields: node instanceof Y.Map ? (node.toJSON() as Record<string, unknown>) : null,
+      index: order.indexOf(id),
+    };
+  });
+}
+
+// A frame goes with its content, a block with the lines attached to it.
+function withDependents(doc: Y.Doc, ids: ReadonlySet<string>): Set<string> {
+  const doomed = new Set(ids);
+  const nodes = readNodes(doc);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const node of nodes) {
+      if (doomed.has(node.id)) continue;
+      const inside = node.type !== "line" && node.parent && doomed.has(node.parent);
+      const attached =
+        node.type === "line" &&
+        [node.startBinding?.nodeId, node.endBinding?.nodeId].some((end) => end && doomed.has(end));
+      if (inside || attached) {
+        doomed.add(node.id);
+        grew = true;
+      }
+    }
+  }
+  return doomed;
+}
+
+// Writes edits into a page document (the real one, or a copy), in one
+// transaction; edits whose elements are gone are skipped. `ids` gives new
+// elements' keys their ids (shared by all of an answer's blocks); `first` is
+// the index of the first edit in the answer. Returns what was added or
+// changed (to select or outline) and how to undo each edit.
+export function writeEdits(
   doc: Y.Doc,
-  proposal: Proposal,
+  edits: readonly AgentEdit[],
+  ids: Record<string, string>,
   defaults: Partial<NodeStyle> = {},
-): string[] {
+  first = 0,
+): { touched: string[]; records: EditRecord[] } {
   const nodes = readNodes(doc);
   const byId = new Map(nodes.map((node) => [node.id, node]));
-  const resolve = resolver(nodes, proposal.ids);
+  const resolve = resolver(nodes, ids);
   // Boxes of the blocks (existing and added), for line ends and parents.
   const boxes = new Map<string, Box & { frame: boolean }>();
   for (const node of nodes) {
@@ -199,19 +193,23 @@ export function writeProposal(
   // New lines look like the page's lines.
   const pageLine = nodes.findLast((node) => node.type === "line");
   const lineStyle = pageLine ? { ...pageLine.style } : { ...defaults, ...LINE_DEFAULTS };
-  const touched: string[] = [];
-  const doomed = new Set<string>();
+  const touched = new Set<string>();
+  const gone = new Set<string>();
+  const records: EditRecord[] = [];
   const frameOf = (value: string | null | undefined) => {
     const id = value ? resolve(value) : null;
-    return id && boxes.get(id)?.frame ? id : null;
+    return id && boxes.get(id)?.frame && !gone.has(id) ? id : null;
   };
+  const record = (index: number, targets: Iterable<string>) =>
+    records.push({ index: first + index, before: snapshot(doc, targets) });
 
   doc.transact(() => {
-    for (const edit of proposal.edits) {
+    edits.forEach((edit, index) => {
       if (edit.op === "set") {
         const id = resolve(edit.id);
         const node = id ? byId.get(id) : undefined;
-        if (!id || !node) continue;
+        if (!id || !node || gone.has(id)) return;
+        record(index, [id]);
         if (node.type !== "line") {
           const geometry: Record<string, unknown> = {};
           if (edit.x !== undefined) geometry.x = snap(edit.x);
@@ -232,10 +230,10 @@ export function writeProposal(
           if (node.rich) updateNodeRich(doc, id, null, words);
           else writeNodeFields(doc, id, { text: words });
         }
-        touched.push(id);
+        touched.add(id);
       } else if (edit.op === "add") {
-        const id = proposal.ids[edit.key];
-        if (!id || boxes.has(id)) continue;
+        const id = ids[edit.key];
+        if (!id || boxes.has(id)) return;
         const box = {
           x: snap(edit.x),
           y: snap(edit.y),
@@ -256,16 +254,20 @@ export function writeProposal(
           // Frames are sheets, like the ones the frame tool draws.
           style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
         };
+        record(index, [id]);
         addNode(doc, node, id);
         boxes.set(id, { ...box, frame: edit.type === "frame" });
-        touched.push(id);
+        touched.add(id);
       } else if (edit.op === "connect") {
         const from = resolve(edit.from);
         const to = resolve(edit.to);
-        const a = from ? boxes.get(from) : undefined;
-        const b = to ? boxes.get(to) : undefined;
-        const id = edit.key ? proposal.ids[edit.key] : crypto.randomUUID();
-        if (!from || !to || !a || !b || from === to || !id || byId.has(id)) continue;
+        const a = from && !gone.has(from) ? boxes.get(from) : undefined;
+        const b = to && !gone.has(to) ? boxes.get(to) : undefined;
+        const id = edit.key ? ids[edit.key] : crypto.randomUUID();
+        if (!from || !to || !a || !b || from === to || !id || byId.has(id) || touched.has(id)) {
+          return;
+        }
+        record(index, [id]);
         addNode(
           doc,
           {
@@ -281,35 +283,57 @@ export function writeProposal(
           },
           id,
         );
-        touched.push(id);
+        touched.add(id);
       } else {
         const id = resolve(edit.id);
-        if (id && byId.has(id)) doomed.add(id);
+        if (!id || gone.has(id) || !doc.getMap(NODES).has(id)) return;
+        const doomed = withDependents(doc, new Set([id]));
+        record(index, doomed);
+        for (const victim of doomed) {
+          deleteNode(doc, victim);
+          gone.add(victim);
+          boxes.delete(victim);
+        }
       }
-    }
-    if (doomed.size === 0) return;
-    // A frame goes with its content, a block with the lines attached to it.
-    const after = readNodes(doc);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const node of after) {
-        if (doomed.has(node.id)) continue;
-        const inside = node.type !== "line" && node.parent && doomed.has(node.parent);
-        const attached =
-          node.type === "line" &&
-          [node.startBinding?.nodeId, node.endBinding?.nodeId].some(
-            (end) => end && doomed.has(end),
-          );
-        if (inside || attached) {
-          doomed.add(node.id);
-          grew = true;
+    });
+  });
+  return { touched: [...touched].filter((id) => !gone.has(id)), records };
+}
+
+// Undoes edits from their records, newest first, in one transaction.
+export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): void {
+  const nodes = doc.getMap<Y.Map<unknown>>(NODES);
+  const order = doc.getArray<string>(ORDER);
+  doc.transact(() => {
+    for (const { before } of [...records].reverse()) {
+      for (const snap of [...before].reverse()) {
+        const node = nodes.get(snap.id);
+        if (!snap.fields) {
+          if (node) deleteNode(doc, snap.id);
+          continue;
+        }
+        if (node instanceof Y.Map) {
+          for (const key of [...node.keys()]) if (!(key in snap.fields)) node.delete(key);
+          for (const [key, value] of Object.entries(snap.fields)) {
+            if (JSON.stringify(node.get(key)) !== JSON.stringify(value)) node.set(key, value);
+          }
+        } else {
+          nodes.set(snap.id, new Y.Map(Object.entries(snap.fields)));
+          const at = snap.index < 0 ? order.length : Math.min(snap.index, order.length);
+          order.insert(at, [snap.id]);
         }
       }
     }
-    for (const id of doomed) deleteNode(doc, id);
   });
-  return touched.filter((id) => !doomed.has(id));
+}
+
+// Writes a whole proposal (one block); returns what it added or changed.
+export function writeProposal(
+  doc: Y.Doc,
+  proposal: Proposal,
+  defaults: Partial<NodeStyle> = {},
+): string[] {
+  return writeEdits(doc, proposal.edits, proposal.ids, defaults).touched;
 }
 
 // One line of the proposal card: what changes where.

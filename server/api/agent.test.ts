@@ -107,7 +107,7 @@ describe("agent routes", () => {
     expect(seen?.system).toContain("n1 · прямоугольник «API»");
     expect(seen?.system).toContain("Выделено: n1.");
     // Viewers get no edits.
-    expect(seen?.system).not.toContain("<edits>");
+    expect(seen?.system).not.toContain("<edits");
   });
 
   it("lets editors' agent propose edits", async () => {
@@ -120,7 +120,7 @@ describe("agent routes", () => {
       }),
     );
     await (await request("POST", PATH, ask)).text();
-    expect(seen?.system).toContain("<edits>");
+    expect(seen?.system).toContain("<edits step=");
   });
 
   it("passes the vendor's error on as a line", async () => {
