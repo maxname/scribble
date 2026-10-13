@@ -151,7 +151,11 @@ export function ProposalCard({
             {message.decision === "applied" && (
               <Icon icon={IconCheck} className="size-3.5 text-success" />
             )}
-            {pending ? "Применить правки может редактор." : DONE[message.decision ?? "dropped"]}
+            {pending
+              ? "Применить правки может редактор."
+              : message.decision === "applied" && message.restored
+                ? "Применено."
+                : DONE[message.decision ?? "dropped"]}
           </div>
         )}
       </div>

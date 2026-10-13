@@ -139,6 +139,26 @@ function parseEdits(body: string, newId: () => string): Proposal | null {
   return { edits, ids, skipped };
 }
 
+// A proposal saved with a conversation, checked again (null: unusable).
+export function restoreProposal(value: unknown): Proposal | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { edits, ids, skipped } = value as Record<string, unknown>;
+  if (!Array.isArray(edits) || typeof ids !== "object" || ids === null) return null;
+  const valid = edits.flatMap((edit) => {
+    const parsed = agentEditSchema.safeParse(edit);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const keys = Object.entries(ids).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  );
+  if (valid.length === 0) return null;
+  return {
+    edits: valid.slice(0, MAX_EDITS),
+    ids: Object.fromEntries(keys),
+    skipped: (typeof skipped === "number" ? skipped : 0) + edits.length - valid.length,
+  };
+}
+
 // The node an agent's reference means: a new element's key, an id, or the
 // only id starting with it.
 export function resolver(nodes: readonly { id: string }[], ids: Record<string, string>) {

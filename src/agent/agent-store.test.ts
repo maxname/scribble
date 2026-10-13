@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { outgoing, pendingProposal, upstreamMessage } from "./agent-store";
+import {
+  loadedMessages,
+  outgoing,
+  pendingProposal,
+  savedMessages,
+  upstreamMessage,
+} from "./agent-store";
 import type { Proposal } from "./edits";
 
 const proposal: Proposal = { edits: [{ op: "delete", id: "a" }], ids: {}, skipped: 0 };
@@ -59,5 +65,42 @@ describe("upstreamMessage", () => {
     expect(upstreamMessage(401, "invalid x-api-key")).toMatch(/ключ/);
     expect(upstreamMessage(429, "rate")).toMatch(/минуту/);
     expect(upstreamMessage(500, "boom")).toBe("Модель вернула ошибку: boom");
+  });
+});
+
+describe("attachments and saving", () => {
+  const file = (name: string, size: number) => ({ name, text: "x".repeat(size) });
+
+  it("sends files with their question, leaving out the oldest when too big", () => {
+    const sent = outgoing([
+      { id: "1", role: "user", text: "Старое", attachments: [file("old.yml", 250_000)] },
+      { id: "2", role: "assistant", text: "Ок" },
+      { id: "3", role: "user", text: "Новое", attachments: [file("new.tf", 100_000)] },
+    ]);
+    expect(sent[0]).toEqual({
+      role: "user",
+      text: "Старое\n\n(Файлы «old.yml» не отправлены: диалог слишком большой.)",
+    });
+    expect(sent[2]?.attachments?.map((f) => f.name)).toEqual(["new.tf"]);
+  });
+
+  it("saves finished messages and reads them back checked, nothing left pending", () => {
+    const saved = savedMessages([
+      { id: "1", role: "user", text: "Удали", attachments: [file("a.yml", 3)] },
+      { id: "2", role: "assistant", text: "Удаляю.", proposal, decision: "pending" },
+      { id: "3", role: "assistant", text: "…", streaming: true },
+    ]);
+    expect(saved).toHaveLength(2);
+    expect(loadedMessages([...saved, { role: "robot" }, "junk"])).toEqual([
+      { id: "1", role: "user", text: "Удали", attachments: [file("a.yml", 3)], restored: true },
+      {
+        id: "2",
+        role: "assistant",
+        text: "Удаляю.",
+        proposal,
+        decision: "dropped",
+        restored: true,
+      },
+    ]);
   });
 });

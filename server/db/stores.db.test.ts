@@ -8,6 +8,13 @@ import { readProjectFile } from "../import.ts";
 import { stateNodes } from "../page-doc.ts";
 import { createDocumentStore } from "../storage.ts";
 import { getDocumentAccess, listProjectDocumentNames } from "./access.ts";
+import {
+  deleteConversation,
+  getConversation,
+  listConversations,
+  MAX_CONVERSATIONS,
+  saveConversation,
+} from "./agent.ts";
 import { createAsset, deleteAsset, getAssetFile, listAssets } from "./assets.ts";
 import { createColor, deleteColor, listColors } from "./colors.ts";
 import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
@@ -549,5 +556,51 @@ describe("image library (assets)", () => {
     expect(await deleteAsset(pool, other.id, asset.id)).toBe(false);
     expect(await deleteAsset(pool, project.id, asset.id)).toBe(true);
     expect(await listAssets(pool, project.id)).toEqual([]);
+  });
+});
+
+describe("agent conversations", () => {
+  it("keeps each user's own conversations per page, newest first, gone with the page", async () => {
+    const owner = await newUser("agent");
+    const other = await newUser("agent-other");
+    const { project } = await newProject(owner);
+    const [page] = await listPages(pool, project.id);
+    const pageId = (page as { id: string }).id;
+    const id = randomUUID();
+    const input = {
+      id,
+      projectId: project.id,
+      pageId,
+      userId: owner.id,
+      title: "Что тут?",
+      messages: [{ id: "m1", role: "user", text: "Что тут?" }],
+    };
+    expect(await saveConversation(pool, input)).toBe(true);
+    expect(
+      await saveConversation(pool, { ...input, messages: [...input.messages, { id: "m2" }] }),
+    ).toBe(true);
+    // Another user cannot take it over.
+    expect(await saveConversation(pool, { ...input, userId: other.id })).toBe(false);
+    expect(await listConversations(pool, pageId, other.id)).toEqual([]);
+    const [summary] = await listConversations(pool, pageId, owner.id);
+    expect(summary).toMatchObject({ id, title: "Что тут?", messages: 2 });
+    expect((await getConversation(pool, pageId, owner.id, id))?.content).toHaveLength(2);
+    expect(await getConversation(pool, pageId, other.id, id)).toBeNull();
+
+    // Only the newest MAX_CONVERSATIONS stay.
+    for (let i = 0; i < MAX_CONVERSATIONS; i++) {
+      await saveConversation(pool, { ...input, id: randomUUID(), title: `#${i}` });
+    }
+    const list = await listConversations(pool, pageId, owner.id);
+    expect(list).toHaveLength(MAX_CONVERSATIONS);
+    expect(list.some((item) => item.id === id)).toBe(false);
+
+    const kept = list[0] as { id: string };
+    expect(await deleteConversation(pool, pageId, other.id, kept.id)).toBe(false);
+    expect(await deleteConversation(pool, pageId, owner.id, kept.id)).toBe(true);
+
+    await createPage(pool, project.id, "Page 2", owner.id);
+    await deletePage(pool, project.id, pageId);
+    expect(await listConversations(pool, pageId, owner.id)).toEqual([]);
   });
 });

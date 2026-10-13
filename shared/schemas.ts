@@ -157,9 +157,31 @@ export const createColorSchema = z.object({
 export type CreateColor = z.infer<typeof createColorSchema>;
 
 // A question to the editor's agent: the conversation so far (ending with the
-// user's message) and what is selected on the page.
+// user's message), the files attached to its messages (as text) and what is
+// selected on the page.
 export const MAX_AGENT_MESSAGES = 40;
 export const MAX_AGENT_MESSAGE = 20_000;
+export const MAX_AGENT_ATTACHMENT = 100_000;
+export const MAX_AGENT_ATTACHMENTS = 5;
+// All attached text in one request (≈ 90k tokens).
+export const MAX_AGENT_ATTACHED = 300_000;
+
+export const agentAttachmentSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  text: z.string().max(MAX_AGENT_ATTACHMENT, "Файл слишком большой"),
+});
+export type AgentAttachment = z.infer<typeof agentAttachmentSchema>;
+
+const attachmentsSchema = z
+  .array(agentAttachmentSchema)
+  .max(MAX_AGENT_ATTACHMENTS, `Не больше ${MAX_AGENT_ATTACHMENTS} файлов в сообщении`);
+
+const attachedLength = (messages: readonly { attachments?: { text: string }[] }[]) =>
+  messages.reduce(
+    (sum, message) => sum + (message.attachments ?? []).reduce((n, file) => n + file.text.length, 0),
+    0,
+  );
+
 export const agentRequestSchema = z.object({
   messages: z
     .array(
@@ -170,6 +192,7 @@ export const agentRequestSchema = z.object({
           .trim()
           .min(1, "Пустое сообщение")
           .max(MAX_AGENT_MESSAGE, "Слишком длинное сообщение"),
+        attachments: attachmentsSchema.optional(),
       }),
     )
     .min(1)
@@ -177,7 +200,38 @@ export const agentRequestSchema = z.object({
     .refine(
       (messages) => messages.at(-1)?.role === "user",
       "Последним должно быть сообщение пользователя",
+    )
+    .refine(
+      (messages) => attachedLength(messages) <= MAX_AGENT_ATTACHED,
+      "Вложения слишком большие — начните новый диалог или прикрепите меньше",
     ),
   selection: z.array(z.string().max(100)).max(5000).default([]),
 });
 export type AgentRequest = z.infer<typeof agentRequestSchema>;
+
+// A conversation saved for its owner (the agent panel's «История диалогов»):
+// the messages as the panel keeps them; proposals are checked again when a
+// conversation is opened.
+export const MAX_SAVED_AGENT_MESSAGES = 100;
+export const agentConversationSchema = z.object({
+  title: z.string().trim().max(200),
+  messages: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(100),
+        role: z.enum(["user", "assistant"]),
+        text: z.string().max(MAX_AGENT_MESSAGE * 3),
+        selected: z.number().int().min(0).max(100_000).optional(),
+        error: z.string().max(500).optional(),
+        attachments: attachmentsSchema.optional(),
+        proposal: z.unknown().optional(),
+        decision: z.enum(["pending", "applied", "rejected", "dropped"]).optional(),
+      }),
+    )
+    .max(MAX_SAVED_AGENT_MESSAGES)
+    .refine(
+      (messages) => attachedLength(messages) <= MAX_AGENT_ATTACHED * 2,
+      "Вложения слишком большие",
+    ),
+});
+export type AgentConversation = z.infer<typeof agentConversationSchema>;

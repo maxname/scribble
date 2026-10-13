@@ -1,11 +1,15 @@
+import type { AgentAttachment } from "@shared/schemas";
+import { MAX_AGENT_ATTACHMENTS } from "@shared/schemas";
 import {
   IconArrowUp,
   IconMessagePlus,
+  IconPaperclip,
   IconPlayerStopFilled,
   IconSparkles,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
@@ -16,9 +20,12 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOutline } from "@/project/outline-store";
+import { AttachmentChip, MentionButton } from "./AgentAttach";
+import { HistoryButton } from "./AgentHistory";
 import { partialEdits } from "./activity";
 import { type AgentMessage, useAgent } from "./agent-store";
-import { type Inline, parseAnswer } from "./answer";
+import { type Inline, parseAnswer, parseInline } from "./answer";
+import { ATTACH_ACCEPT, readAttachment } from "./attachments";
 import { type AgentEdit, splitAnswer } from "./edits";
 import { DraftSteps, ProposalCard } from "./Proposal";
 
@@ -285,16 +292,57 @@ export function AgentPanel({
   const selectedIds = useActivePage((state) => state.selectedIds);
   const nodes = useNodeIndex();
   const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<AgentAttachment[]>([]);
+  const [dropping, setDropping] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const busy = messages.at(-1)?.streaming === true;
   const title = messages.find((message) => message.role === "user")?.text ?? "Новый диалог";
 
+  // The latest saved conversation on this page comes back after a reload.
+  const restore = useAgent((state) => state.restore);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per page
+  useEffect(() => {
+    void restore({ api, projectId, pageId });
+  }, [pageId]);
+
   const send = (text: string) => {
-    const question = text.trim();
+    const question = text.trim() || (files.length > 0 ? "Посмотри прикреплённые файлы." : "");
     if (!question || busy) return;
-    ask({ api, projectId, pageId, text: question, selection: selectedIds });
+    ask({ api, projectId, pageId, text: question, selection: selectedIds, attachments: files });
     setDraft("");
+    setFiles([]);
+  };
+
+  const attach = async (picked: Iterable<File>) => {
+    for (const file of picked) {
+      const result = await readAttachment(file);
+      if (!result.ok) {
+        toast.error("Файл не прикреплён", { description: result.error });
+        continue;
+      }
+      setFiles((list) => {
+        if (list.length >= MAX_AGENT_ATTACHMENTS) {
+          toast.error("Файл не прикреплён", {
+            description: `Не больше ${MAX_AGENT_ATTACHMENTS} файлов в сообщении`,
+          });
+          return list;
+        }
+        return [...list.filter((item) => item.name !== result.file.name), result.file];
+      });
+    }
+  };
+
+  // An element picked in «Упомянуть элемент» goes in at the caret.
+  const mention = (node: StyledNode) => {
+    const token = `@[${node.id.slice(0, 8)}] `;
+    const el = field.current;
+    const at = el?.selectionStart ?? draft.length;
+    const before = draft.slice(0, at);
+    const next = `${before}${before && !/\s$/.test(before) ? " " : ""}${token}${draft.slice(at)}`;
+    setDraft(next);
+    requestAnimationFrame(() => el?.focus());
   };
 
   // Follow the answer as it streams in.
@@ -314,14 +362,34 @@ export function AgentPanel({
   return (
     <aside
       aria-label="Агент"
-      className="flex h-full w-72 shrink-0 flex-col border-sidebar-border border-l bg-sidebar"
+      className="relative flex h-full w-72 shrink-0 flex-col border-sidebar-border border-l bg-sidebar"
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        setDropping(false);
+        void attach(event.dataTransfer.files);
+      }}
     >
+      {dropping && (
+        <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-xl border-2 border-ring border-dashed bg-sidebar/90 px-6 text-center text-[13px] text-muted-foreground">
+          Отпустите, чтобы прикрепить файл к вопросу
+        </div>
+      )}
       {tabs && <PanelTabs />}
       <div className="flex shrink-0 items-center gap-2 border-sidebar-border border-b py-2.5 pr-2 pl-3">
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold text-[13px] leading-tight">{title}</span>
           <span className="text-[11.5px] text-muted-foreground">Видит страницу и выделение</span>
         </div>
+        <HistoryButton projectId={projectId} pageId={pageId} />
         <Tooltip>
           <TooltipTrigger
             render={
@@ -351,7 +419,14 @@ export function AgentPanel({
                 key={message.id}
                 className="max-w-[86%] self-end whitespace-pre-line rounded-[10px_10px_2px_10px] bg-primary/10 px-2.5 py-2 text-[13px] leading-snug"
               >
-                {message.text}
+                <Inlines inlines={parseInline(message.text)} nodes={nodes} />
+                {message.attachments && message.attachments.length > 0 && (
+                  <span className="mt-1.5 flex flex-wrap gap-1 whitespace-normal">
+                    {message.attachments.map((file) => (
+                      <AttachmentChip key={file.name} file={file} />
+                    ))}
+                  </span>
+                )}
                 {message.selected !== undefined && (
                   <span className="mt-1 block text-[11px] text-muted-foreground">
                     Выделено: {message.selected}
@@ -383,17 +458,55 @@ export function AgentPanel({
           )}
         </div>
         <div className="flex min-h-19 flex-col gap-1.5 rounded-[9px] border border-input bg-card py-2 pr-2 pl-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20">
+          {files.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {files.map((file) => (
+                <AttachmentChip
+                  key={file.name}
+                  file={file}
+                  onRemove={() => setFiles((list) => list.filter((item) => item !== file))}
+                />
+              ))}
+            </div>
+          )}
           <textarea
             ref={field}
             value={draft}
             rows={2}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={(event) => {
+              if (event.clipboardData.files.length === 0) return;
+              event.preventDefault();
+              void attach(event.clipboardData.files);
+            }}
             placeholder={busy ? "Агент отвечает…" : "Спросите о схеме…"}
             aria-label="Сообщение агенту"
             className="max-h-40 min-h-0 flex-1 resize-none bg-transparent text-[13px] leading-snug outline-none [field-sizing:content] placeholder:text-muted-foreground"
           />
-          <div className="flex items-center justify-end">
+          <div className="flex items-center gap-0.5">
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              accept={ATTACH_ACCEPT}
+              hidden
+              onChange={(event) => {
+                if (event.target.files) void attach([...event.target.files]);
+                event.target.value = "";
+              }}
+            />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Прикрепить файл: схема, docker-compose, Terraform"
+              title="Прикрепить файл: схема, docker-compose, Terraform"
+              onClick={() => picker.current?.click()}
+            >
+              <Icon icon={IconPaperclip} />
+            </Button>
+            <MentionButton nodes={nodes} onPick={mention} />
+            <span className="flex-1" />
             {busy ? (
               <Button
                 variant="secondary"
@@ -407,7 +520,7 @@ export function AgentPanel({
               <Button
                 size="icon-sm"
                 aria-label="Отправить"
-                disabled={!draft.trim()}
+                disabled={!draft.trim() && files.length === 0}
                 onClick={() => send(draft)}
               >
                 <Icon icon={IconArrowUp} />
@@ -449,8 +562,8 @@ function Intro({ onPick, canEdit }: { onPick(text: string): void; canEdit: boole
     <div className="flex flex-col gap-2.5 pt-1">
       <p className="text-[13px] text-muted-foreground leading-normal">
         {canEdit
-          ? "Агент видит эту страницу и выделение. Спросите, что на схеме и где ошибки, или попросите поправить: правки сначала покажутся на холсте, применяете их вы."
-          : "Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не хватает."}
+          ? "Агент видит эту страницу и выделение. Спросите, что на схеме и где ошибки, или попросите поправить: правки сначала покажутся на холсте, применяете их вы. Можно прикрепить docker-compose, Terraform или схему draw.io — агент сверит их со страницей."
+          : "Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не хватает. Можно прикрепить docker-compose, Terraform или схему draw.io — агент сверит их со страницей."}
       </p>
       <div className="flex flex-col items-start gap-1.5">
         {(canEdit ? EDIT_STARTERS : STARTERS).map((text) => (

@@ -10,11 +10,37 @@ const PID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 const PAGE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const PATH = `/api/projects/${PID}/pages/${PAGE}/agent`;
 
+// Saved conversations of the fake store, by id (owner u).
+const saved = new Map<string, { userId: string; title: string; messages: unknown[] }>();
+
 function setup(role: Role | null, agent?: AgentDeps) {
   const store = {
     upsertUser: async () => {},
     getProjectRole: async () => role,
     getPage: async (_: string, id: string) => (id === PAGE ? { id, name: "Page 1" } : null),
+    listConversations: async (_page: string, userId: string) =>
+      [...saved.entries()]
+        .filter(([, item]) => item.userId === userId)
+        .map(([id, item]) => ({ id, title: item.title, messages: item.messages.length })),
+    getConversation: async (_page: string, userId: string, id: string) => {
+      const item = saved.get(id);
+      return item && item.userId === userId
+        ? { id, title: item.title, content: item.messages }
+        : null;
+    },
+    saveConversation: async (input: {
+      id: string;
+      userId: string;
+      title: string;
+      messages: unknown[];
+    }) => {
+      const item = saved.get(input.id);
+      if (item && item.userId !== input.userId) return false;
+      saved.set(input.id, input);
+      return true;
+    },
+    deleteConversation: async (_page: string, userId: string, id: string) =>
+      saved.get(id)?.userId === userId && saved.delete(id),
   } as unknown as ApiStore;
   const app = createApp({
     verifyToken: async () => ({ id: "u", name: "u", email: "u@x" }),
@@ -109,6 +135,68 @@ describe("agent routes", () => {
     expect(await lines(await request("POST", PATH, ask))).toEqual([
       { error: { code: "agent_upstream", message: "invalid x-api-key", status: 401 } },
     ]);
+  });
+
+  it("sends attached files after the question", async () => {
+    let seen: ChatRequest | undefined;
+    const request = setup(
+      "viewer",
+      fakeAgent(async function* (req) {
+        seen = req;
+        yield "";
+      }),
+    );
+    const withFile = {
+      messages: [
+        {
+          role: "user",
+          text: "Сверь",
+          attachments: [{ name: "compose.yml", text: "services: {}" }],
+        },
+      ],
+    };
+    await (await request("POST", PATH, withFile)).text();
+    expect(seen?.messages).toEqual([
+      {
+        role: "user",
+        text: 'Сверь\n\n<attachment name="compose.yml">\nservices: {}\n</attachment>',
+      },
+    ]);
+    const huge = {
+      messages: [
+        { role: "user", text: "x", attachments: [{ name: "a", text: "y".repeat(100_001) }] },
+      ],
+    };
+    expect((await request("POST", PATH, huge)).status).toBe(400);
+  });
+
+  it("keeps each member's conversations, theirs only", async () => {
+    saved.clear();
+    const request = setup("viewer");
+    const base = `/api/projects/${PID}/pages/${PAGE}/agent/conversations`;
+    const id = "9a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const body = {
+      title: "Что тут?",
+      messages: [
+        { id: "m1", role: "user", text: "Что тут?" },
+        { id: "m2", role: "assistant", text: "API.", decision: "applied", proposal: { edits: [] } },
+      ],
+    };
+    expect((await request("PUT", `${base}/${id}`, body)).status).toBe(204);
+    expect(await (await request("GET", base)).json()).toEqual([
+      { id, title: "Что тут?", messages: 2 },
+    ]);
+    expect((await (await request("GET", `${base}/${id}`)).json()).content).toEqual(body.messages);
+    // Someone else's conversation with the same id is not overwritten.
+    saved.set(id, { userId: "other", title: "", messages: [] });
+    expect((await request("PUT", `${base}/${id}`, body)).status).toBe(404);
+    expect((await request("GET", `${base}/${id}`)).status).toBe(404);
+    expect((await request("DELETE", `${base}/${id}`)).status).toBe(404);
+    saved.clear();
+    expect((await request("PUT", `${base}/${id}`, { title: "x", messages: [{}] })).status).toBe(
+      400,
+    );
+    expect((await request("GET", base.replace(PAGE, PID))).status).toBe(404);
   });
 
   it("refuses when off, for strangers, for other pages and for bad conversations", async () => {

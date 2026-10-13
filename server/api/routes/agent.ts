@@ -1,10 +1,11 @@
 import type { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
 import type { RawNode } from "../../../shared/preview.ts";
-import { agentRequestSchema } from "../../../shared/schemas.ts";
+import { agentConversationSchema, agentRequestSchema } from "../../../shared/schemas.ts";
 import { type ChatStream, LlmError } from "../../agent/llm.ts";
 import { describePage } from "../../agent/page-text.ts";
-import { agentSystem } from "../../agent/prompt.ts";
+import { agentSystem, withAttachments } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
 import { can } from "../../permissions.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
@@ -19,6 +20,15 @@ export interface AgentDeps {
   readPage(pageId: string): Promise<RawNode[]>;
 }
 
+// Attached files make requests and saved conversations large.
+const limit = (maxSize: number) =>
+  bodyLimit({
+    maxSize,
+    onError: () => {
+      throw new HttpError(413, "too_large", "the conversation is too large");
+    },
+  });
+
 export function registerAgentRoutes(
   app: Hono<Env>,
   { store, agent }: RouteDeps & { agent?: AgentDeps },
@@ -32,7 +42,7 @@ export function registerAgentRoutes(
 
   // Answers about a page. The response streams NDJSON: {delta} pieces of the
   // answer, then {done} or {error}. Closing the request stops the model.
-  app.post("/api/projects/:pid/pages/:id/agent", async (c) => {
+  app.post("/api/projects/:pid/pages/:id/agent", limit(4 * 1024 * 1024), async (c) => {
     const projectId = pathId(c, "pid", "project");
     const pageId = pathId(c, "id", "page");
     const role = await requireRole(c, store, projectId, "agent:ask");
@@ -56,7 +66,11 @@ export function registerAgentRoutes(
     return stream(c, async (out) => {
       const send = (line: unknown) => out.write(`${JSON.stringify(line)}\n`);
       try {
-        for await (const delta of agent.chat({ system, messages, signal })) {
+        const sent = messages.map(({ role, text, attachments }) => ({
+          role,
+          text: withAttachments(text, attachments),
+        }));
+        for await (const delta of agent.chat({ system, messages: sent, signal })) {
           if (out.aborted) return;
           await send({ delta });
         }
@@ -72,5 +86,62 @@ export function registerAgentRoutes(
         });
       }
     });
+  });
+
+  // Each member's own conversations with the agent on a page.
+  const conversationPage = async (c: Parameters<typeof pathId>[0]) => {
+    const projectId = pathId(c, "pid", "project");
+    const pageId = pathId(c, "id", "page");
+    await requireRole(c, store, projectId, "agent:ask");
+    if (!(await store.getPage(projectId, pageId))) {
+      throw notFound("page");
+    }
+    return { projectId, pageId, userId: c.get("user").id };
+  };
+
+  app.get("/api/projects/:pid/pages/:id/agent/conversations", async (c) => {
+    const { pageId, userId } = await conversationPage(c);
+    return c.json(await store.listConversations(pageId, userId));
+  });
+
+  app.get("/api/projects/:pid/pages/:id/agent/conversations/:cid", async (c) => {
+    const { pageId, userId } = await conversationPage(c);
+    const id = pathId(c, "cid", "conversation");
+    const found = await store.getConversation(pageId, userId, id);
+    if (!found) {
+      throw notFound("conversation");
+    }
+    return c.json(found);
+  });
+
+  app.put(
+    "/api/projects/:pid/pages/:id/agent/conversations/:cid",
+    limit(8 * 1024 * 1024),
+    async (c) => {
+      const { projectId, pageId, userId } = await conversationPage(c);
+      const id = pathId(c, "cid", "conversation");
+      const { title, messages } = parseInput(agentConversationSchema, await readBody(c));
+      const saved = await store.saveConversation({
+        id,
+        projectId,
+        pageId,
+        userId,
+        title,
+        messages,
+      });
+      if (!saved) {
+        throw notFound("conversation");
+      }
+      return c.body(null, 204);
+    },
+  );
+
+  app.delete("/api/projects/:pid/pages/:id/agent/conversations/:cid", async (c) => {
+    const { pageId, userId } = await conversationPage(c);
+    const id = pathId(c, "cid", "conversation");
+    if (!(await store.deleteConversation(pageId, userId, id))) {
+      throw notFound("conversation");
+    }
+    return c.body(null, 204);
   });
 }
