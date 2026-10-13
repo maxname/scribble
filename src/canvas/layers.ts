@@ -91,12 +91,14 @@ function unitsAt(
 }
 
 // Rows in display order: siblings topmost first, each frame followed by its
-// content and each group by its members, unless collapsed.
+// content and each group by its members when unfolded (`open`; without it
+// everything is unfolded).
 export function layerRows(
   nodes: readonly StyledNode[],
   tree: FrameTree,
-  collapsed: ReadonlySet<string> = new Set(),
+  open?: ReadonlySet<string>,
 ): LayerRow[] {
+  const folded = (id: string) => open !== undefined && !open.has(id);
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const rows: LayerRow[] = [];
   // `ids` bottom first, as in the z-order.
@@ -115,7 +117,7 @@ export function layerRows(
           groups: path,
           members: deep.map((node) => node.id),
         });
-        if (!collapsed.has(unit.group.id)) {
+        if (!folded(unit.group.id)) {
           visit(members, depth + 1, inner);
         }
         continue;
@@ -131,7 +133,7 @@ export function layerRows(
         groups: path,
         ...(node.type === "shape" && node.kind && { kind: node.kind }),
       });
-      if (children.length > 0 && !collapsed.has(node.id)) {
+      if (children.length > 0 && !folded(node.id)) {
         // A frame's content is grouped on its own (not with the frame).
         visit(children, depth + 1, []);
       }
@@ -143,4 +145,40 @@ export function layerRows(
     [],
   );
   return rows;
+}
+
+// What to unfold so the selection shows: the frames and groups holding each
+// selected node, and the row to scroll to (the first selected one's). A group
+// selected whole shows as its own row, so it stays folded.
+export function revealSelection(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  selected: readonly string[],
+): { open: string[]; target: string | null } {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const chosen = new Set(selected);
+  const whole = (groupId: string) =>
+    nodes.every((node) => !chainOf(node).some((ref) => ref.id === groupId) || chosen.has(node.id));
+  const open = new Set<string>();
+  let target: string | null = null;
+  for (const id of selected) {
+    const node = byId.get(id);
+    if (!node) continue;
+    let row = id;
+    for (const ref of chainOf(node)) {
+      if (whole(ref.id)) {
+        row = ref.id;
+        break;
+      }
+      open.add(ref.id);
+    }
+    // The frames it is in, and the groups those frames are in.
+    for (let frame = tree.parent.get(id); frame; frame = tree.parent.get(frame)) {
+      open.add(frame);
+      const holder = byId.get(frame);
+      for (const ref of holder ? chainOf(holder) : []) open.add(ref.id);
+    }
+    target ??= row;
+  }
+  return { open: [...open], target };
 }

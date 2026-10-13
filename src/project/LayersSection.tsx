@@ -9,13 +9,15 @@ import {
   IconTriangle,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { type MouseEvent, useEffect, useMemo, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
-import { type LayerRow, layerRows, pageTree } from "@/canvas/layers";
+import { chainOf } from "@/canvas/groups";
+import { type LayerRow, layerRows, pageTree, revealSelection } from "@/canvas/layers";
 import { ShapeGlyph } from "@/canvas/ShapeGlyph";
 import { IconGroup } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
+import { useOpenLayers, useOutline } from "./outline-store";
 
 const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   group: IconGroup,
@@ -44,13 +46,20 @@ function useDocVersion(): number {
 
 // «Структура страницы»: the open page's nodes by frame, topmost first.
 // Click selects (Shift adds) and brings the node into view; hovering a row
-// outlines its node on the canvas; frames fold.
+// outlines its node on the canvas; frames and groups fold — folded at first,
+// remembered per page. Selecting on the canvas unfolds what holds the
+// selection and scrolls its row into view.
 export function LayersList() {
+  const pageId = useActivePage((state) => state.pageId);
   const doc = useActivePage((state) => state.doc);
   const editor = useActivePage((state) => state.editor);
   const selectedIds = useActivePage((state) => state.selectedIds);
   const version = useDocVersion();
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const openIds = useOpenLayers(pageId);
+  const setOpen = useOutline((state) => state.setOpen);
+  const open = useMemo(() => new Set(openIds), [openIds]);
+  const list = useRef<HTMLUListElement>(null);
+  const scrollTo = useRef<string | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` marks document changes
   const rows = useMemo(() => {
@@ -58,8 +67,34 @@ export function LayersList() {
       return null;
     }
     const nodes = readNodes(doc);
-    return layerRows(nodes, pageTree(nodes), collapsed);
-  }, [doc, version, collapsed]);
+    return layerRows(nodes, pageTree(nodes), open);
+  }, [doc, version, open]);
+
+  // A new selection: unfold what holds it (kept unfolded), then scroll to it.
+  const selectionKey = selectedIds.join(" ");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the selection changes
+  useEffect(() => {
+    if (!doc || !pageId || selectedIds.length === 0) {
+      return;
+    }
+    const nodes = readNodes(doc);
+    const reveal = revealSelection(nodes, pageTree(nodes), selectedIds);
+    const current = useOutline.getState().open[pageId] ?? [];
+    if (reveal.open.some((id) => !current.includes(id))) {
+      setOpen(pageId, [...new Set([...current, ...reveal.open])]);
+    }
+    scrollTo.current = reveal.target;
+  }, [selectionKey, doc, pageId]);
+  useEffect(() => {
+    const target = scrollTo.current;
+    if (!target || !rows) {
+      return;
+    }
+    scrollTo.current = null;
+    list.current
+      ?.querySelector(`[data-layer="${CSS.escape(target)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [rows]);
 
   if (!rows) {
     return null;
@@ -76,16 +111,16 @@ export function LayersList() {
   const isActive = (row: LayerRow) =>
     !row.groups.some((id) => activeGroups.has(id)) &&
     (row.type === "group" ? activeGroups.has(row.id) : selected.has(row.id));
-  const toggleFold = (id: string) =>
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
+  const toggleFold = (id: string) => {
+    if (!pageId || !doc) {
+      return;
+    }
+    // Ids of deleted nodes and groups are dropped along the way.
+    const nodes = readNodes(doc);
+    const exist = new Set(nodes.flatMap((node) => [node.id, ...chainOf(node).map((g) => g.id)]));
+    const kept = openIds.filter((other) => other !== id && exist.has(other));
+    setOpen(pageId, open.has(id) ? kept : [...kept, id]);
+  };
   const pick = (event: MouseEvent, row: LayerRow) => {
     if (!editor) {
       return;
@@ -110,6 +145,7 @@ export function LayersList() {
 
   return (
     <ul
+      ref={list}
       aria-label="Структура страницы"
       className="flex flex-col gap-px"
       onMouseLeave={() => editor?.setHover(null)}
@@ -120,6 +156,7 @@ export function LayersList() {
         return (
           <li
             key={row.id}
+            data-layer={row.id}
             className={cn(
               "group/layer flex h-6.5 items-center gap-1.5 rounded-md pr-2 text-[12.5px]",
               active
@@ -133,9 +170,7 @@ export function LayersList() {
             <button
               type="button"
               tabIndex={foldable ? 0 : -1}
-              aria-label={
-                foldable ? (collapsed.has(row.id) ? "Развернуть" : "Свернуть") : undefined
-              }
+              aria-label={foldable ? (open.has(row.id) ? "Свернуть" : "Развернуть") : undefined}
               aria-hidden={!foldable}
               disabled={!foldable}
               onClick={() => toggleFold(row.id)}
@@ -143,7 +178,7 @@ export function LayersList() {
             >
               {foldable && (
                 <Icon
-                  icon={collapsed.has(row.id) ? IconChevronRight : IconChevronDown}
+                  icon={open.has(row.id) ? IconChevronDown : IconChevronRight}
                   className="size-3"
                 />
               )}

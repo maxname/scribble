@@ -22,6 +22,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
+import { useOutline } from "@/project/outline-store";
 import { IconifyTab } from "./IconifyTab";
 import { IconSettings } from "./IconSettings";
 import type { IconLook } from "./icon-look";
@@ -565,11 +566,15 @@ function IconPicker({
           <span>PNG или SVG, до 512 КБ</span>
           <button
             type="button"
-            onClick={() =>
-              document
-                .getElementById(PROJECT_ICONS_ID)
-                ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
-            }
+            onClick={() => {
+              // Unfolded first, if the user folded it.
+              useOutline.getState().setSection("icons", true);
+              requestAnimationFrame(() =>
+                document
+                  .getElementById(PROJECT_ICONS_ID)
+                  ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+              );
+            }}
             className="font-medium text-primary outline-none hover:underline focus-visible:underline"
           >
             Управлять

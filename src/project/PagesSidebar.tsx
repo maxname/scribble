@@ -50,6 +50,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { toastError } from "@/lib/notify";
 import { projectPath } from "@/tabs/model";
 import { LayersList } from "./LayersSection";
+import { useSection } from "./outline-store";
 
 interface PagesSidebarProps {
   projectId: string;
@@ -97,10 +98,13 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
     }
   };
 
+  const pagesSection = useSection("pages");
+  const layersSection = useSection("layers");
+  const iconsSection = useSection("icons");
   return (
     <ScrollArea className="h-full">
       <div className="flex flex-col p-2">
-        <Collapsible defaultOpen>
+        <Collapsible {...pagesSection}>
           <div className="flex items-center">
             <SectionTrigger>Страницы</SectionTrigger>
             {canEdit && (
@@ -150,7 +154,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
         </Collapsible>
 
         <SectionDivider />
-        <Collapsible defaultOpen>
+        <Collapsible {...layersSection}>
           <SectionTrigger>Структура страницы</SectionTrigger>
           <CollapsibleContent>
             <LayersList />
@@ -160,7 +164,7 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
         <ComponentsSection projectId={projectId} />
         <SectionDivider />
 
-        <Collapsible defaultOpen id={PROJECT_ICONS_ID}>
+        <Collapsible {...iconsSection} id={PROJECT_ICONS_ID}>
           <SectionTrigger count={assets.data?.length}>Иконки проекта</SectionTrigger>
           <CollapsibleContent>
             <IconLibrarySection projectId={projectId} canEdit={canEdit} />
@@ -336,8 +340,9 @@ function PageMenuItems({
 // Read-only for now: components are created from canvas elements later.
 function ComponentsSection({ projectId }: { projectId: string }) {
   const components = useComponents(projectId);
+  const section = useSection("components");
   return (
-    <Collapsible defaultOpen>
+    <Collapsible {...section}>
       <SectionTrigger count={components.data?.length}>Компоненты</SectionTrigger>
       <CollapsibleContent>
         {components.isPending ? (

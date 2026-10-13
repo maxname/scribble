@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StyledNode } from "./doc";
-import { layerName, layerRows, pageTree } from "./layers";
+import { layerName, layerRows, pageTree, revealSelection } from "./layers";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -58,9 +58,17 @@ describe("layerRows", () => {
     expect(rows.find((row) => row.id === "f")).toMatchObject({ name: "Контур PROD", count: 3 });
   });
 
-  it("hides the content of collapsed frames", () => {
-    const rows = layerRows(nodes, pageTree(nodes), new Set(["f"]));
-    expect(rows.map((row) => row.id)).toEqual(["c", "f"]);
+  it("hides the content of folded frames", () => {
+    expect(layerRows(nodes, pageTree(nodes), new Set()).map((row) => row.id)).toEqual(["c", "f"]);
+    expect(layerRows(nodes, pageTree(nodes), new Set(["f"]))).toHaveLength(5);
+  });
+
+  it("unfolds the frames holding the selection", () => {
+    expect(revealSelection(nodes, pageTree(nodes), ["l", "c"])).toEqual({
+      open: ["f"],
+      target: "l",
+    });
+    expect(revealSelection(nodes, pageTree(nodes), ["gone"])).toEqual({ open: [], target: null });
   });
 
   it("names unlabelled nodes by type", () => {
@@ -97,7 +105,21 @@ describe("layerRows with groups", () => {
   });
 
   it("folds groups", () => {
-    const rows = layerRows(nodes, pageTree(nodes), new Set(["g"]));
+    const rows = layerRows(nodes, pageTree(nodes), new Set());
     expect(rows.map((row) => row.name)).toEqual(["BI", "ETL", "Nginx"]);
+    expect(layerRows(nodes, pageTree(nodes), new Set(["g"])).map((row) => row.name)).toEqual([
+      "BI",
+      "ETL",
+      "БД",
+      "Airflow",
+      "Nginx",
+    ]);
+  });
+
+  it("unfolds the groups holding the selection, not a group selected whole", () => {
+    const tree = pageTree(nodes);
+    expect(revealSelection(nodes, tree, ["c"])).toEqual({ open: ["g", "h"], target: "c" });
+    expect(revealSelection(nodes, tree, ["c", "d"])).toEqual({ open: ["g"], target: "h" });
+    expect(revealSelection(nodes, tree, ["b", "c", "d"])).toEqual({ open: [], target: "g" });
   });
 });
