@@ -31,7 +31,7 @@ import { useOutline } from "@/project/outline-store";
 import { projectPath } from "@/tabs/model";
 import { AttachmentChip, imageUrl, MentionButton } from "./AgentAttach";
 import { HistoryView, when } from "./AgentHistory";
-import { partialEdits } from "./activity";
+import { agentWork, partialEdits } from "./activity";
 import { type AgentMessage, useAgent } from "./agent-store";
 import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
@@ -315,6 +315,15 @@ export function AgentPanel({
   const picker = useRef<HTMLInputElement>(null);
   const busy = messages.at(-1)?.streaming === true;
   const [view, setView] = useState<"chat" | "history">("chat");
+  // The one selected element's name (for the suggestions and the scope chip).
+  const soleSelected = selectedIds.length === 1 ? nodes.get(selectedIds[0] as string) : undefined;
+  const selectedName = soleSelected ? chipName(soleSelected, nodes) : null;
+  // While it works: the frames it changes.
+  const working = messages.at(-1)?.streaming ? (messages.at(-1)?.text ?? "") : "";
+  const workPlace = useMemo(
+    () => (working ? agentWork([...nodes.values()], partialEdits(working)).place : ""),
+    [working, nodes],
+  );
   const me = useMe();
   const navigate = useNavigate();
   const open = useAgent((state) => state.open);
@@ -555,7 +564,17 @@ export function AgentPanel({
       ) : (
         <ScrollArea className="min-h-0 flex-1">
           <div className="flex flex-col gap-3.5 px-3 py-3.5">
-            {messages.length === 0 && <Intro onPick={send} canEdit={canEdit} />}
+            {messages.length === 0 && (
+              <Intro
+                onPick={send}
+                canEdit={canEdit}
+                selected={selectedName}
+                onCompose={() => {
+                  setDraft("Построй схему по этому docker-compose");
+                  picker.current?.click();
+                }}
+              />
+            )}
             {rolledBack?.rollback && (
               <div className="flex items-start gap-2 rounded-lg bg-warning/10 px-2.5 py-2 text-[12px] text-warning leading-snug">
                 <Icon icon={IconRotate} className="mt-px size-3.5 shrink-0" />
@@ -648,8 +667,10 @@ export function AgentPanel({
         <div className="flex shrink-0 flex-col gap-2 border-sidebar-border border-t px-3 pt-2.5 pb-3">
           <div className="flex flex-wrap gap-1">
             <ScopeChip>{pageName}</ScopeChip>
-            {selectedIds.length > 0 ? (
-              <ScopeChip active>Выделено: {selectedIds.length}</ScopeChip>
+            {busy && workPlace ? (
+              <ScopeChip active>Фрейм {workPlace}</ScopeChip>
+            ) : selectedIds.length > 0 ? (
+              <ScopeChip active>Выделено: {selectedName ?? selectedIds.length}</ScopeChip>
             ) : (
               <ScopeChip>Вся страница</ScopeChip>
             )}
@@ -752,37 +773,64 @@ function ScopeChip({ active, children }: { active?: boolean; children: ReactNode
   );
 }
 
-const STARTERS = [
-  "Что можно улучшить на этой схеме?",
-  "Опиши схему в двух абзацах",
-  "Найди блоки без связей",
-];
-const EDIT_STARTERS = [
-  "Что можно улучшить на этой схеме?",
-  "Подпиши линии без подписей",
-  "Найди блоки без связей",
-];
-
-function Intro({ onPick, canEdit }: { onPick(text: string): void; canEdit: boolean }) {
+// The new conversation: what the agent can do, with suggestions about the
+// selected element (when one is selected) and about the whole diagram.
+function Intro({
+  onPick,
+  onCompose,
+  canEdit,
+  selected,
+}: {
+  onPick(text: string): void;
+  // «Построй схему из docker-compose…»: pick a file, then ask.
+  onCompose(): void;
+  canEdit: boolean;
+  selected: string | null;
+}) {
+  const suggestion = (text: string, onClick = () => onPick(text)) => (
+    <Button
+      key={text}
+      variant="outline"
+      className="h-auto min-h-7 justify-start whitespace-normal rounded-[7px] px-2.5 py-1 text-left text-[12.5px]"
+      onClick={onClick}
+    >
+      {text}
+    </Button>
+  );
+  const group = (title: string, items: ReactNode[]) => (
+    <div className="flex flex-col items-start gap-1.5">
+      <span className="font-semibold text-[11px] text-muted-foreground">{title}</span>
+      {items}
+    </div>
+  );
   return (
-    <div className="flex flex-col gap-2.5 pt-1">
-      <p className="text-[13px] text-muted-foreground leading-normal">
-        {canEdit
-          ? "Агент видит эту страницу и выделение. Спросите, что на схеме и где ошибки, или попросите поправить: правки сначала покажутся на холсте, применяете их вы. Можно прикрепить docker-compose, Terraform, схему draw.io или скриншот — агент сверит их со страницей."
-          : "Агент видит эту страницу и выделение. Спросите, что на схеме, где ошибки или чего не хватает. Можно прикрепить docker-compose, Terraform, схему draw.io или скриншот — агент сверит их со страницей."}
-      </p>
+    <div className="flex flex-col gap-4 pt-1">
       <div className="flex flex-col items-start gap-1.5">
-        {(canEdit ? EDIT_STARTERS : STARTERS).map((text) => (
-          <Button
-            key={text}
-            variant="outline"
-            className="h-7 rounded-[7px] px-2.5 text-[12.5px]"
-            onClick={() => onPick(text)}
-          >
-            {text}
-          </Button>
-        ))}
+        <span className="flex size-8 items-center justify-center rounded-full bg-primary/12 text-primary">
+          <Icon icon={IconSparkles} className="size-4" />
+        </span>
+        <span className="font-semibold text-[15px]">Чем помочь со схемой?</span>
+        <span className="text-[12.5px] text-muted-foreground leading-snug">
+          {canEdit
+            ? "Агент видит эту страницу и выделение. Правки применяются сразу, любую можно откатить."
+            : "Агент видит эту страницу и выделение и отвечает на вопросы о схеме."}
+        </span>
       </div>
+      {selected &&
+        group(`Про «${selected}»`, [
+          suggestion("Объясни, что делает этот блок"),
+          ...(canEdit ? [suggestion("Подпиши его связи")] : []),
+          suggestion("Найди похожие блоки на схеме"),
+        ])}
+      {group("Про всю схему", [
+        suggestion("Проверь схему на ошибки"),
+        ...(canEdit
+          ? [
+              suggestion("Подпиши линии без подписей"),
+              suggestion("Построй схему из docker-compose…", onCompose),
+            ]
+          : [suggestion("Опиши схему в двух абзацах")]),
+      ])}
     </div>
   );
 }
