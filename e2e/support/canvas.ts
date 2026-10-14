@@ -109,6 +109,31 @@ export class CanvasPage {
     return { x: box.x + DEFAULT_ORIGIN + point.x, y: box.y + DEFAULT_ORIGIN + point.y };
   }
 
+  // The colour of the screen pixel at page coordinates (what the canvas drew
+  // there: Pixi's drawing is not in the DOM), as [r, g, b].
+  async pixel(at: { x: number; y: number }): Promise<[number, number, number]> {
+    const shot = await this.page.screenshot({
+      clip: { x: Math.round(at.x) - 1, y: Math.round(at.y) - 1, width: 3, height: 3 },
+    });
+    return this.page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d") as CanvasRenderingContext2D;
+      context.drawImage(image, 0, 0);
+      const [r = 0, g = 0, b = 0] = context.getImageData(
+        Math.floor(image.width / 2),
+        Math.floor(image.height / 2),
+        1,
+        1,
+      ).data;
+      return [r, g, b] as [number, number, number];
+    }, shot.toString("base64"));
+  }
+
   // A drag between two world points (see `world`).
   async dragWorld(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
     const start = await this.world(from);

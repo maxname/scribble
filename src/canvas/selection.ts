@@ -1,5 +1,13 @@
 // Pure helpers for multi-selection, in world coordinates.
-import { type Box, type CanvasNode, nodeBounds, normalizeBox, type Point, snap } from "./geometry";
+import {
+  type Box,
+  type CanvasNode,
+  linePath,
+  nodeBounds,
+  normalizeBox,
+  type Point,
+  snap,
+} from "./geometry";
 
 // The marquee box spanned by a drag (any direction).
 export function marqueeBox(from: Point, to: Point): Box {
@@ -18,6 +26,57 @@ export function nodesInBox<T extends CanvasNode>(nodes: readonly T[], box: Box):
       b.y + b.height <= box.y + box.height
     );
   });
+}
+
+// Nodes any part of which lies in the marquee (with ⌥/Alt held): a line by
+// its path, anything else by its box. Containers — frames, zones, lanes —
+// still only when they lie in it whole, so a marquee drawn inside one does
+// not grab it.
+export function nodesTouchingBox<T extends CanvasNode>(nodes: readonly T[], box: Box): T[] {
+  const whole = new Set(nodesInBox(nodes, box));
+  return nodes.filter((node) => {
+    if (whole.has(node)) return true;
+    if (node.type === "frame" || node.type === "zone" || node.type === "lanes") return false;
+    if (node.type === "line") {
+      const path = linePath(node);
+      return path.some((a, i) => {
+        const b = path[i + 1];
+        return b !== undefined && segmentTouchesBox(a, b, box);
+      });
+    }
+    return overlapsBox(nodeBounds(node), box);
+  });
+}
+
+function overlapsBox(a: Box, b: Box): boolean {
+  return (
+    a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
+  );
+}
+
+// Whether the segment a–b passes through the box (Liang–Barsky clipping).
+function segmentTouchesBox(a: Point, b: Point, box: Box): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let from = 0;
+  let to = 1;
+  const edges: [number, number][] = [
+    [-dx, a.x - box.x],
+    [dx, box.x + box.width - a.x],
+    [-dy, a.y - box.y],
+    [dy, box.y + box.height - a.y],
+  ];
+  for (const [p, q] of edges) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const t = q / p;
+      if (p < 0) from = Math.max(from, t);
+      else to = Math.min(to, t);
+      if (from > to) return false;
+    }
+  }
+  return true;
 }
 
 export function unionBounds(boxes: readonly Box[]): Box | null {

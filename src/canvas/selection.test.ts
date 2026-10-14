@@ -4,6 +4,7 @@ import {
   groupDelta,
   marqueeBox,
   nodesInBox,
+  nodesTouchingBox,
   toggled,
   translateNode,
   unionBounds,
@@ -36,6 +37,34 @@ describe("marquee selection", () => {
     const box = { x: 90, y: 90, width: 120, height: 60 };
     expect(nodesInBox([zone, inner, half, line], box).map((n) => n.id)).toEqual(["inner"]);
     expect(nodesInBox([line], { x: -1, y: 60, width: 70, height: 40 })).toEqual([line]);
+  });
+
+  it("with ⌥/Alt takes whatever the marquee touches", () => {
+    const inner = rect("inner", 100, 100);
+    const half = rect("half", 190, 100, 40, 32);
+    const away = rect("away", 300, 300);
+    const box = { x: 90, y: 90, width: 120, height: 60 };
+    expect(nodesTouchingBox([inner, half, away], box).map((n) => n.id)).toEqual(["inner", "half"]);
+  });
+
+  it("takes a line by its path, not by its box", () => {
+    // The diagonal from (64, 64) to (0, 96): its box holds (2, 66), its path
+    // does not pass there.
+    expect(nodesTouchingBox([line], { x: 0, y: 64, width: 4, height: 4 })).toEqual([]);
+    expect(nodesTouchingBox([line], { x: 30, y: 78, width: 4, height: 4 })).toEqual([line]);
+    const bent: LineNode = { ...line, id: "bent", points: [{ x: 64, y: 96 }] };
+    expect(nodesTouchingBox([bent], { x: 60, y: 80, width: 8, height: 4 })).toEqual([bent]);
+  });
+
+  it("takes containers only when whole inside, as without ⌥", () => {
+    const frame: ShapeNode = { ...rect("frame", 0, 0, 400, 300), type: "frame" };
+    const zone: ShapeNode = { ...rect("zone", 0, 0, 200, 200), type: "zone" };
+    const inner = rect("inner", 100, 100);
+    const box = { x: 90, y: 90, width: 60, height: 60 };
+    expect(nodesTouchingBox([frame, zone, inner], box).map((n) => n.id)).toEqual(["inner"]);
+    expect(
+      nodesTouchingBox([zone], { x: -10, y: -10, width: 300, height: 300 }).map((n) => n.id),
+    ).toEqual(["zone"]);
   });
 });
 

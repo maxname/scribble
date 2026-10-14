@@ -226,6 +226,7 @@ import {
   groupDelta,
   marqueeBox,
   nodesInBox,
+  nodesTouchingBox,
   toggled,
   translateNode,
   unionBounds,
@@ -423,8 +424,15 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
-  // The topmost selected block's links: how many, and their bundle.
-  bundle: { settings: BundleSettings | null; links: number } | null;
+  // The links the selection can bundle — a selected block's, or those of
+  // the block every selected line is on (`block`: its name; `viaLines`) —:
+  // how many, and their bundle.
+  bundle: {
+    settings: BundleSettings | null;
+    links: number;
+    block: string;
+    viaLines: boolean;
+  } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -678,7 +686,15 @@ type Interaction =
       // started from (drawn as a ghost).
       guides?: GuideSnap | null;
     }
-  | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // `touch` (⌥/Alt held): whatever the marquee touches, not only what lies in it.
+  | {
+      kind: "marquee";
+      pointerId: number;
+      start: Point;
+      current: Point;
+      base: string[];
+      touch: boolean;
+    }
   // Dragging a mind map's branch to another parent (a click picks it).
   | { kind: "mindDrag"; pointerId: number; id: string; item: string; start: Point; current: Point }
   // Pulling a new message from a lifeline of the selected sequence diagram.
@@ -788,6 +804,8 @@ export class CanvasEditor {
   private shapeKind: ShapeKind = "database";
   private frameType: FrameType = "schema";
   private lastPointer: Point | null = null;
+  // Whether the pointer is over the canvas (`lastPointer` stays after it left).
+  private pointerInside = false;
   // The groups entered by double-clicking, outermost first (groups.ts);
   // empty: clicks pick whole groups.
   private context: string[] = [];
@@ -1241,6 +1259,7 @@ export class CanvasEditor {
   zoomBy(factor: number): void {
     const { width, height } = this.host.getBoundingClientRect();
     this.camera = zoomAt(this.camera, { x: width / 2, y: height / 2 }, factor);
+    this.refreshHover();
     this.render();
     this.emit();
   }
@@ -1549,6 +1568,7 @@ export class CanvasEditor {
   }
 
   private readonly onPointerLeave = (): void => {
+    this.pointerInside = false;
     this.publishCursor(null);
     if (this.plus) {
       this.plus = null;
@@ -2393,21 +2413,55 @@ export class CanvasEditor {
     return resolveColor(line?.style.strokeColor ?? "ink", false);
   }
 
-  private bundleInfo(node: StyledNode): Selection["bundle"] {
-    if (!this.plusBlock(node.id)) return null;
-    const links = this.nodes.filter(
+  // How many links a block has (lines with one end on it).
+  private linkCount(id: string): number {
+    return this.nodes.filter(
       (line) =>
         line.type === "line" &&
-        (line.startBinding?.nodeId === node.id) !== (line.endBinding?.nodeId === node.id),
+        (line.startBinding?.nodeId === id) !== (line.endBinding?.nodeId === id),
     ).length;
-    if (links < 2 && !(node.type !== "line" && node.bundle)) return null;
-    return { settings: node.type !== "line" ? (node.bundle ?? null) : null, links };
   }
 
-  // The selected block's links laid along a shared route (null: apart).
+  // The block whose links the selection bundles: a selected block, or the
+  // block every selected line has an end on (when they share both ends, the
+  // one with more links).
+  private bundleTarget(): (StyledNode & ShapeNode) | null {
+    const nodes = this.selectedNodes();
+    const [first] = nodes;
+    if (!first) return null;
+    if (nodes.length === 1 && first.type !== "line") return this.plusBlock(first.id);
+    let common: string[] | null = null;
+    for (const node of nodes) {
+      if (node.type !== "line") return null;
+      const ends = [node.startBinding?.nodeId, node.endBinding?.nodeId].filter(
+        (id): id is string => id !== undefined,
+      );
+      common = common === null ? ends : common.filter((id) => ends.includes(id));
+    }
+    const blocks = (common ?? []).flatMap((id) => this.plusBlock(id) ?? []);
+    return blocks.reduce<(StyledNode & ShapeNode) | null>(
+      (best, block) => (!best || this.linkCount(block.id) > this.linkCount(best.id) ? block : best),
+      null,
+    );
+  }
+
+  private bundleInfo(): Selection["bundle"] {
+    const node = this.bundleTarget();
+    if (!node) return null;
+    const links = this.linkCount(node.id);
+    if (links < 2 && !node.bundle) return null;
+    return {
+      settings: node.bundle ?? null,
+      links,
+      block: layerName(node),
+      viaLines: this.selectedNodes().some((selected) => selected.type === "line"),
+    };
+  }
+
+  // The links of the selection's block laid along a shared route (null: apart).
   setBundle(patch: Partial<BundleSettings> | null): void {
-    const node = this.selectedNode();
-    if (!node || node.type === "line" || this.locked) return;
+    const node = this.bundleTarget();
+    if (!node || this.locked) return;
     const next =
       patch === null
         ? null
@@ -4772,7 +4826,7 @@ export class CanvasEditor {
             flowStep: this.flowStepInfo(top),
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
-            bundle: this.bundleInfo(top),
+            bundle: this.bundleInfo(),
             canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
@@ -6325,8 +6379,10 @@ export class CanvasEditor {
       const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
       this.overlay
         .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
-        .fill({ color: this.ring, alpha: 0.08 })
-        .stroke({ width: SELECTION_WIDTH, color: this.ring });
+        .fill({ color: this.ring, alpha: 0.08 });
+      // Taking what it touches (⌥/Alt): dashed.
+      if (interaction.touch) this.dashScreenBox(box, 0, 0, this.ring, SELECTION_WIDTH);
+      else this.overlay.stroke({ width: SELECTION_WIDTH, color: this.ring });
     }
   }
 
@@ -7304,6 +7360,7 @@ export class CanvasEditor {
           start: world,
           current: world,
           base,
+          touch: event.altKey,
         };
         this.emit();
       }
@@ -7334,6 +7391,7 @@ export class CanvasEditor {
     const screen = this.localPoint(event);
     const world = screenToWorld(this.camera, screen);
     this.lastPointer = screen;
+    this.pointerInside = true;
     this.publishCursor(world);
     this.shiftDown = event.shiftKey;
     const interaction = this.interaction;
@@ -7508,21 +7566,8 @@ export class CanvasEditor {
       }
       case "marquee": {
         interaction.current = world;
-        const inside = nodesInBox(this.nodes, marqueeBox(interaction.start, world));
-        const ids = [...interaction.base];
-        // A node in a group brings the whole group.
-        for (const node of inside) {
-          const context = inContext(chainOf(node), this.context) ? this.context : [];
-          for (const id of unitIds(this.nodes, node, context)) {
-            if (!ids.includes(id)) {
-              ids.push(id);
-            }
-          }
-        }
-        // A frame and its content: the frame alone (it takes its content along).
-        this.selectedIds = outermost(this.tree, ids);
-        this.render();
-        this.emit();
+        interaction.touch = event.altKey;
+        this.marqueeSelect(interaction);
         return;
       }
       case "scale": {
@@ -7715,8 +7760,50 @@ export class CanvasEditor {
       const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY;
       this.camera = panBy(this.camera, -dx, -dy);
     }
+    this.refreshHover();
     this.render();
   };
+
+  // The view moved under a pointer that stayed: what it is over now (the
+  // «+» of the block it was over must not stay behind).
+  private refreshHover(): void {
+    const at = this.pointerInside ? this.lastPointer : null;
+    if (!at || this.interaction.kind !== "idle") return;
+    this.updateCursor(at);
+    this.updatePlus(at);
+    this.updateAddPort(at);
+  }
+
+  // ⌥/Alt pressed or let go while a marquee is drawn: it switches between
+  // taking what lies in it and what it touches.
+  private touchMarquee(touch: boolean): boolean {
+    const interaction = this.interaction;
+    if (interaction.kind !== "marquee") return false;
+    interaction.touch = touch;
+    this.marqueeSelect(interaction);
+    return true;
+  }
+
+  // The marquee's selection: what lies in it (with ⌥/Alt: what it touches),
+  // a group whole, a frame without its content.
+  private marqueeSelect(interaction: Extract<Interaction, { kind: "marquee" }>): void {
+    const box = marqueeBox(interaction.start, interaction.current);
+    const inside = (interaction.touch ? nodesTouchingBox : nodesInBox)(this.nodes, box);
+    const ids = [...interaction.base];
+    // A node in a group brings the whole group.
+    for (const node of inside) {
+      const context = inContext(chainOf(node), this.context) ? this.context : [];
+      for (const id of unitIds(this.nodes, node, context)) {
+        if (!ids.includes(id)) {
+          ids.push(id);
+        }
+      }
+    }
+    // A frame and its content: the frame alone (it takes its content along).
+    this.selectedIds = outermost(this.tree, ids);
+    this.render();
+    this.emit();
+  }
 
   private readonly onDoubleClick = (event: MouseEvent): void => {
     if (this.locked || this.tool !== "select") {
@@ -7803,6 +7890,7 @@ export class CanvasEditor {
       return;
     }
     if (!["Meta", "Control", "Shift", "Alt"].includes(event.key)) this.clearAgentMarks();
+    if (event.key === "Alt" && this.touchMarquee(true)) return;
     if (!event.metaKey && !event.ctrlKey && this.mindKey(event)) return;
     // Letters whatever the keyboard layout (R is R on a Russian one too).
     const letter = shortcutKey(event);
@@ -7960,6 +8048,7 @@ export class CanvasEditor {
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     this.shiftDown = event.shiftKey;
+    if (event.key === "Alt") this.touchMarquee(false);
     if (event.code === "Space") {
       this.spaceDown = false;
       this.updateCursor();
