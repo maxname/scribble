@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { memoryLimiter } from "../agent/limits.ts";
+import { type AgentLimiter, type AgentLimits, memoryLimiter } from "../agent/limits.ts";
 import type { ChatRequest } from "../agent/llm.ts";
-import { LlmError } from "../agent/llm.ts";
+import { LlmError, MAX_OUTPUT_TOKENS } from "../agent/llm.ts";
 import type { Role } from "../permissions.ts";
 import { createApp } from "./app.ts";
 import type { AgentDeps } from "./routes/agent.ts";
@@ -477,26 +477,134 @@ describe("agent routes", () => {
       expect((await request("POST", PATH, ask)).status).toBe(200);
     });
 
-    it("counts the tokens against the project's day and logs each request", async () => {
-      const info = vi.mocked(console.info);
+    // A limiter that remembers what each request reserved and settled at.
+    const recorded = (limits: AgentLimits) => {
+      const inner = memoryLimiter(limits);
+      const reserved: number[] = [];
+      const settled: number[] = [];
+      const limiter: AgentLimiter = {
+        async acquire(userId, projectId, tokens) {
+          const slot = await inner.acquire(userId, projectId, tokens);
+          if (!slot.ok) return slot;
+          reserved.push(tokens);
+          return {
+            ok: true,
+            settle: async (used) => {
+              settled.push(used);
+              await slot.settle(used);
+            },
+          };
+        },
+      };
+      return { limiter, reserved, settled };
+    };
+
+    it("reserves the question's tokens and the answer's cap before asking the vendor", async () => {
+      const { limiter, reserved } = recorded(UNLIMITED);
+      let seen: ChatRequest | undefined;
+      let reservedFirst = false;
       const request = setup(
         "viewer",
         fakeAgent(
-          async function* ({ onUsage }) {
-            onUsage?.({ input: 80 });
+          async function* (req) {
+            seen = req;
+            reservedFirst = reserved.length === 1;
             yield "Да.";
-            onUsage?.({ input: 80, output: 30 });
           },
-          { limiter: memoryLimiter({ ...UNLIMITED, dailyTokens: 100 }) },
+          { limiter },
         ),
       );
       await (await request("POST", PATH, ask)).text();
+      expect(reservedFirst).toBe(true);
+      // ~3 characters a token of the instructions and the question.
+      const input = Math.ceil(((seen?.system.length ?? 0) + "Что тут?".length) / 3);
+      expect(reserved).toEqual([input + MAX_OUTPUT_TOKENS]);
+    });
+
+    it("never lets questions at once spend more than the project's day", async () => {
+      const info = vi.mocked(console.info);
+      const { limiter, reserved, settled } = recorded({ ...UNLIMITED, dailyTokens: 20_000 });
+      let finish: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const agent = fakeAgent(
+        async function* ({ onUsage }) {
+          onUsage?.({ input: 80 });
+          await held;
+          yield "Да.";
+          onUsage?.({ input: 80, output: 30 });
+        },
+        { limiter },
+      );
+      const ann = setup("viewer", agent);
+      const bob = setup("editor", agent, { id: "b", name: "b", email: "b@x" });
+      const first = await ann("POST", PATH, ask);
+      // One answer's reservation fits the day, two do not: the second
+      // member is turned away while the first answer runs, though nothing
+      // is spent yet.
+      expect(reserved[0]).toBeGreaterThan(10_000);
+      expect(reserved[0]).toBeLessThanOrEqual(20_000);
+      expect(await refusal(await bob("POST", PATH, ask))).toMatchObject({
+        status: 429,
+        error: { code: "agent_budget_exhausted", details: { limit: 20_000 } },
+      });
+      finish();
+      expect(await lines(first)).toEqual([{ delta: "Да." }, { done: true }]);
+      // Settled at what the vendor reported; the rest is given back.
+      expect(settled).toEqual([110]);
       expect(info).toHaveBeenCalledWith(
         `agent request: project=${PID} user=u provider=anthropic model=m input=80 output=30`,
       );
+      expect((await bob("POST", PATH, ask)).status).toBe(200);
+    });
+
+    it("charges the estimate when the answer fails, is cut short or is stopped", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { limiter, reserved, settled } = recorded(UNLIMITED);
+      const request = setup(
+        "viewer",
+        fakeAgent(
+          async function* () {
+            yield "x".repeat(300);
+            throw new LlmError(529, "Overloaded");
+          },
+          { limiter },
+        ),
+      );
+      await (await request("POST", PATH, ask)).text();
+      // The input as reserved, the output from what streamed.
+      expect(settled).toEqual([(reserved[0] ?? 0) - MAX_OUTPUT_TOKENS + 100]);
+    });
+
+    it("leaves the reservation counted when settling fails", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const inner = memoryLimiter({ ...UNLIMITED, dailyTokens: 20_000 });
+      const limiter: AgentLimiter = {
+        async acquire(userId, projectId, tokens) {
+          const slot = await inner.acquire(userId, projectId, tokens);
+          return slot.ok
+            ? {
+                ok: true,
+                settle: async () => {
+                  throw new Error("redis is down");
+                },
+              }
+            : slot;
+        },
+      };
+      const request = setup("viewer", fakeAgent(answered, { limiter }));
+      expect(await lines(await request("POST", PATH, ask))).toEqual([
+        { delta: "Да." },
+        { done: true },
+      ]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("agent usage not settled"),
+        expect.any(Error),
+      );
       expect(await refusal(await request("POST", PATH, ask))).toMatchObject({
         status: 429,
-        error: { code: "agent_budget_exhausted", details: { limit: 100 } },
+        error: { code: "agent_budget_exhausted" },
       });
     });
 
@@ -517,6 +625,7 @@ describe("agent routes", () => {
 
     it("stops an answer that takes too long", async () => {
       let aborted = false;
+      const { limiter, reserved, settled } = recorded(UNLIMITED);
       const request = setup(
         "viewer",
         fakeAgent(
@@ -529,7 +638,7 @@ describe("agent routes", () => {
               }),
             );
           },
-          { maxStreamMs: 20 },
+          { maxStreamMs: 20, limiter },
         ),
       );
       expect(await lines(await request("POST", PATH, ask))).toEqual([
@@ -537,6 +646,8 @@ describe("agent routes", () => {
         { error: { code: "agent_timeout", message: expect.any(String) } },
       ]);
       expect(aborted).toBe(true);
+      // Counted all the same: the input as reserved, the output streamed.
+      expect(settled).toEqual([(reserved[0] ?? 0) - MAX_OUTPUT_TOKENS + 1]);
     });
   });
 });

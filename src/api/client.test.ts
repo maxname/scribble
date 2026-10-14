@@ -128,6 +128,18 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains the projects a user may own", () => {
+    expect(localizeApiError(409, "project_limit", "x", { limit: 1000 })).toBe(
+      "Вы уже владеете 1000 проектами — больше нельзя. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.",
+    );
+    expect(localizeApiError(409, "project_limit", "x", { limit: 1 })).toBe(
+      "Вы уже владеете 1 проектом — больше нельзя. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.",
+    );
+    expect(localizeApiError(409, "project_limit", "x")).toBe(
+      "Вы уже владеете предельным числом проектов. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.",
+    );
+  });
+
   it("explains busy and oversized project exports", () => {
     expect(localizeApiError(429, "busy", "too many project exports at once")).toBe(
       "Сервер сейчас занят другими импортами и экспортами проектов. Попробуйте через минуту.",

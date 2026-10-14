@@ -14,7 +14,7 @@ import {
   listConversations,
   saveConversation,
 } from "./agent.ts";
-import { createAsset, deleteAsset, getAssetFile, listAssets } from "./assets.ts";
+import { createAsset, deleteAsset, getAssetFile, listAssets, MAX_ASSETS } from "./assets.ts";
 import { createColor, deleteColor, listColors } from "./colors.ts";
 import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
 import { StoreError } from "./errors.ts";
@@ -113,6 +113,38 @@ describe("projects", () => {
     expect((await listProjects(pool, outsider.id)).map((p) => p.id)).not.toContain(project.id);
     expect(await getProject(pool, project.id, outsider.id)).toBeNull();
     expect(await getProject(pool, project.id, owner.id)).toMatchObject({ role: "owner" });
+  });
+
+  it("caps the projects a user owns, also when creating them at once", async () => {
+    const owner = await newUser();
+    const limit = { maxOwned: 3 };
+    await createProject(pool, owner.id, "One", limit);
+    // Five at once for the last two places.
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, (_, i) => createProject(pool, owner.id, `P${i}`, limit)),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({ code: "project_limit", details: { limit: 3 } });
+      }
+    }
+    expect(await listProjects(pool, owner.id)).toHaveLength(3);
+    // Others' projects they are only a member of do not count; 0 is no limit.
+    const other = await newUser();
+    const { project } = await createProject(pool, other.id, "Theirs");
+    await changeMember(
+      pool,
+      project.id,
+      { type: "add", userId: owner.id, role: "editor" },
+      other.id,
+    );
+    const owned = (await listProjects(pool, owner.id)).filter((p) => p.role === "owner");
+    expect(owned).toHaveLength(3);
+    await deleteProject(pool, owned[0]?.id ?? "");
+    expect((await createProject(pool, owner.id, "Again", limit)).project.role).toBe("owner");
+    await createProject(pool, owner.id, "Unlimited", { maxOwned: 0 });
+    await expectStoreError(createProject(pool, owner.id, "Over", limit), "project_limit");
   });
 
   it("renames a project", async () => {
@@ -491,6 +523,26 @@ describe("project import", () => {
     expect(rows).toEqual([]);
   });
 
+  it("counts against the projects the importer may own", async () => {
+    const owner = await newUser();
+    await createProject(pool, owner.id, "One");
+    await expect(
+      importProject(
+        pool,
+        owner.id,
+        file(),
+        "Q4",
+        () => {},
+        () => false,
+        { maxOwned: 1 },
+      ),
+    ).rejects.toMatchObject({ code: "project_limit" });
+    const { rows } = await pool.query("select name from projects where created_by = $1", [
+      owner.id,
+    ]);
+    expect(rows).toEqual([{ name: "One" }]);
+  });
+
   it("leaves nothing behind when cancelled", async () => {
     const owner = await newUser();
     let calls = 0;
@@ -601,6 +653,34 @@ describe("image library (assets)", () => {
     expect(await deleteAsset(pool, other.id, asset.id)).toBe(false);
     expect(await deleteAsset(pool, project.id, asset.id)).toBe(true);
     expect(await listAssets(pool, project.id)).toEqual([]);
+  });
+
+  it("never lets uploads at once go past the cap", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    await pool.query(
+      `insert into assets (project_id, name, mime, data, size, created_by)
+       select $1, 'i' || n || '.png', 'image/png', $2, $3, $4 from generate_series(1, $5) n`,
+      [project.id, Buffer.from(png), png.length, owner.id, MAX_ASSETS - 2],
+    );
+    // Ten uploads at once for the last two places.
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, i) =>
+        createAsset(pool, project.id, `late${i}.png`, "image/png", png, owner.id),
+      ),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({ code: "asset_limit" });
+      }
+    }
+    expect(await listAssets(pool, project.id)).toHaveLength(MAX_ASSETS);
+    // A project that does not exist is not found.
+    await expectStoreError(
+      createAsset(pool, randomUUID(), "x.png", "image/png", png, owner.id),
+      "not_found",
+    );
   });
 });
 

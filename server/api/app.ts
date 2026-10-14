@@ -7,6 +7,7 @@ import { MAX_PROJECT_FILE_BYTES } from "../../shared/project-file.ts";
 import { MAX_ASSET_BYTES } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
 import { StoreError } from "../db/errors.ts";
+import type { WorkerConfig } from "../worker.ts";
 import type { CollabNotifier, Env } from "./context.ts";
 import { type ErrorBody, HttpError, STORE_ERROR_STATUS, unauthorized } from "./errors.ts";
 import { AGENT_BODY_LIMIT, type AgentDeps, registerAgentRoutes } from "./routes/agent.ts";
@@ -27,6 +28,8 @@ export interface AppDeps {
   corsOrigins: readonly string[];
   // Absent when the administrator has not configured the agent.
   agent?: AgentDeps;
+  // Project file imports and exports (DEFAULT_WORKERS when absent).
+  workers?: WorkerConfig;
 }
 
 // Request bodies are capped at 1 MB, whatever the route does with them (a
@@ -72,7 +75,7 @@ function toHttpError(error: unknown): HttpError {
     return new HttpError(400, "validation", error.message, { field: error.field });
   }
   if (error instanceof StoreError) {
-    return new HttpError(STORE_ERROR_STATUS[error.code], error.code, error.message);
+    return new HttpError(STORE_ERROR_STATUS[error.code], error.code, error.message, error.details);
   }
   if (error instanceof HTTPException) {
     return new HttpError(error.status === 404 ? 404 : 400, "bad_request", error.message);
@@ -80,7 +83,7 @@ function toHttpError(error: unknown): HttpError {
   return new HttpError(500, "internal", "internal server error");
 }
 
-export function createApp({ verifyToken, store, notifier, corsOrigins, agent }: AppDeps) {
+export function createApp({ verifyToken, store, notifier, corsOrigins, agent, workers }: AppDeps) {
   const app = new Hono<Env>();
 
   // Before auth, so CORS preflight requests are answered without a token.
@@ -120,7 +123,7 @@ export function createApp({ verifyToken, store, notifier, corsOrigins, agent }: 
   app.use("/api/*", defaultBodyLimit());
 
   const deps = { store, notifier };
-  registerProjectRoutes(app, deps);
+  registerProjectRoutes(app, { ...deps, ...(workers && { workers }) });
   registerMemberRoutes(app, deps);
   registerPageRoutes(app, deps);
   registerComponentRoutes(app, deps);

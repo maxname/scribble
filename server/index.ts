@@ -121,12 +121,17 @@ if (config.agent) {
   );
 }
 
+console.log(
+  `project files: ${config.workers.maxConcurrent} import(s) or export(s) at once, ${config.workers.heapMb} MB of heap each`,
+);
+
 const app = createApp({
   verifyToken: async (token) => (await verifyToken(token)).user,
-  store: createPgStore(pool),
+  store: createPgStore(pool, { maxOwned: config.maxProjectsPerUser }),
   notifier,
   corsOrigins: config.api.corsOrigins,
   ...(agent && { agent }),
+  workers: config.workers,
 });
 const api = serve({ fetch: app.fetch, hostname: config.api.host, port: config.api.port }, (info) =>
   console.log(`REST API: http://${config.api.host}:${info.port}/api`),

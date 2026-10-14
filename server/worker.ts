@@ -17,6 +17,30 @@ export interface WorkerLimits {
   heapMb: number;
 }
 
+// How project files are read and built off the main thread (import.ts,
+// export.ts): each in a worker of its own, `heapMb` of JS heap at most, and
+// `maxConcurrent` of them — imports and exports together — at once per
+// process (config.ts: WORKER_HEAP_MB, MAX_CONCURRENT_PROJECT_FILES).
+export interface WorkerConfig {
+  heapMb: number;
+  maxConcurrent: number;
+}
+
+// Sized for the server's default memory limit (768 Mi in the Helm chart).
+// The heap bounds the JS objects only: the bytes a worker reads and writes
+// (the file, its unpacked pages, the page documents, the zip) live outside
+// it. Measured at the bounds (a page document or page file of 32 MB, 20 000
+// nodes): exporting such a page takes up to ~190 MB of heap for long texts
+// and ~250 MB for many short rich-text runs, the process peaking ~650 MB
+// above its own; importing one such page takes < 128 MB of heap, four of
+// them (128 MB of pages) fit in 256 MB with the process ~600 MB above its
+// own, and more is refused as unpacked_too_large (the import's bounds, 32 MB
+// a page and 256 MB in all, would need ~384 MB of heap and ~1 GB of
+// process). So one at a time with 256 MB fits a 768 Mi pod beside the
+// server (~100–150 MB); each more at once needs ~700 MB more. Heaps far
+// below 128 MB may abort the whole process instead of the worker.
+export const DEFAULT_WORKERS: WorkerConfig = { heapMb: 256, maxConcurrent: 1 };
+
 // Runs `script` in a worker thread with `data` as its workerData and
 // resolves with the one message it posts, so CPU-bound work never blocks this
 // process (it also serves the collab WebSockets). `transfer`: buffers in

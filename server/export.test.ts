@@ -8,14 +8,9 @@ import {
   projectManifestSchema,
   summarizeProjectFile,
 } from "../shared/project-file.ts";
-import {
-  buildProjectFile,
-  claimExportSlot,
-  MAX_CONCURRENT_EXPORTS,
-  packProjectFile,
-  type StoredExport,
-} from "./export.ts";
+import { buildProjectFile, packProjectFile, type StoredExport } from "./export.ts";
 import { nodesState, stateNodes } from "./page-doc.ts";
+import { slots } from "./worker.ts";
 
 describe("buildProjectFile", () => {
   it("writes a manifest, page files and icons that read back", () => {
@@ -165,16 +160,17 @@ describe("packProjectFile", () => {
   }, 60_000);
 });
 
-describe("claimExportSlot", () => {
-  it("lets a few exports run at once and frees a place once", () => {
-    const held = Array.from({ length: MAX_CONCURRENT_EXPORTS }, () => claimExportSlot());
+describe("slots", () => {
+  it("lets a few jobs run at once and frees a place once", () => {
+    const claim = slots(2);
+    const held = [claim(), claim()];
     expect(held.every((release) => release !== null)).toBe(true);
-    expect(claimExportSlot()).toBeNull();
+    expect(claim()).toBeNull();
     held[0]?.();
     held[0]?.();
-    const next = claimExportSlot();
+    const next = claim();
     expect(next).not.toBeNull();
-    expect(claimExportSlot()).toBeNull();
+    expect(claim()).toBeNull();
     for (const release of [...held, next]) release?.();
   });
 });

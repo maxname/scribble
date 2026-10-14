@@ -3,6 +3,16 @@
 // — and the tokens per project and day (UTC). The limiter is shared by the
 // server's replicas through Redis; the in-memory one is for tests and a
 // single process. 0 in a limit: no limit.
+//
+// The day's budget is in tokens (input + output, as the vendor counts them),
+// not money: what a token costs depends on the model and the vendor, so the
+// bill itself is bounded by a spending limit set at the vendor. It is a hard
+// budget: a request reserves what it may use at most (its input, estimated,
+// and the answer's cap) before the vendor is asked, so requests at once
+// never share the same rest of the day; when it ends, what it used replaces
+// the reservation. A request whose server died never settles: its
+// reservation stays counted (what the vendor billed for it is unknown, the
+// reservation is its most); only its slot is freed, when its lease ends.
 
 export interface AgentLimits {
   // Requests per user in any 60 seconds.
@@ -29,15 +39,23 @@ export interface Refusal {
   limit: number;
 }
 
-export type Acquired = { ok: true; release(): Promise<void> } | Refusal;
+// A request's place within the limits, its tokens reserved.
+export interface Slot {
+  ok: true;
+  // The request is over, having used `tokens` (input + output): they replace
+  // its reservation on the day it was made (the rest is given back, or more
+  // is charged) and the slot is freed. Only the first call counts.
+  settle(tokens: number): Promise<void>;
+}
+
+export type Acquired = Slot | Refusal;
 
 export interface AgentLimiter {
-  // Takes a slot for a request by `userId` on `projectId`, or says why not.
-  // The slot is held until `release` (or its lease ends, if the process
-  // holding it died).
-  acquire(userId: string, projectId: string): Promise<Acquired>;
-  // Counts the tokens a request used against the project's day.
-  spend(projectId: string, tokens: number): Promise<void>;
+  // Takes a slot for a request by `userId` on `projectId` and reserves
+  // `tokens` of the project's day for it, or says why not (a reservation the
+  // rest of the day cannot hold: agent_budget_exhausted). The slot is held
+  // until `settle` (or until its lease ends, if the process holding it died).
+  acquire(userId: string, projectId: string, tokens: number): Promise<Acquired>;
 }
 
 export interface LimiterOptions {
@@ -48,6 +66,9 @@ export interface LimiterOptions {
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+// A day's tokens are kept a day longer than their day (clocks of replicas
+// differ; an answer started before midnight settles after it).
+const TOKENS_TTL_MS = 2 * DAY;
 // The longest answer is cut at 5 minutes (routes/agent.ts); a slot is
 // given back a minute after that at the latest.
 export const DEFAULT_LEASE_MS = 6 * MINUTE;
@@ -58,26 +79,33 @@ const BUSY_RETRY_S = 5;
 const dayOf = (now: number) => new Date(now).toISOString().slice(0, 10);
 const untilTomorrow = (now: number) => DAY - (now % DAY);
 const seconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
+// Tokens as a whole number ≥ 0.
+const whole = (tokens: number) => (Number.isFinite(tokens) && tokens > 0 ? Math.ceil(tokens) : 0);
 
 export function memoryLimiter(
   limits: AgentLimits,
   { now = Date.now, leaseMs = DEFAULT_LEASE_MS }: LimiterOptions = {},
 ): AgentLimiter {
   // Each user's requests (when) and streams (until when), each project's
-  // tokens by day.
+  // tokens by day (spent and reserved).
   const requests = new Map<string, number[]>();
   const streams = new Map<string, Map<symbol, number>>();
-  const spent = new Map<string, number>();
+  const counted = new Map<string, number>();
   return {
-    async acquire(userId, projectId) {
+    async acquire(userId, projectId, tokens) {
       const time = now();
-      const used = spent.get(`${projectId}:${dayOf(time)}`) ?? 0;
-      if (limits.dailyTokens > 0 && used >= limits.dailyTokens) {
+      const reserve = whole(tokens);
+      const today = dayOf(time);
+      for (const key of counted.keys()) if (!key.endsWith(today)) counted.delete(key);
+      const key = `${projectId}:${today}`;
+      const used = counted.get(key) ?? 0;
+      const daily = limits.dailyTokens;
+      if (daily > 0 && (used >= daily || used + reserve > daily)) {
         return {
           ok: false,
           code: "agent_budget_exhausted",
           retryAfter: seconds(untilTomorrow(time)),
-          limit: limits.dailyTokens,
+          limit: daily,
         };
       }
       const recent = (requests.get(userId) ?? []).filter((at) => at > time - MINUTE);
@@ -104,18 +132,19 @@ export function memoryLimiter(
       recent.push(time);
       const slot = Symbol();
       open.set(slot, time + leaseMs);
+      counted.set(key, used + reserve);
+      let settled = false;
       return {
         ok: true,
-        release: async () => {
+        settle: async (spent) => {
+          if (settled) return;
+          settled = true;
           open.delete(slot);
+          // Its day may be over and forgotten.
+          const before = counted.get(key);
+          if (before !== undefined) counted.set(key, Math.max(0, before - reserve + whole(spent)));
         },
       };
-    },
-    async spend(projectId, tokens) {
-      const today = dayOf(now());
-      for (const key of spent.keys()) if (!key.endsWith(today)) spent.delete(key);
-      const key = `${projectId}:${today}`;
-      spent.set(key, (spent.get(key) ?? 0) + tokens);
     },
   };
 }
@@ -126,18 +155,21 @@ export interface RedisScripts {
   eval(script: string, numKeys: number, ...args: (string | number)[]): Promise<unknown>;
 }
 
-// One script checks all three limits and takes the slot, so replicas never
-// both take the last one. KEYS: the user's requests (sorted set: request id
-// by time), the user's streams (request id by lease end), the project's
-// tokens today. ARGV: now, request id, per minute, at once, tokens a day,
-// lease (ms), ms until tomorrow. Answers {code, retry after ms, limit}.
+// One script checks all three limits, takes the slot and reserves the
+// tokens, so replicas never both take the last one. KEYS: the user's
+// requests (sorted set: request id by time), the user's streams (request id
+// by lease end), the project's tokens today (spent and reserved). ARGV: now,
+// request id, per minute, at once, tokens a day, lease (ms), ms until
+// tomorrow, tokens to reserve. Answers {code, retry after ms, limit}.
 const ACQUIRE = `
 local now = tonumber(ARGV[1])
 local perMinute = tonumber(ARGV[3])
 local maxConcurrent = tonumber(ARGV[4])
 local dailyTokens = tonumber(ARGV[5])
 local lease = tonumber(ARGV[6])
-if dailyTokens > 0 and tonumber(redis.call('GET', KEYS[3]) or '0') >= dailyTokens then
+local reserve = tonumber(ARGV[8])
+local used = tonumber(redis.call('GET', KEYS[3]) or '0')
+if dailyTokens > 0 and (used >= dailyTokens or used + reserve > dailyTokens) then
   return {'agent_budget_exhausted', tonumber(ARGV[7]), dailyTokens}
 end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ${MINUTE})
@@ -153,15 +185,23 @@ redis.call('ZADD', KEYS[1], now, ARGV[2])
 redis.call('PEXPIRE', KEYS[1], ${MINUTE})
 redis.call('ZADD', KEYS[2], now + lease, ARGV[2])
 redis.call('PEXPIRE', KEYS[2], lease)
+redis.call('INCRBY', KEYS[3], reserve)
+redis.call('PEXPIRE', KEYS[3], ${TOKENS_TTL_MS})
 return {'ok', 0, 0}
 `;
 
-const RELEASE = "return redis.call('ZREM', KEYS[1], ARGV[1])";
-
-// Tokens are kept a day longer than their day (clocks of replicas differ).
-const SPEND = `
-redis.call('INCRBY', KEYS[1], ARGV[1])
-redis.call('PEXPIRE', KEYS[1], ${2 * DAY})
+// Frees the slot and replaces the reservation by what was used, on the day
+// it was made (a day already gone from Redis is left alone). KEYS: the
+// user's streams, the project's tokens that day. ARGV: request id, used −
+// reserved.
+const SETTLE = `
+redis.call('ZREM', KEYS[1], ARGV[1])
+local change = tonumber(ARGV[2])
+if change ~= 0 and redis.call('EXISTS', KEYS[2]) == 1 then
+  if redis.call('INCRBY', KEYS[2], change) < 0 then
+    redis.call('SET', KEYS[2], 0, 'PX', ${TOKENS_TTL_MS})
+  end
+end
 return 1
 `;
 
@@ -176,19 +216,19 @@ export function redisLimiter(
     prefix = "scribble:{agent}:",
   }: LimiterOptions & { prefix?: string } = {},
 ): AgentLimiter {
-  const tokensKey = (projectId: string, time: number) =>
-    `${prefix}tokens:${projectId}:${dayOf(time)}`;
   return {
-    async acquire(userId, projectId) {
+    async acquire(userId, projectId, tokens) {
       const time = now();
+      const reserve = whole(tokens);
       const id = crypto.randomUUID();
       const streamsKey = `${prefix}streams:${userId}`;
+      const tokensKey = `${prefix}tokens:${projectId}:${dayOf(time)}`;
       const [code, retryMs, limit] = (await redis.eval(
         ACQUIRE,
         3,
         `${prefix}requests:${userId}`,
         streamsKey,
-        tokensKey(projectId, time),
+        tokensKey,
         time,
         id,
         limits.perMinute,
@@ -196,20 +236,20 @@ export function redisLimiter(
         limits.dailyTokens,
         leaseMs,
         untilTomorrow(time),
+        reserve,
       )) as [string, number, number];
-      if (code === "ok") {
-        return {
-          ok: true,
-          release: async () => {
-            await redis.eval(RELEASE, 1, streamsKey, id);
-          },
-        };
+      if (code !== "ok") {
+        return { ok: false, code: code as LimitCode, retryAfter: seconds(retryMs), limit };
       }
-      return { ok: false, code: code as LimitCode, retryAfter: seconds(retryMs), limit };
-    },
-    async spend(projectId, tokens) {
-      if (tokens <= 0) return;
-      await redis.eval(SPEND, 1, tokensKey(projectId, now()), Math.round(tokens));
+      let settled = false;
+      return {
+        ok: true,
+        settle: async (spent) => {
+          if (settled) return;
+          settled = true;
+          await redis.eval(SETTLE, 2, streamsKey, tokensKey, id, whole(spent) - reserve);
+        },
+      };
     },
   };
 }
