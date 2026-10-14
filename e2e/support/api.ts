@@ -11,7 +11,7 @@ import { API_URL, USERS, type UserName } from "./env.ts";
 
 export type { MemberRecord, PageRecord, ProjectRecord, Role };
 
-// How often a busy export is tried again (50 ms more each time: ~10 s).
+// How often a busy export or import is tried again (50 ms more each time: ~10 s).
 const BUSY_RETRIES = 20;
 
 // A node as the page document stores it: flat fields (src/canvas/doc.ts).
@@ -84,6 +84,40 @@ export class ApiClient {
 
   createProject(name: string): Promise<ProjectRecord> {
     return this.call("POST", "/projects", { name });
+  }
+
+  // A project from a .scribble file (POST /projects/import streams its
+  // progress as NDJSON lines, the last one with the project or an error).
+  // Only a couple of imports run at once (429 `busy` past them): parallel
+  // tests wait their turn.
+  async importProject(name: string, file: Uint8Array): Promise<ProjectRecord> {
+    const path = `/projects/import?name=${encodeURIComponent(name)}`;
+    const post = async () =>
+      this.request.post(`${API_URL}${path}`, {
+        headers: {
+          Authorization: `Bearer ${await accessToken(this.user)}`,
+          "Content-Type": "application/zip",
+        },
+        data: Buffer.from(file),
+      });
+    let response = await post();
+    for (let attempt = 1; response.status() === 429 && attempt <= BUSY_RETRIES; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      response = await post();
+    }
+    const lines = (await response.text())
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line) as { project?: ProjectRecord; error?: { code?: string } });
+    const last = lines.at(-1);
+    if (!response.ok() || !last?.project) {
+      throw new ApiError(
+        response.status(),
+        last?.error?.code,
+        `POST ${path} as ${this.user}: ${response.status()} ${last?.error?.code ?? ""}`.trim(),
+      );
+    }
+    return last.project;
   }
 
   getProject(projectId: string): Promise<ProjectRecord> {

@@ -39,6 +39,11 @@ export class CollabNetwork {
     return network;
   }
 
+  // Connections up now (each open document has its own).
+  get connections(): number {
+    return this.links.size;
+  }
+
   // My messages wait here; the connection stays up.
   hold(): void {
     this.mode = "hold";
