@@ -17,6 +17,7 @@
 // Finally, runs still closer than a gap to another line (near, not on one
 // track) are spread evenly, keeping their order, with brackets innermost.
 import { GRID, type Point } from "./geometry";
+import { BoxGrid } from "./spatial";
 
 export const NUDGE_GAP = GRID;
 
@@ -247,29 +248,40 @@ function tooClose(a: Run, b: Run): boolean {
 }
 
 // Groups runs that overlap along their length and lie within `reach` of each
-// other across it (chained).
-function clusters<T extends Run>(runs: readonly T[], reach: number): T[][] {
+// other across it (chained). Each group lists its runs as found: from its
+// first run, each one's neighbours in list order. (Exported for tests.)
+export function clusters<T extends Pick<Run, "coord" | "from" | "to">>(
+  runs: readonly T[],
+  reach: number,
+): T[][] {
+  // Neighbours are looked up in a grid (across × along): only runs nearby
+  // are tested.
+  const grid = new BoxGrid(128);
+  runs.forEach((run, i) => {
+    grid.add(i, run.coord, run.from, run.coord, run.to);
+  });
   const groups: T[][] = [];
-  const seen = new Set<T>();
-  for (const start of runs) {
-    if (seen.has(start)) continue;
+  const seen = new Uint8Array(runs.length);
+  runs.forEach((start, first) => {
+    if (seen[first]) return;
     const group = [start];
-    seen.add(start);
+    seen[first] = 1;
     for (let i = 0; i < group.length; i++) {
       const a = group[i] as T;
-      for (const b of runs) {
+      for (const j of grid.near(a.coord - reach, a.from, a.coord + reach, a.to)) {
+        const b = runs[j] as T;
         if (
-          !seen.has(b) &&
+          !seen[j] &&
           Math.abs(a.coord - b.coord) <= reach &&
           a.from < b.to - EPS &&
           b.from < a.to - EPS
         ) {
-          seen.add(b);
+          seen[j] = 1;
           group.push(b);
         }
       }
     }
     groups.push(group);
-  }
+  });
   return groups;
 }

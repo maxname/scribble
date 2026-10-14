@@ -1,6 +1,7 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
 import type { Point } from "./geometry";
-import { NUDGE_GAP, nudgePaths } from "./nudge";
+import { clusters, NUDGE_GAP, nudgePaths } from "./nudge";
 
 // Two connectors leaving a side at y = 0 and y = 20, both turning down on x = 100.
 const upper: Point[] = [
@@ -146,5 +147,51 @@ describe("nudgePaths", () => {
     ];
     const [h, l] = nudgePaths([higher, lower]) as [Point[], Point[]];
     expect((h[2] as Point).x).toBeLessThan((l[2] as Point).x);
+  });
+});
+
+describe("clusters", () => {
+  // Every run against every other, as found from each group's first run.
+  const everyPair = <T extends { coord: number; from: number; to: number }>(
+    runs: readonly T[],
+    reach: number,
+  ): T[][] => {
+    const groups: T[][] = [];
+    const seen = new Set<T>();
+    for (const start of runs) {
+      if (seen.has(start)) continue;
+      const group = [start];
+      seen.add(start);
+      for (let i = 0; i < group.length; i++) {
+        const a = group[i] as T;
+        for (const b of runs) {
+          if (
+            !seen.has(b) &&
+            Math.abs(a.coord - b.coord) <= reach &&
+            a.from < b.to - 0.5 &&
+            b.from < a.to - 0.5
+          ) {
+            seen.add(b);
+            group.push(b);
+          }
+        }
+      }
+      groups.push(group);
+    }
+    return groups;
+  };
+
+  it("groups runs as comparing every pair does, in the same order", () => {
+    const next = seededRandom(5);
+    for (const spread of [200, 2000, 20000]) {
+      const runs = Array.from({ length: 300 }, (_, id) => {
+        const coord = Math.round(next() * spread) / 2;
+        const from = Math.round(next() * spread);
+        return { id, coord, from, to: from + 8 + Math.round(next() * 600) };
+      });
+      for (const reach of [0.5, NUDGE_GAP + 0.5, NUDGE_GAP * 1.5]) {
+        expect(clusters(runs, reach)).toEqual(everyPair(runs, reach));
+      }
+    }
   });
 });

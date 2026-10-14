@@ -1,3 +1,4 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
 import {
   anchorPoint,
@@ -15,7 +16,8 @@ import {
   shapeMap,
 } from "./connectors";
 import type { StyledNode } from "./doc";
-import { countCrossings } from "./routing";
+import type { Point } from "./geometry";
+import { countCrossings, RoutedSegments } from "./routing";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -309,6 +311,45 @@ describe("orthogonalRoute", () => {
     const end = { x: 200, y: 100 };
     const points = orthogonalRoute(start, null, end, null);
     expect(axisAligned([start, ...points, end])).toBe(true);
+  });
+
+  it("routes with the lines routed before looked up by place as with all of them", () => {
+    const next = seededRandom(13);
+    const coord = () => Math.round(next() * 60) * 16;
+    const sides = [null, "top", "right", "bottom", "left"] as const;
+    const routed = new RoutedSegments();
+    const all: [Point, Point][] = [];
+    for (let i = 0; i < 300; i++) {
+      const start = { x: coord(), y: coord() };
+      const end = { x: coord(), y: coord() };
+      const startSide = sides[Math.floor(next() * sides.length)] ?? null;
+      const endSide = sides[Math.floor(next() * sides.length)] ?? null;
+      const obstacles = Array.from({ length: Math.floor(next() * 3) }, () => ({
+        x: coord(),
+        y: coord(),
+        width: 64,
+        height: 48,
+      }));
+      const preferred = next() < 0.2 ? { y: coord() } : {};
+      const points = orthogonalRoute(
+        start,
+        startSide,
+        end,
+        endSide,
+        obstacles,
+        undefined,
+        routed,
+        preferred,
+      );
+      expect(points).toEqual(
+        orthogonalRoute(start, startSide, end, endSide, obstacles, undefined, all, preferred),
+      );
+      const path = [start, ...points, end];
+      for (let k = 1; k < path.length; k++) {
+        routed.add(path[k - 1] as Point, path[k] as Point);
+        all.push([path[k - 1] as Point, path[k] as Point]);
+      }
+    }
   });
 });
 

@@ -34,10 +34,12 @@ import {
   inflate,
   type Preferred,
   pathCrosses,
+  RoutedSegments,
   routeCost,
   SEARCH_MARGIN,
   type Segment,
 } from "./routing";
+import { BoxGrid } from "./spatial";
 
 export type StyledShape = Extract<StyledNode, ShapeNode>;
 export type StyledLine = Extract<StyledNode, LineNode>;
@@ -186,10 +188,14 @@ export function orthogonalRoute(
   // turns, so connectors fanning out of one side do not run on top of each other.
   channel?: { index: number; count: number },
   // Lines routed before this one: crossing them is avoided when cheap.
-  others: readonly Segment[] = [],
+  others: readonly Segment[] | RoutedSegments = [],
   // Where the user put the middle runs (see LineNode.channels).
   preferred: Preferred = {},
 ): Point[] {
+  // Only lines near a path can cross it.
+  const near = (path: readonly Point[]) =>
+    others instanceof RoutedSegments ? others.nearPath(path) : others;
+  const any = others instanceof RoutedSegments ? others.size > 0 : others.length > 0;
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
@@ -202,14 +208,12 @@ export function orthogonalRoute(
   const inflated = obstacles.map((box) => inflate(box, CLEARANCE - 0.5));
   const full = (inner: Point[]) => [start, p1, ...inner, p2, end];
   const blocked = inflated.length > 0 && pathCrosses([p1, ...middle, p2], inflated);
-  const crossing = !placed && others.length > 0 && countCrossings(full(middle), others) > 0;
+  const cost = (path: Point[]) => routeCost(path, near(path));
+  const crossing = !placed && any && countCrossings(full(middle), near(full(middle))) > 0;
   if (blocked || crossing) {
     const around = findRouteCached(p1, sd, p2, ed, inflated, others, preferred);
     // A detour round other lines only when it is cheaper than crossing them.
-    if (
-      around &&
-      (blocked || routeCost(full(around.slice(1, -1)), others) < routeCost(full(middle), others))
-    ) {
+    if (around && (blocked || cost(full(around.slice(1, -1))) < cost(full(middle)))) {
       middle = around.slice(1, -1);
     }
   }
@@ -487,12 +491,25 @@ function contains(outer: Box, inner: Box): boolean {
 // from the stub ends round the inflated boxes), so they are left out.
 const OBSTACLE_REACH = SEARCH_MARGIN + STUB + CLEARANCE;
 
-// Every shape's box, once per resolution (each line looks through them all).
-const shapeBoxes = new WeakMap<ReadonlyMap<string, StyledShape>, [StyledShape, Box][]>();
-function boxesOf(shapes: ReadonlyMap<string, StyledShape>): [StyledShape, Box][] {
+// Every shape's box and a grid over them, once per resolution (each line
+// looks up the ones near it).
+interface ShapeBoxes {
+  list: [StyledShape, Box][];
+  grid: BoxGrid;
+}
+const shapeBoxes = new WeakMap<ReadonlyMap<string, StyledShape>, ShapeBoxes>();
+function boxesOf(shapes: ReadonlyMap<string, StyledShape>): ShapeBoxes {
   let boxes = shapeBoxes.get(shapes);
   if (!boxes) {
-    boxes = [...shapes.values()].map((shape) => [shape, nodeBounds(shape)]);
+    const list = [...shapes.values()].map((shape): [StyledShape, Box] => [
+      shape,
+      nodeBounds(shape),
+    ]);
+    const grid = new BoxGrid(256);
+    list.forEach(([, box], i) => {
+      grid.add(i, box.x, box.y, box.x + box.width, box.y + box.height);
+    });
+    boxes = { list, grid };
     shapeBoxes.set(shapes, boxes);
   }
   return boxes;
@@ -514,7 +531,9 @@ function obstaclesFor(
   const top = Math.min(start.y, end.y) - OBSTACLE_REACH;
   const bottom = Math.max(start.y, end.y) + OBSTACLE_REACH;
   const boxes: Box[] = [];
-  for (const [shape, box] of boxesOf(shapes)) {
+  const { list, grid } = boxesOf(shapes);
+  for (const i of grid.near(left, top, right, bottom)) {
+    const [shape, box] = list[i] as [StyledShape, Box];
     if (
       box.x >= right ||
       box.x + box.width <= left ||
@@ -597,6 +616,25 @@ const opposite = (a: Side, b: Side) =>
 
 // Moving ports along their sides (after they were spread): how far each may
 // go, and moving it there.
+// Each port's group and place in it (the first, should a line be there
+// twice), once per resolution.
+const portPlaces = new WeakMap<ReadonlyMap<string, Port[]>, Map<string, [Port[], number]>>();
+function placesOf(groups: ReadonlyMap<string, Port[]>): Map<string, [Port[], number]> {
+  let places = portPlaces.get(groups);
+  if (!places) {
+    const found = new Map<string, [Port[], number]>();
+    for (const list of groups.values()) {
+      list.forEach((port, index) => {
+        const key = portPointKey(port.lineId, port.end);
+        if (!found.has(key)) found.set(key, [list, index]);
+      });
+    }
+    places = found;
+    portPlaces.set(groups, places);
+  }
+  return places;
+}
+
 function portMover(
   groups: ReadonlyMap<string, Port[]>,
   shapes: ReadonlyMap<string, StyledShape>,
@@ -605,10 +643,7 @@ function portMover(
   // Where a port may move along its side: between its neighbours and short
   // of the corners.
   const room = (lineId: string, end: LineEnd, side: Side): [number, number] | null => {
-    const list = [...groups.values()].find((ports) =>
-      ports.some((port) => port.lineId === lineId && port.end === end),
-    );
-    const index = list?.findIndex((port) => port.lineId === lineId && port.end === end) ?? -1;
+    const [list, index] = placesOf(groups).get(portPointKey(lineId, end)) ?? [undefined, -1];
     const port = list?.[index];
     const shape = port ? shapes.get(port.shapeId) : undefined;
     if (!list || !port || !shape) {
@@ -768,7 +803,7 @@ export function resolveLine(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
   ports: ReadonlyMap<string, PortPlacement> = new Map(),
-  others: readonly Segment[] = [],
+  others: readonly Segment[] | RoutedSegments = [],
 ): StyledLine {
   const startShape = boundShape(line.startBinding, shapes);
   const endShape = boundShape(line.endBinding, shapes);
@@ -869,7 +904,7 @@ function straightenEnds(
   groups: ReadonlyMap<string, Port[]>,
   shapes: ReadonlyMap<string, StyledShape>,
   points: Map<string, PortPlacement>,
-  others: readonly Segment[],
+  others: RoutedSegments,
 ): StyledLine {
   if (line.style.routing !== "orthogonal") {
     return routed;
@@ -930,7 +965,7 @@ export function resolveConnectors(nodes: readonly StyledNode[]): StyledNode[] {
   // In z-order: each orthogonal route knows the ones routed before it and
   // avoids crossing them where a short detour does. (Routing everything once
   // more against all the others crossed more: pairs dodged each other.)
-  const routed: Segment[] = [];
+  const routed = new RoutedSegments();
   const resolved = nodes.map((node) => {
     if (node.type !== "line") {
       return node;
@@ -946,7 +981,7 @@ export function resolveConnectors(nodes: readonly StyledNode[]): StyledNode[] {
     if (line.style.routing === "orthogonal") {
       const path = linePath(line);
       for (let k = 1; k < path.length; k++) {
-        routed.push([path[k - 1] as Point, path[k] as Point]);
+        routed.add(path[k - 1] as Point, path[k] as Point);
       }
     }
     return line;
