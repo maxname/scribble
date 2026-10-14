@@ -1079,7 +1079,11 @@ export class CanvasEditor {
     this.options.onCamera?.(this.reportedCamera);
   }
 
+  // Once: a second call finds nothing left to free.
   destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
     if (this.cameraTimer) {
       this.reportCamera();
     }
@@ -1100,7 +1104,9 @@ export class CanvasEditor {
     document.removeEventListener("cut", this.onCut);
     document.removeEventListener("paste", this.onPaste);
     document.fonts.removeEventListener("loadingdone", this.redrawAll);
-    this.textarea?.remove();
+    // A field still being edited goes without finishing (its blur, fired by
+    // the removal, finds nothing to finish), so the rest is freed too.
+    this.dropEditingField();
     this.history?.destroy();
     for (const view of this.shapes.values()) {
       view.destroy();
@@ -5498,16 +5504,29 @@ export class CanvasEditor {
   }
 
   private finishEditing(): void {
-    if (!this.textarea) {
+    // Removing the focused field blurs it, which finishes editing again: by
+    // then the field is no longer ours, so that call does nothing.
+    const textarea = this.dropEditingField();
+    if (!textarea) {
       return;
     }
-    const textarea = this.textarea;
-    this.textarea = null;
-    this.editingId = null;
-    textarea.remove();
     this.history?.step();
     this.render();
     this.emit();
+  }
+
+  // Takes the editing field off the page, once (its words are in the
+  // document already: they are written as they are typed). Null when there
+  // is none.
+  private dropEditingField(): HTMLElement | null {
+    const textarea = this.textarea;
+    if (!textarea) {
+      return null;
+    }
+    this.textarea = null;
+    this.editingId = null;
+    textarea.remove();
+    return textarea;
   }
 
   // Keeps the editing field over the label, laid out as the canvas lays the
