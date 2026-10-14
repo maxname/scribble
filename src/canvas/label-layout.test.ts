@@ -7,6 +7,9 @@ import {
   frameIconRoom,
   frameLabelPlace,
   lineLabelPatch,
+  MIND_TEXT,
+  mindMarksX,
+  mindTextPlace,
 } from "./label-layout";
 import { LINE_LABEL_PADDING } from "./text";
 
@@ -53,5 +56,45 @@ describe("frameLabelPlace", () => {
     const place = frameLabelPlace({ x: 100, y: 200 }, 40, 14);
     expect(place.x).toBe(100);
     expect(place.room).toBe(40);
+  });
+});
+
+describe("mindTextPlace", () => {
+  const box = { x: 100, y: 50, width: 80, height: 34 };
+
+  it("centres the words and their marks in a pill, the words' middle staying put", () => {
+    const place = mindTextPlace({ box, level: "pill", side: 1 }, 30, 14, 0);
+    expect(place).toMatchObject({ align: "center", anchor: 140, x: 125, y: 60 });
+    // Marks after the words move them left by half their room.
+    const marked = mindTextPlace({ box, level: "pill", side: 1 }, 30, 14, 14);
+    expect(marked.anchor).toBe(140 - (6 + 14) / 2);
+    expect(marked.x + 30 / 2).toBe(marked.anchor);
+    expect(mindMarksX(marked, 30)).toBe(marked.x + 30 + 6);
+    // Other words keep the same middle.
+    expect(mindTextPlace({ box, level: "pill", side: 1 }, 50, 14, 14).anchor).toBe(marked.anchor);
+  });
+
+  it("starts words on a line at its left on the right side", () => {
+    const place = mindTextPlace({ box, level: "line", side: 1 }, 30, 14, 0);
+    expect(place).toMatchObject({ align: "left", anchor: 105, x: 105 });
+    // Above the line's middle: the line is their underline.
+    expect(place.y).toBe(50 + (34 - 4 - 14) / 2);
+  });
+
+  it("ends words on a line at the branch on the left side", () => {
+    const place = mindTextPlace({ box, level: "small", side: -1 }, 30, 13, 0);
+    expect(place).toMatchObject({ align: "right", anchor: 175, x: 145 });
+    const marked = mindTextPlace({ box, level: "small", side: -1 }, 30, 13, 14);
+    expect(marked.anchor).toBe(175 - 6 - 14);
+    expect(marked.x + 30).toBe(marked.anchor);
+  });
+
+  it("draws each level in its own weight", () => {
+    expect([MIND_TEXT.center, MIND_TEXT.pill, MIND_TEXT.line, MIND_TEXT.small]).toEqual([
+      { size: 17, weight: "600", color: "#ffffff" },
+      { size: 13, weight: "600", color: "#28211d" },
+      { size: 12.5, weight: "500", color: "#28211d" },
+      { size: 11.5, weight: "400", color: "#3b3430" },
+    ]);
   });
 });

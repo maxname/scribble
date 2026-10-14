@@ -1,11 +1,12 @@
 // Where a label's words sit, for the canvas and for the field that edits
-// them alike: the canvas draws the words (render.ts, the editor's frame
-// names), and while they are edited a DOM field over them takes their place
-// (editor.ts positionTextarea). Both place the words with these, so starting
-// or ending editing moves nothing. Pure math; text is measured by the caller
-// (Pixi on the canvas).
+// them alike: the canvas draws the words (render.ts, render-mindmap.ts, the
+// editor's frame names), and while they are edited a DOM field over them
+// takes their place (editor.ts positionTextarea, MindEditInput.tsx). Both
+// place the words with these, so starting or ending editing moves nothing.
+// Pure math; text is measured by the caller (Pixi on the canvas).
 
 import type { Box, Point } from "./geometry";
+import type { LaidMindNode, MindLevel } from "./mindmap";
 import { LINE_LABEL_PADDING } from "./text";
 
 // --- line labels ---
@@ -73,4 +74,69 @@ export function frameLabelPlace(corner: Point, width: number, textHeight: number
     room: width - iconRoom,
     icon: { x: corner.x, y: y + (textHeight - FRAME_ICON) / 2 },
   };
+}
+
+// --- mind map nodes ---
+
+// The words of a mind map node by level (world px): white on the dark
+// centre, dark on the pills, then words on a line, lighter as they go.
+export const MIND_TEXT: Record<
+  MindLevel,
+  { size: number; weight: "400" | "500" | "600"; color: string }
+> = {
+  center: { size: 17, weight: "600", color: "#ffffff" },
+  pill: { size: 13, weight: "600", color: "#28211d" },
+  line: { size: 12.5, weight: "500", color: "#28211d" },
+  small: { size: 11.5, weight: "400", color: "#3b3430" },
+};
+
+// The gap between a node's words and the marks after them, and the words'
+// inset from the end of their line (words on a line).
+const MARKS_GAP = 6;
+const LINE_INSET = 5;
+// Words on a line sit this much above its middle (the line is their underline).
+const LINE_LIFT = 4;
+
+export interface MindTextPlace {
+  // The words' top-left (world px).
+  x: number;
+  y: number;
+  // How they grow as they change: from the left (right side's words on a
+  // line), from the right (left side's: they end at the branch) or both ways
+  // (centred in a pill or the centre), and the x that stays put meanwhile —
+  // their left edge, right edge or middle.
+  align: "left" | "right" | "center";
+  anchor: number;
+}
+
+// Where a laid-out node's words go: centred with their marks in a pill or
+// the centre, from the left on a line — ending at the branch on the left side.
+export function mindTextPlace(
+  laid: Pick<LaidMindNode, "box" | "level" | "side">,
+  textWidth: number,
+  textHeight: number,
+  marksWidth: number,
+): MindTextPlace {
+  const { box, level } = laid;
+  const marks = marksWidth > 0 ? MARKS_GAP + marksWidth : 0;
+  if (level === "center" || level === "pill") {
+    const anchor = box.x + (box.width - marks) / 2;
+    return {
+      x: anchor - textWidth / 2,
+      y: box.y + (box.height - textHeight) / 2,
+      align: "center",
+      anchor,
+    };
+  }
+  const y = box.y + (box.height - LINE_LIFT - textHeight) / 2;
+  if (laid.side < 0) {
+    const anchor = box.x + box.width - LINE_INSET - marks;
+    return { x: anchor - textWidth, y, align: "right", anchor };
+  }
+  return { x: box.x + LINE_INSET, y, align: "left", anchor: box.x + LINE_INSET };
+}
+
+// Where a node's marks start, after its words.
+export function mindMarksX(place: MindTextPlace, textWidth: number): number {
+  return place.x + textWidth + MARKS_GAP;
 }

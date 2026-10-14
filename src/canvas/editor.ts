@@ -180,6 +180,8 @@ import {
   FRAME_LABEL_SIZE,
   frameIconRoom,
   frameLabelPlace,
+  MIND_TEXT,
+  mindTextPlace,
 } from "./label-layout";
 import {
   LANE_SIZE,
@@ -234,6 +236,7 @@ import {
   labelLayout,
   NodeView,
 } from "./render";
+import { mindMarksWidth } from "./render-mindmap";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import { deriveScene } from "./scene";
@@ -485,15 +488,20 @@ export interface EditorState {
   editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
   canUndo: boolean;
   canRedo: boolean;
-  // A mind map node's words being typed: where (screen px) and how.
+  // A mind map node's words being typed, where the canvas draws them (screen
+  // px; label-layout.ts `mindTextPlace`): their top and height, and the x
+  // that stays put as they change — their left edge, right edge or middle by
+  // `align`; in their font (CSS) and colour.
   mindEdit: {
     item: string;
     text: string;
-    box: Box;
+    anchor: number;
+    top: number;
+    height: number;
+    align: "left" | "right" | "center";
     fontSize: number;
-    bold: boolean;
-    center: boolean;
-    dark: boolean;
+    fontWeight: string;
+    color: string;
   } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только со схемы» / «везде» / cancel.
@@ -2776,22 +2784,28 @@ export class CanvasEditor {
     if (node?.type !== "mindmap") return null;
     const laid = this.mindLayout(node).nodes.find((n) => n.node.id === editing.item);
     if (!laid) return null;
-    const topLeft = worldToScreen(this.camera, { x: laid.box.x, y: laid.box.y });
+    // Measured and placed as render-mindmap.ts draws the node's words.
+    const font = MIND_TEXT[laid.level];
+    const style = new TextStyle({
+      fontFamily: FONT_STACKS.sans,
+      fontSize: font.size,
+      fontWeight: font.weight,
+    });
+    const words = CanvasTextMetrics.measureText(laid.node.text || " ", style);
+    const marks = mindMarksWidth(laid, this.mindLinks(node));
+    const place = mindTextPlace(laid, words.width, words.height, marks);
     const zoom = this.camera.zoom;
-    const font = { center: 17, pill: 13, line: 12.5, small: 11.5 }[laid.level];
+    const at = worldToScreen(this.camera, { x: place.anchor, y: place.y });
     return {
       item: editing.item,
       text: editing.text,
-      box: {
-        x: topLeft.x,
-        y: topLeft.y,
-        width: Math.max(120, laid.box.width) * zoom,
-        height: laid.box.height * zoom,
-      },
-      fontSize: font * zoom,
-      bold: laid.level === "center" || laid.level === "pill",
-      center: laid.level === "center" || laid.level === "pill",
-      dark: laid.level === "center",
+      anchor: at.x,
+      top: at.y + baselineShift(style, zoom),
+      height: words.height * zoom,
+      align: place.align,
+      fontSize: font.size * zoom,
+      fontWeight: font.weight,
+      color: font.color,
     };
   }
 
