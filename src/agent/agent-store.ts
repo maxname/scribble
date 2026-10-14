@@ -6,6 +6,7 @@ import {
   MAX_AGENT_IMAGES,
   MAX_SAVED_AGENT_MESSAGES,
 } from "@shared/schemas";
+import * as Y from "yjs";
 import { create } from "zustand";
 import { type ApiClient, ApiError } from "@/api/client";
 import type { NodeStyle } from "@/canvas/style";
@@ -70,6 +71,9 @@ export type Decision = "pending" | "applied" | "partial" | "rolledback" | "rejec
 // Writes an answer's edits into the open page: the canvas registers one per
 // page for editors (null from it: not now, e.g. while it is read-only).
 export interface Applier {
+  // The page's document on the canvas (what the agent wrote into the page
+  // in the background is brought into it before the canvas takes over).
+  doc: Y.Doc;
   write(
     edits: readonly AgentEdit[],
     ids: Record<string, string>,
@@ -107,7 +111,22 @@ export function setPageOpener(open: PageOpener): void {
   openPage = open;
 }
 
+// The origin of what catchUp brings into the canvas: not a local change, so
+// not an undo step there (Y.UndoManager tracks origin null only).
+const FROM_BACKGROUND = "agent-background";
+
+// Brings what the page opened in the background has (saved, so the server
+// has it too) into the canvas' copy at once, instead of waiting for the
+// server to pass it on over the canvas' own connection: the next block may
+// build on it (rename a block added there). The server's copy of it, when it
+// comes, changes nothing; the canvas' provider sends it on, and the server
+// has it already.
+function catchUp(canvas: Y.Doc, page: Y.Doc): void {
+  Y.applyUpdate(canvas, Y.encodeStateAsUpdate(page, Y.encodeStateVector(canvas)), FROM_BACKGROUND);
+}
+
 const backgroundApplier = (page: OpenPage, background: Background): Applier => ({
+  doc: page.doc,
   write: (edits, ids, first) => writeEdits(page.doc, edits, ids, background.style(), first),
   rollback: (records) => rollbackEdits(page.doc, records),
   show() {},
@@ -123,7 +142,9 @@ const withoutNotApplied = (error: string | undefined) =>
   error?.startsWith(NOT_APPLIED) ? error.slice(error.indexOf(".") + 1).trim() || undefined : error;
 // Why a page could not be opened or saved (open-page says it in Russian).
 const reasonOf = (error: unknown) => {
-  const message = error instanceof Error && error.message ? error.message : "Страница недоступна";
+  const message = (
+    error instanceof Error && error.message ? error.message : "Страница недоступна"
+  ).replace(/\.$/, "");
   return message.charAt(0).toLowerCase() + message.slice(1);
 };
 
@@ -161,63 +182,81 @@ function onPage(
 
 // An answer's edits blocks, written in the order they close: through the
 // canvas while the page is on it, else into the page opened in the
-// background (editors only). A block counts once it is written (`write`
-// says whether it was) or given up on (`missed`, with why); before the
-// canvas takes over from the background, what went there is saved first.
-// `idle` comes once the answer has ended and every block is done (with why
-// the background could not be saved, if so).
+// background (editors only). `write` tells which of the answer's edits a
+// block wrote (null: the applier cannot now). Before the canvas takes over
+// from the background, what went there is saved, then brought into the
+// canvas' copy (catchUp): a later block may build on it. A save that fails
+// takes back what went into the background since the last one (`lost`: it
+// is not on the page after all), and once a block could not be written the
+// answer's later blocks are not written either (`missed`, with why): they
+// may build on it, and «Применить снова» writes them all again in order.
+// `idle` comes once the answer has ended and every block is done.
 function editsQueue({
   pageId,
   canEdit,
   background,
   write,
   missed,
+  lost,
   idle,
 }: {
   pageId: string;
   canEdit: boolean;
   background: Background | undefined;
-  write(applier: Applier, block: AgentEdit[], newStep: boolean): boolean;
+  write(applier: Applier, block: AgentEdit[], newStep: boolean): number[] | null;
   missed(block: AgentEdit[], reason: string): void;
-  idle(failure?: string): void;
+  lost(indices: number[], reason: string): void;
+  idle(): void;
 }) {
   const blocks: AgentEdit[][] = [];
   let page: OpenPage | null = null;
   let opening = false;
+  // Why the rest of the answer is not written.
   let failed: string | null = null;
-  // Written into the background since it was last saved; being saved.
-  let unsaved = false;
+  // The edits written into the background since it was last saved; being saved.
+  let unsaved: number[] = [];
   let saving = false;
   // The applier of the last block (a new one starts an undo step).
   let last: Applier | null = null;
   let ended = false;
   let done = false;
+  // Saves what went into the background, then goes on (`then`).
+  const save = (opened: OpenPage, then: () => void) => {
+    const written = unsaved;
+    unsaved = [];
+    saving = true;
+    void opened
+      .flush()
+      .catch((error: unknown) => {
+        if (written.length === 0) return;
+        failed ??= reasonOf(error);
+        lost(written, reasonOf(error));
+      })
+      .finally(() => {
+        saving = false;
+        then();
+      });
+  };
   const pump = () => {
     while (blocks.length > 0) {
       const block = blocks[0] as AgentEdit[];
       const canvas = appliers.get(pageId);
-      if (canvas) {
+      if (canvas && !failed) {
         if (saving) return;
-        if (page && unsaved) {
-          saving = true;
-          void page
-            .flush()
-            .catch(() => {})
-            .finally(() => {
-              saving = false;
-              unsaved = false;
-              pump();
-            });
+        if (page && unsaved.length > 0) {
+          save(page, pump);
           return;
         }
+        if (page) catchUp(canvas.doc, page.doc);
         if (write(canvas, block, canvas !== last)) {
           last = canvas;
           blocks.shift();
           continue;
         }
       }
-      if (!canEdit || !background || failed) {
-        missed(block, !canEdit ? "у вас только просмотр" : (failed ?? "страница не открыта"));
+      failed ??= !canEdit ? "у вас только просмотр" : !background ? "страница не открыта" : null;
+      if (failed || !background) {
+        missed(block, failed ?? "страница не открыта");
         blocks.shift();
         continue;
       }
@@ -240,8 +279,7 @@ function editsQueue({
         }
         return;
       }
-      write(backgroundApplier(page, background), block, false);
-      unsaved = true;
+      unsaved.push(...(write(backgroundApplier(page, background), block, false) ?? []));
       last = null;
       blocks.shift();
     }
@@ -254,13 +292,13 @@ function editsQueue({
       idle();
       return;
     }
-    void opened
-      .flush()
-      .then(
-        () => idle(),
-        (error: unknown) => idle(reasonOf(error)),
-      )
-      .finally(() => opened.close());
+    // The canvas shows it at once too (a rollback right away finds it there).
+    save(opened, () => {
+      const canvas = appliers.get(pageId);
+      if (canvas && !failed) catchUp(canvas.doc, opened.doc);
+      opened.close();
+      idle();
+    });
   };
   waiting.set(pageId, (waiting.get(pageId) ?? new Set()).add(pump));
   return {
@@ -714,7 +752,9 @@ export const useAgent = create<AgentState>()((set, get) => {
                 ? "partial"
                 : "dropped",
           ...(unwritten.length > 0 &&
-            unwritten.length < edits.length && { rolledBack: [...unwritten] }),
+            unwritten.length < edits.length && {
+              rolledBack: [...unwritten].sort((a, b) => a - b),
+            }),
           touched: [...touched],
         }));
       const queue = editsQueue({
@@ -723,7 +763,7 @@ export const useAgent = create<AgentState>()((set, get) => {
         background,
         write: (applier, block, newStep) => {
           const result = applier.write(block, ids, edits.length, newStep);
-          if (!result) return false;
+          if (!result) return null;
           // The proposal lists what is on the page; the rest is counted.
           const missed = new Set(result.skipped.map((skip) => skip.index));
           edits.push(...block.filter((_, index) => !missed.has(index)));
@@ -734,7 +774,7 @@ export const useAgent = create<AgentState>()((set, get) => {
             keepRecords(answer.id, [...(undoRecords.get(answer.id) ?? []), ...result.records]);
           }
           update();
-          return true;
+          return result.records.map((record) => record.index);
         },
         missed: (block, reason) => {
           unwritten.push(...block.map((_, index) => edits.length + index));
@@ -742,11 +782,23 @@ export const useAgent = create<AgentState>()((set, get) => {
           notWritten = reason;
           update();
         },
+        // Written into the background, but not saved there: kept to apply
+        // again, nothing to roll back.
+        lost: (indices, reason) => {
+          unwritten.push(...indices);
+          notWritten = reason;
+          const gone = new Set(indices);
+          const records = (undoRecords.get(answer.id) ?? []).filter(
+            (record) => !gone.has(record.index),
+          );
+          if (records.length > 0) undoRecords.set(answer.id, records);
+          else undoRecords.delete(answer.id);
+          update();
+        },
         // The answer is done once its edits are.
-        idle: (notSaved) => {
+        idle: () => {
           const stopped = controller.signal.aborted ? "Остановлено." : failed;
-          const why = notWritten ?? notSaved;
-          const error = [why && notApplied(why), stopped].filter(Boolean).join(" ");
+          const error = [notWritten && notApplied(notWritten), stopped].filter(Boolean).join(" ");
           patch(pageId, answer.id, () => ({
             streaming: false,
             finishedAt: Date.now(),

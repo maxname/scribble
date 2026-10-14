@@ -7,6 +7,7 @@ import type { Page } from "@playwright/test";
 import { AgentWindow, agentAnswer, editsBlock } from "./support/agent.ts";
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
+import { CollabSockets } from "./support/collab.ts";
 import { expect, test } from "./support/fixtures.ts";
 
 const STORED = { timeout: 20_000 };
@@ -150,6 +151,156 @@ test("coming back while the agent still works, the rest of its edits land on the
   await expect(chat.text("Откачено")).toBeVisible();
   await expect(canvas.emptyNote).toBeVisible();
   await expect.poll(() => api.storedNodes(project.id, project.pageId), STORED).toEqual([]);
+});
+
+test("back on the page before the server passes on what went into the background, the next edits still build on it (audit R2-C3)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const second = await api.createPage(project.id, "Вторая");
+  const sockets = await CollabSockets.install(page);
+  const agent = await mockAgent();
+  const answer = agent.stream();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  await chat.ask("Нарисуй два блока и свяжи их");
+  await answer.opened();
+
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»", "Переименую его и свяжу блоки"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // Away: the second block goes into the page opened in the background,
+  // and stays there unsaved for now.
+  const document = `page:${project.pageId}`;
+  await switchPage(page, canvas, "Вторая", second.id);
+  await expect(canvas.emptyNote).toBeVisible();
+  const opening = sockets.next(document, { holdUpdates: true });
+  answer.send(
+    `\n${editsBlock(2, [
+      { op: "add", key: "b", type: "rect", text: "Второй", x: 256, y: 0, width: 160, height: 64 },
+    ])}\n`,
+  );
+  const background = await opening;
+  await expect.poll(() => background.heldUpdates).toBeGreaterThan(0);
+
+  // Back: the canvas opens without it (the server does not have it yet), and
+  // from here what the server passes on to the canvas comes late.
+  const returning = sockets.next(document);
+  await switchPage(page, canvas, "Страница 1", project.pageId);
+  const own = await returning;
+  await expect(canvas.layer("Первый")).toBeVisible();
+  await expect(canvas.layer("Второй")).toHaveCount(0);
+  own.holdIncoming();
+
+  // The next block builds on «Второй»; the background is saved meanwhile.
+  answer.send(
+    `${editsBlock(3, [
+      { op: "set", id: "b", text: "Второй блок" },
+      { op: "connect", from: "a", to: "b" },
+    ])}\nПереименовал и связал.`,
+  );
+  answer.done();
+  background.releaseUpdates();
+
+  // The canvas has «Второй» and builds on it before the server passes it on.
+  await expect(canvas.layer("Второй блок")).toBeVisible();
+  await expect(canvas.layer("Линия")).toBeVisible();
+  own.releaseIncoming();
+  await expect(chat.text("Готово · 4 правки")).toBeVisible();
+  await expect(chat.text(/Пропущено правок/)).toHaveCount(0);
+
+  // Each edit applied once, in the answer's order.
+  await expect
+    .poll(async () => {
+      const nodes = await api.storedNodes(project.id, project.pageId);
+      return { texts: texts(nodes), ends: lineEnds(nodes) };
+    }, STORED)
+    .toEqual({ texts: ["", "Второй блок", "Первый"], ends: ["Первый", "Второй блок"] });
+  await expect(canvas.layer("Второй блок")).toHaveCount(1);
+});
+
+test("what the background could not save is not counted as applied, and can be applied again (audit R2-C3)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const second = await api.createPage(project.id, "Вторая");
+  const sockets = await CollabSockets.install(page);
+  const agent = await mockAgent();
+  const answer = agent.stream();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  await chat.ask("Нарисуй два блока и свяжи их");
+  await answer.opened();
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»", "Переименую его и свяжу блоки"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // Away: the second block goes into the background and waits there unsaved.
+  const document = `page:${project.pageId}`;
+  await switchPage(page, canvas, "Вторая", second.id);
+  await expect(canvas.emptyNote).toBeVisible();
+  const opening = sockets.next(document, { holdUpdates: true });
+  answer.send(
+    `\n${editsBlock(2, [
+      { op: "add", key: "b", type: "rect", text: "Второй", x: 256, y: 0, width: 160, height: 64 },
+    ])}\n`,
+  );
+  const background = await opening;
+  await expect.poll(() => background.heldUpdates).toBeGreaterThan(0);
+
+  // Back; the next block builds on «Второй», and the server refuses it.
+  await switchPage(page, canvas, "Страница 1", project.pageId);
+  await expect(canvas.layer("Первый")).toBeVisible();
+  answer.send(
+    `${editsBlock(3, [
+      { op: "set", id: "b", text: "Второй блок" },
+      { op: "connect", from: "a", to: "b" },
+    ])}\nПереименовал и связал.`,
+  );
+  answer.done();
+  await background.refuse(4507, "document too large");
+
+  // Only the first block is on the page, and the card says so.
+  await expect(
+    chat.text("Правки не применены: страница не сохранилась: страница достигла предела в 32 МБ."),
+  ).toBeVisible();
+  await expect(chat.text("Готово · 1 из 4 правки")).toBeVisible();
+  await expect(chat.text(/Пропущено правок/)).toHaveCount(0);
+  await expect(canvas.layer("Второй")).toHaveCount(0);
+  await expect(canvas.layer("Второй блок")).toHaveCount(0);
+
+  // Rolled back and applied again, the whole answer is there, in order.
+  await chat.button("Откатить всё").click();
+  await chat.button("Применить снова").click();
+  await expect(canvas.layer("Второй блок")).toBeVisible();
+  await expect(chat.text("Готово · 4 правки")).toBeVisible();
+  await expect
+    .poll(async () => {
+      const nodes = await api.storedNodes(project.id, project.pageId);
+      return { texts: texts(nodes), ends: lineEnds(nodes) };
+    }, STORED)
+    .toEqual({ texts: ["", "Второй блок", "Первый"], ends: ["Первый", "Второй блок"] });
 });
 
 test("rolling back leaves a new block something was attached to since, until it is not", async ({

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { type ApiClient, ApiError } from "@/api/client";
-import { addNode, readNodes, updateNodeText } from "@/canvas/doc";
+import { addNode, NODES, readNodes, updateNodeText } from "@/canvas/doc";
 import {
   type AgentMessage,
   type Applier,
@@ -44,6 +44,7 @@ function streamed() {
 // The canvas' applier, on a plain document.
 function docApplier(doc: Y.Doc, writes: AgentEdit[] = []): Applier {
   return {
+    doc,
     write: (edits, ids, first) => {
       writes.push(...edits);
       return writeEdits(doc, edits, ids, {}, first);
@@ -54,6 +55,9 @@ function docApplier(doc: Y.Doc, writes: AgentEdit[] = []): Applier {
 }
 
 const lastAnswer = (pageId: string) => useAgent.getState().conversations[pageId]?.at(-1);
+
+// Lets the promises that are due run.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const proposal: Proposal = { edits: [{ op: "delete", id: "a" }], ids: {}, skipped: 0 };
 
@@ -112,7 +116,6 @@ describe("an answer that does not come", () => {
     useAgent
       .getState()
       .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: false });
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   it("says which limit the server hit and when to ask again", async () => {
     const api = {
@@ -487,8 +490,111 @@ describe("edits while the page is not on the canvas", () => {
     await end();
     unmount();
     expect(texts(docs.get(pageId))).toEqual(["a"]);
-    expect(texts(canvas)).toEqual(["b"]);
+    // What went into the background is in the canvas' copy at once.
+    expect(texts(canvas)).toEqual(["a", "b"]);
     expect(log).toEqual(["open", "flush", "canvas", "flush", "close"]);
+  });
+
+  it("brings what went into the background into the canvas before an edit there builds on it", async () => {
+    const pageId = "handoff-page";
+    const back = new Y.Doc();
+    const canvas = new Y.Doc();
+    setPageOpener(async () => ({ doc: back, flush: async () => {}, close() {} }));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await settle();
+    // The canvas comes back before the server has passed the block on to it.
+    const undo = new Y.UndoManager(canvas.getMap(NODES));
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    send('<edits>[{"op":"set","id":"a","text":"Updated"}]</edits>\n');
+    send(
+      '<edits>[{"op":"add","key":"b","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"b"},' +
+        '{"op":"connect","from":"a","to":"b"}]</edits>\n',
+    );
+    await end();
+    // Its broadcast comes later, and changes nothing.
+    Y.applyUpdate(canvas, Y.encodeStateAsUpdate(back));
+    unmount();
+    // Every edit applied once, in the answer's order.
+    expect(texts(canvas)).toEqual(["Updated", "b", ""]);
+    const answer = lastAnswer(pageId);
+    expect(answer?.proposal?.edits.map((edit) => edit.op)).toEqual([
+      "add",
+      "set",
+      "add",
+      "connect",
+    ]);
+    expect(answer?.proposal?.skipped).toBe(0);
+    expect(answer).toMatchObject({ decision: "applied", streaming: false });
+    expect(answer?.error).toBeUndefined();
+    // The block from the background is no undo step on the canvas.
+    while (undo.canUndo()) undo.undo();
+    expect(texts(canvas)).toEqual(["a"]);
+  });
+
+  it("keeps the blocks to apply again when the background cannot save them before the canvas takes over", async () => {
+    const pageId = "handoff-unsaved-page";
+    const back = new Y.Doc();
+    setPageOpener(async () => ({
+      doc: back,
+      flush: async () => {
+        throw new Error("Страница не сохранилась");
+      },
+      close() {},
+    }));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await settle();
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    send('<edits>[{"op":"set","id":"a","text":"Updated"}]</edits>\n');
+    await end();
+    // Neither the lost block nor the one building on it is written or counted.
+    expect(texts(canvas)).toEqual([]);
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: страница не сохранилась.",
+    });
+    expect(answer?.proposal).toMatchObject({ skipped: 0 });
+    expect(answer?.proposal?.edits).toHaveLength(2);
+    expect(canRollBack(answer?.id as string)).toBe(false);
+    // «Применить снова» writes them, in order.
+    useAgent.getState().reapply(pageId, answer?.id as string);
+    unmount();
+    expect(texts(canvas)).toEqual(["Updated"]);
+    expect(lastAnswer(pageId)).toMatchObject({ decision: "applied" });
+  });
+
+  it("counts the blocks the background could not save at the end as not written", async () => {
+    const pageId = "end-unsaved-page";
+    setPageOpener(async () => ({
+      doc: new Y.Doc(),
+      flush: async () => {
+        // As open-page says it when the server refuses the change.
+        throw new Error("Страница не сохранилась: страница достигла предела в 32 МБ.");
+      },
+      close() {},
+    }));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await end();
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: страница не сохранилась: страница достигла предела в 32 МБ.",
+    });
+    expect(answer?.proposal?.edits).toHaveLength(1);
+    expect(canRollBack(answer?.id as string)).toBe(false);
   });
 
   it("keeps the edits to apply again when the page cannot be opened", async () => {
