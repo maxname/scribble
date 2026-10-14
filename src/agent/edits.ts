@@ -14,10 +14,37 @@ import {
   updateNodeStyle,
   writeNodeFields,
 } from "@/canvas/doc";
+import { FRAME_TYPES } from "@/canvas/frame-types";
 import { type Box, snap } from "@/canvas/geometry";
+import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
+import { parseOutline } from "@/canvas/mindmap-text";
+import { layoutSequence, parseSequence, type SequenceSettings } from "@/canvas/sequence";
+import { parseMermaidSequence } from "@/canvas/sequence-text";
 import { isShapeKind } from "@/canvas/shapes";
 import { STICKER_COLORS, type StickerNote } from "@/canvas/sticker";
 import { FRAME_STYLE, type NodeStyle } from "@/canvas/style";
+
+// Participants named like a block of the page stand for it (its name and
+// kind come from the block).
+function linkParticipants(
+  settings: SequenceSettings,
+  nodes: readonly StyledNode[],
+): SequenceSettings {
+  const blocks = nodes.filter((node) =>
+    ["rect", "ellipse", "triangle", "shape"].includes(node.type),
+  );
+  return {
+    ...settings,
+    participants: settings.participants.map((participant) => {
+      if (participant.ref) return participant;
+      const name = participant.name.trim().toLowerCase();
+      const block = blocks.find(
+        (node) => node.text.trim().split("\n")[0]?.trim().toLowerCase() === name,
+      );
+      return block ? { ...participant, ref: block.id } : participant;
+    }),
+  };
+}
 
 // The agent's proposals: a block of edits at the end of its answer,
 //   <edits>[{"op":"set","id":"a1b2c3d4","text":"HTTPS"}, …]</edits>
@@ -44,12 +71,20 @@ export const agentEditSchema = z.discriminatedUnion("op", [
     height: size.optional(),
     // A frame's id (or key) to move the block into; null: onto the page.
     parent: ref.nullable().optional(),
+    // A sequence diagram's scenario as Mermaid, a mind map's outline.
+    mermaid: z.string().max(20_000).optional(),
+    outline: z.string().max(20_000).optional(),
   }),
   z.object({
     op: z.literal("add"),
     key: ref,
-    type: z.enum(["rect", "ellipse", "shape", "frame", "sticker"]),
+    type: z.enum(["rect", "ellipse", "shape", "frame", "sticker", "sequence", "mindmap"]),
     kind: z.string().optional(),
+    // Frames: their type (a schema when left out).
+    frameType: z.enum(FRAME_TYPES).optional(),
+    // A sequence diagram's scenario (Mermaid), a mind map's outline.
+    mermaid: z.string().max(20_000).optional(),
+    outline: z.string().max(20_000).optional(),
     // Stickers: their colour and the element they are about.
     color: z.enum(STICKER_COLORS).optional(),
     attach: ref.optional(),
@@ -229,6 +264,18 @@ export function writeEdits(
           if (box) boxes.set(id, { ...box, ...(geometry as Partial<Box>) });
         }
         if (edit.style) updateNodeStyle(doc, id, edit.style);
+        // A new scenario or outline, keeping what stays the same.
+        if (edit.mermaid !== undefined && node.type === "sequence") {
+          const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
+          const sequence = linkParticipants(parsed.settings, nodes);
+          const laid = layoutSequence(sequence, node);
+          writeNodeFields(doc, id, { sequence, width: laid.width, height: laid.height });
+        }
+        if (edit.outline !== undefined && node.type === "mindmap") {
+          const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
+          const laid = layoutMindmap(mindmap, node);
+          writeNodeFields(doc, id, { mindmap, width: laid.width, height: laid.height });
+        }
         if (edit.text !== undefined) {
           const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
           if (node.rich) updateNodeRich(doc, id, null, words);
@@ -260,12 +307,55 @@ export function writeEdits(
           return;
         }
         const parent = frameOf(edit.parent);
+        // A sequence diagram from its Mermaid, a mind map from its outline:
+        // laid out by themselves, so only the corner counts.
+        if (edit.type === "sequence" || edit.type === "mindmap") {
+          const at = { x: box.x, y: box.y };
+          const content =
+            edit.type === "sequence"
+              ? (() => {
+                  const sequence = linkParticipants(
+                    parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
+                      participants: [],
+                      items: [],
+                    }).settings,
+                    nodes,
+                  );
+                  const laid = layoutSequence(sequence, at);
+                  return { sequence, width: laid.width, height: laid.height };
+                })()
+              : (() => {
+                  const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
+                    root: { id: "root", text: "", children: [] },
+                  }).settings;
+                  const laid = layoutMindmap(mindmap, at);
+                  return { mindmap, width: laid.width, height: laid.height };
+                })();
+          record(index, [id]);
+          addNode(
+            doc,
+            {
+              type: edit.type,
+              ...at,
+              ...content,
+              ...(parent && { parent }),
+              text: edit.type === "sequence" ? "Последовательность" : "Карта мыслей",
+            },
+            id,
+          );
+          boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
+          touched.add(id);
+          return;
+        }
         const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
         const node: NewNode = {
           type: edit.type === "shape" && !kind ? "rect" : edit.type,
           ...box,
           ...(kind && { kind }),
           ...(parent && { parent }),
+          ...(edit.type === "frame" &&
+            edit.frameType &&
+            edit.frameType !== "schema" && { frameType: edit.frameType }),
           text:
             edit.type === "frame"
               ? (edit.text ?? "").replace(/\s+/g, " ").trim()
@@ -382,6 +472,8 @@ const ADDED_NAMES: Record<string, string> = {
   shape: "фигура",
   frame: "фрейм",
   sticker: "стикер",
+  sequence: "последовательность",
+  mindmap: "карта мыслей",
 };
 
 const short = (value: string, max = 28) =>
@@ -418,6 +510,8 @@ export function describeProposal(nodes: readonly StyledNode[], proposal: Proposa
           ...(["x", "y"].some((key) => key in edit) ? ["место"] : []),
           ...(["width", "height"].some((key) => key in edit) ? ["размер"] : []),
           ...(edit.parent !== undefined ? ["другой фрейм"] : []),
+          ...(edit.mermaid !== undefined ? ["сценарий"] : []),
+          ...(edit.outline !== undefined ? ["конспект"] : []),
         ];
         return { op: "set", name: nameOf(edit.id), detail: changes.join(", ") || "без изменений" };
       }

@@ -106,7 +106,12 @@ export function useSetProjectCover(projectId: string) {
 }
 
 export interface ExportSummary {
-  pages: { id: string; name: string; bytes: number }[];
+  pages: {
+    id: string;
+    name: string;
+    bytes: number;
+    frames?: { id: string; name: string; type?: string; width?: number; height?: number }[];
+  }[];
   icons: { count: number; bytes: number };
   presets: number;
   colors: number;

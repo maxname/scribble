@@ -21,6 +21,8 @@ interface ArchiveOptions {
   pages: readonly ArchivePage[];
   // Stickers in the pictures too (else only the ones marked for print).
   stickers?: boolean;
+  // Only these frames (by id; pages without frames are drawn whole).
+  frames?: ReadonlySet<string>;
   token(): string;
   loadAsset(id: string): Promise<Blob>;
   onProgress?(progress: ArchiveProgress): void;
@@ -44,6 +46,7 @@ function uniqueName(used: Set<string>, name: string): string {
 export async function buildPngArchive({
   pages,
   stickers = false,
+  frames: only,
   token,
   loadAsset,
   onProgress,
@@ -77,7 +80,9 @@ export async function buildPngArchive({
     try {
       await editor.mount();
       const folder = folders ? `${pngFileName(page.name).replace(/\.png$/, "")}/` : "";
-      const frames = editor.topFrames();
+      const all = editor.topFrames();
+      const frames = only ? all.filter((frame) => only.has(frame.id)) : all;
+      if (all.length > 0 && frames.length === 0) continue;
       const targets = frames.length > 0 ? frames : [{ id: null, name: page.name }];
       for (const [frameIndex, target] of targets.entries()) {
         signal?.throwIfAborted();

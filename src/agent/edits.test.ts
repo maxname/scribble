@@ -232,3 +232,78 @@ describe("stickers", () => {
     });
   });
 });
+
+describe("new frame types", () => {
+  it("adds a sequence frame from Mermaid, its participants linked to blocks", () => {
+    const doc = page();
+    const ids = { f2: "f2-id", q: "q-id" };
+    writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "f2",
+          type: "frame",
+          frameType: "sequence",
+          text: "Оплата",
+          x: 900,
+          y: 0,
+          width: 800,
+          height: 600,
+        },
+        {
+          op: "add",
+          key: "q",
+          type: "sequence",
+          parent: "f2",
+          x: 932,
+          y: 48,
+          width: 16,
+          height: 16,
+          mermaid:
+            "sequenceDiagram\n  participant Nginx\n  participant Bank\n  Nginx->>Bank: pay\n  Bank-->>Nginx: ok",
+        },
+      ],
+      ids,
+    );
+    const nodes = readNodes(doc);
+    const frame = nodes.find((node) => node.id === "f2-id");
+    expect(frame?.type === "frame" && frame.frameType).toBe("sequence");
+    const diagram = nodes.find((node) => node.id === "q-id");
+    if (diagram?.type !== "sequence") throw new Error("no diagram");
+    expect(diagram.parent).toBe("f2-id");
+    expect(diagram.sequence?.items).toHaveLength(2);
+    expect(diagram.sequence?.participants.map((p) => p.ref ?? null)).toEqual([A, null]);
+    expect(diagram.width).toBeGreaterThan(300);
+  });
+
+  it("adds a mind map from its outline and rewrites it", () => {
+    const doc = page();
+    const ids = { m: "m-id" };
+    writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "m",
+          type: "mindmap",
+          x: 0,
+          y: 500,
+          width: 16,
+          height: 16,
+          outline: "# Цели\n- Рост\n- Качество",
+        },
+      ],
+      ids,
+    );
+    writeEdits(
+      doc,
+      [{ op: "set", id: "m-id", outline: "# Цели\n- Рост\n  - Выручка\n- Качество" }],
+      ids,
+    );
+    const map = readNodes(doc).find((node) => node.id === "m-id");
+    if (map?.type !== "mindmap") throw new Error("no map");
+    expect(map.mindmap?.root.children.map((c) => c.text)).toEqual(["Рост", "Качество"]);
+    expect(map.mindmap?.root.children[0]?.children[0]?.text).toBe("Выручка");
+  });
+});

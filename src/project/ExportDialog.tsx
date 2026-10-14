@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useExportSummary } from "@/api/queries";
 import type { Project } from "@/api/types";
+import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
+import { FRAME_TYPE_INFO, isFrameType } from "@/canvas/frame-types";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -58,6 +60,8 @@ export function ExportDialog({
   const [styles, setStyles] = useState(true);
   // Stickers are working notes: left out of the pictures unless asked.
   const [stickers, setStickers] = useState(false);
+  // Frames left out of the pictures.
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ArchiveProgress | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -69,6 +73,7 @@ export function ExportDialog({
       setScope("all");
       setIcons(true);
       setStyles(true);
+      setExcluded(new Set());
       setProgress(null);
     }
   }, [open]);
@@ -76,9 +81,26 @@ export function ExportDialog({
   const pages = summary.data?.pages ?? project.pages.map((page) => ({ ...page, bytes: 0 }));
   const current = pages.find((page) => page.id === pageId);
   const chosen = scope === "page" && current ? [current] : pages;
-  const frames = project.pages
-    .filter((page) => chosen.some((item) => item.id === page.id))
-    .reduce((sum, page) => sum + Math.max(1, page.preview?.frames?.length ?? 0), 0);
+  // Frames from the summary (fresh), else from the project's thumbnails.
+  const chosenPages = chosen.map((page) => {
+    const listed = project.pages.find((item) => item.id === page.id);
+    const frames = "frames" in page && page.frames ? page.frames : (listed?.preview?.frames ?? []);
+    return { id: page.id, name: page.name, preview: { frames } };
+  });
+  const frames = chosenPages.reduce((sum, page) => {
+    const list = page.preview?.frames ?? [];
+    if (list.length === 0) return sum + 1;
+    return sum + list.filter((frame) => !excluded.has(frame.id)).length;
+  }, 0);
+  const toggle = (ids: readonly string[], on: boolean) =>
+    setExcluded((current) => {
+      const next = new Set(current);
+      for (const id of ids) {
+        if (on) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
   const fileName =
     kind === "file"
       ? projectFileName(project.name)
@@ -112,6 +134,13 @@ export function ExportDialog({
         const blob = await buildPngArchive({
           pages: chosen,
           stickers,
+          frames: new Set(
+            chosenPages.flatMap((page) =>
+              (page.preview?.frames ?? []).flatMap((frame) =>
+                excluded.has(frame.id) ? [] : [frame.id],
+              ),
+            ),
+          ),
           token: () => tokenRef.current,
           loadAsset: (id) => api.getBlob(`/projects/${project.id}/assets/${id}`),
           onProgress: setProgress,
@@ -175,6 +204,54 @@ export function ExportDialog({
               </ScopeButton>
             </div>
           </div>
+          {kind !== "file" &&
+            chosenPages
+              .filter((page) => (page.preview?.frames?.length ?? 0) > 0)
+              .map((page) => {
+                const list = page.preview?.frames ?? [];
+                const ids = list.map((frame) => frame.id);
+                const all = ids.every((id) => !excluded.has(id));
+                return (
+                  <div key={page.id} className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-muted-foreground text-xs">
+                        Фреймы на «{page.name}»
+                      </span>
+                      <button
+                        type="button"
+                        className="text-primary text-xs hover:underline"
+                        onClick={() => toggle(ids, !all)}
+                      >
+                        {all ? "Снять все" : "Выбрать все"}
+                      </button>
+                    </div>
+                    <div className="flex max-h-44 flex-col overflow-y-auto rounded-lg border">
+                      {list.map((frame) => (
+                        // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside
+                        <label
+                          key={frame.id}
+                          className="flex h-9 cursor-pointer items-center gap-2.5 border-b px-2.5 text-[13px] last:border-b-0"
+                        >
+                          <Checkbox
+                            checked={!excluded.has(frame.id)}
+                            onCheckedChange={(next) => toggle([frame.id], next === true)}
+                          />
+                          <FrameTypeIcon type={isFrameType(frame.type) ? frame.type : "schema"} />
+                          <span className="min-w-0 flex-1 truncate">{frame.name}</span>
+                          <span className="shrink-0 text-muted-foreground text-xs">
+                            {FRAME_TYPE_INFO[isFrameType(frame.type) ? frame.type : "schema"].name}
+                          </span>
+                          {frame.width && frame.height && (
+                            <span className="w-20 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                              {frame.width} × {frame.height}
+                            </span>
+                          )}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
           {kind !== "file" && (
             <div className="flex flex-col">
               <CheckRow checked={stickers} onChange={setStickers}>
@@ -209,7 +286,10 @@ export function ExportDialog({
           <Button variant="outline" onClick={() => close(false)}>
             Отмена
           </Button>
-          <Button disabled={busy || summary.isPending} onClick={() => void run()}>
+          <Button
+            disabled={busy || summary.isPending || (kind === "png" && frames === 0)}
+            onClick={() => void run()}
+          >
             {busy ? (
               <Spinner data-icon="inline-start" />
             ) : (

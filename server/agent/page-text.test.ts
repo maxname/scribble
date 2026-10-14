@@ -62,3 +62,56 @@ describe("shortIds", () => {
     ]);
   });
 });
+
+describe("diagrams laid out from text", () => {
+  it("shows a sequence's Mermaid and a mind map's outline", () => {
+    const text = describePage("P", [
+      {
+        id: "f",
+        type: "frame",
+        frameType: "sequence",
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        text: "Оплата",
+      },
+      {
+        id: "q",
+        type: "sequence",
+        parent: "f",
+        x: 32,
+        y: 48,
+        width: 500,
+        height: 300,
+        sequence: {
+          participants: [
+            { id: "u", name: "Клиент", kind: "actor" },
+            { id: "a", name: "Order API", kind: "service" },
+          ],
+          items: [{ type: "message", id: "m", from: "u", to: "a", text: "pay", kind: "sync" }],
+        },
+      },
+      {
+        id: "mm",
+        type: "mindmap",
+        x: 0,
+        y: 700,
+        width: 300,
+        height: 200,
+        mindmap: {
+          root: {
+            id: "r",
+            text: "Цели",
+            children: [{ id: "c", text: "Рост", children: [], done: true }],
+          },
+        },
+      },
+    ]);
+    expect(text).toContain("(последовательность)");
+    expect(text).toContain("|   participant OA as Order API");
+    expect(text).toContain("|   Клиент->>OA: pay");
+    expect(text).toContain("| # Цели");
+    expect(text).toContain("| - [x] Рост");
+  });
+});

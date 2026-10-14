@@ -15,7 +15,105 @@ const TYPE_NAMES: Record<string, string> = {
   triangle: "треугольник",
   shape: "фигура",
   sticker: "стикер (заметка поверх схемы, не печатается)",
+  sequence: "диаграмма последовательности",
+  mindmap: "карта мыслей",
+  table: "таблица",
+  zone: "зона безопасности",
+  lanes: "дорожки",
+  legend: "легенда",
+  stamp: "штамп",
+  steps: "описание шагов",
+  callout: "выноска",
 };
+
+const FRAME_TYPE_NAMES: Record<string, string> = {
+  sequence: "последовательность",
+  mindmap: "карта мыслей",
+  flow: "блок-схема",
+  er: "модель данных",
+};
+
+// Short names for a sequence diagram's participants, as the editor writes
+// them in Mermaid (src/canvas/sequence-text.ts `aliases` — keep in step).
+function aliases(names: readonly string[]): string[] {
+  const taken = new Set<string>();
+  return names.map((full) => {
+    const name = full.trim();
+    let alias = /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)
+      ? name
+      : name
+          .split(/[^\p{L}\p{N}]+/u)
+          .filter(Boolean)
+          .map((word) => word[0]?.toUpperCase())
+          .join("") || "P";
+    if (!/^[\p{L}_]/u.test(alias)) alias = `P${alias}`;
+    let unique = alias;
+    for (let n = 2; taken.has(unique.toLowerCase()); n++) unique = `${alias}${n}`;
+    taken.add(unique.toLowerCase());
+    return unique;
+  });
+}
+
+const ARROWS: Record<string, string> = { sync: "->>", reply: "-->>", async: "-)" };
+
+// A sequence diagram's scenario as Mermaid (the agent edits it as text).
+function sequenceText(value: unknown): string[] {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const people = (Array.isArray(raw.participants) ? raw.participants : []) as Record<
+    string,
+    unknown
+  >[];
+  const names = aliases(people.map((p) => str(p.name)));
+  const alias = new Map(people.map((p, i) => [str(p.id), names[i] as string]));
+  const out = ["sequenceDiagram"];
+  if (raw.numbered !== false) out.push("  autonumber");
+  people.forEach((p, i) => {
+    const name = names[i] as string;
+    const keyword = p.kind === "actor" ? "actor" : "participant";
+    out.push(
+      name === str(p.name) ? `  ${keyword} ${name}` : `  ${keyword} ${name} as ${str(p.name)}`,
+    );
+  });
+  let depth = 1;
+  for (const item of (Array.isArray(raw.items) ? raw.items : []) as Record<string, unknown>[]) {
+    const pad = "  ".repeat(depth);
+    if (item.type === "message") {
+      out.push(
+        `${pad}${alias.get(str(item.from))}${ARROWS[str(item.kind)] ?? "->>"}${alias.get(str(item.to))}: ${str(item.text)}`,
+      );
+    } else if (item.type === "note")
+      out.push(`${pad}Note over ${alias.get(str(item.over))}: ${str(item.text)}`);
+    else if (item.type === "divider") out.push(`${pad}%% == ${str(item.text)} ==`);
+    else if (item.type === "start") {
+      out.push(`${pad}${str(item.op)} ${str(item.text)}`.trimEnd());
+      depth++;
+    } else if (item.type === "else")
+      out.push(`${"  ".repeat(depth - 1)}else ${str(item.text)}`.trimEnd());
+    else if (item.type === "end") {
+      depth = Math.max(1, depth - 1);
+      out.push(`${"  ".repeat(depth)}end`);
+    }
+  }
+  return out;
+}
+
+// A mind map as its outline.
+function mindmapText(value: unknown): string[] {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as { root?: unknown };
+  const out: string[] = [];
+  const walk = (node: unknown, depth: number) => {
+    if (typeof node !== "object" || node === null || out.length > 400) return;
+    const n = node as Record<string, unknown>;
+    out.push(
+      depth === 0
+        ? `# ${str(n.text)}`
+        : `${"  ".repeat(depth - 1)}- ${n.done ? "[x] " : ""}${str(n.text)}`,
+    );
+    for (const child of Array.isArray(n.children) ? n.children : []) walk(child, depth + 1);
+  };
+  walk(raw.root, 0);
+  return out;
+}
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
@@ -35,7 +133,12 @@ function colour(value: unknown): string {
 }
 
 function shapeLine(node: RawNode, alias: (id: string) => string): string {
-  const kind = node.type === "shape" && str(node.kind) ? ` ${str(node.kind)}` : "";
+  const kind =
+    node.type === "shape" && str(node.kind)
+      ? ` ${str(node.kind)}`
+      : node.type === "frame" && FRAME_TYPE_NAMES[str(node.frameType)]
+        ? ` (${FRAME_TYPE_NAMES[str(node.frameType)]})`
+        : "";
   const parts = [
     `${alias(String(node.id))} · ${TYPE_NAMES[str(node.type)] ?? str(node.type)}${kind}`,
     label(node),
@@ -115,6 +218,18 @@ export function describePage(
       } else {
         budget--;
         out.push(`${"  ".repeat(depth)}- ${shapeLine(node, alias)}`);
+        // Diagrams laid out from text: the text itself.
+        const content =
+          node.type === "sequence"
+            ? sequenceText(node.sequence)
+            : node.type === "mindmap"
+              ? mindmapText(node.mindmap)
+              : null;
+        if (content) {
+          const pad = "  ".repeat(depth + 1);
+          out.push(`${pad}${node.type === "sequence" ? "Mermaid:" : "Конспект:"}`);
+          for (const line of content) out.push(`${pad}| ${line}`);
+        }
       }
       walk(children.get(String(node.id)) ?? [], depth + 1);
     }

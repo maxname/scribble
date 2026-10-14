@@ -25,6 +25,10 @@ export interface ShapesPreview {
 export interface FramePreview extends ShapesPreview {
   id: string;
   name: string;
+  // Its type when not a schema (sequence, mindmap, flow, er), and its size.
+  type?: string;
+  width?: number;
+  height?: number;
 }
 
 // The whole page (null when empty) and each top-level frame, in z-order.
@@ -185,6 +189,10 @@ export function buildFramePreviews(nodes: readonly RawNode[]): FramePreview[] {
       {
         id: String(node.id),
         name: frameName(node),
+        ...(typeof node.frameType === "string" &&
+          node.frameType !== "schema" && { type: node.frameType }),
+        width: Math.round(frame.width),
+        height: Math.round(frame.height),
         aspect: round(frame.width / frame.height),
         shapes,
       },

@@ -11,7 +11,7 @@ export interface ExportOptions {
 
 export interface ExportSummary {
   // With the stored size of each page document.
-  pages: { id: string; name: string; bytes: number }[];
+  pages: { id: string; name: string; bytes: number; frames: SummaryFrame[] }[];
   icons: { count: number; bytes: number };
   presets: number;
   colors: number;
@@ -19,10 +19,42 @@ export interface ExportSummary {
   documentBytes: number;
 }
 
+// A page's top-level frame, from its stored thumbnail.
+export interface SummaryFrame {
+  id: string;
+  name: string;
+  type?: string;
+  width?: number;
+  height?: number;
+}
+
+const summaryFrames = (value: unknown): SummaryFrame[] =>
+  Array.isArray(value)
+    ? value.flatMap((frame) => {
+        if (typeof frame !== "object" || frame === null) return [];
+        const { id, name, type, width, height } = frame as Record<string, unknown>;
+        if (typeof id !== "string") return [];
+        return [
+          {
+            id,
+            name: typeof name === "string" ? name : "",
+            ...(typeof type === "string" && { type }),
+            ...(typeof width === "number" && { width }),
+            ...(typeof height === "number" && { height }),
+          },
+        ];
+      })
+    : [];
+
 // What the export dialog shows before exporting.
 export async function getExportSummary(db: Db, projectId: string): Promise<ExportSummary> {
-  const pages = await db.query<{ id: string; name: string; bytes: number | null }>(
-    `select p.id, p.name, octet_length(d.data) as bytes
+  const pages = await db.query<{
+    id: string;
+    name: string;
+    bytes: number | null;
+    frames: unknown;
+  }>(
+    `select p.id, p.name, octet_length(d.data) as bytes, p.preview -> 'frames' as frames
      from pages p left join documents d on d.name = 'page:' || p.id
      where p.project_id = $1 order by p.position`,
     [projectId],
@@ -42,7 +74,12 @@ export async function getExportSummary(db: Db, projectId: string): Promise<Expor
   );
   const row = counts.rows[0] ?? { icons: 0, icon_bytes: 0, presets: 0, colors: 0 };
   return {
-    pages: pages.rows.map(({ id, name, bytes }) => ({ id, name, bytes: bytes ?? 0 })),
+    pages: pages.rows.map(({ id, name, bytes, frames }) => ({
+      id,
+      name,
+      bytes: bytes ?? 0,
+      frames: summaryFrames(frames),
+    })),
     icons: { count: row.icons, bytes: row.icon_bytes },
     presets: row.presets,
     colors: row.colors,
