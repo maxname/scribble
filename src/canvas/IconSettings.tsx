@@ -167,7 +167,8 @@ export function IconSettings({
         {tone && (mono ? " · моно" : " · цветная")}
       </div>
 
-      <div className="mx-3 mt-2.5 flex flex-col items-center gap-3 rounded-[10px] border bg-canvas p-3.5">
+      {/* On the canvas' paper, as the block will look (print colours). */}
+      <div className="mx-3 mt-2.5 flex flex-col items-center gap-3 rounded-[10px] border bg-document p-3.5">
         <IconPreview url={url} look={look} size={72} />
         <div
           className="flex h-13 w-full max-w-59 items-center gap-2 px-2.5"

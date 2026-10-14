@@ -13,14 +13,16 @@ const FRAME = { fill: "#ffffff", stroke: "#ddd8d5" };
 const INSET: Record<Size, number> = { card: 14, recent: 6, row: 4 };
 
 const areaClass: Record<Size, string> = {
-  card: "h-32 border-b bg-[radial-gradient(color-mix(in_oklab,var(--foreground)_12%,transparent)_1px,transparent_1.2px)] bg-size-[12px_12px]",
+  card: "h-32 border-b bg-[radial-gradient(color-mix(in_oklab,var(--document-foreground)_12%,transparent)_1px,transparent_1.2px)] bg-size-[12px_12px]",
   recent: "h-14 w-21 rounded-[7px]",
   row: "h-7.5 w-11 rounded-[5px]",
 };
 
 // The cover (or the shown frame) of a project as a white sheet on the canvas
 // tone; without frames the first page's content on the canvas itself; an
-// empty project as a dashed sheet.
+// empty project as a dashed sheet. The canvas is paper in both themes, as in
+// the editor (bg-document, src/canvas/surface.ts): the drawing keeps its print
+// colours.
 export function ProjectPreview({
   thumbs,
   size,
@@ -39,7 +41,7 @@ export function ProjectPreview({
   return (
     <div
       aria-hidden
-      className={cn("relative shrink-0 overflow-hidden bg-canvas", areaClass[size], className)}
+      className={cn("relative shrink-0 overflow-hidden bg-document", areaClass[size], className)}
     >
       {thumbs.kind === "frames" ? (
         <Drawing
@@ -51,10 +53,10 @@ export function ProjectPreview({
       ) : thumbs.kind === "page" ? (
         <Drawing preview={thumbs.preview} inset={inset} solid={size === "row"} />
       ) : (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-muted-foreground text-xs">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-document-muted-foreground text-xs">
           <span
             className={cn(
-              "rounded-[3px] border-[1.5px] border-input border-dashed bg-card",
+              "rounded-[3px] border-[1.5px] border-document-foreground/20 border-dashed bg-white",
               size === "card" ? "h-7.5 w-11" : size === "recent" ? "h-6 w-9" : "h-4 w-6",
             )}
           />
@@ -193,7 +195,7 @@ export function FrameOverlay({
             key={dot}
             className={cn(
               "h-1.25 rounded-full transition-[width]",
-              dot === active ? "w-3.5 bg-foreground" : "w-1.25 bg-foreground/28",
+              dot === active ? "w-3.5 bg-document-foreground" : "w-1.25 bg-document-foreground/28",
             )}
           />
         ))}
