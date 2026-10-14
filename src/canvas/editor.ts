@@ -209,6 +209,7 @@ import {
 } from "./mindmap";
 import { parseOutline, toOutline } from "./mindmap-text";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
+import { plusHintAt } from "./plus-hint";
 import {
   insertBend,
   moveBend,
@@ -6008,9 +6009,16 @@ export class CanvasEditor {
         .stroke({ width: 1.6, color: on ? 0xffffff : this.ring, cap: "round" });
     }
     if (this.plus?.side) {
-      const b = this.screenBox(nodeBounds(node));
+      // Beside the hovered «+», out from the block.
+      const { x, y } = plusHintAt(
+        points[this.plus.side],
+        this.plus.side,
+        PLUS_RADIUS,
+        this.plusHint.getLocalBounds(),
+        this.app.screen,
+      );
       this.plusHint.visible = true;
-      this.plusHint.position.set(Math.round(b.x + b.width + 26), Math.round(b.y - 26));
+      this.plusHint.position.set(x, y);
     }
   }
 

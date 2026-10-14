@@ -148,3 +148,38 @@ test("a «+» with room in the frame keeps the new block in it", async ({
     frame?.id,
   ]);
 });
+
+// The hint's dark chip (#28211d) is beside the hovered «+», out from the
+// block: 18 px off the «+» centre (its disc and a gap).
+const dark = ([r, g, b]: [number, number, number]) => r < 70 && g < 70 && b < 70;
+
+test("the hint shows by the hovered «+», whichever side it is on", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  const block = { x: 320, y: 128 };
+  await drawBlock(canvas, block);
+  await canvas.pickTool("v", "Выделение");
+  await page.keyboard.press("Escape");
+  const middle = { x: block.x + A.width / 2, y: block.y + A.height / 2 };
+  const over = await canvas.world(middle);
+
+  // Bottom «+»: the chip is under it, centred; its top padding row is dark.
+  const bottom = await canvas.world({ x: middle.x, y: block.y + A.height + PLUS_OUT });
+  await page.mouse.move(over.x, over.y);
+  await page.mouse.move(bottom.x, bottom.y, { steps: 8 });
+  await expect
+    .poll(async () => dark(await canvas.pixel({ x: bottom.x, y: bottom.y + 20 })))
+    .toBe(true);
+
+  // Left «+»: the chip is to its left, centred on it.
+  const left = await canvas.world({ x: block.x - PLUS_OUT, y: middle.y });
+  await page.mouse.move(over.x, over.y);
+  await page.mouse.move(left.x, left.y, { steps: 8 });
+  await expect
+    .poll(async () => dark(await canvas.pixel({ x: left.x - 21, y: left.y - 11 })))
+    .toBe(true);
+});
