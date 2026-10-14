@@ -4,6 +4,7 @@
 // line goes where.
 import type { StyledNode } from "./doc";
 import { linePath, type Point } from "./geometry";
+import { BoxGrid } from "./spatial";
 
 // Under the crossing line (and JUMP_CLEAR beyond its half width on each side)
 // the lower line is at JUMP_MIN_ALPHA; it fades back to opaque over JUMP_FADE.
@@ -33,12 +34,18 @@ export function lineGaps(nodes: readonly StyledNode[]): Map<string, Gap[]> {
     const ys = path.map((p) => p.y);
     return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
   });
+  // Only lines in the same cells are compared (z-order kept: ascending).
+  const grid = new BoxGrid(cellSize(extents));
+  extents.forEach(([x1, y1, x2, y2], i) => {
+    grid.add(i, x1, y1, x2, y2);
+  });
   const gaps = new Map<string, Gap[]>();
   lines.forEach((lower, i) => {
     const path = paths[i] as Point[];
     const [x1, y1, x2, y2] = extents[i] as (typeof extents)[number];
     const found: Gap[] = [];
-    for (let j = i + 1; j < lines.length; j++) {
+    for (const j of grid.near(x1, y1, x2, y2)) {
+      if (j <= i) continue;
       const [u1, v1, u2, v2] = extents[j] as (typeof extents)[number];
       if (u1 > x2 || u2 < x1 || v1 > y2 || v2 < y1) continue;
       const upper = lines[j] as StyledNode;
@@ -57,6 +64,15 @@ export function lineGaps(nodes: readonly StyledNode[]): Map<string, Gap[]> {
     }
   });
   return gaps;
+}
+
+// Cells about twice a typical line's size: most lines fall in a few, and a
+// line meets few others per cell.
+function cellSize(extents: readonly (readonly [number, number, number, number])[]): number {
+  if (extents.length === 0) return 1;
+  let sum = 0;
+  for (const [x1, y1, x2, y2] of extents) sum += Math.max(x2 - x1, y2 - y1);
+  return Math.min(4096, Math.max(64, (2 * sum) / extents.length));
 }
 
 // Points where segments of `a` and `b` properly cross (not touching at an
