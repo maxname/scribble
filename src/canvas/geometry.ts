@@ -2,6 +2,7 @@
 // edits lands on the 16px grid.
 import type { BlockBadges, Replicas } from "./block-meta";
 import type { BlockPort } from "./block-ports";
+import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
 import type { TableSettings } from "./er";
 import type { FrameType } from "./frame-types";
@@ -105,6 +106,8 @@ export interface ShapeNode extends Box {
   link?: SheetLink;
   // Blocks: the block they stand for — its name, form and icons (refs.ts).
   ref?: string;
+  // Blocks: their links laid along a shared route (bundle.ts).
+  bundle?: BundleSettings;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
   // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).

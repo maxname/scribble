@@ -23,6 +23,7 @@ import {
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
+import { type BundleResult, type BundleSettings, bundleRoutes } from "./bundle";
 import {
   CALLOUT_FONT,
   type CalloutKind,
@@ -417,6 +418,8 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
+  // The topmost selected block's links: how many, and their bundle.
+  bundle: { settings: BundleSettings | null; links: number } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -2287,6 +2290,48 @@ export class CanvasEditor {
     if (patch.target === null) delete next.target;
     this.history?.step(`callout:${Object.keys(patch).join(",")}`);
     updateNode(this.doc, node.id, { callout: next });
+  }
+
+  // --- edge bundles ---
+
+  private bundles: BundleResult = {
+    lines: new Map(),
+    trunks: new Map(),
+    casing: new Set(),
+    sizes: new Map(),
+  };
+
+  // A tree's colour: its links' (the first one's).
+  private bundleColor(id: string): number {
+    const line = this.nodes.find(
+      (node) =>
+        node.type === "line" &&
+        (node.startBinding?.nodeId === id || node.endBinding?.nodeId === id),
+    );
+    return resolveColor(line?.style.strokeColor ?? "ink", false);
+  }
+
+  private bundleInfo(node: StyledNode): Selection["bundle"] {
+    if (!this.plusBlock(node.id)) return null;
+    const links = this.nodes.filter(
+      (line) =>
+        line.type === "line" &&
+        (line.startBinding?.nodeId === node.id) !== (line.endBinding?.nodeId === node.id),
+    ).length;
+    if (links < 2 && !(node.type !== "line" && node.bundle)) return null;
+    return { settings: node.type !== "line" ? (node.bundle ?? null) : null, links };
+  }
+
+  // The selected block's links laid along a shared route (null: apart).
+  setBundle(patch: Partial<BundleSettings> | null): void {
+    const node = this.selectedNode();
+    if (!node || node.type === "line" || this.locked) return;
+    const next =
+      patch === null
+        ? null
+        : { ...(node.bundle ?? { mode: "metro", groupBy: "contour" }), ...patch };
+    this.history?.step();
+    writeNodeFields(this.doc, node.id, { bundle: next });
   }
 
   // --- mind maps ---
@@ -4508,8 +4553,14 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const resolved = resolveConnectors(resolveRefs(readNodes(this.doc)));
-    this.tree = frameTree(resolved);
+    const routed = resolveConnectors(resolveRefs(readNodes(this.doc)));
+    this.tree = frameTree(routed);
+    // Bundled links take their shared routes.
+    this.bundles = bundleRoutes(routed, this.tree);
+    const resolved = routed.map((node) => {
+      const bundled = node.type === "line" ? this.bundles.lines.get(node.id) : undefined;
+      return bundled && node.type === "line" ? { ...node, ...bundled } : node;
+    });
     // Drawing order: each frame's content right after it (hit tests go
     // backwards through it).
     // Stickers lie on top of the diagram (and are hit first).
@@ -4645,6 +4696,7 @@ export class CanvasEditor {
             flowStep: this.flowStepInfo(top),
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
+            bundle: this.bundleInfo(top),
             canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
@@ -4844,6 +4896,13 @@ export class CanvasEditor {
         ...(footnotes.byBlock.has(node.id) && { footnotes: footnotes.byBlock.get(node.id) }),
         ...(node.link && { sheetLink: sheetOf(node.link) }),
         ...(locks.has(node.id) && { locks: locks.get(node.id) }),
+        ...(this.bundles.casing.has(node.id) && { casing: true }),
+        ...(this.bundles.trunks.has(node.id) && {
+          bundle: {
+            trunks: this.bundles.trunks.get(node.id) ?? [],
+            color: this.bundleColor(node.id),
+          },
+        }),
         ...(node.type === "table" && {
           table: {
             relations: relations.get(node.id) ?? [],

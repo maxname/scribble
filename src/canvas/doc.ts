@@ -2,6 +2,7 @@ import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
+import { parseBundle } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
 import { parseTable } from "./er";
 import { isFrameType } from "./frame-types";
@@ -249,6 +250,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const step = parseStep(get("step"));
     const sheetLink = parseSheetLink(get("link"));
     const ref = parseRef(get("ref"));
+    const bundle = type === "frame" ? null : parseBundle(get("bundle"));
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
@@ -306,6 +308,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && type !== "frame" && { step }),
       ...(sheetLink && type !== "frame" && { link: sheetLink }),
       ...(ref && ref !== id && type !== "frame" && { ref }),
+      ...(bundle && { bundle }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&

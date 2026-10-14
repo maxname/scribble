@@ -485,6 +485,12 @@ export interface StylePanelProps {
   mindmap?: MindmapPanelProps;
   // A flowchart's step: its kind and lane, instead of the form.
   flowStep?: FlowStepPanel;
+  // A block with several links: whether they go as a bundle.
+  bundle?: {
+    settings: { mode: "tree" | "metro"; groupBy: "contour" | "direction" } | null;
+    links: number;
+    onChange(patch: { mode?: "tree" | "metro"; groupBy?: "contour" | "direction" } | null): void;
+  };
   // A reference to a block: which, and «Отвязать».
   refBlock?: RefPanel;
   // A line or a block: its step number.
@@ -608,6 +614,7 @@ export function StylePanel({
   mindmap,
   flowStep,
   refBlock,
+  bundle,
   sheetLink,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
@@ -1389,6 +1396,71 @@ export function StylePanel({
                       link={sheetLink}
                       disabled={disabled}
                     />
+                  )}
+                  {isBlock && !many && bundle && (
+                    <Section title="Пучок связей" aside={`${bundle.links} связ.`}>
+                      <Segmented
+                        label="Вид пучка"
+                        value={[bundle.settings?.mode ?? "apart"]}
+                        disabled={disabled}
+                        onChange={([value]) =>
+                          value &&
+                          bundle.onChange(
+                            value === "apart" ? null : { mode: value as "tree" | "metro" },
+                          )
+                        }
+                        items={[
+                          {
+                            value: "apart",
+                            label: "Каждая связь своим путём",
+                            content: <span className="text-xs">Отдельно</span>,
+                          },
+                          {
+                            value: "tree",
+                            label: "Одна магистраль, толщина — число связей",
+                            content: <span className="text-xs">Дерево</span>,
+                          },
+                          {
+                            value: "metro",
+                            label: "Параллельные линии, каждая видна",
+                            content: <span className="text-xs">Метро</span>,
+                          },
+                        ]}
+                      />
+                      {bundle.settings && (
+                        <div className="flex items-center gap-2">
+                          <span className="w-18 shrink-0 text-muted-foreground text-xs">
+                            Группы
+                          </span>
+                          <Segmented
+                            label="Группировать по"
+                            className="min-w-0 flex-1"
+                            value={[bundle.settings.groupBy]}
+                            disabled={disabled}
+                            onChange={([value]) =>
+                              value &&
+                              bundle.onChange({ groupBy: value as "contour" | "direction" })
+                            }
+                            items={[
+                              {
+                                value: "contour",
+                                label: "По фрейму, в котором лежат",
+                                content: <span className="text-xs">Контур</span>,
+                              },
+                              {
+                                value: "direction",
+                                label: "По направлению от источника",
+                                content: <span className="text-xs">Направление</span>,
+                              },
+                            ]}
+                          />
+                        </div>
+                      )}
+                      <span className="text-[11.5px] text-muted-foreground leading-snug">
+                        Пучок — только маршрут: связи, подписи и стили не меняются. «Отдельно»
+                        возвращает всё как было.
+                      </span>
+                    </Section>
                   )}
 
                   {!hasRouting && !many && (

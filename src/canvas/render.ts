@@ -29,6 +29,7 @@ import {
   VERSION_TONE,
 } from "./block-meta";
 import { portLabel } from "./block-ports";
+import { type Trunk, trunkWidth } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
 import type { StyledNode } from "./doc";
@@ -168,6 +169,10 @@ export interface DrawOptions {
   // Sequence diagrams: participants' names from their blocks, and what is
   // picked in it.
   sequence?: { names: Readonly<Record<string, string>>; selection: SequenceSelection | null };
+  // Lines in a metro bundle: a white casing under them.
+  casing?: boolean;
+  // A bundle's source: its tree's trunk and branches, in the links' colour.
+  bundle?: { trunks: readonly Trunk[]; color: number };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
   // Swimlanes: the lane picked on the canvas (a violet frame and its
@@ -315,6 +320,8 @@ export class NodeView {
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
   // (and re-rasterizing text) only when something visible changed.
   private shapeKey = "";
+  // The line being drawn has a white casing (a metro bundle).
+  private casing = false;
   // Where the label was drawn (world), for hit testing; null without one.
   labelRect: Box | null = null;
   // A line label's patch (world), for the selection drawn round it.
@@ -365,9 +372,11 @@ export class NodeView {
     const { text: _text, ...shape } = node;
     const tie = options.tie ?? null;
     const leader = options.callout?.leader ?? null;
-    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader]);
+    const casing = !!options.casing;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
+      this.casing = casing;
       this.drawShape(node, dark, gaps);
       this.drawTie(node, tie);
       this.drawLeader(node, leader);
@@ -386,6 +395,7 @@ export class NodeView {
     const tableExtras = options.table ?? null;
     const sequenceExtras = options.sequence ?? null;
     const mindExtras = options.mindmap ?? null;
+    const bundleExtras = options.bundle ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -405,6 +415,7 @@ export class NodeView {
       tableExtras,
       sequenceExtras,
       mindExtras,
+      bundleExtras,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -422,6 +433,7 @@ export class NodeView {
       this.drawZoneTag(node, textResolution);
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
+      if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
       if (node.type === "mindmap") {
         drawMindmap(
           this.decor,
@@ -857,6 +869,11 @@ export class NodeView {
     }
     const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
     if (isLine) {
+      if (this.casing) {
+        this.fill
+          .poly(flat(outline.points), false)
+          .stroke({ width: style.strokeWidth + 3, color: 0xffffff, join: "round", cap: "round" });
+      }
       drawLine(this.stroke, outline, style, strokeColor, gaps);
     } else if (node.type === "shape") {
       this.drawLibraryShape(node, dark, fillColor, strokeColor, patterned);
@@ -1114,6 +1131,48 @@ export class NodeView {
       this.stroke.poly(flat(dash), false);
     }
     this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
+  }
+
+  // A bundle's tree: the trunk and the branches, as thick as the links they
+  // carry, with the count on each.
+  private drawTrunks(
+    bundle: { trunks: readonly Trunk[]; color: number },
+    resolution: number,
+  ): void {
+    const g = new Graphics();
+    const chips = new Graphics();
+    const texts: Text[] = [];
+    for (const trunk of bundle.trunks) {
+      g.poly(flat(trunk.points), false).stroke({
+        width: trunkWidth(trunk.count),
+        color: bundle.color,
+        join: "round",
+        cap: "round",
+      });
+    }
+    for (const trunk of bundle.trunks) {
+      const a = trunk.points.at(-2) ?? trunk.points[0];
+      const b = trunk.points.at(-1);
+      if (!a || !b || trunk.count < 2) continue;
+      const t = new Text({
+        text: String(trunk.count),
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.mono,
+          fontSize: 10,
+          fontWeight: "600",
+          fill: bundle.color,
+        }),
+      });
+      t.resolution = resolution;
+      const at = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      chips
+        .roundRect(at.x - t.width / 2 - 5, at.y - 8, t.width + 10, 16, 8)
+        .fill(0xffffff)
+        .stroke({ width: 1, color: bundle.color });
+      t.position.set(at.x - t.width / 2, at.y - t.height / 2);
+      texts.push(t);
+    }
+    this.decor.addChild(g, chips, ...texts);
   }
 
   // A table: white with a tinted header, hairlines between the rows, a

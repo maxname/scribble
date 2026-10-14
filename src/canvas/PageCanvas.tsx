@@ -1202,6 +1202,14 @@ export function PageCanvas({
                 }
               : undefined
           }
+          bundle={
+            state.selection?.bundle && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.bundle,
+                  onChange: (patch) => editorRef.current?.setBundle(patch),
+                }
+              : undefined
+          }
           refBlock={
             state.selection?.isRef && state.selection.ids.length === 1
               ? {
