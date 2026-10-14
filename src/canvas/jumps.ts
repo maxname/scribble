@@ -26,14 +26,11 @@ export interface Gap {
 // a line's own ends are ignored (lines meeting at a port, arrowheads).
 export function lineGaps(nodes: readonly StyledNode[]): Map<string, Gap[]> {
   const lines = nodes.filter((node) => node.type === "line");
-  const paths = lines.map((line) => (line.type === "line" ? linePath(line) : []));
+  const traced = lines.map(pathOf);
+  const paths = traced.map((line) => line.path);
   // Each path's extent: lines whose extents do not meet cannot cross (most
   // pairs on a big page), so they are skipped before the segment tests.
-  const extents = paths.map((path) => {
-    const xs = path.map((p) => p.x);
-    const ys = path.map((p) => p.y);
-    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
-  });
+  const extents = traced.map((line) => line.extent);
   // Only lines in the same cells are compared (z-order kept: ascending).
   const grid = new BoxGrid(cellSize(extents));
   extents.forEach(([x1, y1, x2, y2], i) => {
@@ -64,6 +61,33 @@ export function lineGaps(nodes: readonly StyledNode[]): Map<string, Gap[]> {
     }
   });
   return gaps;
+}
+
+type Extent = readonly [number, number, number, number];
+
+// A line's path and extent, once per line: nodes are never changed in place,
+// and most lines are the same objects from one change of the page to the next.
+const linePaths = new WeakMap<StyledNode, { path: Point[]; extent: Extent }>();
+function pathOf(line: StyledNode): { path: Point[]; extent: Extent } {
+  let traced = linePaths.get(line);
+  if (!traced) {
+    const path = line.type === "line" ? linePath(line) : [];
+    let [x1, y1, x2, y2] = [
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ];
+    for (const p of path) {
+      x1 = Math.min(x1, p.x);
+      y1 = Math.min(y1, p.y);
+      x2 = Math.max(x2, p.x);
+      y2 = Math.max(y2, p.y);
+    }
+    traced = { path, extent: [x1, y1, x2, y2] };
+    linePaths.set(line, traced);
+  }
+  return traced;
 }
 
 // Cells about twice a typical line's size: most lines fall in a few, and a

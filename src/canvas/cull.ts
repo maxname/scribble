@@ -11,8 +11,21 @@ const BLEED = 24;
 const LABEL_BELOW = 96;
 const LINE_LABEL_HEIGHT = 120;
 
+// Each node's extent, worked out once: nodes are never changed in place, and
+// every redraw looks through all of them.
+const extents = new WeakMap<object, Box>();
+
 // The world box a node may draw into.
 export function drawExtent(node: CanvasNode & { text?: string }): Box {
+  let extent = extents.get(node);
+  if (!extent) {
+    extent = measureExtent(node);
+    extents.set(node, extent);
+  }
+  return extent;
+}
+
+function measureExtent(node: CanvasNode & { text?: string }): Box {
   const box = nodeBounds(node);
   let { x, y } = box;
   let right = box.x + box.width;
