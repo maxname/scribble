@@ -3546,11 +3546,15 @@ export function SwitchRow({
   onChange(checked: boolean): void;
 }) {
   const id = useId();
+  // With a hint: 32px for one line of each (18 + 14), taller when the hint
+  // wraps — a fixed height let it run over the next row.
   return (
-    <div className={cn("flex items-center justify-between gap-2", hint ? "h-8" : "h-6")}>
+    <div className={cn("flex items-center justify-between gap-2", hint ? "min-h-8" : "h-6")}>
       <label htmlFor={id} className="flex min-w-0 flex-col">
-        <span className={hint ? "text-[13px]" : "text-muted-foreground text-xs"}>{label}</span>
-        {hint && <span className="text-[11px] text-muted-foreground">{hint}</span>}
+        <span className={hint ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
+          {label}
+        </span>
+        {hint && <span className="text-[11px] text-muted-foreground leading-3.5">{hint}</span>}
       </label>
       <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />
     </div>
