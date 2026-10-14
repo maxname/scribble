@@ -25,6 +25,7 @@ import type { Page } from "@/api/types";
 import { IconLibrarySection, PROJECT_ICONS_ID } from "@/canvas/IconLibrary";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
+import { LoadErrorInline } from "@/components/load-error";
 import { NameDialog } from "@/components/name-dialog";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -52,16 +53,30 @@ import { projectPath } from "@/tabs/model";
 import { LayersList } from "./LayersSection";
 import { useSection } from "./outline-store";
 
+// The page list failed to load (nothing to show yet).
+export interface PagesFailed {
+  error: unknown;
+  retrying: boolean;
+  retry(): void;
+}
+
 interface PagesSidebarProps {
   projectId: string;
   pages: Page[] | undefined;
+  pagesFailed: PagesFailed | null;
   activePageId: string | undefined;
   canEdit: boolean;
 }
 
 type PageAction = "rename" | "up" | "down" | "delete";
 
-export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesSidebarProps) {
+export function PagesSidebar({
+  projectId,
+  pages,
+  pagesFailed,
+  activePageId,
+  canEdit,
+}: PagesSidebarProps) {
   const navigate = useNavigate();
   const createPage = useCreatePage(projectId);
   const renamePage = useRenamePage(projectId);
@@ -128,7 +143,14 @@ export function PagesSidebar({ projectId, pages, activePageId, canEdit }: PagesS
             )}
           </div>
           <CollapsibleContent>
-            {pages === undefined ? (
+            {pages === undefined && pagesFailed ? (
+              <LoadErrorInline
+                title="Страницы не загрузились"
+                error={pagesFailed.error}
+                retrying={pagesFailed.retrying}
+                onRetry={pagesFailed.retry}
+              />
+            ) : pages === undefined ? (
               <div className="flex flex-col gap-px">
                 <Skeleton className="h-7.5" />
                 <Skeleton className="h-7.5" />
