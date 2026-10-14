@@ -1,3 +1,4 @@
+import { decodeProblem, MAX_ASSET_BYTES } from "@shared/image-size";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useAuth } from "react-oidc-context";
@@ -5,15 +6,15 @@ import { useNavigate } from "react-router";
 import { useApi } from "@/api/ApiProvider";
 import { keys, useCreatePage, useUploadAssets } from "@/api/queries";
 import type { AssetRecord } from "@/api/types";
-import { useActivePage } from "@/canvas/active-page";
+import { type PageAccess, useActivePage } from "@/canvas/active-page";
 import { addNode, type NewNode } from "@/canvas/doc";
+import type { CanvasEditor } from "@/canvas/editor";
 import { openPageDoc } from "@/collab/open-page";
 import type { Diagram } from "./model";
 
-const MAX_IMAGE_BYTES = 512 * 1024;
-
 // A picture redrawn as PNG (at most 256px on its longer side — icons show
-// at 32px). As an <img> an SVG runs no scripts and loads nothing else.
+// at 32px). As an <img> an SVG runs no scripts and loads nothing else. Only
+// pictures that `decodeProblem` lets through get here (it decodes whole).
 async function toPng(blob: Blob): Promise<Blob> {
   const url = URL.createObjectURL(blob);
   try {
@@ -49,6 +50,26 @@ export interface Prepared {
   height: number;
 }
 
+// The nodes put on the open page; throws when it did not take them (the
+// connection dropped, read-only), so the caller does not report success.
+export function insertOnPage(
+  editor: Pick<CanvasEditor, "insertImported"> | null,
+  prepared: Prepared,
+): void {
+  if (!editor) throw new Error("Откройте страницу, чтобы вставить диаграмму");
+  if (!editor.insertImported(prepared.nodes, prepared.width, prepared.height)) {
+    throw new Error("Холст сейчас недоступен — нет связи. Попробуйте ещё раз.");
+  }
+}
+
+// Why the open page cannot take a diagram now (null: it can).
+export function onPageUnavailable(page: { editor: unknown; access: PageAccess }): string | null {
+  if (!page.editor) return "Откройте страницу, чтобы вставить на неё";
+  if (page.access === "view") return "Только просмотр — на эту страницу вставить нельзя";
+  if (page.access === "offline") return "Нет связи с холстом — на эту страницу пока не вставить";
+  return null;
+}
+
 // Putting imported diagrams into the project: on the open page (to the right
 // of what is there) or on a new page of their own; the source's pictures go
 // to the project's images first.
@@ -68,7 +89,8 @@ export function useDiagramInsert(projectId: string) {
   // file) is reused, not uploaded again. The library takes PNG and safe SVG
   // up to 512 KB: other pictures (JPEG, GIF, WebP, big ones, SVGs it refuses)
   // go in redrawn as PNG; one that still fails is left out (its block stays
-  // without it) and counted.
+  // without it) and counted — so is one too big to decode safely or of a kind
+  // whose size cannot be read without decoding it (shared/image-size.ts).
   const uploadImages = async (
     diagrams: readonly Diagram[],
   ): Promise<{ ids: Map<string, string>; skipped: number }> => {
@@ -103,9 +125,14 @@ export function useDiagramInsert(projectId: string) {
       };
       try {
         const blob = await (await fetch(url)).blob();
+        // Too big to decode safely, or of a kind whose size is unknown.
+        if (decodeProblem(new Uint8Array(await blob.arrayBuffer()))) {
+          skipped++;
+          continue;
+        }
         const fits =
           (blob.type === "image/png" || blob.type === "image/svg+xml") &&
-          blob.size <= MAX_IMAGE_BYTES;
+          blob.size <= MAX_ASSET_BYTES;
         let id = fits ? await upload(blob).catch(() => undefined) : undefined;
         if (!id) id = await upload(await toPng(blob));
         if (id) {
@@ -119,11 +146,7 @@ export function useDiagramInsert(projectId: string) {
     return { ids, skipped };
   };
 
-  const onPage = (prepared: Prepared) => {
-    const editor = useActivePage.getState().editor;
-    if (!editor) throw new Error("Откройте страницу, чтобы вставить диаграмму");
-    editor.insertImported(prepared.nodes, prepared.width, prepared.height);
-  };
+  const onPage = (prepared: Prepared) => insertOnPage(useActivePage.getState().editor, prepared);
 
   // A new page with the nodes on it; returns its id.
   const newPage = async (name: string, prepared: Prepared): Promise<string> => {

@@ -17,12 +17,14 @@
     "start:server": "node --env-file-if-exists=.env server/index.ts",
     "test": "vitest run",
     "test:db": "DB_TESTS=1 vitest run",
+    "test:browser": "playwright test",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.15",
+    "@playwright/test": "^1.64.0",
     "@types/node": "^24.19.1",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",

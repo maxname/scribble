@@ -4,6 +4,7 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { CodeEditor } from "@/diagram/CodeEditor";
 import type { TextError } from "./sequence-text";
+import { followsDiagram, type TextPanel, textFooter, typeText } from "./text-panel";
 
 // The scenario as Mermaid beside the diagram: an edit is read back at once
 // (when it has no errors — they are marked on their lines), the caret's line
@@ -32,15 +33,17 @@ export function SequenceText({
   onPick(id: string | null): void;
   onClose(): void;
 }) {
-  const [draft, setDraft] = useState(text);
-  const [errors, setErrors] = useState<TextError[]>([]);
-  const [importing, setImporting] = useState(false);
+  const [panel, setPanel] = useState<TextPanel>({ draft: text, errors: [], importing: false });
+  const { draft, errors, importing } = panel;
   const editing = useRef(false);
   // The diagram changed elsewhere (the canvas, the panel): show it, unless
-  // the text is being typed with errors in it.
+  // the text is being typed with errors in it or an import is being typed.
   useEffect(() => {
-    if (!editing.current || errors.length === 0) setDraft(text);
-  }, [text, errors.length]);
+    if (followsDiagram(importing, errors.length, editing.current)) {
+      setPanel((current) => ({ ...current, draft: text }));
+    }
+  }, [text, errors.length, importing]);
+  const footer = textFooter(panel);
   const byLine = new Map(Object.entries(lines).map(([id, line]) => [line, id]));
   const active = picked ? lines[picked] : undefined;
   return (
@@ -52,11 +55,13 @@ export function SequenceText({
             <Button
               variant={importing ? "secondary" : "ghost"}
               size="sm"
-              onClick={() => {
-                setImporting(!importing);
-                setErrors([]);
-                setDraft(importing ? text : "@startuml\n\n@enduml");
-              }}
+              onClick={() =>
+                setPanel({
+                  draft: importing ? text : "@startuml\n\n@enduml",
+                  errors: [],
+                  importing: !importing,
+                })
+              }
             >
               <Icon icon={IconFileImport} data-icon="inline-start" />
               PlantUML
@@ -74,35 +79,36 @@ export function SequenceText({
         activeLine={importing ? undefined : active}
         onCaretLine={(line) => !importing && onPick(byLine.get(line) ?? null)}
         onChange={(value) => {
-          setDraft(value);
-          if (readOnly || importing) return;
-          editing.current = true;
-          setErrors(onChange(value));
+          if (!readOnly && !importing) editing.current = true;
+          setPanel(typeText(panel, value, readOnly ? null : onChange));
         }}
       />
-      {errors.length > 0 ? (
+      {footer.error && (
         <div className="rounded-lg bg-destructive/8 px-2.5 py-1.5 text-destructive text-xs">
-          Строка {errors[0]?.line}: {errors[0]?.message}
-          {errors.length > 1 && ` · ещё ${errors.length - 1}`}
+          {footer.error}
         </div>
-      ) : importing ? (
+      )}
+      {footer.replace ? (
         <Button
           disabled={readOnly}
           onClick={() => {
             const found = onImport?.(draft) ?? [];
-            setErrors(found);
-            if (found.length === 0) {
-              setImporting(false);
-              editing.current = false;
+            if (found.length > 0) {
+              setPanel({ ...panel, errors: found });
+              return;
             }
+            editing.current = false;
+            setPanel({ draft: text, errors: [], importing: false });
           }}
         >
           Заменить сценарий
         </Button>
       ) : (
-        <span className="text-[11.5px] text-muted-foreground">
-          {active ? `Синхронизировано · строка ${active}` : "Правка в тексте сразу меняет схему"}
-        </span>
+        !footer.error && (
+          <span className="text-[11.5px] text-muted-foreground">
+            {active ? `Синхронизировано · строка ${active}` : "Правка в тексте сразу меняет схему"}
+          </span>
+        )
       )}
     </div>
   );

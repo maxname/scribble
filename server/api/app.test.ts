@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { pngHeader } from "../../shared/testing.ts";
 import type { AuthUser } from "../auth.ts";
 import { StoreError } from "../db/errors.ts";
 import type { Role } from "../permissions.ts";
-import { createApp } from "./app.ts";
+import { createApp, DEFAULT_BODY_LIMIT, OWN_BODY_LIMITS } from "./app.ts";
 import type { ApiStore } from "./store.ts";
 
 const PID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
@@ -341,7 +342,7 @@ describe("style presets", () => {
 });
 
 describe("image library (assets)", () => {
-  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const PNG = pngHeader(64, 64, 100);
   const upload = (app: ReturnType<typeof setup>["app"], body: BodyInit, query = "?name=db.png") =>
     app.request(`/api/projects/${PID}/assets${query}`, {
       method: "POST",
@@ -424,5 +425,111 @@ describe("image library (assets)", () => {
     const response = await upload(app, PNG);
     expect(response.status).toBe(409);
     expect(await errorOf(response)).toBe("asset_limit");
+  });
+});
+
+describe("request body limit", () => {
+  const MB = 1024 * 1024;
+  const json = { Authorization: "Bearer good", "Content-Type": "application/json" };
+  const createProject = () =>
+    vi.fn(async (_: string, name: string) => ({ project: { id: PID, name } }));
+
+  it("accepts small JSON bodies", async () => {
+    const create = createProject();
+    const { request } = setup(stubStore({ createProject: create } as unknown as Partial<ApiStore>));
+    const response = await request("POST", "/api/projects", { name: "Схема" });
+    expect(response.status).toBe(201);
+    expect(create).toHaveBeenCalledWith("alice", "Схема");
+  });
+
+  it("refuses JSON bodies over 1 MB, even when the schema would drop the extra field", async () => {
+    const create = createProject();
+    const { request } = setup(stubStore({ createProject: create } as unknown as Partial<ApiStore>));
+    const response = await request("POST", "/api/projects", {
+      name: "Схема",
+      padding: "x".repeat(1.1 * MB),
+    });
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "body_too_large",
+        message: "request body is larger than 1 MB",
+        details: { limit: MB },
+      },
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a declared length over 1 MB without reading the body", async () => {
+    const { app } = setup(stubStore(), "editor");
+    const response = await app.request(`/api/projects/${PID}/pages`, {
+      method: "POST",
+      headers: { ...json, "Content-Length": String(MB + 1) },
+      body: "{}",
+    });
+    expect(response.status).toBe(413);
+    expect(await errorOf(response)).toBe("body_too_large");
+  });
+
+  it("stops reading a streamed body once it passes 1 MB", async () => {
+    const { app } = setup(stubStore());
+    const chunk = new TextEncoder().encode(" ".repeat(256 * 1024));
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled > 40) {
+          controller.close();
+        } else {
+          controller.enqueue(chunk);
+        }
+      },
+    });
+    const response = await app.request("/api/projects", {
+      method: "POST",
+      headers: json,
+      body,
+      duplex: "half",
+    } as RequestInit);
+    expect(response.status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it("still takes large raw files on the import route", async () => {
+    const { app } = setup(stubStore());
+    const response = await app.request("/api/projects/import?name=x", {
+      method: "POST",
+      headers: { Authorization: "Bearer good", "Content-Type": "application/octet-stream" },
+      body: new Uint8Array(2 * MB),
+    });
+    // Read past the default limit: the bytes are simply not a project file.
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe("bad_file");
+  });
+
+  it("lets the agent take conversations over 1 MB", async () => {
+    const { app } = setup(stubStore(), "editor");
+    const response = await app.request(`/api/projects/${PID}/pages/${PAGE}/agent`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ messages: [{ role: "user", text: "x".repeat(2 * MB) }] }),
+    });
+    // Past the body limits; this app has no agent configured.
+    expect(response.status).toBe(503);
+  });
+
+  // The routes exempt from the default cap must enforce their own limit: past
+  // both, the answer is the route's own.
+  it.each(Object.entries(OWN_BODY_LIMITS))("%s enforces its own limit", async (route, limit) => {
+    const [method = "", pattern = ""] = route.split(" ");
+    const path = pattern.replace(/:[a-z]+/g, PID);
+    const { app } = setup(stubStore(), "owner");
+    const response = await app.request(path, {
+      method,
+      headers: { ...json, "Content-Length": String(Math.max(limit, DEFAULT_BODY_LIMIT) + 1) },
+      body: "{}",
+    });
+    expect(response.status).toBe(413);
+    expect(await errorOf(response)).toBe("too_large");
   });
 });

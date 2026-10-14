@@ -113,6 +113,7 @@ import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
 import type { ShapeId } from "./shapes";
 import { STAMP_STATUS_INFO, STAMP_STATUSES, type StampFields, type StampValues } from "./stamp";
+import { fitNumber, typedNumber } from "./stepper";
 import { STICKER_COLORS, STICKER_TONES, type StickerNote, type StickerSize } from "./sticker";
 import {
   type ArrowHead,
@@ -3362,10 +3363,9 @@ export function Stepper({
   const [draft, setDraft] = useState(format(value));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `format` follows `mixed`
   useEffect(() => setDraft(format(value)), [value, mixed]);
-  const parse = (text: string) => Number(text.replace(",", "."));
+  const limits = { min, max, decimals };
   const commit = (next: number) => {
-    const factor = 10 ** decimals;
-    const clamped = Math.min(max, Math.max(min, Math.round(next * factor) / factor));
+    const clamped = fitNumber(next, limits);
     setDraft(show(clamped));
     if (clamped !== value || mixed) {
       onChange(clamped);
@@ -3403,10 +3403,10 @@ export function Stepper({
         value={draft}
         disabled={disabled}
         onChange={(event) => setDraft(event.target.value.replace(/[^\d.,]/g, ""))}
-        onBlur={() => (draft === "—" ? undefined : commit(parse(draft) || value))}
+        onBlur={() => (draft === "—" ? undefined : commit(typedNumber(draft, value, limits)))}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
-            commit(parse(draft) || value);
+            commit(typedNumber(draft, value, limits));
           } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
             step(event.key === "ArrowUp" ? 1 : -1);
@@ -3546,11 +3546,15 @@ export function SwitchRow({
   onChange(checked: boolean): void;
 }) {
   const id = useId();
+  // With a hint: 32px for one line of each (18 + 14), taller when the hint
+  // wraps — a fixed height let it run over the next row.
   return (
-    <div className={cn("flex items-center justify-between gap-2", hint ? "h-8" : "h-6")}>
+    <div className={cn("flex items-center justify-between gap-2", hint ? "min-h-8" : "h-6")}>
       <label htmlFor={id} className="flex min-w-0 flex-col">
-        <span className={hint ? "text-[13px]" : "text-muted-foreground text-xs"}>{label}</span>
-        {hint && <span className="text-[11px] text-muted-foreground">{hint}</span>}
+        <span className={hint ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
+          {label}
+        </span>
+        {hint && <span className="text-[11px] text-muted-foreground leading-3.5">{hint}</span>}
       </label>
       <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />
     </div>

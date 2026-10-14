@@ -317,7 +317,10 @@ function MemberAvatar({ member, me }: { member: Member; me: boolean }) {
   return (
     <Avatar className="size-8">
       <AvatarFallback
-        className={cn("font-semibold text-[13px]", me && "bg-primary/16 text-primary")}
+        className={cn(
+          "font-semibold text-[13px]",
+          me && "bg-primary-soft text-primary-soft-foreground",
+        )}
         style={me ? undefined : { background: color.bg, color: color.fg }}
       >
         {initials(member.name)}

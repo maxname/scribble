@@ -61,7 +61,7 @@ createRoot(container).render(
       enableSystem
       disableTransitionOnChange
       storageKey="scribble-theme"
-      // Its inline anti-flash script never runs in a client-rendered app (index.html
+      // Its inline anti-flash script never runs in a client-rendered app (public/boot.js
       // does that job); marking it as a data block keeps React from warning about it.
       scriptProps={{ type: "application/json" }}
     >

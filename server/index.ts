@@ -5,10 +5,10 @@ import { serve } from "@hono/node-server";
 import pg from "pg";
 import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
-import type { CollabNotifier } from "./api/context.ts";
 import { createPgStore } from "./api/store.ts";
 import { createTokenVerifier } from "./auth.ts";
-import { type CollabContext, closeDocumentSockets, createCollabHooks } from "./collab.ts";
+import { type CollabContext, createCollabHooks, startSessionSweep } from "./collab.ts";
+import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { backfillPreviews } from "./db/previews.ts";
@@ -40,16 +40,17 @@ const collab = createCollabHooks({
   getDocumentAccess: (ref, userId) => getDocumentAccess(pool, ref, userId),
 });
 
+const redis = new Redis({
+  host: config.redis.host,
+  port: config.redis.port,
+  ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
+});
 const collabServer = new Server<CollabContext>({
   address: config.host,
   port: config.port,
   stopOnSignals: false, // shutdown below closes both listeners and the pool
   extensions: [
-    new Redis({
-      host: config.redis.host,
-      port: config.redis.port,
-      ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
-    }),
+    redis,
     new Database({
       fetch: ({ documentName }) => documents.fetch(documentName),
       store: ({ documentName, state, document }) =>
@@ -62,14 +63,19 @@ const collabServer = new Server<CollabContext>({
   ],
   onAuthenticate: collab.onAuthenticate,
   onTokenSync: collab.onTokenSync,
+  beforeHandleMessage: collab.beforeHandleMessage,
 });
 await collabServer.listen();
+// A connection ends with its token: beforeHandleMessage closes those that
+// send, the sweep those that only listen.
+const stopSessionSweep = startSessionSweep(collabServer.hocuspocus);
 
-// With several server instances only this one closes its connections right
-// away; the others re-check on the next token sync or reconnect.
-const notifier: CollabNotifier = {
-  closeDocuments: (names) => void closeDocumentSockets(collabServer.hocuspocus, names),
-};
+// After deletes and permission changes: this instance closes its connections
+// right away, the other instances when the message reaches them over Redis.
+const notifier = createCollabNotifier({
+  hocuspocus: collabServer.hocuspocus,
+  channel: redisAccessChannel(redis.pub),
+});
 
 // The agent reads a page from the open document when someone has it open
 // (fresher than what was last stored), else from the database.
@@ -90,7 +96,7 @@ if (config.agent) {
 }
 
 const app = createApp({
-  verifyToken,
+  verifyToken: async (token) => (await verifyToken(token)).user,
   store: createPgStore(pool),
   notifier,
   corsOrigins: config.api.corsOrigins,
@@ -108,6 +114,8 @@ async function shutdown(signal: string) {
   shuttingDown = true;
   console.log(`${signal} received, shutting down`);
   await new Promise<void>((resolve) => api.close(() => resolve()));
+  stopSessionSweep();
+  await notifier.close();
   await collabServer.destroy(); // flushes pending document stores
   await pool.end();
   process.exit(0);

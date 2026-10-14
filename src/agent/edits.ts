@@ -8,6 +8,7 @@ import {
   type NewNode,
   NODES,
   ORDER,
+  parseNodeFields,
   readNodes,
   type StyledNode,
   updateNodeRich,
@@ -115,7 +116,8 @@ export interface Proposal {
   // New elements' keys → the ids they get (fixed, so the preview and the
   // applied edits share them).
   ids: Record<string, string>;
-  // Edits that did not validate.
+  // Edits that did not validate or could not be written (their elements
+  // were gone): `edits` are the ones written.
   skipped: number;
 }
 
@@ -160,31 +162,58 @@ const LINE_DEFAULTS: Partial<NodeStyle> = {
   fillStyle: "none",
 };
 
-// How the elements an edit touched were before it (null: it did not exist),
-// with their place in the z-order: enough to undo just that edit.
-export interface NodeSnapshot {
-  id: string;
-  fields: Record<string, unknown> | null;
-  index: number;
-}
+// What one edit did to one element: enough to undo just that edit, and to
+// tell whether anyone changed the element since.
+export type NodeChange =
+  // The fields the edit changed, each as it was (undefined: not there) and
+  // as the edit left it.
+  | { kind: "set"; id: string; fields: Record<string, { before: unknown; after: unknown }> }
+  // An element the edit made, as it made it.
+  | { kind: "add"; id: string; fields: Record<string, unknown> }
+  // An element the edit deleted (with a frame its content, with a block its
+  // lines), and its place in the z-order.
+  | { kind: "delete"; id: string; fields: Record<string, unknown>; index: number };
 
 export interface EditRecord {
-  // The edit's position in the answer's edits.
+  // The edit's position in the answer's written edits.
   index: number;
-  before: NodeSnapshot[];
+  changes: NodeChange[];
 }
 
-function snapshot(doc: Y.Doc, ids: Iterable<string>): NodeSnapshot[] {
-  const map = doc.getMap<Y.Map<unknown>>(NODES);
-  const order = doc.getArray<string>(ORDER).toArray();
-  return [...ids].map((id) => {
-    const node = map.get(id);
-    return {
-      id,
-      fields: node instanceof Y.Map ? (node.toJSON() as Record<string, unknown>) : null,
-      index: order.indexOf(id),
-    };
-  });
+type Fields = Record<string, unknown>;
+
+const fieldsOf = (map: Y.Map<Y.Map<unknown>>, id: string): Fields | null => {
+  const node = map.get(id);
+  return node instanceof Y.Map ? (node.toJSON() as Fields) : null;
+};
+
+// Plain data compared by value (key order aside).
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Fields;
+  const right = b as Fields;
+  const keys = Object.keys(left).filter((key) => left[key] !== undefined);
+  return (
+    keys.length === Object.keys(right).filter((key) => right[key] !== undefined).length &&
+    keys.every((key) => same(left[key], right[key]))
+  );
+}
+
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? (value as Fields)[key] : undefined;
+
+// The elements an element hangs on: its frame, its line's ends, the element
+// a sticker or callout is attached to.
+function refsOf(get: (key: string) => unknown): string[] {
+  return [
+    get("parent"),
+    field(get("startBinding"), "nodeId"),
+    field(get("endBinding"), "nodeId"),
+    field(get("note"), "attached"),
+    field(get("callout"), "target"),
+  ].filter((ref): ref is string => typeof ref === "string");
 }
 
 // A frame goes with its content, a block with the lines attached to it.
@@ -209,20 +238,39 @@ function withDependents(doc: Y.Doc, ids: ReadonlySet<string>): Set<string> {
   return doomed;
 }
 
+// Why an edit was not written: an element it names is not on the page (or
+// was deleted earlier in the answer), its new element's id is taken, or it
+// makes no sense (a line from a block to itself).
+export type SkipReason = "missing" | "taken" | "invalid";
+
+export interface WriteResult {
+  // What was added or changed (to select or outline).
+  touched: string[];
+  // How to undo each written edit.
+  records: EditRecord[];
+  // The edits not written (by their index in `edits`).
+  skipped: { index: number; reason: SkipReason }[];
+}
+
 // Writes edits into a page document (the real one, or a copy), in one
 // transaction; edits whose elements are gone are skipped. `ids` gives new
 // elements' keys their ids (shared by all of an answer's blocks); `first` is
-// the index of the first edit in the answer. Returns what was added or
-// changed (to select or outline) and how to undo each edit.
+// the index the first written edit gets among the answer's written edits.
+// Each edit sees what the ones before it did (a block added, then renamed).
 export function writeEdits(
   doc: Y.Doc,
   edits: readonly AgentEdit[],
   ids: Record<string, string>,
   defaults: Partial<NodeStyle> = {},
   first = 0,
-): { touched: string[]; records: EditRecord[] } {
+): WriteResult {
+  const map = doc.getMap<Y.Map<unknown>>(NODES);
   const nodes = readNodes(doc);
-  const byId = new Map(nodes.map((node) => [node.id, node]));
+  // The node as it is now (earlier edits may have added or changed it).
+  const nodeAt = (id: string) => {
+    const fields = map.get(id);
+    return fields instanceof Y.Map ? parseNodeFields(id, (key) => fields.get(key)) : null;
+  };
   const resolve = resolver(nodes, ids);
   // Boxes of the blocks (existing and added), for line ends and parents.
   const boxes = new Map<string, Box & { frame: boolean }>();
@@ -235,205 +283,368 @@ export function writeEdits(
   const touched = new Set<string>();
   const gone = new Set<string>();
   const records: EditRecord[] = [];
+  const skipped: WriteResult["skipped"] = [];
   const frameOf = (value: string | null | undefined) => {
     const id = value ? resolve(value) : null;
     return id && boxes.get(id)?.frame && !gone.has(id) ? id : null;
   };
-  const record = (index: number, targets: Iterable<string>) =>
-    records.push({ index: first + index, before: snapshot(doc, targets) });
+  const order = doc.getArray<string>(ORDER);
+  const record = (index: number, changes: NodeChange[]) =>
+    records.push({ index: first + index, changes });
+  // The element right after the edit made it.
+  const added = (index: number, id: string) =>
+    record(index, [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }]);
 
-  doc.transact(() => {
-    edits.forEach((edit, index) => {
-      if (edit.op === "set") {
-        const id = resolve(edit.id);
-        const node = id ? byId.get(id) : undefined;
-        if (!id || !node || gone.has(id)) return;
-        record(index, [id]);
-        if (node.type !== "line") {
-          const geometry: Record<string, unknown> = {};
-          if (edit.x !== undefined) geometry.x = snap(edit.x);
-          if (edit.y !== undefined) geometry.y = snap(edit.y);
-          if (edit.width !== undefined) geometry.width = Math.max(16, snap(edit.width));
-          if (edit.height !== undefined) geometry.height = Math.max(16, snap(edit.height));
-          if (edit.parent !== undefined) {
-            const parent = frameOf(edit.parent);
-            if (parent !== id) geometry.parent = parent;
-          }
-          writeNodeFields(doc, id, geometry);
-          const box = boxes.get(id);
-          if (box) boxes.set(id, { ...box, ...(geometry as Partial<Box>) });
+  // Writes one edit; returns why it was not written (null: it was).
+  const write = (edit: AgentEdit): SkipReason | null => {
+    const index = records.length;
+    if (edit.op === "set") {
+      const id = resolve(edit.id);
+      const node = id && !gone.has(id) ? nodeAt(id) : null;
+      if (!id || !node) return "missing";
+      const was = fieldsOf(map, id) ?? {};
+      if (node.type !== "line") {
+        const geometry: Record<string, unknown> = {};
+        if (edit.x !== undefined) geometry.x = snap(edit.x);
+        if (edit.y !== undefined) geometry.y = snap(edit.y);
+        if (edit.width !== undefined) geometry.width = Math.max(16, snap(edit.width));
+        if (edit.height !== undefined) geometry.height = Math.max(16, snap(edit.height));
+        if (edit.parent !== undefined) {
+          const parent = frameOf(edit.parent);
+          if (parent !== id) geometry.parent = parent;
         }
-        if (edit.style) updateNodeStyle(doc, id, edit.style);
-        // A new scenario or outline, keeping what stays the same.
-        if (edit.mermaid !== undefined && node.type === "sequence") {
-          const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
-          const sequence = linkParticipants(parsed.settings, nodes);
-          const laid = layoutSequence(sequence, node);
-          writeNodeFields(doc, id, { sequence, width: laid.width, height: laid.height });
-        }
-        if (edit.outline !== undefined && node.type === "mindmap") {
-          const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
-          const laid = layoutMindmap(mindmap, node);
-          writeNodeFields(doc, id, { mindmap, width: laid.width, height: laid.height });
-        }
-        if (edit.text !== undefined) {
-          const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
-          if (node.rich) updateNodeRich(doc, id, null, words);
-          else writeNodeFields(doc, id, { text: words });
-        }
-        touched.add(id);
-      } else if (edit.op === "add") {
-        const id = ids[edit.key];
-        if (!id || boxes.has(id)) return;
-        const box = {
-          x: snap(edit.x),
-          y: snap(edit.y),
-          width: Math.max(16, snap(edit.width)),
-          height: Math.max(16, snap(edit.height)),
+        writeNodeFields(doc, id, geometry);
+        const box = boxes.get(id);
+        if (box) boxes.set(id, { ...box, ...(geometry as Partial<Box>) });
+      }
+      if (edit.style) updateNodeStyle(doc, id, edit.style);
+      // A new scenario or outline, keeping what stays the same.
+      if (edit.mermaid !== undefined && node.type === "sequence") {
+        const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
+        const sequence = linkParticipants(parsed.settings, readNodes(doc));
+        const laid = layoutSequence(sequence, node);
+        writeNodeFields(doc, id, { sequence, width: laid.width, height: laid.height });
+      }
+      if (edit.outline !== undefined && node.type === "mindmap") {
+        const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
+        const laid = layoutMindmap(mindmap, node);
+        writeNodeFields(doc, id, { mindmap, width: laid.width, height: laid.height });
+      }
+      if (edit.text !== undefined) {
+        const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
+        if (node.rich) updateNodeRich(doc, id, null, words);
+        else writeNodeFields(doc, id, { text: words });
+      }
+      const now = fieldsOf(map, id) ?? {};
+      const changed: Record<string, { before: unknown; after: unknown }> = {};
+      for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+        if (!same(was[key], now[key])) changed[key] = { before: was[key], after: now[key] };
+      }
+      record(index, [{ kind: "set", id, fields: changed }]);
+      touched.add(id);
+    } else if (edit.op === "add") {
+      const id = ids[edit.key];
+      if (!id) return "invalid";
+      if (map.has(id)) return "taken";
+      const box = {
+        x: snap(edit.x),
+        y: snap(edit.y),
+        width: Math.max(16, snap(edit.width)),
+        height: Math.max(16, snap(edit.height)),
+      };
+      // A sticker: the agent's note on top of the diagram, «Агент» on it.
+      if (edit.type === "sticker") {
+        const target = resolve(edit.attach ?? "");
+        const note: StickerNote = {
+          color: edit.color ?? "yellow",
+          size: "m",
+          agent: true,
+          at: new Date().toISOString(),
+          ...(target && !gone.has(target) && boxes.has(target) && { attached: target }),
         };
-        // A sticker: the agent's note on top of the diagram, «Агент» on it.
-        if (edit.type === "sticker") {
-          const target = resolve(edit.attach ?? "");
-          const note: StickerNote = {
-            color: edit.color ?? "yellow",
-            size: "m",
-            agent: true,
-            at: new Date().toISOString(),
-            ...(target && !gone.has(target) && boxes.has(target) && { attached: target }),
-          };
-          record(index, [id]);
-          addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
-          touched.add(id);
-          return;
-        }
-        const parent = frameOf(edit.parent);
-        // A sequence diagram from its Mermaid, a mind map from its outline:
-        // laid out by themselves, so only the corner counts.
-        if (edit.type === "sequence" || edit.type === "mindmap") {
-          const at = { x: box.x, y: box.y };
-          const content =
-            edit.type === "sequence"
-              ? (() => {
-                  const sequence = linkParticipants(
-                    parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
-                      participants: [],
-                      items: [],
-                    }).settings,
-                    nodes,
-                  );
-                  const laid = layoutSequence(sequence, at);
-                  return { sequence, width: laid.width, height: laid.height };
-                })()
-              : (() => {
-                  const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
-                    root: { id: "root", text: "", children: [] },
-                  }).settings;
-                  const laid = layoutMindmap(mindmap, at);
-                  return { mindmap, width: laid.width, height: laid.height };
-                })();
-          record(index, [id]);
-          addNode(
-            doc,
-            {
-              type: edit.type,
-              ...at,
-              ...content,
-              ...(parent && { parent }),
-              text: edit.type === "sequence" ? "Последовательность" : "Карта мыслей",
-            },
-            id,
-          );
-          boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
-          touched.add(id);
-          return;
-        }
-        const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
-        const node: NewNode = {
-          type: edit.type === "shape" && !kind ? "rect" : edit.type,
-          ...box,
-          ...(kind && { kind }),
-          ...(parent && { parent }),
-          ...(edit.type === "frame" &&
-            edit.frameType &&
-            edit.frameType !== "schema" && { frameType: edit.frameType }),
-          text:
-            edit.type === "frame"
-              ? (edit.text ?? "").replace(/\s+/g, " ").trim()
-              : (edit.text ?? ""),
-          // Frames are sheets, like the ones the frame tool draws.
-          style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
-        };
-        record(index, [id]);
-        addNode(doc, node, id);
-        boxes.set(id, { ...box, frame: edit.type === "frame" });
+        addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
+        added(index, id);
         touched.add(id);
-      } else if (edit.op === "connect") {
-        const from = resolve(edit.from);
-        const to = resolve(edit.to);
-        const a = from && !gone.has(from) ? boxes.get(from) : undefined;
-        const b = to && !gone.has(to) ? boxes.get(to) : undefined;
-        const id = edit.key ? ids[edit.key] : crypto.randomUUID();
-        if (!from || !to || !a || !b || from === to || !id || byId.has(id) || touched.has(id)) {
-          return;
-        }
-        record(index, [id]);
+        return null;
+      }
+      const parent = frameOf(edit.parent);
+      // A sequence diagram from its Mermaid, a mind map from its outline:
+      // laid out by themselves, so only the corner counts.
+      if (edit.type === "sequence" || edit.type === "mindmap") {
+        const at = { x: box.x, y: box.y };
+        const content =
+          edit.type === "sequence"
+            ? (() => {
+                const sequence = linkParticipants(
+                  parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
+                    participants: [],
+                    items: [],
+                  }).settings,
+                  readNodes(doc),
+                );
+                const laid = layoutSequence(sequence, at);
+                return { sequence, width: laid.width, height: laid.height };
+              })()
+            : (() => {
+                const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
+                  root: { id: "root", text: "", children: [] },
+                }).settings;
+                const laid = layoutMindmap(mindmap, at);
+                return { mindmap, width: laid.width, height: laid.height };
+              })();
         addNode(
           doc,
           {
-            type: "line",
-            x1: a.x + a.width / 2,
-            y1: a.y + a.height / 2,
-            x2: b.x + b.width / 2,
-            y2: b.y + b.height / 2,
-            startBinding: { nodeId: from, side: null },
-            endBinding: { nodeId: to, side: null },
-            text: edit.text ?? "",
-            style: { ...lineStyle, ...edit.style },
+            type: edit.type,
+            ...at,
+            ...content,
+            ...(parent && { parent }),
+            text: edit.type === "sequence" ? "Последовательность" : "Карта мыслей",
           },
           id,
         );
+        added(index, id);
+        boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
         touched.add(id);
-      } else {
-        const id = resolve(edit.id);
-        if (!id || gone.has(id) || !doc.getMap(NODES).has(id)) return;
-        const doomed = withDependents(doc, new Set([id]));
-        record(index, doomed);
-        for (const victim of doomed) {
-          deleteNode(doc, victim);
-          gone.add(victim);
-          boxes.delete(victim);
-        }
+        return null;
       }
-    });
-  });
-  return { touched: [...touched].filter((id) => !gone.has(id)), records };
-}
-
-// Undoes edits from their records, newest first, in one transaction.
-export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): void {
-  const nodes = doc.getMap<Y.Map<unknown>>(NODES);
-  const order = doc.getArray<string>(ORDER);
-  doc.transact(() => {
-    for (const { before } of [...records].reverse()) {
-      for (const snap of [...before].reverse()) {
-        const node = nodes.get(snap.id);
-        if (!snap.fields) {
-          if (node) deleteNode(doc, snap.id);
-          continue;
-        }
-        if (node instanceof Y.Map) {
-          for (const key of [...node.keys()]) if (!(key in snap.fields)) node.delete(key);
-          for (const [key, value] of Object.entries(snap.fields)) {
-            if (JSON.stringify(node.get(key)) !== JSON.stringify(value)) node.set(key, value);
-          }
-        } else {
-          nodes.set(snap.id, new Y.Map(Object.entries(snap.fields)));
-          const at = snap.index < 0 ? order.length : Math.min(snap.index, order.length);
-          order.insert(at, [snap.id]);
-        }
+      const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
+      const node: NewNode = {
+        type: edit.type === "shape" && !kind ? "rect" : edit.type,
+        ...box,
+        ...(kind && { kind }),
+        ...(parent && { parent }),
+        ...(edit.type === "frame" &&
+          edit.frameType &&
+          edit.frameType !== "schema" && { frameType: edit.frameType }),
+        text:
+          edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
+        // Frames are sheets, like the ones the frame tool draws.
+        style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
+      };
+      addNode(doc, node, id);
+      added(index, id);
+      boxes.set(id, { ...box, frame: edit.type === "frame" });
+      touched.add(id);
+    } else if (edit.op === "connect") {
+      const from = resolve(edit.from);
+      const to = resolve(edit.to);
+      const a = from && !gone.has(from) ? boxes.get(from) : undefined;
+      const b = to && !gone.has(to) ? boxes.get(to) : undefined;
+      const id = edit.key ? ids[edit.key] : crypto.randomUUID();
+      if (!from || !to || !a || !b) return "missing";
+      if (from === to || !id) return "invalid";
+      if (map.has(id)) return "taken";
+      addNode(
+        doc,
+        {
+          type: "line",
+          x1: a.x + a.width / 2,
+          y1: a.y + a.height / 2,
+          x2: b.x + b.width / 2,
+          y2: b.y + b.height / 2,
+          startBinding: { nodeId: from, side: null },
+          endBinding: { nodeId: to, side: null },
+          text: edit.text ?? "",
+          style: { ...lineStyle, ...edit.style },
+        },
+        id,
+      );
+      added(index, id);
+      touched.add(id);
+    } else {
+      const id = resolve(edit.id);
+      if (!id || gone.has(id) || !map.has(id)) return "missing";
+      const doomed = withDependents(doc, new Set([id]));
+      const places = order.toArray();
+      record(
+        index,
+        [...doomed].map((victim) => ({
+          kind: "delete",
+          id: victim,
+          fields: fieldsOf(map, victim) ?? {},
+          index: places.indexOf(victim),
+        })),
+      );
+      for (const victim of doomed) {
+        deleteNode(doc, victim);
+        gone.add(victim);
+        boxes.delete(victim);
       }
     }
+    return null;
+  };
+  doc.transact(() => {
+    edits.forEach((edit, index) => {
+      const reason = write(edit);
+      if (reason) skipped.push({ index, reason });
+    });
   });
+  return { touched: [...touched].filter((id) => !gone.has(id)), records, skipped };
+}
+
+// What a rollback could not undo: an element someone changed since the
+// edit, or a new element something was put in, on or attached to since.
+export interface RollbackConflict {
+  // The edit.
+  index: number;
+  id: string;
+  // The element's name, for the message.
+  name: string;
+  reason: "changed" | "used";
+}
+
+export interface RollbackResult {
+  // The edits undone completely (newest first).
+  reverted: number[];
+  conflicts: RollbackConflict[];
+  // What is left of the other edits (to try again later).
+  left: EditRecord[];
+}
+
+function nameOf(get: (key: string) => unknown): string {
+  const type = get("type");
+  const words = get("text");
+  return short(
+    (typeof words === "string" && words.trim().split("\n")[0]) ||
+      (typeof type === "string" && ADDED_NAMES[type]) ||
+      (type === "line" ? "связь" : "элемент"),
+  );
+}
+
+// Undoes edits from their records, newest first, in one transaction, without
+// undoing anyone's work since: a field goes back only while it is as the
+// edit left it; a new element goes only while it is as the edit made it and
+// nothing hangs on it (what the same rollback removed first does not count);
+// a deleted element comes back unless it is back already. An edit counts as
+// undone only when all it did is; what is left of it stays in `left`.
+export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): RollbackResult {
+  const map = doc.getMap<Y.Map<unknown>>(NODES);
+  const order = doc.getArray<string>(ORDER);
+  const result: RollbackResult = { reverted: [], conflicts: [], left: [] };
+  const used = (id: string) =>
+    [...map.entries()].some(
+      ([other, node]) =>
+        other !== id && node instanceof Y.Map && refsOf((key) => node.get(key)).includes(id),
+    );
+  doc.transact(() => {
+    for (const record of [...records].reverse()) {
+      const left: NodeChange[] = [];
+      const conflict = (change: NodeChange, reason: RollbackConflict["reason"], now: Fields) => {
+        left.push(change);
+        result.conflicts.push({
+          index: record.index,
+          id: change.id,
+          name: nameOf((key) => now[key]),
+          reason,
+        });
+      };
+      // Deleted elements come back in their z-order (a frame before its content).
+      const deleted = record.changes
+        .filter((change) => change.kind === "delete")
+        .sort((a, b) => a.index - b.index);
+      for (const change of deleted) {
+        if (map.has(change.id)) continue;
+        map.set(change.id, new Y.Map(Object.entries(change.fields)));
+        const at = change.index < 0 ? order.length : Math.min(change.index, order.length);
+        order.insert(at, [change.id]);
+      }
+      for (const change of record.changes) {
+        if (change.kind === "delete") continue;
+        const node = map.get(change.id);
+        // Deleted since: nothing of the edit is on the page.
+        if (!(node instanceof Y.Map)) continue;
+        const now = node.toJSON() as Fields;
+        if (change.kind === "add") {
+          if (!same(now, change.fields)) conflict(change, "changed", now);
+          else if (used(change.id)) conflict(change, "used", now);
+          else deleteNode(doc, change.id);
+          continue;
+        }
+        const kept: typeof change.fields = {};
+        for (const [key, { before, after }] of Object.entries(change.fields)) {
+          if (!same(now[key], after)) kept[key] = { before, after };
+          else if (before === undefined) node.delete(key);
+          else node.set(key, before);
+        }
+        if (Object.keys(kept).length > 0) {
+          conflict({ ...change, fields: kept }, "changed", node.toJSON() as Fields);
+        }
+      }
+      if (left.length === 0) result.reverted.push(record.index);
+      else result.left.unshift({ index: record.index, changes: left });
+    }
+  });
+  return result;
+}
+
+// The edits to roll back with the picked ones (by index): those that hang on
+// what the picked ones made — a line to a new block, a block put into a new
+// frame — go too, or the new elements would have to stay.
+export function withDependentEdits(
+  records: readonly EditRecord[],
+  picked: readonly number[],
+): number[] {
+  const chosen = new Set(picked);
+  const refs = (change: NodeChange) =>
+    change.kind === "add"
+      ? refsOf((key) => change.fields[key])
+      : change.kind === "set"
+        ? refsOf((key) => change.fields[key]?.after)
+        : [];
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const made = new Set(
+      records
+        .filter((record) => chosen.has(record.index))
+        .flatMap((record) => record.changes)
+        .filter((change) => change.kind === "add")
+        .map((change) => change.id),
+    );
+    for (const record of records) {
+      if (chosen.has(record.index)) continue;
+      if (record.changes.some((change) => refs(change).some((id) => made.has(id)))) {
+        chosen.add(record.index);
+        grew = true;
+      }
+    }
+  }
+  return [...chosen].sort((a, b) => a - b);
+}
+
+// What the last rollback did, for the result card.
+export interface RollbackSummary {
+  tried: number;
+  reverted: number;
+  conflicts: { name: string; reason: RollbackConflict["reason"] }[];
+}
+
+// «Откатил 5 из 6 · «Nginx» не тронул: его изменили после ответа» (null:
+// everything went back).
+export function rollbackNote({ tried, reverted, conflicts }: RollbackSummary): string | null {
+  if (conflicts.length === 0) return null;
+  const names = (reason: RollbackConflict["reason"]) => {
+    const list = [
+      ...new Set(conflicts.filter((c) => c.reason === reason).map((c) => `«${c.name}»`)),
+    ];
+    const shown = list.slice(0, 2).join(", ");
+    return {
+      text: list.length > 2 ? `${shown} и ещё ${list.length - 2}` : shown,
+      many: list.length > 1,
+    };
+  };
+  const changed = names("changed");
+  const used = names("used");
+  return [
+    `Откатил ${reverted} из ${tried}`,
+    ...(changed.text
+      ? [`${changed.text} не тронул: ${changed.many ? "их" : "его"} изменили после ответа`]
+      : []),
+    ...(used.text
+      ? [`${used.text} оставил: к ${used.many ? "ним" : "нему"} привязали другие элементы`]
+      : []),
+  ].join(" · ");
 }
 
 // Writes a whole proposal (one block); returns what it added or changed.

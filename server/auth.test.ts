@@ -16,14 +16,16 @@ beforeAll(async () => {
 
 function sign(
   claims: Record<string, unknown>,
-  options: { key?: Keys["privateKey"]; issuer?: string; expiresIn?: string } = {},
+  options: { key?: Keys["privateKey"]; issuer?: string; expiresIn?: string | null } = {},
 ) {
-  return new SignJWT(claims)
+  const jwt = new SignJWT(claims)
     .setProtectedHeader({ alg: "RS256" })
     .setIssuer(options.issuer ?? issuer)
-    .setIssuedAt()
-    .setExpirationTime(options.expiresIn ?? "5m")
-    .sign(options.key ?? keys.privateKey);
+    .setIssuedAt();
+  if (options.expiresIn !== null) {
+    jwt.setExpirationTime(options.expiresIn ?? "5m");
+  }
+  return jwt.sign(options.key ?? keys.privateKey);
 }
 
 describe("createTokenVerifier", () => {
@@ -32,14 +34,26 @@ describe("createTokenVerifier", () => {
 
   const email = "dev@scribble.local";
 
-  it("accepts a valid token and returns the user", async () => {
+  it("accepts a valid token and returns the user and when the token expires", async () => {
     const token = await sign({ sub: "user-1", azp: clientId, preferred_username: "dev", email });
-    await expect(verify()(token)).resolves.toEqual({ id: "user-1", name: "dev", email });
+    const { exp } = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
+    await expect(verify()(token)).resolves.toEqual({
+      user: { id: "user-1", name: "dev", email },
+      expiresAt: exp * 1000,
+    });
   });
 
   it("falls back to the email for the display name", async () => {
     const token = await sign({ sub: "user-1", azp: clientId, email });
-    await expect(verify()(token)).resolves.toEqual({ id: "user-1", name: email, email });
+    const { user } = await verify()(token);
+    expect(user).toEqual({ id: "user-1", name: email, email });
+  });
+
+  // Collab connections live as long as their token: one without an expiry
+  // would never end.
+  it("rejects a token without an expiry", async () => {
+    const token = await sign({ sub: "user-1", azp: clientId, email }, { expiresIn: null });
+    await expect(verify()(token)).rejects.toThrow(/exp/);
   });
 
   it("rejects a token without an email claim", async () => {

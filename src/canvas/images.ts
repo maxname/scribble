@@ -1,6 +1,9 @@
 // Images of the project library as Pixi textures, loaded on first use and
 // kept for the editor's lifetime. SVGs are rasterized once, large enough to
 // stay sharp when zoomed in and in PNG exports; big PNGs are scaled down.
+// Pictures too big to decode safely (shared/image-size.ts — e.g. stored
+// before the server checked their size) are not decoded: not drawn.
+import { decodeProblem } from "@shared/image-size";
 import { Texture } from "pixi.js";
 
 // Longest side of a rasterized image, in pixels (an icon of 32 world px stays
@@ -91,6 +94,10 @@ export class ImageCache {
 // Draws an image file onto a canvas, its longest side RASTER px at most (SVGs
 // exactly RASTER, they have no pixel size of their own worth keeping).
 async function rasterize(blob: Blob): Promise<HTMLCanvasElement> {
+  const problem = decodeProblem(new Uint8Array(await blob.arrayBuffer()));
+  if (problem) {
+    throw new Error(problem);
+  }
   const url = URL.createObjectURL(blob);
   try {
     const image = new Image();

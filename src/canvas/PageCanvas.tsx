@@ -22,7 +22,7 @@ import {
   IconZoomOut,
 } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -33,6 +33,7 @@ import { agentWork, partialEdits } from "@/agent/activity";
 import { canRollBack, pendingAsk, registerApplier, useAgent } from "@/agent/agent-store";
 import { writeEdits } from "@/agent/edits";
 import { CHANGES, plural } from "@/agent/Proposal";
+import { useAgentBackground } from "@/agent/useAgentBackground";
 import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
@@ -57,7 +58,6 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
-import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DiagramPasteBar } from "@/diagram/DiagramPasteBar";
@@ -71,6 +71,7 @@ import { useOutline, useSection } from "@/project/outline-store";
 import { useActivePage } from "./active-page";
 import { BlockMiniBar } from "./BlockMiniBar";
 import { CanvasMenu } from "./CanvasMenu";
+import { CanvasStatus } from "./CanvasStatus";
 import { DeleteUsedDialog } from "./DeleteUsedDialog";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
@@ -93,21 +94,6 @@ import { type NodeStyle, parseStyleObject } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
-
-// Shown only while the page is not synced (when it is, there is no pill).
-const STATUS: Record<"connecting" | "disconnected", string> = {
-  connecting: "Подключение…",
-  disconnected: "Переподключение…",
-};
-
-// A small rounded chip on the canvas (connection status, read-only).
-function StatusPill({ children }: { children: ReactNode }) {
-  return (
-    <span className="flex h-6.5 items-center gap-1.75 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-control">
-      {children}
-    </span>
-  );
-}
 
 const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPointer }[] = [
   { tool: "select", label: "Выделение", shortcut: "V", icon: IconPointer },
@@ -162,7 +148,7 @@ export function PageCanvas({
   pageId: string;
   canEdit: boolean;
 }) {
-  const { doc, status, readOnly, awareness } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
+  const { doc, status, readOnly, awareness, save } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
   const me = useMe();
   const cursorUser = useMemo<CursorUser | null>(
     () => (me ? { id: me.id, name: me.name, color: userColor(me.id).solid } : null),
@@ -379,11 +365,15 @@ export function PageCanvas({
     return () => window.clearInterval(timer);
   }, [focusFrame, status, setSearchParams]);
 
-  // The agent writes its edits into this page as they come (editors).
+  // The agent writes its edits into this page as they come (editors); edits
+  // that waited for it (it was left meanwhile) come in when it registers.
   const conversation = useAgent((agent) => agent.conversations[pageId]);
   const activeEditor = useActivePage((page) => page.editor);
+  // Right after a page switch the previous page's editor is still active.
+  const ownEditor = useActivePage((page) => page.pageId === pageId);
+  const agentBackground = useAgentBackground();
   useEffect(() => {
-    if (!activeEditor || !canEdit || readOnly) return;
+    if (!activeEditor || !ownEditor || !canEdit || readOnly) return;
     return registerApplier(pageId, {
       write: (edits, ids, first, newStep) =>
         activeEditor.applyAgentEdits(
@@ -393,7 +383,7 @@ export function PageCanvas({
       rollback: (records) => activeEditor.rollbackAgentEdits(records),
       show: (ids) => activeEditor.showAgentEdits(ids),
     });
-  }, [activeEditor, pageId, canEdit, readOnly]);
+  }, [activeEditor, ownEditor, pageId, canEdit, readOnly]);
   // While it works and while it waits for an answer, the agent is shown at
   // work (to me and to others) and its area is closed to others' edits.
   const lastAnswer = conversation?.at(-1);
@@ -494,6 +484,13 @@ export function PageCanvas({
     editorRef.current?.setReadOnly(locked);
   }, [locked]);
 
+  // Whether this page takes edits now, for imports onto it.
+  useEffect(() => {
+    if (activeEditor && activeEditor === editorRef.current) {
+      useActivePage.getState().set({ access: readOnly ? "view" : locked ? "offline" : "edit" });
+    }
+  }, [activeEditor, locked, readOnly]);
+
   useEffect(() => {
     editorRef.current?.setDark(dark);
   }, [dark]);
@@ -536,6 +533,8 @@ export function PageCanvas({
       pageId,
       text,
       selection: state.selection?.ids ?? [],
+      canEdit: canEdit && !readOnly,
+      background: agentBackground,
     });
   };
 
@@ -751,16 +750,7 @@ export function PageCanvas({
           />
         )}
 
-        <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
-          {readOnly && status === "synced" && <StatusPill>Только просмотр</StatusPill>}
-          {/* All is well: nothing to show. Only connecting/reconnecting gets a pill. */}
-          {status !== "synced" && (
-            <StatusPill>
-              <Spinner className="size-3" />
-              {STATUS[status]}
-            </StatusPill>
-          )}
-        </div>
+        <CanvasStatus status={status} readOnly={readOnly} save={save} />
 
         <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-[12px] border bg-card p-1 text-secondary-foreground shadow-toolbar [&_button]:rounded-lg [&_button:disabled]:text-input [&_button:disabled]:opacity-100">
           <ToggleGroup
