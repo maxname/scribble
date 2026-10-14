@@ -201,3 +201,34 @@ describe("rollbackEdits", () => {
     expect(byId(doc).has("new")).toBe(false);
   });
 });
+
+describe("stickers", () => {
+  it("leaves the agent's note on top of the diagram, attached to the element it is about", () => {
+    const doc = page();
+    writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "s",
+          type: "sticker",
+          text: "Подписать линии?",
+          color: "pink",
+          attach: A.slice(0, 8),
+          x: 400,
+          y: 0,
+          width: 208,
+          height: 176,
+        },
+      ],
+      { s: "note" },
+    );
+    const note = byId(doc).get("note");
+    expect(note?.type).toBe("sticker");
+    expect(note?.type === "sticker" && note.note).toMatchObject({
+      color: "pink",
+      agent: true,
+      attached: A,
+    });
+  });
+});

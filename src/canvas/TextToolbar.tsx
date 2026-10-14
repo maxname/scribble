@@ -1,10 +1,12 @@
 import {
+  IconAt,
   IconClearFormatting,
   IconLink,
   IconList,
   IconListNumbers,
   IconMinus,
   IconPlus,
+  IconSquareCheck,
   IconUnlink,
 } from "@tabler/icons-react";
 import { cn } from "cn";
@@ -31,13 +33,16 @@ import {
   selectedParagraphs,
   setFontSize,
   setParagraphAfter,
+  toggleChecklist,
   toggleCode,
 } from "./rich-dom";
 import { hrefFromInput } from "./rich-text";
+import { STICKER_TONES, type StickerColor } from "./sticker";
 import { FONT_SIZES, normalizeHex, PALETTE, resolveTextColor, toCss } from "./style";
 import { useParagraphState } from "./text-editing";
 
-const NONE: ActiveMarks = {
+export const NONE: ActiveMarks = {
+  check: false,
   b: false,
   i: false,
   u: false,
@@ -97,7 +102,22 @@ const useRecentTextColors = create<{
 // The formatting toolbar over a block whose text is being edited: marks,
 // colours, lists, link, clear. It works on the editable element's selection
 // with the browser's editing commands; buttons keep the focus in the text.
-export function TextToolbar({ editor }: { editor: CanvasEditor }) {
+// While a sticker is edited the bar is its own short one (sticker.ts): bold,
+// italic, tasks, bullets, a mention, and its colours.
+export interface StickerBar {
+  color: StickerColor;
+  members: readonly { id: string; name: string }[];
+}
+
+const BAR_COLORS: StickerColor[] = ["yellow", "pink", "blue", "green"];
+
+export function TextToolbar({
+  editor,
+  sticker = null,
+}: {
+  editor: CanvasEditor;
+  sticker?: StickerBar | null;
+}) {
   const barRef = useRef<HTMLDivElement>(null);
   const hintRef = useRef<HTMLDivElement>(null);
   const saved = useRef<Range | null>(null);
@@ -123,8 +143,9 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
       const hint = hintRef.current;
       if (box && bar && hint) {
         const width = bar.offsetWidth;
-        const left = Math.max(8, box.x + box.width / 2 - width / 2);
-        const top = box.y - bar.offsetHeight - 16;
+        // A sticker's bar sits at its top-left corner, close above it.
+        const left = Math.max(8, sticker ? box.x : box.x + box.width / 2 - width / 2);
+        const top = box.y - bar.offsetHeight - (sticker ? 8 : 16);
         bar.style.transform = `translate(${Math.round(left)}px, ${Math.round(Math.max(8, top))}px)`;
         hint.style.transform = `translate(${Math.round(box.x)}px, ${Math.round(box.y + box.height + 6)}px)`;
       }
@@ -132,7 +153,7 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
     };
     place();
     return () => cancelAnimationFrame(frame);
-  }, [editor]);
+  }, [editor, sticker]);
 
   // What the toolbar and the panel show for the selection: pressed marks,
   // size, colours, and the paragraphs under it (their space after).
@@ -271,6 +292,14 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
           Period: () => stepSize(1),
           Comma: () => stepSize(-1),
           Digit8: exec("insertUnorderedList"),
+          Digit9: () =>
+            run(() =>
+              toggleChecklist(
+                element,
+                toCss(resolveTextColor(editor.editingStyle(), false)),
+                editor.editingFontSize(),
+              ),
+            ),
         }
       : {
           KeyE: () => run(() => toggleCode(element)),
@@ -305,215 +334,232 @@ export function TextToolbar({ editor }: { editor: CanvasEditor }) {
           if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
         }}
       >
-        <div className="mr-0.75 flex h-7 items-stretch overflow-hidden rounded-md border border-input bg-background">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label="Уменьшить текст"
-                  disabled={size <= (FONT_SIZES[0] ?? 0)}
-                  className="flex w-5 items-center justify-center border-input border-r text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:opacity-40"
-                  onClick={() => stepSize(-1)}
-                />
-              }
-            >
-              <Icon icon={IconMinus} className="size-2.5" stroke={3} />
-            </TooltipTrigger>
-            <TooltipContent>
-              Меньше <Kbd>⇧⌘,</Kbd>
-            </TooltipContent>
-          </Tooltip>
-          <span
-            role="status"
-            aria-label="Размер текста"
-            className="flex w-7.5 items-center justify-center text-[12.5px] tabular-nums"
-          >
-            {size}
-          </span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label="Увеличить текст"
-                  disabled={size >= (FONT_SIZES.at(-1) ?? 0)}
-                  className="flex w-5 items-center justify-center border-input border-l text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:opacity-40"
-                  onClick={() => stepSize(1)}
-                />
-              }
-            >
-              <Icon icon={IconPlus} className="size-2.5" stroke={3} />
-            </TooltipTrigger>
-            <TooltipContent>
-              Больше <Kbd>⇧⌘.</Kbd>
-            </TooltipContent>
-          </Tooltip>
-        </div>
-        <span aria-hidden className="mr-0.75 h-4.5 w-px bg-border" />
-        <Tool label="Жирный" keys="⌘B" active={marks.b} onClick={exec("bold")}>
-          <span className="font-bold">Ж</span>
-        </Tool>
-        <Tool label="Курсив" keys="⌘I" active={marks.i} onClick={exec("italic")}>
-          <span className="font-serif italic">К</span>
-        </Tool>
-        <Tool label="Подчёркнутый" keys="⌘U" active={marks.u} onClick={exec("underline")}>
-          <span className="underline">Ч</span>
-        </Tool>
-        <Tool label="Зачёркнутый" keys="⇧⌘X" active={marks.s} onClick={exec("strikeThrough")}>
-          <span className="line-through">З</span>
-        </Tool>
-        <Tool
-          label="Код"
-          keys="⌘E"
-          active={marks.code}
-          onClick={() => run(() => toggleCode(element))}
-        >
-          <span className="font-medium font-mono text-xs">&lt;/&gt;</span>
-        </Tool>
-        <Divider />
-        <ColorMenu
-          kind="text"
-          title="Цвет текста"
-          section="Текст палитры"
-          swatches={TEXT_SWATCHES}
-          base={toCss(resolveTextColor(editor.editingStyle(), false))}
-          value={colors.text}
-          trigger={
-            <span className="flex flex-col items-center leading-none">
-              <span className="font-semibold text-[13px]">А</span>
-              <span
-                className="mt-px h-0.75 w-3.5 rounded-[1px]"
-                style={{
-                  background: colors.text ?? toCss(resolveTextColor(editor.editingStyle(), false)),
-                }}
-              />
-            </span>
-          }
-          onPick={(value) =>
-            run(() => {
-              document.execCommand("styleWithCSS", false, "false");
-              // The label's own colour is no mark (read back as none).
-              document.execCommand(
-                "foreColor",
-                false,
-                value ?? toCss(resolveTextColor(editor.editingStyle(), false)),
-              );
-            })
-          }
-        />
-        <ColorMenu
-          kind="highlight"
-          title="Выделение текста"
-          section="Заливки палитры"
-          swatches={HIGHLIGHT_SWATCHES}
-          value={colors.highlight}
-          trigger={
-            <span
-              className="size-3.5 rounded-[3px] border border-[#d2ae3c]"
-              style={{ background: colors.highlight ?? "#fcf3d2" }}
-            />
-          }
-          onPick={(value) =>
-            run(() => {
-              document.execCommand("styleWithCSS", false, "true");
-              document.execCommand("hiliteColor", false, value ?? "transparent");
-            })
-          }
-        />
-        <Divider />
-        <Tool
-          label="Маркированный список"
-          keys="⇧⌘8"
-          active={marks.bullet}
-          onClick={exec("insertUnorderedList")}
-        >
-          <Icon icon={IconList} className="size-3.75" />
-        </Tool>
-        <Tool
-          label="Нумерованный список"
-          keys="⇧⌘7"
-          active={marks.number}
-          onClick={exec("insertOrderedList")}
-        >
-          <Icon icon={IconListNumbers} className="size-3.75" />
-        </Tool>
-        <Divider />
-        <Popover open={linkOpen} onOpenChange={setLinkOpen}>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <PopoverTrigger
+        {sticker ? (
+          <StickerTools
+            editor={editor}
+            sticker={sticker}
+            marks={marks}
+            exec={exec}
+            run={run}
+            element={element}
+          />
+        ) : (
+          <>
+            <div className="mr-0.75 flex h-7 items-stretch overflow-hidden rounded-md border border-input bg-background">
+              <Tooltip>
+                <TooltipTrigger
                   render={
                     <button
                       type="button"
-                      aria-label="Ссылка"
-                      aria-pressed={marks.link}
-                      className={toolClass(marks.link)}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        toggleLink();
-                      }}
+                      aria-label="Уменьшить текст"
+                      disabled={size <= (FONT_SIZES[0] ?? 0)}
+                      className="flex w-5 items-center justify-center border-input border-r text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:opacity-40"
+                      onClick={() => stepSize(-1)}
                     />
                   }
+                >
+                  <Icon icon={IconMinus} className="size-2.5" stroke={3} />
+                </TooltipTrigger>
+                <TooltipContent>
+                  Меньше <Kbd>⇧⌘,</Kbd>
+                </TooltipContent>
+              </Tooltip>
+              <span
+                role="status"
+                aria-label="Размер текста"
+                className="flex w-7.5 items-center justify-center text-[12.5px] tabular-nums"
+              >
+                {size}
+              </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="Увеличить текст"
+                      disabled={size >= (FONT_SIZES.at(-1) ?? 0)}
+                      className="flex w-5 items-center justify-center border-input border-l text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:opacity-40"
+                      onClick={() => stepSize(1)}
+                    />
+                  }
+                >
+                  <Icon icon={IconPlus} className="size-2.5" stroke={3} />
+                </TooltipTrigger>
+                <TooltipContent>
+                  Больше <Kbd>⇧⌘.</Kbd>
+                </TooltipContent>
+              </Tooltip>
+            </div>
+            <span aria-hidden className="mr-0.75 h-4.5 w-px bg-border" />
+            <Tool label="Жирный" keys="⌘B" active={marks.b} onClick={exec("bold")}>
+              <span className="font-bold">Ж</span>
+            </Tool>
+            <Tool label="Курсив" keys="⌘I" active={marks.i} onClick={exec("italic")}>
+              <span className="font-serif italic">К</span>
+            </Tool>
+            <Tool label="Подчёркнутый" keys="⌘U" active={marks.u} onClick={exec("underline")}>
+              <span className="underline">Ч</span>
+            </Tool>
+            <Tool label="Зачёркнутый" keys="⇧⌘X" active={marks.s} onClick={exec("strikeThrough")}>
+              <span className="line-through">З</span>
+            </Tool>
+            <Tool
+              label="Код"
+              keys="⌘E"
+              active={marks.code}
+              onClick={() => run(() => toggleCode(element))}
+            >
+              <span className="font-medium font-mono text-xs">&lt;/&gt;</span>
+            </Tool>
+            <Divider />
+            <ColorMenu
+              kind="text"
+              title="Цвет текста"
+              section="Текст палитры"
+              swatches={TEXT_SWATCHES}
+              base={toCss(resolveTextColor(editor.editingStyle(), false))}
+              value={colors.text}
+              trigger={
+                <span className="flex flex-col items-center leading-none">
+                  <span className="font-semibold text-[13px]">А</span>
+                  <span
+                    className="mt-px h-0.75 w-3.5 rounded-[1px]"
+                    style={{
+                      background:
+                        colors.text ?? toCss(resolveTextColor(editor.editingStyle(), false)),
+                    }}
+                  />
+                </span>
+              }
+              onPick={(value) =>
+                run(() => {
+                  document.execCommand("styleWithCSS", false, "false");
+                  // The label's own colour is no mark (read back as none).
+                  document.execCommand(
+                    "foreColor",
+                    false,
+                    value ?? toCss(resolveTextColor(editor.editingStyle(), false)),
+                  );
+                })
+              }
+            />
+            <ColorMenu
+              kind="highlight"
+              title="Выделение текста"
+              section="Заливки палитры"
+              swatches={HIGHLIGHT_SWATCHES}
+              value={colors.highlight}
+              trigger={
+                <span
+                  className="size-3.5 rounded-[3px] border border-[#d2ae3c]"
+                  style={{ background: colors.highlight ?? "#fcf3d2" }}
                 />
               }
+              onPick={(value) =>
+                run(() => {
+                  document.execCommand("styleWithCSS", false, "true");
+                  document.execCommand("hiliteColor", false, value ?? "transparent");
+                })
+              }
+            />
+            <Divider />
+            <Tool
+              label="Маркированный список"
+              keys="⇧⌘8"
+              active={marks.bullet}
+              onClick={exec("insertUnorderedList")}
             >
-              <Icon icon={IconLink} className="size-3.75" />
-            </TooltipTrigger>
-            <TooltipContent>
-              Ссылка <Kbd>⌘K</Kbd>
-            </TooltipContent>
-          </Tooltip>
-          <PopoverContent data-text-toolbar className="w-72 gap-2" finalFocus={false}>
-            <form
-              className="flex gap-1.5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                applyLink(href);
-              }}
+              <Icon icon={IconList} className="size-3.75" />
+            </Tool>
+            <Tool
+              label="Нумерованный список"
+              keys="⇧⌘7"
+              active={marks.number}
+              onClick={exec("insertOrderedList")}
             >
-              <Input
-                autoFocus
-                aria-label="Адрес ссылки"
-                placeholder="https://…"
-                value={href}
-                onChange={(event) => setHref(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setLinkOpen(false);
-                    run(() => {});
+              <Icon icon={IconListNumbers} className="size-3.75" />
+            </Tool>
+            <Divider />
+            <Popover open={linkOpen} onOpenChange={setLinkOpen}>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <PopoverTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label="Ссылка"
+                          aria-pressed={marks.link}
+                          className={toolClass(marks.link)}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            toggleLink();
+                          }}
+                        />
+                      }
+                    />
                   }
-                }}
-              />
-              <Button type="submit" disabled={!hrefFromInput(href)}>
-                Готово
-              </Button>
-            </form>
-            {marks.link && (
-              <Button variant="ghost" className="justify-start" onClick={() => applyLink(null)}>
-                <Icon icon={IconUnlink} data-icon="inline-start" />
-                Убрать ссылку
-              </Button>
-            )}
-            <p className="text-muted-foreground text-xs">
-              ⌘/Ctrl+клик по ссылке на холсте открывает её
-            </p>
-          </PopoverContent>
-        </Popover>
-        <Tool label="Очистить формат" keys="⌘\" active={false} onClick={clear}>
-          <Icon icon={IconClearFormatting} className="size-3.75" />
-        </Tool>
+                >
+                  <Icon icon={IconLink} className="size-3.75" />
+                </TooltipTrigger>
+                <TooltipContent>
+                  Ссылка <Kbd>⌘K</Kbd>
+                </TooltipContent>
+              </Tooltip>
+              <PopoverContent data-text-toolbar className="w-72 gap-2" finalFocus={false}>
+                <form
+                  className="flex gap-1.5"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    applyLink(href);
+                  }}
+                >
+                  <Input
+                    autoFocus
+                    aria-label="Адрес ссылки"
+                    placeholder="https://…"
+                    value={href}
+                    onChange={(event) => setHref(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setLinkOpen(false);
+                        run(() => {});
+                      }
+                    }}
+                  />
+                  <Button type="submit" disabled={!hrefFromInput(href)}>
+                    Готово
+                  </Button>
+                </form>
+                {marks.link && (
+                  <Button variant="ghost" className="justify-start" onClick={() => applyLink(null)}>
+                    <Icon icon={IconUnlink} data-icon="inline-start" />
+                    Убрать ссылку
+                  </Button>
+                )}
+                <p className="text-muted-foreground text-xs">
+                  ⌘/Ctrl+клик по ссылке на холсте открывает её
+                </p>
+              </PopoverContent>
+            </Popover>
+            <Tool label="Очистить формат" keys="⌘\" active={false} onClick={clear}>
+              <Icon icon={IconClearFormatting} className="size-3.75" />
+            </Tool>
+          </>
+        )}
       </div>
-      <ParagraphGaps
-        editor={editor}
-        element={element}
-        current={current}
-        onChange={() => refresh(element)}
-      />
+      {!sticker && (
+        <ParagraphGaps
+          editor={editor}
+          element={element}
+          current={current}
+          onChange={() => refresh(element)}
+        />
+      )}
       <div
         ref={hintRef}
+        hidden={!!sticker}
         className="pointer-events-none absolute top-0 left-0 z-10 whitespace-nowrap text-[10.5px] text-muted-foreground"
       >
         Enter — новый абзац · Shift Enter — перенос строки · Esc — завершить
@@ -567,6 +613,142 @@ function Tool({
 function Divider() {
   return <span aria-hidden className="mx-0.75 h-4.5 w-px bg-border" />;
 }
+
+// The sticker's bar: Ж К ☐ • @ and its colours (the design's mini panel).
+function StickerTools({
+  editor,
+  sticker,
+  marks,
+  exec,
+  run,
+  element,
+}: {
+  editor: CanvasEditor;
+  sticker: StickerBar;
+  marks: ActiveMarks;
+  exec(name: string, value?: string): () => void;
+  run(command: () => void): void;
+  element: HTMLDivElement;
+}) {
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const style = editor.editingStyle();
+  const found = sticker.members.filter((member) =>
+    member.name.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const mention = (name: string) => {
+    setMentionOpen(false);
+    setQuery("");
+    run(() =>
+      document.execCommand(
+        "insertHTML",
+        false,
+        `<span style="background-color: rgba(255, 255, 255, 0.65); font-weight: 600">@${escapeHtml(name)}</span>&nbsp;`,
+      ),
+    );
+  };
+  return (
+    <>
+      <Tool label="Жирный" keys="⌘B" active={marks.b} onClick={exec("bold")}>
+        <span className="font-bold">Ж</span>
+      </Tool>
+      <Tool label="Курсив" keys="⌘I" active={marks.i} onClick={exec("italic")}>
+        <span className="font-serif italic">К</span>
+      </Tool>
+      <Tool
+        label="Список задач"
+        keys="⇧⌘9"
+        active={marks.check}
+        onClick={() =>
+          run(() => toggleChecklist(element, toCss(resolveTextColor(style, false)), style.fontSize))
+        }
+      >
+        <Icon icon={IconSquareCheck} className="size-3.75" />
+      </Tool>
+      <Tool
+        label="Маркированный список"
+        keys="⇧⌘8"
+        active={marks.bullet}
+        onClick={exec("insertUnorderedList")}
+      >
+        <Icon icon={IconList} className="size-3.75" />
+      </Tool>
+      <Popover open={mentionOpen} onOpenChange={setMentionOpen}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label="Упомянуть участника"
+                    className={toolClass(false)}
+                  />
+                }
+              />
+            }
+          >
+            <Icon icon={IconAt} className="size-3.75" />
+          </TooltipTrigger>
+          <TooltipContent>Упомянуть участника</TooltipContent>
+        </Tooltip>
+        <PopoverContent data-text-toolbar className="w-60 gap-1 p-1.5" finalFocus={false}>
+          <Input
+            autoFocus
+            aria-label="Кого упомянуть"
+            placeholder="Участник проекта"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && found[0]) {
+                event.preventDefault();
+                mention(found[0].name);
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setMentionOpen(false);
+                run(() => {});
+              }
+            }}
+          />
+          <div className="flex max-h-48 flex-col overflow-y-auto">
+            {found.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                className="rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted"
+                onClick={() => mention(member.name)}
+              >
+                {member.name}
+              </button>
+            ))}
+            {found.length === 0 && (
+              <span className="px-2 py-1.5 text-[12.5px] text-muted-foreground">
+                Никого не нашлось
+              </span>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+      <Divider />
+      {BAR_COLORS.map((color) => (
+        <button
+          key={color}
+          type="button"
+          aria-label={STICKER_TONES[color].name}
+          aria-pressed={sticker.color === color}
+          title={STICKER_TONES[color].name}
+          className="mx-0.5 size-3.5 rounded-full border border-[rgb(40_33_29/.15)] aria-pressed:shadow-[0_0_0_1.5px_var(--card),0_0_0_3px_var(--ring)]"
+          style={{ background: STICKER_TONES[color].fill }}
+          onClick={() => editor.setStickerNote({ color })}
+        />
+      ))}
+    </>
+  );
+}
+
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 // A colour button and its popover: the palette (null: the label's own
 // colour, or no highlight), recent colours, a custom colour (full picker

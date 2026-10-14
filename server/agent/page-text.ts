@@ -14,6 +14,7 @@ const TYPE_NAMES: Record<string, string> = {
   ellipse: "эллипс",
   triangle: "треугольник",
   shape: "фигура",
+  sticker: "стикер (заметка поверх схемы, не печатается)",
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");

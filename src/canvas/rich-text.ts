@@ -26,11 +26,14 @@ export interface RichRun extends RichMarks {
   text: string;
 }
 
-export type ListKind = "bullet" | "number";
+// "check": a task with a box, ticked when `done` (stickers' task lists).
+export type ListKind = "bullet" | "number" | "check";
 
 // A paragraph; "\n" inside its runs is a line break within it (Shift+Enter).
 export interface RichParagraph {
   list?: ListKind;
+  // A ticked task (list "check").
+  done?: true;
   // Space after it (world px); absent: the label's paragraph spacing.
   after?: number;
   runs: RichRun[];
@@ -108,7 +111,10 @@ export function parseRich(value: unknown): RichParagraph[] | null {
     if (typeof entry !== "object" || entry === null) continue;
     const raw = entry as { list?: unknown; runs?: unknown };
     const paragraph: RichParagraph = { runs: [] };
-    if (raw.list === "bullet" || raw.list === "number") paragraph.list = raw.list;
+    if (raw.list === "bullet" || raw.list === "number" || raw.list === "check") {
+      paragraph.list = raw.list;
+    }
+    if (raw.list === "check" && (entry as { done?: unknown }).done === true) paragraph.done = true;
     const after = (entry as { after?: unknown }).after;
     if (typeof after === "number" && Number.isFinite(after)) {
       paragraph.after = Math.round(Math.max(0, Math.min(MAX_PARAGRAPH_AFTER, after)));
@@ -152,6 +158,7 @@ export function normalizeRich(paragraphs: readonly RichParagraph[]): RichParagra
     }
     return {
       ...(paragraph.list && { list: paragraph.list }),
+      ...(paragraph.list === "check" && paragraph.done && { done: true as const }),
       ...(paragraph.after !== undefined && { after: paragraph.after }),
       runs,
     };
@@ -204,8 +211,18 @@ export interface RichLine {
   // Content width (indent included); the block aligns lines by it.
   width: number;
   segments: RichSegment[];
-  // A list item's first line: the bullet or number, ending at `x`.
-  marker?: { text: string; x: number; width: number };
+  // A list item's first line: the bullet or number, ending at `x` (a task:
+  // its box, `check` telling whether it is ticked).
+  marker?: {
+    text: string;
+    x: number;
+    width: number;
+    check?: "todo" | "done";
+    // The paragraph it starts (tasks are ticked by it).
+    paragraph?: number;
+  };
+  // A line of a ticked task (drawn struck through, faded).
+  done?: true;
 }
 
 // The space after a paragraph (not after the last one).
@@ -363,7 +380,19 @@ export function layoutRich(
       if (piece) place(token, piece, measure(piece, token));
     }
     flush();
-    if (paragraph.list) {
+    if (paragraph.list === "check") {
+      // The box: about a cap height square, in the indent.
+      const box = fontSize * 0.95;
+      const target = lines[first] as RichLine;
+      target.marker = {
+        text: "",
+        x: start - fontSize * 0.45,
+        width: box,
+        check: paragraph.done ? "done" : "todo",
+        paragraph: index,
+      };
+      if (paragraph.done) for (const line of lines.slice(first)) line.done = true;
+    } else if (paragraph.list) {
       const text = paragraph.list === "bullet" ? "•" : `${number}.`;
       const w = measure(text, {});
       const target = lines[first] as RichLine;

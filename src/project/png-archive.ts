@@ -19,6 +19,8 @@ export interface ArchiveProgress {
 
 interface ArchiveOptions {
   pages: readonly ArchivePage[];
+  // Stickers in the pictures too (else only the ones marked for print).
+  stickers?: boolean;
   token(): string;
   loadAsset(id: string): Promise<Blob>;
   onProgress?(progress: ArchiveProgress): void;
@@ -41,6 +43,7 @@ function uniqueName(used: Set<string>, name: string): string {
 // read-only canvas editor, page after page, exactly like the PNG export.
 export async function buildPngArchive({
   pages,
+  stickers = false,
   token,
   loadAsset,
   onProgress,
@@ -84,7 +87,7 @@ export async function buildPngArchive({
           frame: frames.length > 0 ? frameIndex + 1 : 0,
           frames: frames.length,
         });
-        const blob = await editor.exportPng(target.id ? [target.id] : []);
+        const blob = await editor.exportPng(target.id ? [target.id] : [], stickers);
         if (blob) {
           const name = uniqueName(used, `${folder}${pngFileName(target.name)}`);
           files[name] = new Uint8Array(await blob.arrayBuffer());

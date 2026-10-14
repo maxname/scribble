@@ -211,6 +211,34 @@
   .rich-editor ol {
     list-style: decimal;
   }
+  /* Task lists (stickers): a box in the indent, ticked items struck through. */
+  .rich-editor ul[data-check] {
+    list-style: none;
+  }
+  .rich-editor ul[data-check] > li {
+    position: relative;
+  }
+  .rich-editor ul[data-check] > li::before {
+    content: "";
+    position: absolute;
+    left: -1.4em;
+    top: 0.27em;
+    width: 0.95em;
+    height: 0.95em;
+    box-sizing: border-box;
+    border: 1.5px solid currentColor;
+    border-radius: 3px;
+    opacity: 0.7;
+    cursor: pointer;
+  }
+  .rich-editor ul[data-check] > li[data-done]::before {
+    background: currentColor;
+    opacity: 1;
+  }
+  .rich-editor ul[data-check] > li[data-done] {
+    text-decoration: line-through;
+    opacity: 0.7;
+  }
   .rich-editor code {
     font-family: var(--font-mono);
     font-size: 0.9em;

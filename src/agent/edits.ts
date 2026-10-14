@@ -16,6 +16,7 @@ import {
 } from "@/canvas/doc";
 import { type Box, snap } from "@/canvas/geometry";
 import { isShapeKind } from "@/canvas/shapes";
+import { STICKER_COLORS, type StickerNote } from "@/canvas/sticker";
 import { FRAME_STYLE, type NodeStyle } from "@/canvas/style";
 
 // The agent's proposals: a block of edits at the end of its answer,
@@ -47,8 +48,11 @@ export const agentEditSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("add"),
     key: ref,
-    type: z.enum(["rect", "ellipse", "shape", "frame"]),
+    type: z.enum(["rect", "ellipse", "shape", "frame", "sticker"]),
     kind: z.string().optional(),
+    // Stickers: their colour and the element they are about.
+    color: z.enum(STICKER_COLORS).optional(),
+    attach: ref.optional(),
     text: text.optional(),
     x: coord,
     y: coord,
@@ -240,6 +244,21 @@ export function writeEdits(
           width: Math.max(16, snap(edit.width)),
           height: Math.max(16, snap(edit.height)),
         };
+        // A sticker: the agent's note on top of the diagram, «Агент» on it.
+        if (edit.type === "sticker") {
+          const target = resolve(edit.attach ?? "");
+          const note: StickerNote = {
+            color: edit.color ?? "yellow",
+            size: "m",
+            agent: true,
+            at: new Date().toISOString(),
+            ...(target && !gone.has(target) && boxes.has(target) && { attached: target }),
+          };
+          record(index, [id]);
+          addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
+          touched.add(id);
+          return;
+        }
         const parent = frameOf(edit.parent);
         const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
         const node: NewNode = {
@@ -362,6 +381,7 @@ const ADDED_NAMES: Record<string, string> = {
   ellipse: "эллипс",
   shape: "фигура",
   frame: "фрейм",
+  sticker: "стикер",
 };
 
 const short = (value: string, max = 28) =>

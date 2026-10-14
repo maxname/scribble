@@ -166,3 +166,28 @@ describe("layoutRich", () => {
     expect(layout.lines[1]?.segments).toEqual([]);
   });
 });
+
+describe("task lists", () => {
+  it("keeps tasks and whether they are done, and lays out a box for each", () => {
+    const parsed = parseRich([
+      { list: "check", done: true, runs: [{ text: "Схема" }] },
+      { list: "check", runs: [{ text: "Сети" }] },
+      { list: "bullet", done: true, runs: [{ text: "x" }] },
+    ]);
+    expect(parsed).toEqual([
+      { list: "check", done: true, runs: [{ text: "Схема" }] },
+      { list: "check", runs: [{ text: "Сети" }] },
+      { list: "bullet", runs: [{ text: "x" }] },
+    ]);
+    const layout = layoutRich(parsed ?? [], {
+      width: 200,
+      fontSize: 10,
+      spacing: 1.5,
+      measure: (text) => text.length * 5,
+    });
+    expect(layout.lines[0]?.marker?.check).toBe("done");
+    expect(layout.lines[0]?.done).toBe(true);
+    expect(layout.lines[1]?.marker?.check).toBe("todo");
+    expect(layout.lines[1]?.done).toBeUndefined();
+  });
+});

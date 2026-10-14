@@ -47,7 +47,16 @@ import {
   type RichParagraph,
   richFromPlain,
 } from "./rich-text";
-import { shapeDrawing, shapeTones } from "./shapes";
+import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
+import {
+  hasFooter,
+  parseNote,
+  STICKER_PADDING,
+  STICKER_TONES,
+  stickerFold,
+  stickerOutline,
+  WHITE_STICKER_BORDER,
+} from "./sticker";
 import {
   canvasBackground,
   colorAlpha,
@@ -92,6 +101,10 @@ export interface DrawOptions {
   // Lines: the colour under the label (the canvas, or the frame it is in),
   // for the patch that keeps the line from striking through the text.
   surface?: number;
+  // Stickers: «Ирина К. · вчера» for the footer, and the dashed tie to the
+  // element it is attached to.
+  byline?: string;
+  tie?: { from: Point; to: Point } | null;
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -110,6 +123,30 @@ const SHADOWS: Record<"line" | "sheet", ShadowLook> = {
 const SHADOW_COLOR = 0x000000;
 // The ground under a library shape (the warm ink, at 7%).
 const GROUND_SHADOW = 0x28211d;
+// A sticker's far shadow (the design's drop-shadow 0 7px 9px at 15%).
+const STICKER_SHADOW = { y: 7, blur: 4.5, alpha: 0.15 };
+
+// A sticker's fold: lit at the corner, darker by its edge (cached per colour).
+const folds = new Map<number, FillGradient>();
+function foldGradient(fill: number): FillGradient {
+  let gradient = folds.get(fill);
+  if (!gradient) {
+    gradient = new FillGradient({
+      type: "linear",
+      start: { x: 0, y: 0 },
+      end: { x: 1, y: 1 },
+      textureSpace: "local",
+      colorStops: [
+        { offset: 0, color: mixRgb(fill, 0xffffff, 0.55) },
+        { offset: 0.32, color: mixRgb(fill, 0x000000, 0.04) },
+        { offset: 0.5, color: mixRgb(fill, 0x000000, 0.16) },
+        { offset: 1, color: mixRgb(fill, 0x000000, 0.16) },
+      ],
+    });
+    folds.set(fill, gradient);
+  }
+  return gradient;
+}
 // Links in formatted labels, and the patch behind inline code (print colours).
 const LINK_COLOR = 0x1d4ed8;
 const CODE_BACKGROUND = 0xf2efed;
@@ -190,6 +227,10 @@ export class NodeView {
   private readonly richText = new Container();
   private readonly richLines = new Graphics();
   private readonly icons = new Container();
+  // Stickers: the tie to their element (under them), and the «Агент» label
+  // and footer (over them).
+  private readonly tieLine = new Graphics();
+  private readonly decor = new Container();
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
@@ -201,11 +242,14 @@ export class NodeView {
   labelPatch: Box | null = null;
   // Links in a formatted label (world boxes), for ⌘/Ctrl+click.
   links: { box: Box; href: string }[] = [];
+  // Task boxes in a sticker (world), for ticking them with a click.
+  tasks: { box: Box; paragraph: number }[] = [];
   private labelKey = "";
   private iconKey = "";
 
   constructor() {
     this.root.addChild(
+      this.tieLine,
       this.shadow,
       this.fill,
       this.pattern,
@@ -218,6 +262,7 @@ export class NodeView {
       this.richText,
       this.richLines,
       this.icons,
+      this.decor,
     );
   }
 
@@ -232,16 +277,20 @@ export class NodeView {
     const { alpha = 1, textResolution = 1, hideLabel = false, gaps = [], image } = options;
     this.root.alpha = alpha;
     const { text: _text, ...shape } = node;
-    const shapeKey = JSON.stringify([shape, dark, gaps]);
+    const tie = options.tie ?? null;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.drawShape(node, dark, gaps);
+      this.drawTie(node, tie);
     }
     const surface = options.surface ?? canvasBackground(dark);
-    const labelKey = JSON.stringify([node, dark, textResolution, hideLabel, surface]);
+    const byline = options.byline ?? "";
+    const labelKey = JSON.stringify([node, dark, textResolution, hideLabel, surface, byline]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
       this.drawLabel(node, dark, textResolution, hideLabel, surface);
+      this.drawDecor(node, textResolution, byline);
     }
     this.drawIcons(node, image);
   }
@@ -332,9 +381,10 @@ export class NodeView {
       this.label.visible = false;
       return;
     }
-    // Formatted text, or plain text whose paragraphs need space between them.
+    // Formatted text, or plain text whose paragraphs need space between them
+    // (stickers always: their task boxes).
     const spaced = node.style.paragraphSpacing > 0 && node.text.includes("\n");
-    if ((node.rich || spaced) && node.type !== "line") {
+    if ((node.rich || spaced || node.type === "sticker") && node.type !== "line") {
       this.label.visible = false;
       this.drawRich(node, node.rich ?? richFromPlain(node.text), dark, resolution);
       return;
@@ -411,6 +461,7 @@ export class NodeView {
       child.destroy();
     }
     this.links = [];
+    this.tasks = [];
   }
 
   // A formatted label: laid out by `layoutRich` in the label box, each piece
@@ -484,7 +535,24 @@ export class NodeView {
       const left = origin.x + offset;
       const top = origin.y + line.y;
       const baseline = top + line.baseline;
-      if (line.marker) {
+      if (line.marker?.check) {
+        // A task's box, centred on the line's first row.
+        const size = line.marker.width;
+        const box = {
+          x: left + line.marker.x - size,
+          y: top + (style.fontSize * style.lineHeight - size) / 2,
+          width: size,
+          height: size,
+        };
+        if (line.marker.check === "done") {
+          this.richLines.roundRect(box.x, box.y, size, size, 3).fill({ color: base, alpha });
+        } else {
+          this.richLines
+            .roundRect(box.x + 0.75, box.y + 0.75, size - 1.5, size - 1.5, 2.5)
+            .stroke({ width: 1.5, color: base, alpha: alpha * 0.7 });
+        }
+        this.tasks.push({ box, paragraph: line.marker.paragraph ?? 0 });
+      } else if (line.marker) {
         const marker = new Text({ text: line.marker.text, style: styleFor({}, base) });
         marker.resolution = resolution;
         marker.alpha = alpha;
@@ -520,7 +588,7 @@ export class NodeView {
         }
         const text = new Text({ text: segment.text, style: styleFor(segment, fill) });
         text.resolution = resolution;
-        text.alpha = segment.color ? colorAlpha(segment.color) : alpha;
+        text.alpha = (segment.color ? colorAlpha(segment.color) : alpha) * (line.done ? 0.7 : 1);
         text.position.set(x, boxTop);
         this.richText.addChild(text);
         if (segment.u || segment.href || (style.underline && !segment.code)) {
@@ -530,7 +598,7 @@ export class NodeView {
             .lineTo(x + segment.width, y)
             .stroke({ width: thickness, color: fill });
         }
-        if (segment.s) {
+        if (segment.s || line.done) {
           const y = baseline - size * 0.28;
           this.richLines
             .moveTo(x, y)
@@ -549,6 +617,10 @@ export class NodeView {
   }
 
   private drawShape(node: StyledNode, dark: boolean, gaps: readonly Gap[]): void {
+    if (node.type === "sticker") {
+      this.drawSticker(node);
+      return;
+    }
     const { style } = node;
     const strokeColor = resolveColor(style.strokeColor, dark);
     const fillColor = resolveColor(style.fillColor, dark);
@@ -672,6 +744,131 @@ export class NodeView {
     }
     if (patterned) {
       drawPattern(this.pattern, nodeBounds(node), style.fillStyle, fillColor);
+    }
+  }
+
+  // A sticker: a sheet with its corner folded up, no border (a hairline for
+  // the white one), lifted off the page by a soft far shadow and a crisp
+  // near one (the design's two drop shadows).
+  private drawSticker(node: StyledNode & ShapeNode): void {
+    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
+      graphics.clear();
+    }
+    this.pattern.mask = null;
+    this.patternMask.visible = false;
+    this.fill.alpha = 1;
+    this.stroke.alpha = 1;
+    const note = node.note ?? parseNote(null);
+    const fill = resolveColor(STICKER_TONES[note.color].fill, false);
+    const outline = stickerOutline(node);
+    this.shadow.visible = true;
+    this.shadow.poly(flat(outline)).fill(SHADOW_COLOR);
+    this.shadow.position.set(0, STICKER_SHADOW.y);
+    this.shadow.alpha = STICKER_SHADOW.alpha;
+    this.shadowBlur = STICKER_SHADOW.blur;
+    if (!this.blur) {
+      this.blur = new BlurFilter({ strength: STICKER_SHADOW.blur, quality: 2 });
+    }
+    this.blur.strength = STICKER_SHADOW.blur;
+    this.blur.padding = STICKER_SHADOW.blur * 4;
+    this.shadow.filters = [this.blur];
+    this.fill
+      .poly(flat(outline.map((p) => ({ x: p.x, y: p.y + 1 }))))
+      .fill({ color: GROUND_SHADOW, alpha: 0.1 });
+    this.fill.poly(flat(outline)).fill(fill);
+    if (note.color === "white") {
+      this.stroke
+        .poly(flat(outline), true)
+        .stroke({ width: 1, color: resolveColor(WHITE_STICKER_BORDER, false), alignment: 1 });
+    }
+    // The fold: lit at its corner, darker towards its edge, with a faint
+    // shadow up and left; its right-angle corner rounded.
+    const [a, b, c] = stickerFold(node) as [Point, Point, Point];
+    const r = Math.min(7, (b.x - a.x) / 3);
+    const fold = (g: Graphics, dx: number, dy: number) =>
+      g
+        .moveTo(a.x + r + dx, a.y + dy)
+        .lineTo(b.x + dx, b.y + dy)
+        .lineTo(c.x + dx, c.y + dy)
+        .lineTo(a.x + dx, a.y + r + dy)
+        .quadraticCurveTo(a.x + dx, a.y + dy, a.x + r + dx, a.y + dy)
+        .closePath();
+    fold(this.stroke, -1, -1).fill({ color: GROUND_SHADOW, alpha: 0.14 });
+    fold(this.stroke, 0, 0).fill(foldGradient(fill));
+  }
+
+  // The dashed tie from a sticker to the element it is attached to, a dot
+  // where it meets the element.
+  private drawTie(node: StyledNode, tie: { from: Point; to: Point } | null): void {
+    this.tieLine.clear();
+    if (node.type !== "sticker" || !tie) {
+      return;
+    }
+    const color = resolveColor(STICKER_TONES[(node.note ?? parseNote(null)).color].tie, false);
+    const { from, to } = tie;
+    const dx = to.x - from.x;
+    const c1 = { x: from.x + dx * 0.45, y: from.y };
+    const c2 = { x: from.x + dx * 0.6, y: to.y };
+    const points: Point[] = [];
+    for (let i = 0; i <= 24; i++) {
+      const t = i / 24;
+      const u = 1 - t;
+      points.push({
+        x: u * u * u * from.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * to.x,
+        y: u * u * u * from.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * to.y,
+      });
+    }
+    for (const segment of dashSegments({ points, closed: false }, [4, 3])) {
+      this.tieLine.poly(flat(segment), false);
+    }
+    this.tieLine.stroke({ width: 1.25, color, cap: "butt" });
+    this.tieLine.circle(to.x, to.y, 3).fill(color);
+  }
+
+  // A sticker's «Агент» label and its footer: the author's initial on a
+  // light disc and «Ирина К. · вчера».
+  private drawDecor(node: StyledNode, resolution: number, byline: string): void {
+    for (const child of this.decor.removeChildren()) {
+      child.destroy();
+    }
+    if (node.type !== "sticker") {
+      return;
+    }
+    const note = node.note ?? parseNote(null);
+    const color = resolveColor(STICKER_TONES[note.color].text, false);
+    const [top, , bottom, left] = STICKER_PADDING;
+    const text = (words: string, size: number, weight: string, alpha: number) => {
+      const piece = new Text({
+        text: words,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: size,
+          fontWeight: weight as "400",
+          fill: color,
+          letterSpacing: weight === "700" && size === 11 ? 0.44 : 0,
+        }),
+      });
+      piece.resolution = resolution;
+      piece.alpha = alpha;
+      this.decor.addChild(piece);
+      return piece;
+    };
+    if (note.agent) {
+      text("АГЕНТ", 11, "700", 0.8).position.set(node.x + left, node.y + top);
+    }
+    if (hasFooter(note) && byline) {
+      const cy = node.y + node.height - bottom - 9;
+      const disc = new Graphics()
+        .circle(node.x + left + 9, cy, 9)
+        .fill({ color: 0xffffff, alpha: 0.6 });
+      disc.alpha = 0.75;
+      this.decor.addChild(disc);
+      const initial = text((note.author?.name.trim()[0] ?? "?").toUpperCase(), 9.5, "700", 0.75);
+      initial.anchor.set(0.5);
+      initial.position.set(node.x + left + 9, cy);
+      const words = text(byline, 11, "400", 0.75);
+      words.anchor.set(0, 0.5);
+      words.position.set(node.x + left + 24, cy);
     }
   }
 

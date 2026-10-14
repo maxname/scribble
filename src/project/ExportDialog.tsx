@@ -56,6 +56,8 @@ export function ExportDialog({
   const [scope, setScope] = useState<"all" | "page">("all");
   const [icons, setIcons] = useState(true);
   const [styles, setStyles] = useState(true);
+  // Stickers are working notes: left out of the pictures unless asked.
+  const [stickers, setStickers] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ArchiveProgress | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -109,6 +111,7 @@ export function ExportDialog({
       } else {
         const blob = await buildPngArchive({
           pages: chosen,
+          stickers,
           token: () => tokenRef.current,
           loadAsset: (id) => api.getBlob(`/projects/${project.id}/assets/${id}`),
           onProgress: setProgress,
@@ -172,6 +175,13 @@ export function ExportDialog({
               </ScopeButton>
             </div>
           </div>
+          {kind !== "file" && (
+            <div className="flex flex-col">
+              <CheckRow checked={stickers} onChange={setStickers}>
+                Стикеры и заметки агента
+              </CheckRow>
+            </div>
+          )}
           {kind === "file" && (
             <div className="flex flex-col">
               <CheckRow checked={icons} onChange={setIcons}>

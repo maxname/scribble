@@ -3,6 +3,7 @@
 // commands). Whatever HTML ends up there (typed, pasted, made by commands) is
 // read back into rich-text.ts paragraphs, keeping only what they can say.
 import {
+  type ListKind,
   normalizeRich,
   type RichMarks,
   type RichParagraph,
@@ -45,9 +46,9 @@ function runHtml(run: RichRun): string {
 // The editable HTML for paragraphs: a <div> per line, list items in <ul>/<ol>.
 export function richToHtml(paragraphs: readonly RichParagraph[]): string {
   let html = "";
-  let open: "bullet" | "number" | null = null;
+  let open: ListKind | null = null;
   const close = () => {
-    if (open) html += open === "bullet" ? "</ul>" : "</ol>";
+    if (open) html += open === "number" ? "</ol>" : "</ul>";
     open = null;
   };
   for (const [index, paragraph] of paragraphs.entries()) {
@@ -62,10 +63,15 @@ export function richToHtml(paragraphs: readonly RichParagraph[]): string {
     if (paragraph.list) {
       if (open !== paragraph.list) {
         close();
-        html += paragraph.list === "bullet" ? "<ul>" : "<ol>";
+        html +=
+          paragraph.list === "bullet"
+            ? "<ul>"
+            : paragraph.list === "check"
+              ? "<ul data-check>"
+              : "<ol>";
         open = paragraph.list;
       }
-      html += `<li${style}>${content}</li>`;
+      html += `<li${paragraph.done ? " data-done" : ""}${style}>${content}</li>`;
     } else {
       close();
       html += `<div${style}>${content}</div>`;
@@ -180,12 +186,12 @@ export function richFromDom(root: HTMLElement, base: string, baseSize: number): 
   const paragraphs: RichParagraph[] = [{ runs: [] }];
   let current = paragraphs[0] as RichParagraph;
   let pending = false;
-  const newLine = (list?: "bullet" | "number") => {
+  const newLine = (list?: ListKind) => {
     current = { ...(list && { list }), runs: [] };
     paragraphs.push(current);
     pending = false;
   };
-  const visit = (node: Node, marks: RichMarks, list: "bullet" | "number" | undefined) => {
+  const visit = (node: Node, marks: RichMarks, list: ListKind | undefined) => {
     if (node.nodeType === Node.TEXT_NODE) {
       // The editable keeps white space (pre-wrap): Shift+Enter types "\n".
       const text = (node.nodeValue ?? "").replace(/ /g, " ").replace(/\r\n?/g, "\n");
@@ -207,10 +213,18 @@ export function richFromDom(root: HTMLElement, base: string, baseSize: number): 
     }
     if (tag === "script" || tag === "style") return;
     const block = BLOCKS.has(tag);
-    const inner = tag === "ul" ? "bullet" : tag === "ol" ? "number" : list;
+    const inner =
+      tag === "ul"
+        ? el.hasAttribute("data-check")
+          ? "check"
+          : "bullet"
+        : tag === "ol"
+          ? "number"
+          : list;
     if (block && tag !== "ul" && tag !== "ol") {
       if (current.runs.length > 0 || pending) newLine(tag === "li" ? inner : undefined);
       else if (tag === "li") current.list = inner;
+      if (tag === "li" && inner === "check" && el.hasAttribute("data-done")) current.done = true;
       const after = sizeFromCss(el.style.marginBottom);
       if (after !== null) current.after = after;
     }
@@ -278,6 +292,7 @@ export function linkAt(root: HTMLElement): HTMLAnchorElement | null {
 }
 
 export interface ActiveMarks {
+  check: boolean;
   b: boolean;
   i: boolean;
   u: boolean;
@@ -299,6 +314,12 @@ export function activeMarks(root: HTMLElement): ActiveMarks {
     }
   };
   return {
+    check:
+      !!range &&
+      (() => {
+        const list = closestIn(range.startContainer, root, "ul");
+        return !!list?.hasAttribute("data-check");
+      })(),
     b: !!range && state("bold"),
     i: !!range && state("italic"),
     u: !!range && state("underline"),
@@ -397,4 +418,48 @@ export function paragraphAfter(el: HTMLElement): number | null {
 
 export function setParagraphAfter(el: HTMLElement, after: number | null): void {
   el.style.marginBottom = after === null ? "" : sizeCss(after);
+}
+
+// --- task lists (stickers) ---
+
+// The selected paragraphs become tasks, or plain lines again when they all
+// are tasks already. Done on the paragraphs (read, changed, written back),
+// the caret put at the end of the last one.
+export function toggleChecklist(root: HTMLElement, base: string, baseSize: number): void {
+  const all = paragraphElements(root);
+  const picked = new Set(selectedParagraphs(root).map((el) => all.indexOf(el)));
+  if (picked.size === 0) return;
+  const paragraphs = richFromDom(root, base, baseSize);
+  if (paragraphs.length !== all.length) return;
+  const tasks = [...picked].every((i) => paragraphs[i]?.list === "check");
+  const next = paragraphs.map((paragraph, i) => {
+    if (!picked.has(i)) return paragraph;
+    const { list: _list, done: _done, ...rest } = paragraph;
+    return tasks ? rest : { ...rest, list: "check" as const };
+  });
+  root.innerHTML = richToHtml(next);
+  const last = paragraphElements(root)[Math.max(...picked)];
+  if (last) {
+    const range = document.createRange();
+    range.selectNodeContents(last);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+}
+
+// The task whose box was clicked (a press in an item's indent), if any.
+export function taskBoxAt(
+  root: HTMLElement,
+  target: EventTarget | null,
+  clientX: number,
+): HTMLElement | null {
+  const item = target instanceof Element ? target.closest("li") : null;
+  if (!item || !root.contains(item) || !item.parentElement?.hasAttribute("data-check")) return null;
+  return clientX < item.getBoundingClientRect().left ? item : null;
+}
+
+export function toggleTask(item: HTMLElement): void {
+  item.toggleAttribute("data-done");
 }

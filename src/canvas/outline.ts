@@ -2,6 +2,7 @@
 // dashes, dots, arrowheads and fill patterns. World coordinates throughout.
 import { type Box, type CanvasNode, linePath, type Point, trianglePoints } from "./geometry";
 import { shapeSilhouette } from "./shapes";
+import { stickerOutline } from "./sticker";
 import type { ArrowHead, StrokeStyle } from "./style";
 
 export interface Outline {
@@ -109,6 +110,8 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return { points: shapeSilhouette(node.kind ?? "process", node), closed: true };
     case "triangle":
       return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
+    case "sticker":
+      return { points: stickerOutline(node), closed: true };
     case "rect":
     case "frame": {
       const right = node.x + node.width;

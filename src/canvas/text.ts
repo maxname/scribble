@@ -1,6 +1,7 @@
 // Pure layout math for shape labels, in world px.
 import type { Box, Point, ShapeNode } from "./geometry";
 import { labelBelow, shapeTextArea } from "./shapes";
+import { parseNote, stickerTextBox } from "./sticker";
 import type { IconCorner, IconFlow, TextAlign, VerticalAlign } from "./style";
 
 export const TEXT_PADDING = 8;
@@ -11,6 +12,9 @@ export const LINE_HEIGHT = 1.25; // × font size
 export function textBox(node: ShapeNode): Box {
   let box: Box;
   switch (node.type) {
+    case "sticker":
+      // Its own padding, the «Агент» label and the footer (sticker.ts).
+      return stickerTextBox(node, node.note ?? parseNote(null));
     case "rect":
     case "frame":
       box = node;

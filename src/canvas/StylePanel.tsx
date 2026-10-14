@@ -22,6 +22,7 @@ import {
   IconLayoutDistributeVertical,
   IconLine,
   IconLineHeight,
+  IconNote,
   IconPlus,
   IconSquare,
   IconSquarePlus,
@@ -32,6 +33,7 @@ import {
   IconTrash,
   IconTriangle,
   IconWand,
+  IconX,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useEffect, useId, useState } from "react";
@@ -72,6 +74,7 @@ import type { CanvasNode } from "./geometry";
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
 import type { ShapeId } from "./shapes";
+import { STICKER_COLORS, STICKER_TONES, type StickerNote, type StickerSize } from "./sticker";
 import {
   type ArrowHead,
   BUILT_IN_PRESETS,
@@ -212,6 +215,7 @@ const TITLES: Record<StyleTarget, string> = {
   shape: "Фигура",
   frame: "Фрейм",
   line: "Линия",
+  sticker: "Стикер",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -222,6 +226,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   frame: IconFrame,
   line: IconLine,
   shape: IconCategory,
+  sticker: IconNote,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -265,8 +270,19 @@ function previewCss(partial: Partial<NodeStyle>, dark: boolean): CSSProperties {
   };
 }
 
+// A sticker's settings (sticker.ts): its colour, size and text size, the
+// element it is attached to, and what is shown and printed.
+export interface StickerPanel {
+  note: StickerNote;
+  attachedTo: { id: string; name: string } | null;
+  onChange(patch: Partial<StickerNote>): void;
+  onShowTarget(id: string): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // A sticker is selected: its own sections instead of the style ones.
+  sticker?: StickerPanel;
   // Above the panel's content (the «Свойства | Агент» switch).
   header?: ReactNode;
   // Overrides the heading (e.g. "Выбрано: 3").
@@ -345,6 +361,7 @@ export function StylePanel({
   paragraph,
   form,
   header,
+  sticker,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -509,540 +526,551 @@ export function StylePanel({
           )}
         </div>
 
-        {form && !group && (
-          <div className="px-3 pb-3">
-            <ShapeFormField value={form.value} disabled={disabled} onChange={form.onChange} />
-          </div>
-        )}
-        {/* Group / several units: their actions right under the heading. */}
-        {group && (
-          <GroupFooter
-            key={group.name}
-            name={group.name}
-            disabled={disabled}
-            onRename={group.onRename}
-            onUngroup={group.onUngroup}
-          />
-        )}
-        {!group && (layout || onGroup) && (
-          <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
-            {onGroup && (
-              <Button className="w-full justify-start" disabled={disabled} onClick={onGroup}>
-                <Icon icon={IconGroup} data-icon="inline-start" />
-                <span className="flex-1 text-left">Сгруппировать</span>
-                <span className="font-mono text-[11px] opacity-75">⌘G</span>
-              </Button>
-            )}
-            {layout && (
-              <>
-                <span className="mt-1 text-[11px] text-muted-foreground">Выровнять</span>
-                <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
-                  {ALIGN_ITEMS.map((item) => (
-                    <Tooltip key={item.op}>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-label={item.label}
-                            disabled={disabled}
-                            onClick={() => layout.onAlign(item.op)}
-                            className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-                          />
-                        }
-                      >
-                        <Icon icon={item.icon} className="size-4" />
-                      </TooltipTrigger>
-                      <TooltipContent>{item.label}</TooltipContent>
-                    </Tooltip>
-                  ))}
-                </div>
-                <div className="flex gap-1.5">
-                  {DISTRIBUTE_ITEMS.map((item) => (
-                    <Tooltip key={item.axis}>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant="outline"
-                            className="min-w-0 flex-1 px-2 text-[12.5px]"
-                            disabled={disabled || !layout.onDistribute}
-                            onClick={() => layout.onDistribute?.(item.axis)}
-                          />
-                        }
-                      >
-                        <Icon icon={item.icon} data-icon="inline-start" />
-                        Распределить
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {layout.onDistribute ? item.label : "Нужно выбрать хотя бы три фигуры"}
-                      </TooltipContent>
-                    </Tooltip>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {!group && (
+        {sticker && <StickerSections sticker={sticker} disabled={disabled} />}
+        {!sticker && (
           <>
-            {frame && !many && (
-              <Section title="Фрейм">
-                <SwitchRow
-                  label="Обрезать содержимое"
-                  hint="Скрывать всё, что за краем"
-                  checked={frame.clip}
-                  disabled={disabled}
-                  onChange={(clip) => frame.onClip(clip)}
-                />
-                {frame.cover && (
-                  <div
-                    className={cn(
-                      "-mx-2 rounded-lg px-2 transition-colors",
-                      frame.cover.on && "bg-ring/8",
-                    )}
-                  >
-                    <SwitchRow
-                      label="Обложка проекта"
-                      hint={
-                        frame.cover.locked
-                          ? "Первый фрейм — обложка по умолчанию"
-                          : "Первой на карточке на главной"
-                      }
-                      checked={frame.cover.on}
-                      disabled={disabled || frame.cover.locked}
-                      onChange={(on) => frame.cover?.onChange(on)}
-                    />
-                  </div>
+            {form && !group && (
+              <div className="px-3 pb-3">
+                <ShapeFormField value={form.value} disabled={disabled} onChange={form.onChange} />
+              </div>
+            )}
+            {/* Group / several units: their actions right under the heading. */}
+            {group && (
+              <GroupFooter
+                key={group.name}
+                name={group.name}
+                disabled={disabled}
+                onRename={group.onRename}
+                onUngroup={group.onUngroup}
+              />
+            )}
+            {!group && (layout || onGroup) && (
+              <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
+                {onGroup && (
+                  <Button className="w-full justify-start" disabled={disabled} onClick={onGroup}>
+                    <Icon icon={IconGroup} data-icon="inline-start" />
+                    <span className="flex-1 text-left">Сгруппировать</span>
+                    <span className="font-mono text-[11px] opacity-75">⌘G</span>
+                  </Button>
                 )}
-              </Section>
-            )}
-
-            {!many && (
-              <Section title="Стиль" aside={current?.name}>
-                <PresetGrid
-                  label="Встроенные стили"
-                  presets={BUILT_IN_PRESETS}
-                  current={current}
-                  dark={dark}
-                  disabled={disabled}
-                  onApply={(preset) => onChange(preset.style)}
-                />
-                <div className="mt-0.5 flex items-center gap-1.5">
-                  <span className="flex-1 text-[11px] text-muted-foreground">Стили проекта</span>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <button
-                          type="button"
-                          aria-label="Сохранить текущий стиль"
-                          disabled={disabled}
-                          onClick={onSavePreset}
-                          className="flex size-5 items-center justify-center rounded-[5px] border border-input border-dashed text-muted-foreground outline-none hover:border-ring/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-                        />
-                      }
-                    >
-                      <Icon icon={IconPlus} className="size-3" />
-                    </TooltipTrigger>
-                    <TooltipContent>Сохранить текущий стиль в проекте</TooltipContent>
-                  </Tooltip>
-                </div>
-                {projectPresets.length > 0 ? (
-                  <PresetGrid
-                    label="Стили проекта"
-                    small
-                    presets={projectPresets}
-                    current={current}
-                    dark={dark}
-                    disabled={disabled}
-                    onApply={(preset) => onChange(preset.style)}
-                    onDelete={onDeletePreset}
-                  />
-                ) : (
-                  <span className="text-[11px] text-muted-foreground">
-                    Сохраните стиль, чтобы использовать его во всём проекте.
-                  </span>
-                )}
-              </Section>
-            )}
-
-            {isLine ? (
-              <Section title="Линия">
-                <div className="flex gap-1.5">
-                  <div className="min-w-0 flex-1">
-                    <ColorPicker
-                      label="Цвет линии"
-                      value={style.strokeColor}
-                      disabled={disabled}
-                      onChange={(strokeColor) => onChange({ strokeColor })}
-                    />
-                  </div>
-                  {strokeWidth}
-                </div>
-                {strokeStyle}
-              </Section>
-            ) : (
-              <Section title="Заливка и граница">
-                <FieldLabel>Заливка</FieldLabel>
-                <div className="flex gap-1.5">
-                  <div className="min-w-0 flex-1">
-                    <ColorPicker
-                      label="Цвет заливки"
-                      value={style.fillColor}
-                      disabled={disabled}
-                      // Picking a color for an unfilled shape means "fill it".
-                      onChange={(fillColor) =>
-                        onChange(
-                          style.fillStyle === "none"
-                            ? { fillColor, fillStyle: "solid" }
-                            : { fillColor },
-                        )
-                      }
-                    />
-                  </div>
-                  <ChoiceSelect
-                    label="Тип заливки"
-                    className="w-28"
-                    items={FILL_ITEMS}
-                    value={style.fillStyle}
-                    disabled={disabled}
-                    onChange={(fillStyle) => onChange({ fillStyle })}
-                    renderIcon={(fill) => <FillSample fill={fill} />}
-                  />
-                </div>
-                {style.fillStyle === "gradient" && (
-                  <div className="flex gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      <ColorPicker
-                        label="Цвет градиента"
-                        value={style.gradientColor}
-                        autoCss={toCss(
-                          resolveGradientEnd({ ...style, gradientColor: "auto" }, dark),
-                        )}
-                        disabled={disabled}
-                        onChange={(gradientColor) => onChange({ gradientColor })}
-                      />
-                    </div>
-                    <Segmented
-                      label="Направление градиента"
-                      className="w-25"
-                      value={[style.gradientDirection]}
-                      disabled={disabled}
-                      onChange={([next]) =>
-                        next && onChange({ gradientDirection: next as GradientDirection })
-                      }
-                      items={DIRECTION_ITEMS.map((item) => ({
-                        value: item.value,
-                        label: item.label,
-                        content: <Icon icon={item.icon} className="size-3.5" />,
-                      }))}
-                    />
-                  </div>
-                )}
-                <FieldLabel className="mt-1">Граница</FieldLabel>
-                <div className="flex gap-1.5">
-                  <div className="min-w-0 flex-1">
-                    <ColorPicker
-                      label="Цвет границы"
-                      value={style.strokeColor}
-                      disabled={disabled}
-                      onChange={(strokeColor) => onChange({ strokeColor })}
-                    />
-                  </div>
-                  {strokeWidth}
-                </div>
-                {strokeStyle}
-              </Section>
-            )}
-
-            {hasRouting && (
-              <Section
-                title="Маршрут"
-                aside={
-                  onResetRouting && (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            disabled={disabled}
-                            onClick={onResetRouting}
-                            className="flex items-center gap-1 rounded-sm font-medium text-[11px] text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-                          />
-                        }
-                      >
-                        <Icon icon={IconWand} className="size-3" />
-                        Сбросить в авто
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-56">
-                        Заново прицепить концы к фигурам, вернуть автоматические стороны и порядок,
-                        убрать ручные изломы
-                      </TooltipContent>
-                    </Tooltip>
-                  )
-                }
-              >
-                <Segmented
-                  label="Маршрут линии"
-                  value={[style.routing]}
-                  disabled={disabled}
-                  onChange={([next]) => next && onChange({ routing: next as Routing })}
-                  // Named by how the line runs: "под углом" read as "slanted" and
-                  // was mistaken for the free line.
-                  items={[
-                    {
-                      value: "straight",
-                      label: "Напрямую",
-                      content: (
-                        <>
-                          <Icon icon={IconLine} className="size-3.5" />
-                          Напрямую
-                        </>
-                      ),
-                    },
-                    {
-                      value: "orthogonal",
-                      label: "С поворотами",
-                      content: (
-                        <>
-                          <Icon icon={IconCornerDownRight} className="size-3.5" />С поворотами
-                        </>
-                      ),
-                    },
-                  ]}
-                  itemClassName="gap-1 text-[12.5px]"
-                />
-                {bent && (
-                  <span className="text-[11px] text-muted-foreground">Изгибы изменены вручную</span>
-                )}
-                <SliderRow
-                  label="Скругление"
-                  value={style.radius}
-                  unit="px"
-                  min={0}
-                  max={MAX_RADIUS}
-                  step={4}
-                  disabled={disabled}
-                  onChange={(radius) => onChange({ radius })}
-                />
-              </Section>
-            )}
-
-            {hasRouting && (
-              <Section title="Стрелки">
-                <div className="grid grid-cols-2 gap-1.5">
-                  <ChoiceSelect
-                    label="Начало"
-                    showLabel
-                    items={ARROW_ITEMS}
-                    value={style.startArrow}
-                    disabled={disabled}
-                    onChange={(startArrow) => onChange({ startArrow })}
-                    renderIcon={(head) => <ArrowSample head={head} at="start" />}
-                  />
-                  <ChoiceSelect
-                    label="Конец"
-                    showLabel
-                    items={ARROW_ITEMS}
-                    value={style.endArrow}
-                    disabled={disabled}
-                    onChange={(endArrow) => onChange({ endArrow })}
-                    renderIcon={(head) => <ArrowSample head={head} at="end" />}
-                  />
-                </div>
-              </Section>
-            )}
-
-            {isLine && !many && <Section title="Подпись">{textControls}</Section>}
-
-            {!isLine && !isFrame && !many && (
-              <Section title="Текст">
-                {textControls}
-                <div className="mt-0.5 flex items-center gap-3">
-                  <PositionGrid
-                    label="Положение текста"
-                    column={ALIGN_COLUMNS.indexOf(style.textAlign)}
-                    row={ALIGN_ROWS.indexOf(style.verticalAlign)}
-                    disabled={disabled}
-                    onPick={(column, row) =>
-                      onChange({
-                        textAlign: ALIGN_COLUMNS[column] ?? "center",
-                        verticalAlign: ALIGN_ROWS[row] ?? "middle",
-                      })
-                    }
-                    name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
-                  />
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <FieldLabel>Положение текста</FieldLabel>
-                    <span className="text-[13px]">
-                      {POSITION_NAMES[ALIGN_ROWS.indexOf(style.verticalAlign)]?.[
-                        ALIGN_COLUMNS.indexOf(style.textAlign)
-                      ] ?? ""}
-                    </span>
-                  </div>
-                </div>
-                {isBlock && (
+                {layout && (
                   <>
-                    <div className="mt-1 flex gap-1.5">
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
-                        <FieldLabel>Высота строки</FieldLabel>
-                        <Stepper
-                          label="Высота строки"
-                          icon={IconLineHeight}
-                          value={style.lineHeight}
-                          unit="×"
-                          min={MIN_LINE_HEIGHT}
-                          max={MAX_LINE_HEIGHT}
-                          increment={0.1}
-                          decimals={2}
-                          disabled={disabled}
-                          onChange={(lineHeight) => onChange({ lineHeight })}
+                    <span className="mt-1 text-[11px] text-muted-foreground">Выровнять</span>
+                    <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
+                      {ALIGN_ITEMS.map((item) => (
+                        <Tooltip key={item.op}>
+                          <TooltipTrigger
+                            render={
+                              <button
+                                type="button"
+                                aria-label={item.label}
+                                disabled={disabled}
+                                onClick={() => layout.onAlign(item.op)}
+                                className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                              />
+                            }
+                          >
+                            <Icon icon={item.icon} className="size-4" />
+                          </TooltipTrigger>
+                          <TooltipContent>{item.label}</TooltipContent>
+                        </Tooltip>
+                      ))}
+                    </div>
+                    <div className="flex gap-1.5">
+                      {DISTRIBUTE_ITEMS.map((item) => (
+                        <Tooltip key={item.axis}>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                variant="outline"
+                                className="min-w-0 flex-1 px-2 text-[12.5px]"
+                                disabled={disabled || !layout.onDistribute}
+                                onClick={() => layout.onDistribute?.(item.axis)}
+                              />
+                            }
+                          >
+                            <Icon icon={item.icon} data-icon="inline-start" />
+                            Распределить
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {layout.onDistribute ? item.label : "Нужно выбрать хотя бы три фигуры"}
+                          </TooltipContent>
+                        </Tooltip>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {!group && (
+              <>
+                {frame && !many && (
+                  <Section title="Фрейм">
+                    <SwitchRow
+                      label="Обрезать содержимое"
+                      hint="Скрывать всё, что за краем"
+                      checked={frame.clip}
+                      disabled={disabled}
+                      onChange={(clip) => frame.onClip(clip)}
+                    />
+                    {frame.cover && (
+                      <div
+                        className={cn(
+                          "-mx-2 rounded-lg px-2 transition-colors",
+                          frame.cover.on && "bg-ring/8",
+                        )}
+                      >
+                        <SwitchRow
+                          label="Обложка проекта"
+                          hint={
+                            frame.cover.locked
+                              ? "Первый фрейм — обложка по умолчанию"
+                              : "Первой на карточке на главной"
+                          }
+                          checked={frame.cover.on}
+                          disabled={disabled || frame.cover.locked}
+                          onChange={(on) => frame.cover?.onChange(on)}
                         />
                       </div>
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
-                        <FieldLabel>
-                          {paragraph ? "Отступ после абзаца" : "Между абзацами"}
-                        </FieldLabel>
-                        <Stepper
-                          label={paragraph ? "Отступ после абзаца" : "Отступ между абзацами"}
-                          icon={IconParagraphSpacing}
-                          value={paragraph?.value ?? style.paragraphSpacing}
-                          mixed={paragraph?.value === null}
-                          active={paragraph !== null && paragraph !== undefined}
-                          unit="px"
-                          min={0}
-                          max={MAX_PARAGRAPH_SPACING}
+                    )}
+                  </Section>
+                )}
+
+                {!many && (
+                  <Section title="Стиль" aside={current?.name}>
+                    <PresetGrid
+                      label="Встроенные стили"
+                      presets={BUILT_IN_PRESETS}
+                      current={current}
+                      dark={dark}
+                      disabled={disabled}
+                      onApply={(preset) => onChange(preset.style)}
+                    />
+                    <div className="mt-0.5 flex items-center gap-1.5">
+                      <span className="flex-1 text-[11px] text-muted-foreground">
+                        Стили проекта
+                      </span>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label="Сохранить текущий стиль"
+                              disabled={disabled}
+                              onClick={onSavePreset}
+                              className="flex size-5 items-center justify-center rounded-[5px] border border-input border-dashed text-muted-foreground outline-none hover:border-ring/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                            />
+                          }
+                        >
+                          <Icon icon={IconPlus} className="size-3" />
+                        </TooltipTrigger>
+                        <TooltipContent>Сохранить текущий стиль в проекте</TooltipContent>
+                      </Tooltip>
+                    </div>
+                    {projectPresets.length > 0 ? (
+                      <PresetGrid
+                        label="Стили проекта"
+                        small
+                        presets={projectPresets}
+                        current={current}
+                        dark={dark}
+                        disabled={disabled}
+                        onApply={(preset) => onChange(preset.style)}
+                        onDelete={onDeletePreset}
+                      />
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">
+                        Сохраните стиль, чтобы использовать его во всём проекте.
+                      </span>
+                    )}
+                  </Section>
+                )}
+
+                {isLine ? (
+                  <Section title="Линия">
+                    <div className="flex gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <ColorPicker
+                          label="Цвет линии"
+                          value={style.strokeColor}
                           disabled={disabled}
-                          onChange={(value) =>
-                            paragraph
-                              ? paragraph.apply(value)
-                              : onChange({ paragraphSpacing: value })
+                          onChange={(strokeColor) => onChange({ strokeColor })}
+                        />
+                      </div>
+                      {strokeWidth}
+                    </div>
+                    {strokeStyle}
+                  </Section>
+                ) : (
+                  <Section title="Заливка и граница">
+                    <FieldLabel>Заливка</FieldLabel>
+                    <div className="flex gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <ColorPicker
+                          label="Цвет заливки"
+                          value={style.fillColor}
+                          disabled={disabled}
+                          // Picking a color for an unfilled shape means "fill it".
+                          onChange={(fillColor) =>
+                            onChange(
+                              style.fillStyle === "none"
+                                ? { fillColor, fillStyle: "solid" }
+                                : { fillColor },
+                            )
                           }
                         />
                       </div>
+                      <ChoiceSelect
+                        label="Тип заливки"
+                        className="w-28"
+                        items={FILL_ITEMS}
+                        value={style.fillStyle}
+                        disabled={disabled}
+                        onChange={(fillStyle) => onChange({ fillStyle })}
+                        renderIcon={(fill) => <FillSample fill={fill} />}
+                      />
                     </div>
-                    <p className="text-[11px] text-muted-foreground leading-[1.4]">
-                      {paragraph
-                        ? paragraph.value === null
-                          ? "Выделены абзацы с разными отступами — значение задаст всем."
-                          : `Курсор в абзаце ${paragraph.index + 1} из ${paragraph.count}. Отступ задаётся каждому абзацу отдельно; зазор можно тянуть мышью на холсте (с Shift — по 4 px), двойной клик сбрасывает в 0.`
-                        : "Отступ ставится после каждого абзаца: заголовок и подзаголовок — два абзаца."}
-                    </p>
-                  </>
+                    {style.fillStyle === "gradient" && (
+                      <div className="flex gap-1.5">
+                        <div className="min-w-0 flex-1">
+                          <ColorPicker
+                            label="Цвет градиента"
+                            value={style.gradientColor}
+                            autoCss={toCss(
+                              resolveGradientEnd({ ...style, gradientColor: "auto" }, dark),
+                            )}
+                            disabled={disabled}
+                            onChange={(gradientColor) => onChange({ gradientColor })}
+                          />
+                        </div>
+                        <Segmented
+                          label="Направление градиента"
+                          className="w-25"
+                          value={[style.gradientDirection]}
+                          disabled={disabled}
+                          onChange={([next]) =>
+                            next && onChange({ gradientDirection: next as GradientDirection })
+                          }
+                          items={DIRECTION_ITEMS.map((item) => ({
+                            value: item.value,
+                            label: item.label,
+                            content: <Icon icon={item.icon} className="size-3.5" />,
+                          }))}
+                        />
+                      </div>
+                    )}
+                    <FieldLabel className="mt-1">Граница</FieldLabel>
+                    <div className="flex gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <ColorPicker
+                          label="Цвет границы"
+                          value={style.strokeColor}
+                          disabled={disabled}
+                          onChange={(strokeColor) => onChange({ strokeColor })}
+                        />
+                      </div>
+                      {strokeWidth}
+                    </div>
+                    {strokeStyle}
+                  </Section>
                 )}
-              </Section>
-            )}
 
-            {isBlock && !many && (
-              <Section title="Иконки">
-                {icons}
-                <div className="mt-0.5 flex items-start gap-3">
-                  <div className="flex flex-col gap-1">
-                    <FieldLabel>Положение</FieldLabel>
-                    <PositionGrid
-                      label="Положение иконок"
-                      column={iconCell(style.iconCorner)[0]}
-                      row={iconCell(style.iconCorner)[1]}
-                      marker="block"
-                      disabled={disabled}
-                      onPick={(column, row) => {
-                        const iconCorner = ICON_POSITIONS[row]?.[column];
-                        if (iconCorner) {
-                          onChange({ iconCorner });
-                        }
-                      }}
-                      name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
-                    />
-                  </div>
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <FieldLabel>Размер</FieldLabel>
+                {hasRouting && (
+                  <Section
+                    title="Маршрут"
+                    aside={
+                      onResetRouting && (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <button
+                                type="button"
+                                disabled={disabled}
+                                onClick={onResetRouting}
+                                className="flex items-center gap-1 rounded-sm font-medium text-[11px] text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                              />
+                            }
+                          >
+                            <Icon icon={IconWand} className="size-3" />
+                            Сбросить в авто
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-56">
+                            Заново прицепить концы к фигурам, вернуть автоматические стороны и
+                            порядок, убрать ручные изломы
+                          </TooltipContent>
+                        </Tooltip>
+                      )
+                    }
+                  >
                     <Segmented
-                      label="Размер иконок"
-                      value={[String(style.iconSize)]}
+                      label="Маршрут линии"
+                      value={[style.routing]}
                       disabled={disabled}
-                      onChange={([next]) => {
-                        const iconSize = Number(next) as IconSize;
-                        if ((ICON_SIZES as readonly number[]).includes(iconSize)) {
-                          onChange({ iconSize });
-                        }
-                      }}
-                      items={ICON_SIZES.map((size) => ({
-                        value: String(size),
-                        label: `${size} px`,
-                        content: size,
-                      }))}
-                      itemClassName="text-xs tabular-nums"
-                    />
-                    <FieldLabel className="mt-0.5">Ряд</FieldLabel>
-                    <Segmented
-                      label="Иконки в ряд или столбцом"
-                      value={[style.iconFlow]}
-                      disabled={disabled}
-                      onChange={([next]) => next && onChange({ iconFlow: next as IconFlow })}
+                      onChange={([next]) => next && onChange({ routing: next as Routing })}
+                      // Named by how the line runs: "под углом" read as "slanted" and
+                      // was mistaken for the free line.
                       items={[
                         {
-                          value: "row",
-                          label: "В ряд",
-                          content: <Icon icon={IconArrowsHorizontal} className="size-3.5" />,
+                          value: "straight",
+                          label: "Напрямую",
+                          content: (
+                            <>
+                              <Icon icon={IconLine} className="size-3.5" />
+                              Напрямую
+                            </>
+                          ),
                         },
                         {
-                          value: "column",
-                          label: "Столбцом",
-                          content: <Icon icon={IconArrowsVertical} className="size-3.5" />,
+                          value: "orthogonal",
+                          label: "С поворотами",
+                          content: (
+                            <>
+                              <Icon icon={IconCornerDownRight} className="size-3.5" />С поворотами
+                            </>
+                          ),
                         },
                       ]}
+                      itemClassName="gap-1 text-[12.5px]"
                     />
-                  </div>
-                </div>
-              </Section>
-            )}
-
-            {!hasRouting && !many && (
-              <Section
-                title={isFrame ? "Эффекты" : target === "ellipse" ? "Эффекты" : "Углы и эффекты"}
-              >
-                {target !== "ellipse" && target !== "shape" && !isFrame && (
-                  <SliderRow
-                    label="Радиус"
-                    value={style.radius}
-                    unit="px"
-                    min={0}
-                    max={MAX_RADIUS}
-                    step={4}
-                    disabled={disabled}
-                    onChange={(radius) => onChange({ radius })}
-                  />
+                    {bent && (
+                      <span className="text-[11px] text-muted-foreground">
+                        Изгибы изменены вручную
+                      </span>
+                    )}
+                    <SliderRow
+                      label="Скругление"
+                      value={style.radius}
+                      unit="px"
+                      min={0}
+                      max={MAX_RADIUS}
+                      step={4}
+                      disabled={disabled}
+                      onChange={(radius) => onChange({ radius })}
+                    />
+                  </Section>
                 )}
-                <SwitchRow
-                  label={isFrame ? "Тень листа" : "Тень"}
-                  checked={style.shadow}
-                  disabled={disabled}
-                  onChange={(shadow) => onChange({ shadow })}
-                />
-              </Section>
-            )}
-            {hasRouting && !many && (
-              <Section title="Эффекты">
-                <SwitchRow
-                  label="Тень"
-                  checked={style.shadow}
-                  disabled={disabled}
-                  onChange={(shadow) => onChange({ shadow })}
-                />
-              </Section>
-            )}
 
-            {onConvertToFrame && !many && (
-              <div className="border-sidebar-border border-t p-3">
-                <Button
-                  variant="outline"
-                  className="w-full"
-                  disabled={disabled}
-                  onClick={onConvertToFrame}
-                >
-                  <Icon icon={IconFrame} data-icon="inline-start" />
-                  Превратить в фрейм
-                </Button>
-              </div>
+                {hasRouting && (
+                  <Section title="Стрелки">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <ChoiceSelect
+                        label="Начало"
+                        showLabel
+                        items={ARROW_ITEMS}
+                        value={style.startArrow}
+                        disabled={disabled}
+                        onChange={(startArrow) => onChange({ startArrow })}
+                        renderIcon={(head) => <ArrowSample head={head} at="start" />}
+                      />
+                      <ChoiceSelect
+                        label="Конец"
+                        showLabel
+                        items={ARROW_ITEMS}
+                        value={style.endArrow}
+                        disabled={disabled}
+                        onChange={(endArrow) => onChange({ endArrow })}
+                        renderIcon={(head) => <ArrowSample head={head} at="end" />}
+                      />
+                    </div>
+                  </Section>
+                )}
+
+                {isLine && !many && <Section title="Подпись">{textControls}</Section>}
+
+                {!isLine && !isFrame && !many && (
+                  <Section title="Текст">
+                    {textControls}
+                    <div className="mt-0.5 flex items-center gap-3">
+                      <PositionGrid
+                        label="Положение текста"
+                        column={ALIGN_COLUMNS.indexOf(style.textAlign)}
+                        row={ALIGN_ROWS.indexOf(style.verticalAlign)}
+                        disabled={disabled}
+                        onPick={(column, row) =>
+                          onChange({
+                            textAlign: ALIGN_COLUMNS[column] ?? "center",
+                            verticalAlign: ALIGN_ROWS[row] ?? "middle",
+                          })
+                        }
+                        name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
+                      />
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <FieldLabel>Положение текста</FieldLabel>
+                        <span className="text-[13px]">
+                          {POSITION_NAMES[ALIGN_ROWS.indexOf(style.verticalAlign)]?.[
+                            ALIGN_COLUMNS.indexOf(style.textAlign)
+                          ] ?? ""}
+                        </span>
+                      </div>
+                    </div>
+                    {isBlock && (
+                      <>
+                        <div className="mt-1 flex gap-1.5">
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <FieldLabel>Высота строки</FieldLabel>
+                            <Stepper
+                              label="Высота строки"
+                              icon={IconLineHeight}
+                              value={style.lineHeight}
+                              unit="×"
+                              min={MIN_LINE_HEIGHT}
+                              max={MAX_LINE_HEIGHT}
+                              increment={0.1}
+                              decimals={2}
+                              disabled={disabled}
+                              onChange={(lineHeight) => onChange({ lineHeight })}
+                            />
+                          </div>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <FieldLabel>
+                              {paragraph ? "Отступ после абзаца" : "Между абзацами"}
+                            </FieldLabel>
+                            <Stepper
+                              label={paragraph ? "Отступ после абзаца" : "Отступ между абзацами"}
+                              icon={IconParagraphSpacing}
+                              value={paragraph?.value ?? style.paragraphSpacing}
+                              mixed={paragraph?.value === null}
+                              active={paragraph !== null && paragraph !== undefined}
+                              unit="px"
+                              min={0}
+                              max={MAX_PARAGRAPH_SPACING}
+                              disabled={disabled}
+                              onChange={(value) =>
+                                paragraph
+                                  ? paragraph.apply(value)
+                                  : onChange({ paragraphSpacing: value })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-[1.4]">
+                          {paragraph
+                            ? paragraph.value === null
+                              ? "Выделены абзацы с разными отступами — значение задаст всем."
+                              : `Курсор в абзаце ${paragraph.index + 1} из ${paragraph.count}. Отступ задаётся каждому абзацу отдельно; зазор можно тянуть мышью на холсте (с Shift — по 4 px), двойной клик сбрасывает в 0.`
+                            : "Отступ ставится после каждого абзаца: заголовок и подзаголовок — два абзаца."}
+                        </p>
+                      </>
+                    )}
+                  </Section>
+                )}
+
+                {isBlock && !many && (
+                  <Section title="Иконки">
+                    {icons}
+                    <div className="mt-0.5 flex items-start gap-3">
+                      <div className="flex flex-col gap-1">
+                        <FieldLabel>Положение</FieldLabel>
+                        <PositionGrid
+                          label="Положение иконок"
+                          column={iconCell(style.iconCorner)[0]}
+                          row={iconCell(style.iconCorner)[1]}
+                          marker="block"
+                          disabled={disabled}
+                          onPick={(column, row) => {
+                            const iconCorner = ICON_POSITIONS[row]?.[column];
+                            if (iconCorner) {
+                              onChange({ iconCorner });
+                            }
+                          }}
+                          name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
+                        />
+                      </div>
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <FieldLabel>Размер</FieldLabel>
+                        <Segmented
+                          label="Размер иконок"
+                          value={[String(style.iconSize)]}
+                          disabled={disabled}
+                          onChange={([next]) => {
+                            const iconSize = Number(next) as IconSize;
+                            if ((ICON_SIZES as readonly number[]).includes(iconSize)) {
+                              onChange({ iconSize });
+                            }
+                          }}
+                          items={ICON_SIZES.map((size) => ({
+                            value: String(size),
+                            label: `${size} px`,
+                            content: size,
+                          }))}
+                          itemClassName="text-xs tabular-nums"
+                        />
+                        <FieldLabel className="mt-0.5">Ряд</FieldLabel>
+                        <Segmented
+                          label="Иконки в ряд или столбцом"
+                          value={[style.iconFlow]}
+                          disabled={disabled}
+                          onChange={([next]) => next && onChange({ iconFlow: next as IconFlow })}
+                          items={[
+                            {
+                              value: "row",
+                              label: "В ряд",
+                              content: <Icon icon={IconArrowsHorizontal} className="size-3.5" />,
+                            },
+                            {
+                              value: "column",
+                              label: "Столбцом",
+                              content: <Icon icon={IconArrowsVertical} className="size-3.5" />,
+                            },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  </Section>
+                )}
+
+                {!hasRouting && !many && (
+                  <Section
+                    title={
+                      isFrame ? "Эффекты" : target === "ellipse" ? "Эффекты" : "Углы и эффекты"
+                    }
+                  >
+                    {target !== "ellipse" && target !== "shape" && !isFrame && (
+                      <SliderRow
+                        label="Радиус"
+                        value={style.radius}
+                        unit="px"
+                        min={0}
+                        max={MAX_RADIUS}
+                        step={4}
+                        disabled={disabled}
+                        onChange={(radius) => onChange({ radius })}
+                      />
+                    )}
+                    <SwitchRow
+                      label={isFrame ? "Тень листа" : "Тень"}
+                      checked={style.shadow}
+                      disabled={disabled}
+                      onChange={(shadow) => onChange({ shadow })}
+                    />
+                  </Section>
+                )}
+                {hasRouting && !many && (
+                  <Section title="Эффекты">
+                    <SwitchRow
+                      label="Тень"
+                      checked={style.shadow}
+                      disabled={disabled}
+                      onChange={(shadow) => onChange({ shadow })}
+                    />
+                  </Section>
+                )}
+
+                {onConvertToFrame && !many && (
+                  <div className="border-sidebar-border border-t p-3">
+                    <Button
+                      variant="outline"
+                      className="w-full"
+                      disabled={disabled}
+                      onClick={onConvertToFrame}
+                    >
+                      <Icon icon={IconFrame} data-icon="inline-start" />
+                      Превратить в фрейм
+                    </Button>
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
@@ -1339,6 +1367,138 @@ function StrokeSample({ dash }: { dash: string }) {
 
 // A foldable section: a small heading (with an optional note or action on the
 // right) and its controls.
+const STICKER_SIZE_ITEMS: { value: StickerSize; label: string; short: string }[] = [
+  { value: "s", label: "Маленький · 160 × 120", short: "S" },
+  { value: "m", label: "Средний · 206 × 172", short: "M" },
+  { value: "l", label: "Крупный · 280 × 220", short: "L" },
+  { value: "auto", label: "По тексту: высота растёт с текстом", short: "Авто" },
+];
+
+function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disabled: boolean }) {
+  const { note, attachedTo, onChange } = sticker;
+  const row = (label: string, control: ReactNode) => (
+    <div className="flex items-center gap-2">
+      <span className="w-14 shrink-0 text-muted-foreground text-xs">{label}</span>
+      <div className="min-w-0 flex-1">{control}</div>
+    </div>
+  );
+  return (
+    <>
+      <Section title="Стикер" aside={STICKER_TONES[note.color].name}>
+        <div className="flex flex-wrap gap-1 pb-1">
+          {STICKER_COLORS.map((color) => (
+            <Tooltip key={color}>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={STICKER_TONES[color].name}
+                    aria-pressed={note.color === color}
+                    disabled={disabled}
+                    onClick={() => onChange({ color })}
+                    className="size-6 rounded-md border border-[rgb(40_33_29/.15)] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:shadow-[0_0_0_1.5px_var(--sidebar),0_0_0_3px_var(--ring)]"
+                    style={{ background: STICKER_TONES[color].fill }}
+                  />
+                }
+              />
+              <TooltipContent>{STICKER_TONES[color].name}</TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+        {row(
+          "Размер",
+          <Segmented
+            label="Размер стикера"
+            value={[note.size]}
+            disabled={disabled}
+            onChange={([next]) => next && onChange({ size: next as StickerSize })}
+            items={STICKER_SIZE_ITEMS.map((item) => ({
+              value: item.value,
+              label: item.label,
+              content: <span className="text-xs">{item.short}</span>,
+            }))}
+          />,
+        )}
+        {row(
+          "Текст",
+          <Segmented
+            label="Размер текста"
+            value={[note.large ? "large" : "normal"]}
+            disabled={disabled}
+            onChange={([next]) => next && onChange({ large: next === "large" || undefined })}
+            items={[
+              {
+                value: "normal",
+                label: "Обычный · 13,5 px",
+                content: <span className="text-xs">Обычный</span>,
+              },
+              {
+                value: "large",
+                label: "Крупный · 17 px",
+                content: <span className="text-xs">Крупный</span>,
+              },
+            ]}
+          />,
+        )}
+      </Section>
+      {attachedTo && (
+        <Section title="Привязка">
+          <div className="flex h-8 items-center gap-2 rounded-lg border bg-card px-2">
+            <span
+              aria-hidden
+              className="size-2 shrink-0 rounded-full"
+              style={{ background: STICKER_TONES[note.color].tie }}
+            />
+            <button
+              type="button"
+              className="min-w-0 flex-1 truncate text-left text-[13px] hover:underline"
+              onClick={() => sticker.onShowTarget(attachedTo.id)}
+            >
+              {attachedTo.name}
+            </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Отвязать"
+                    disabled={disabled}
+                    onClick={() => onChange({ attached: undefined })}
+                  />
+                }
+              >
+                <Icon icon={IconX} />
+              </TooltipTrigger>
+              <TooltipContent>Отвязать</TooltipContent>
+            </Tooltip>
+          </div>
+          <span className="text-[11.5px] text-muted-foreground leading-snug">
+            Стикер двигается вместе с элементом и пропадает, если элемент удалить.
+          </span>
+        </Section>
+      )}
+      <Section title="Показ">
+        <SwitchRow
+          label="Автор и дата"
+          checked={!note.hideMeta}
+          disabled={disabled}
+          onChange={(on) => onChange({ hideMeta: on ? undefined : true })}
+        />
+        <SwitchRow
+          label="Печать и экспорт в PNG"
+          checked={!!note.print}
+          disabled={disabled}
+          onChange={(on) => onChange({ print: on ? true : undefined })}
+        />
+        <span className="text-[11.5px] text-muted-foreground leading-snug">
+          Стикеры — рабочие заметки: по умолчанию не попадают на печать и в PNG.
+        </span>
+      </Section>
+    </>
+  );
+}
+
 function Section({
   title,
   aside,

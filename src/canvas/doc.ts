@@ -16,6 +16,7 @@ import { parseIconLooks } from "./icon-look";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
+import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
 // Page document layout (shared by everyone on the page):
@@ -66,7 +67,11 @@ export function parseNodeFields(id: string, get: (key: string) => unknown): Styl
   return (
     geometry && {
       ...geometry,
-      style: parseStyle(get),
+      // A sticker's look comes from its note (its colour, its text size).
+      style:
+        geometry.type === "sticker"
+          ? { ...parseStyle(get), ...stickerStyle(geometry.note ?? parseNote(null)) }
+          : parseStyle(get),
       text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
       ...(rich && { rich }),
     }
@@ -197,7 +202,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "ellipse" ||
     type === "triangle" ||
     type === "shape" ||
-    type === "frame"
+    type === "frame" ||
+    type === "sticker"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -210,6 +216,10 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     // A shape of a kind this version does not know is drawn as a rectangle.
     const kind = get("kind");
     const known = type !== "shape" || isShapeKind(kind);
+    // Stickers sit on top of everything: no frame, no icons.
+    if (type === "sticker") {
+      return { id, type, x, y, width, height, note: parseNote(get("note")) };
+    }
     return {
       id,
       type: known ? type : "rect",

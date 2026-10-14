@@ -40,3 +40,14 @@ describe("cssColorToHex", () => {
     expect(cssColorToHex("transparent")).toBeNull();
   });
 });
+
+describe("task lists", () => {
+  it("writes tasks as a checked list, ticks kept", () => {
+    const paragraphs = [
+      { list: "check" as const, done: true as const, runs: [{ text: "Схема" }] },
+      { list: "check" as const, runs: [{ text: "Сети" }] },
+    ];
+    const html = richToHtml(paragraphs);
+    expect(html).toBe("<ul data-check><li data-done>Схема</li><li>Сети</li></ul>");
+  });
+});

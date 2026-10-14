@@ -95,6 +95,7 @@ import {
   nodeBounds,
   type Point,
   resizeBox,
+  type ShapeNode,
   type ShapeType,
   SIDES,
   type Side,
@@ -124,6 +125,7 @@ import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
+import { layerName } from "./layers";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
 import {
   insertBend,
@@ -133,8 +135,8 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
-import { LABEL_FONTS, NodeView } from "./render";
-import { richFromDom, richToHtml } from "./rich-dom";
+import { type DrawOptions, LABEL_FONTS, NodeView } from "./render";
+import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import {
   groupDelta,
@@ -145,6 +147,16 @@ import {
   unionBounds,
 } from "./selection";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
+import {
+  autoHeight,
+  noteByline,
+  parseNote,
+  STICKER_BOXES,
+  type StickerColor,
+  type StickerNote,
+  stickerStyle,
+  stickerTie,
+} from "./sticker";
 import {
   canvasBackground,
   DEFAULT_STYLE,
@@ -210,6 +222,9 @@ export interface Selection {
   form: ShapeId | null;
   // Some selected unit is a group (ungrouping applies).
   hasGroups: boolean;
+  // The topmost selected sticker's note, and the element it is attached to.
+  note: StickerNote | null;
+  attachedTo: { id: string; name: string } | null;
 }
 
 export interface EditorState {
@@ -219,7 +234,8 @@ export interface EditorState {
   selection: Selection | null;
   zoom: number;
   // A label being edited; `rich`: a block's, with the formatting toolbar.
-  editing: { id: string; rich: boolean } | null;
+  // `sticker`: the colour of the sticker being edited.
+  editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -352,6 +368,11 @@ const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
 const FRAME_LABEL_SIZE = 12;
 const FRAME_LABEL_GAP = 4;
 
+// Stickers resize from their corners only.
+const CORNER_HANDLES: readonly BoxHandle[] = ["nw", "ne", "se", "sw"];
+const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
+  node.type === "sticker" ? CORNER_HANDLES : BOX_HANDLES;
+
 const TOOL_KEYS: Record<string, Tool> = {
   v: "select",
   r: "rect",
@@ -359,6 +380,7 @@ const TOOL_KEYS: Record<string, Tool> = {
   t: "triangle",
   f: "frame",
   l: "line",
+  s: "sticker",
 };
 
 // Where a line end would attach: a shape, optionally a side and the slot on
@@ -473,6 +495,8 @@ export class CanvasEditor {
   // Live cursors (awareness of the page document).
   private awareness: Awareness | null = null;
   private me: CursorUser | null = null;
+  // The colour of the next sticker: the one picked last.
+  private stickerColor: StickerColor = "yellow";
   private readonly cursorLayer = new Container();
   private readonly cursorViews = new Map<number, CursorView>();
   // Agents at work on this page (mine too), and what others' agents lock.
@@ -1358,7 +1382,7 @@ export class CanvasEditor {
     }
     this.history?.step();
     // A frame goes with everything in it.
-    const deleted = new Set([...this.selectedIds, ...descendants(this.tree, this.selectedIds)]);
+    const deleted = new Set(this.withContent(this.selectedIds, true).map((node) => node.id));
     this.doc.transact(() => {
       // Lines attached to a deleted shape go with it.
       for (const line of linesBoundTo(this.nodes, deleted)) {
@@ -1380,10 +1404,20 @@ export class CanvasEditor {
     return selectedUnits(this.nodes, [...top], this.context).flatMap((unit) => {
       const members = unit.group
         ? groupMembers(this.nodes, unit.id).filter((node) => top.has(node.id))
-        : this.nodes.filter((node) => node.id === unit.id && node.type !== "line");
+        : this.nodes.filter(
+            (node) => node.id === unit.id && node.type !== "line" && node.type !== "sticker",
+          );
       const box = unionBounds(members.map(nodeBounds));
       return box && members.length > 0
-        ? [{ box, nodes: this.withContent(members.map((node) => node.id)) }]
+        ? [
+            {
+              box,
+              nodes: this.withContent(
+                members.map((node) => node.id),
+                true,
+              ),
+            },
+          ]
         : [];
     });
   }
@@ -1523,13 +1557,16 @@ export class CanvasEditor {
   // `ids`: these nodes instead of the selection (the project's PNG archive).
   // A single frame gives its content only: no fill, border or shadow of its
   // own, cropped to the content (still cut at its edge when it clips).
-  async exportPng(ids?: readonly string[]): Promise<Blob | null> {
+  async exportPng(ids?: readonly string[], stickers = false): Promise<Blob | null> {
     if (!this.ready) {
       return null;
     }
     // A selected frame comes with its content.
     const picked = ids ?? this.selectedIds;
-    const nodes = picked.length > 0 ? this.withContent([...picked]) : this.nodes;
+    // Stickers are working notes: printed only when asked (or `stickers`).
+    const nodes = (picked.length > 0 ? this.withContent([...picked], true) : this.nodes).filter(
+      (node) => node.type !== "sticker" || node.note?.print || stickers,
+    );
     const sheet = this.soleFrame(picked)?.id;
     if (nodes.length === 0 || (sheet && nodes.length === 1)) {
       return null;
@@ -1654,6 +1691,7 @@ export class CanvasEditor {
           if (
             i > index &&
             node.type !== "line" &&
+            node.type !== "sticker" &&
             node.id !== rect.id &&
             this.tree.parent.get(node.id) === level &&
             node.x >= box.x &&
@@ -1670,10 +1708,153 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // --- stickers ---
+
+  // A new sticker where the sticker tool was pressed: M size, the last
+  // colour used, written by me now. Pressed on a block, it goes beside the
+  // block, attached to it.
+  private draftSticker(at: Point): StyledNode {
+    const [width, height] = STICKER_BOXES.m;
+    const on = [...this.nodes]
+      .reverse()
+      .find(
+        (node): node is StyledNode & ShapeNode =>
+          node.type !== "line" &&
+          node.type !== "sticker" &&
+          node.type !== "frame" &&
+          hitTest(node, at, 0),
+      );
+    const place = on
+      ? snapPoint({ x: on.x + on.width + 64, y: on.y - 32 })
+      : snapPoint({ x: at.x, y: at.y });
+    const note: StickerNote = {
+      color: this.stickerColor,
+      size: "m",
+      ...(this.me?.id && { author: { id: this.me.id, name: this.me.name } }),
+      at: new Date().toISOString(),
+      ...(on && { attached: on.id }),
+    };
+    return {
+      id: "draft",
+      type: "sticker",
+      ...place,
+      width,
+      height,
+      note,
+      style: { ...DEFAULT_STYLE, ...stickerStyle(note) },
+      text: "",
+    };
+  }
+
+  // What a sticker's view needs besides the node: its footer's words and
+  // the tie to its element (when that is still there).
+  private stickerExtras(node: StyledNode): Partial<Pick<DrawOptions, "byline" | "tie">> {
+    if (node.type !== "sticker" || !node.note) {
+      return {};
+    }
+    const target = node.note.attached
+      ? this.nodes.find((other) => other.id === node.note?.attached)
+      : undefined;
+    return {
+      byline: noteByline(node.note, this.me?.id ?? null, Date.now()),
+      tie:
+        target && target.type !== "line" && target.type !== "sticker"
+          ? stickerTie(nodeBounds(node), nodeBounds(target))
+          : null,
+    };
+  }
+
+  // Ticks or unticks the sticker task whose box is at `world`; false when
+  // there is none.
+  private toggleTaskAt(world: Point): boolean {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (node.type !== "sticker" || this.agentLocked(node.id)) continue;
+      const task = this.shapes
+        .get(node.id)
+        ?.tasks.find(
+          ({ box }) =>
+            world.x >= box.x - 2 &&
+            world.x <= box.x + box.width + 2 &&
+            world.y >= box.y - 2 &&
+            world.y <= box.y + box.height + 2,
+        );
+      if (!task) continue;
+      const rich = (node.rich ?? richFromPlain(node.text)).map((paragraph, index) =>
+        index === task.paragraph && paragraph.list === "check"
+          ? paragraph.done
+            ? { list: paragraph.list, runs: paragraph.runs }
+            : { ...paragraph, done: true as const }
+          : paragraph,
+      );
+      this.history?.step();
+      updateNodeRich(this.doc, node.id, rich, richPlain(rich));
+      return true;
+    }
+    return false;
+  }
+
+  // The selected stickers' note changed (colour, size, text size, author
+  // and date, print, attachment). A size preset sets the box; "auto" fits
+  // the height to the text.
+  setStickerNote(patch: Partial<StickerNote>): void {
+    const stickers = this.selectedNodes().filter((node) => node.type === "sticker");
+    if (stickers.length === 0 || this.locked) {
+      return;
+    }
+    if (patch.color) {
+      this.stickerColor = patch.color;
+    }
+    this.history?.step(`sticker:${Object.keys(patch).join(",")}`);
+    this.doc.transact(() => {
+      for (const node of stickers) {
+        const note: StickerNote = {
+          ...((node.type === "sticker" && node.note) || parseNote(null)),
+          ...patch,
+        };
+        // Absent flags are dropped rather than stored as false.
+        for (const key of ["large", "hideMeta", "print", "attached"] as const) {
+          if (!note[key]) delete note[key];
+        }
+        const box =
+          note.size === "auto"
+            ? {
+                height: autoHeight(note, this.shapes.get(node.id)?.labelRect?.height ?? 0),
+              }
+            : patch.size
+              ? {
+                  width: STICKER_BOXES[note.size][0],
+                  height: STICKER_BOXES[note.size][1],
+                }
+              : {};
+        updateNode(this.doc, node.id, { note, ...box });
+      }
+    });
+  }
+
+  // The name of the element a sticker is attached to (null: none, or gone).
+  stickerTarget(id: string): { id: string; name: string } | null {
+    const sticker = this.nodes.find((node) => node.id === id);
+    const target =
+      sticker?.type === "sticker" && sticker.note?.attached
+        ? this.nodes.find((node) => node.id === sticker.note?.attached)
+        : undefined;
+    return target ? { id: target.id, name: layerName(target) } : null;
+  }
+
   // The nodes with these ids and everything inside those that are frames,
   // each once (moving them moves it all).
-  private withContent(ids: readonly string[]): StyledNode[] {
+  // `attached`: with the stickers attached to any of them too (they move
+  // and go with their element).
+  private withContent(ids: readonly string[], attached = false): StyledNode[] {
     const all = new Set([...ids, ...descendants(this.tree, ids)]);
+    if (attached) {
+      for (const node of this.nodes) {
+        if (node.type === "sticker" && node.note?.attached && all.has(node.note.attached)) {
+          all.add(node.id);
+        }
+      }
+    }
     return this.nodes.filter((node) => all.has(node.id));
   }
 
@@ -1684,7 +1865,12 @@ export class CanvasEditor {
   private dropInto(target: string | null): void {
     const moved = outermost(this.tree, this.selectedIds).filter((id) => {
       const node = this.nodes.find((candidate) => candidate.id === id);
-      return node && node.type !== "line" && (this.tree.parent.get(id) ?? null) !== target;
+      return (
+        node &&
+        node.type !== "line" &&
+        node.type !== "sticker" &&
+        (this.tree.parent.get(id) ?? null) !== target
+      );
     });
     if (moved.length === 0) {
       return;
@@ -2021,7 +2207,12 @@ export class CanvasEditor {
     this.tree = frameTree(resolved);
     // Drawing order: each frame's content right after it (hit tests go
     // backwards through it).
-    this.nodes = drawOrder(resolved, this.tree);
+    // Stickers lie on top of the diagram (and are hit first).
+    const ordered = drawOrder(resolved, this.tree);
+    this.nodes = [
+      ...ordered.filter((node) => node.type !== "sticker"),
+      ...ordered.filter((node) => node.type === "sticker"),
+    ];
     this.gaps = lineGaps(this.nodes);
     this.updateAgentLocks();
     // Drop nodes deleted by someone else.
@@ -2088,6 +2279,8 @@ export class CanvasEditor {
                 : top.type === "rect" || top.type === "ellipse" || top.type === "triangle"
                   ? top.type
                   : null,
+            note: top.type === "sticker" ? (top.note ?? null) : null,
+            attachedTo: top.type === "sticker" ? this.stickerTarget(top.id) : null,
             bent:
               top.type === "line" &&
               (top.style.routing === "orthogonal"
@@ -2097,7 +2290,11 @@ export class CanvasEditor {
         : null,
       zoom: this.camera.zoom,
       editing: this.editingId
-        ? { id: this.editingId, rich: this.textarea instanceof HTMLDivElement }
+        ? {
+            id: this.editingId,
+            rich: this.textarea instanceof HTMLDivElement,
+            sticker: this.editingSticker(),
+          }
         : null,
       canUndo: !this.locked && (this.history?.canUndo ?? false),
       canRedo: !this.locked && (this.history?.canRedo ?? false),
@@ -2186,6 +2383,7 @@ export class CanvasEditor {
         image: this.image,
         surface:
           node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(false)) : undefined,
+        ...(node.type === "sticker" && this.stickerExtras(node)),
       });
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
@@ -2346,7 +2544,8 @@ export class CanvasEditor {
       node.type === "rect" ||
       node.type === "ellipse" ||
       node.type === "triangle" ||
-      node.type === "shape"
+      node.type === "shape" ||
+      node.type === "sticker"
     ) {
       this.startRichEditing(node);
       return;
@@ -2428,6 +2627,15 @@ export class CanvasEditor {
       zIndex: "1",
     });
     editable.addEventListener("input", () => this.commitRichEdit());
+    // A press on a task's box ticks it.
+    editable.addEventListener("mousedown", (event) => {
+      const task = taskBoxAt(editable, event.target, event.clientX);
+      if (task) {
+        event.preventDefault();
+        toggleTask(task);
+        this.commitRichEdit();
+      }
+    });
     editable.addEventListener("keydown", (event) => {
       // Esc or ⌘/Ctrl+Enter leaves editing; Enter is a new line.
       if (
@@ -2476,12 +2684,22 @@ export class CanvasEditor {
     const base = toCss(resolveTextColor(node.style, false));
     const rich = richFromDom(editable, base, node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
+    // An auto-sized sticker grows (and shrinks) with its text.
+    if (node.type === "sticker" && node.note?.size === "auto") {
+      const height = autoHeight(node.note, editable.scrollHeight / this.camera.zoom);
+      if (height !== node.height) updateNode(this.doc, node.id, { height });
+    }
     this.positionTextarea();
   }
 
   // The block text being edited with formatting (for the page's toolbar).
   richEditingElement(): HTMLDivElement | null {
     return this.textarea instanceof HTMLDivElement ? this.textarea : null;
+  }
+
+  private editingSticker(): StickerColor | null {
+    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    return node?.type === "sticker" ? (node.note?.color ?? "yellow") : null;
   }
 
   // The style of the block being edited and the zoom (screen px per world px).
@@ -2810,7 +3028,7 @@ export class CanvasEditor {
           node.type === "frame" ? this.frameOutlineRadius : 5,
         );
         if (single) {
-          for (const handle of BOX_HANDLES) {
+          for (const handle of handlesOf(node)) {
             this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));
           }
         }
@@ -2906,7 +3124,8 @@ export class CanvasEditor {
     const reach = ANCHOR_REACH / this.camera.zoom;
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
-      if (node.type === "line" || node.id === exclude) {
+      // Stickers take no lines.
+      if (node.type === "line" || node.type === "sticker" || node.id === exclude) {
         continue;
       }
       const box = nodeBounds(node);
@@ -3335,6 +3554,9 @@ export class CanvasEditor {
         text: `Фрейм ${count + 1}`,
       };
     }
+    if (draw.tool === "sticker") {
+      return this.draftSticker(draw.start);
+    }
     if (draw.tool === "shape") {
       // A click puts the shape at its usual size; a drag draws its box.
       const a = snapPoint(draw.start);
@@ -3388,7 +3610,7 @@ export class CanvasEditor {
     }
     const bounds = nodeBounds(node);
     return (
-      BOX_HANDLES.find((handle) =>
+      handlesOf(node).find((handle) =>
         near(worldToScreen(this.camera, boxHandlePoint(bounds, handle))),
       ) ?? null
     );
@@ -3525,6 +3747,10 @@ export class CanvasEditor {
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
       return;
+    } else if (!this.locked && this.tool === "select" && this.toggleTaskAt(world)) {
+      // A click on a task's box in a sticker ticks it.
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      return;
     } else if (this.locked) {
       // Viewers can only look around: dragging pans.
       this.interaction = {
@@ -3604,7 +3830,7 @@ export class CanvasEditor {
           pointerId: event.pointerId,
           handle: handle as BoxHandle,
           box: this.multiBox() as Box,
-          originals: this.withContent(this.selectedIds),
+          originals: this.withContent(this.selectedIds, true),
         };
       } else if (handle && selected) {
         this.interaction = {
@@ -3633,7 +3859,7 @@ export class CanvasEditor {
             pointerId: event.pointerId,
             start: world,
             grabbed: node,
-            originals: this.withContent(this.selectedIds),
+            originals: this.withContent(this.selectedIds, true),
           };
         }
         this.emit();
@@ -3883,7 +4109,7 @@ export class CanvasEditor {
       const { id: _draft, ...drafted } = this.draftNode(interaction);
       // A shape or frame drawn inside a frame goes into it.
       const into =
-        drafted.type === "line"
+        drafted.type === "line" || drafted.type === "sticker"
           ? null
           : frameAt(this.nodes, this.tree, interaction.start, this.agentLocks);
       const node = into ? { ...drafted, parent: into } : drafted;
@@ -3899,6 +4125,10 @@ export class CanvasEditor {
         this.selectedIds = [addNode(this.doc, node)];
       });
       this.tool = "select"; // like Figma: back to selection after drawing
+      // A new sticker is written straight away.
+      if (node.type === "sticker") {
+        this.startEditing(this.selectedIds[0] as string);
+      }
     }
     this.connectTarget = null;
     this.cancelInteraction();

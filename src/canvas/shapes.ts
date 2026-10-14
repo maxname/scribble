@@ -317,7 +317,8 @@ export interface ShapeDrawing {
 }
 
 const channel = (color: number, shift: number) => (color >> shift) & 0xff;
-const mixRgb = (a: number, b: number, t: number) =>
+// `a` brought `t` of the way to `b` (0xrrggbb).
+export const mixRgb = (a: number, b: number, t: number) =>
   [16, 8, 0].reduce(
     (out, shift) =>
       out | (Math.round(channel(a, shift) + (channel(b, shift) - channel(a, shift)) * t) << shift),

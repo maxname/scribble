@@ -5,6 +5,7 @@ import {
   IconFrame,
   IconLine,
   IconLock,
+  IconNote,
   IconPhotoDown,
   IconPointer,
   IconSquare,
@@ -28,6 +29,7 @@ import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
   useAgentStatus,
+  useMembers,
   usePage,
   useProject,
   useSetProjectCover,
@@ -67,6 +69,7 @@ import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
 import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
 import { type ShapeId, shapeInfo } from "./shapes";
+import { noteWhen, type StickerNote } from "./sticker";
 import type { NodeStyle } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
@@ -94,6 +97,7 @@ const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPoi
   { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: IconCircle },
   { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle },
   { tool: "line", label: "Линия", shortcut: "L", icon: IconLine },
+  { tool: "sticker", label: "Стикер", shortcut: "S", icon: IconNote },
 ];
 
 const ZOOM_STEP = 1.25;
@@ -120,6 +124,7 @@ export function PageCanvas({
   const presence = useRef({ awareness, cursorUser });
   presence.current = { awareness, cursorUser };
   const pageName = usePage(projectId, pageId).data?.name;
+  const members = useMembers(projectId);
   const project = useProject(projectId).data;
   const setCover = useSetProjectCover(projectId);
   const api = useApi();
@@ -556,7 +561,21 @@ export function PageCanvas({
           ))}
 
         {state.editing?.rich && editorRef.current && (
-          <TextToolbar key={state.editing.id} editor={editorRef.current} />
+          <TextToolbar
+            key={state.editing.id}
+            editor={editorRef.current}
+            sticker={
+              state.editing.sticker
+                ? {
+                    color: state.editing.sticker,
+                    members: (members.data ?? []).map((member) => ({
+                      id: member.userId,
+                      name: member.name,
+                    })),
+                  }
+                : null
+            }
+          />
         )}
 
         <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
@@ -780,7 +799,22 @@ export function PageCanvas({
           caption={
             state.selection && state.selection.ids.length > 1
               ? selectionCaption(state.selection.kinds)
-              : state.selection?.text
+              : state.selection?.note
+                ? stickerCaption(state.selection.note, me?.id ?? null)
+                : state.selection?.text
+          }
+          sticker={
+            state.selection?.note && state.selection.types.every((type) => type === "sticker")
+              ? {
+                  note: state.selection.note,
+                  attachedTo: state.selection.attachedTo,
+                  onChange: (patch) => editorRef.current?.setStickerNote(patch),
+                  onShowTarget: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
+                }
+              : undefined
           }
           paragraph={state.editing?.rich ? paragraph : null}
           form={
@@ -832,6 +866,15 @@ export function PageCanvas({
 // Sections the panel shows: the selection's type; for mixed shapes the shape
 // sections (no arrows); with lines and shapes together everything, like the
 // defaults; with nothing selected, the active drawing tool's.
+// «Заметка · Вы, 10:12».
+function stickerCaption(note: StickerNote, me: string | null): string {
+  if (note.agent) return "Заметка агента";
+  const who = note.author ? (note.author.id === me ? "Вы" : note.author.name) : "";
+  return ["Заметка", [who, noteWhen(note.at, Date.now())].filter(Boolean).join(", ")]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function panelTarget({ selection, tool }: EditorState): StyleTarget {
   if (selection) {
     const [only, ...rest] = selection.types;

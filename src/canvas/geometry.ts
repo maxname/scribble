@@ -2,6 +2,7 @@
 // edits lands on the 16px grid.
 import type { IconLook } from "./icon-look";
 import type { ShapeKind } from "./shapes";
+import type { StickerNote } from "./sticker";
 
 export const GRID = 16;
 // Size of a shape created by a click (no drag).
@@ -21,7 +22,7 @@ export interface Box {
 
 // A frame is a rectangle that holds other nodes (see frames.ts).
 // "shape": a block drawn with an outline from the shape library (`kind`).
-export type ShapeType = "rect" | "ellipse" | "triangle" | "shape" | "frame";
+export type ShapeType = "rect" | "ellipse" | "triangle" | "shape" | "frame" | "sticker";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -46,6 +47,8 @@ export interface ShapeNode extends Box {
   clip?: boolean;
   // Library shapes (type "shape"): which outline (shapes.ts).
   kind?: ShapeKind;
+  // Stickers (type "sticker"): colour, size, author… (sticker.ts).
+  note?: StickerNote;
 }
 
 export interface LineNode {
@@ -221,6 +224,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "rect":
     case "shape":
     case "frame":
+    case "sticker":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&

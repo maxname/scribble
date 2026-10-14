@@ -4,6 +4,7 @@
 import { type NewNode, parseNodeFields, type StyledNode } from "./doc";
 import { type Binding, type Box, GRID, moveNode, nodeBounds } from "./geometry";
 import { unionBounds } from "./selection";
+import type { StickerNote } from "./sticker";
 
 export const CLIPBOARD_TYPE = "application/x-scribble+json";
 const VERSION = 1;
@@ -142,13 +143,25 @@ export function assignCopyIds(
     const id = binding && ids.get(binding.nodeId);
     return id && binding ? { ...binding, nodeId: id } : null;
   };
+  // A sticker copied with its element is attached to the element's copy;
+  // copied alone, it is attached to nothing.
+  const attach = (note: StickerNote) => {
+    const { attached, ...rest } = note;
+    const to = attached && ids.get(attached);
+    return to ? { ...rest, attached: to } : rest;
+  };
   return copies.map(({ sourceId, ...node }) => ({
     id: ids.get(sourceId) as string,
     node:
       node.type === "line"
         ? { ...node, startBinding: remap(node.startBinding), endBinding: remap(node.endBinding) }
-        : // Inside a copied frame: in its copy. Otherwise the frame it was in
-          // is kept (the editor checks it still holds the copy).
-          { ...node, ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }) },
+        : node.type === "sticker" && node.note
+          ? { ...node, note: attach(node.note) }
+          : // Inside a copied frame: in its copy. Otherwise the frame it was in
+            // is kept (the editor checks it still holds the copy).
+            {
+              ...node,
+              ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }),
+            },
   }));
 }
