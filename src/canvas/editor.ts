@@ -164,7 +164,16 @@ import {
   unionBounds,
 } from "./selection";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
-import { parseStamp, type StampFields, type StampValues, sheetNumber, stampValues } from "./stamp";
+import type { LineSheetLink, SheetLink } from "./sheet-links";
+import {
+  parseStamp,
+  projectSheets,
+  type SheetRef,
+  type StampFields,
+  type StampValues,
+  sheetLabel,
+  stampValues,
+} from "./stamp";
 import { frameSteps, nextStep, parseStep, type StepRow, stepRows } from "./steps";
 import {
   autoHeight,
@@ -259,6 +268,9 @@ export interface Selection {
   step: { value: string | null; next: string } | null;
   // The topmost selected step list's rows.
   stepRows: StepRow[] | null;
+  // The topmost selected line's or block's link to another sheet, and the
+  // sheets it may point at.
+  sheetLink: { value: LineSheetLink | SheetLink | null; sheets: SheetRef[] } | null;
   // The topmost selected callout: its settings and the block it is about.
   callout: { settings: CalloutSettings; target: { id: string; name: string } | null } | null;
   // The topmost selected stamp: its fields and what it shows.
@@ -276,6 +288,9 @@ export interface EditorState {
   shapeKind: ShapeKind;
   // The type of frame the frame tool draws.
   frameType: FrameType;
+  // A link to another sheet under the pointer (its thumbnail is shown), at
+  // the tag's bottom-left on screen.
+  sheetHover: { pageId: string; frameId: string; x: number; y: number } | null;
   // The type of the sheet being worked on: the top-level frame holding the
   // selection (or selected); a schema on the page itself. It picks the
   // bottom toolbar's tools.
@@ -307,6 +322,8 @@ export interface EditorOptions {
   iconStyle?(): IconLook | null;
   // A short message for the user (e.g. why the selection cannot be grouped).
   onNotice?(message: string): void;
+  // A link to a sheet on another page: open that page on it.
+  onOpenSheet?(pageId: string, frameId: string): void;
   // Shift+A: open the shape library; «/»: quick insert at `screen` (canvas
   // px, where the pointer was).
   onShapeLibrary?(): void;
@@ -1863,6 +1880,76 @@ export class CanvasEditor {
     });
   }
 
+  // --- links between sheets ---
+
+  private sheetHover: { pageId: string; frameId: string; x: number; y: number } | null = null;
+
+  // The link to another sheet under a world point (topmost first).
+  private sheetLinkAt(world: Point): SheetLink | null {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      const box = node.link ? this.shapes.get(node.id)?.sheetLinkBox : null;
+      if (
+        node.link &&
+        box &&
+        world.x >= box.x &&
+        world.x <= box.x + box.width &&
+        world.y >= box.y &&
+        world.y <= box.y + box.height
+      ) {
+        return { page: node.link.page, frame: node.link.frame };
+      }
+    }
+    return null;
+  }
+
+  private updateSheetHover(world: Point): void {
+    const link = this.sheetLinkAt(world);
+    let next: typeof this.sheetHover = null;
+    if (link && this.sheets().some((ref) => ref.frameId === link.frame)) {
+      const node = this.nodes.find(
+        (candidate) =>
+          candidate.link?.frame === link.frame && this.shapes.get(candidate.id)?.sheetLinkBox,
+      );
+      const box = node ? this.shapes.get(node.id)?.sheetLinkBox : null;
+      if (box) {
+        const at = worldToScreen(this.camera, { x: box.x, y: box.y + box.height });
+        next = { pageId: link.page, frameId: link.frame, x: at.x, y: at.y };
+      }
+    }
+    if (JSON.stringify(next) !== JSON.stringify(this.sheetHover)) {
+      this.sheetHover = next;
+      this.emit();
+    }
+  }
+
+  // Opens a linked sheet: shown here when it is on this page, else the page
+  // it is on is opened on it.
+  private openSheet(link: SheetLink): void {
+    if (link.page === this.pageId && this.nodes.some((node) => node.id === link.frame)) {
+      this.focus([link.frame]);
+      return;
+    }
+    this.options.onOpenSheet?.(link.page, link.frame);
+  }
+
+  // The selected line's or block's link (null: none). A line jumps at its
+  // end unless told otherwise.
+  setSheetLink(link: { frameId: string; end?: "start" | "end" } | null): void {
+    const node = this.selectedNode();
+    if (!node || this.locked) return;
+    const sheet = link && this.sheets().find((ref) => ref.frameId === link.frameId);
+    const value = sheet
+      ? {
+          page: sheet.pageId,
+          frame: sheet.frameId,
+          ...(node.type === "line" && { end: link?.end ?? node.link?.end ?? "end" }),
+        }
+      : null;
+    this.history?.step("link");
+    updateNode(this.doc, node.id, { link: value } as GeometryPatch);
+  }
+
   // --- callouts ---
 
   private calloutTarget(node: StyledNode): { id: string; name: string } | null {
@@ -2027,15 +2114,38 @@ export class CanvasEditor {
   // --- stamps ---
 
   private projectName = "";
-  // How many sheets (top-level frames) the project's other pages have.
-  private sheetsAround = { before: 0, after: 0 };
+  // The project's pages with their sheets (top-level frames, from their
+  // thumbnails), and this page's id.
+  private projectPages: { id: string; frames: { id: string; name: string }[] }[] = [];
+  private pageId = "";
 
-  // The project's name and the sheets on its other pages (for stamps).
-  setProjectInfo(info: { name: string; before: number; after: number }): void {
+  // The project's name and sheets (stamps' numbers, links between sheets).
+  setProjectInfo(info: {
+    name: string;
+    pageId: string;
+    pages: { id: string; frames: { id: string; name: string }[] }[];
+  }): void {
     this.projectName = info.name;
-    this.sheetsAround = { before: info.before, after: info.after };
+    this.pageId = info.pageId;
+    this.projectPages = info.pages;
     this.render();
     this.emit();
+  }
+
+  // Every sheet of the project, this page's as they are now.
+  sheets(): SheetRef[] {
+    const live = this.nodes
+      .filter(
+        (node): node is StyledNode & ShapeNode =>
+          node.type === "frame" && !this.tree.parent.has(node.id),
+      )
+      .map((frame) => ({
+        id: frame.id,
+        name: frame.text.trim().split("\n")[0] || "Фрейм",
+        x: frame.x,
+        y: frame.y,
+      }));
+    return projectSheets(this.projectPages, this.pageId, live);
   }
 
   // The frame a stamp is on, and the top-level frame (the sheet) holding it.
@@ -2047,16 +2157,12 @@ export class CanvasEditor {
 
   private stampValuesOf(node: StyledNode): StampValues {
     const { frame, sheet } = this.stampSheet(node);
-    const frames = this.nodes.filter(
-      (other): other is StyledNode & ShapeNode =>
-        other.type === "frame" && !this.tree.parent.has(other.id),
-    );
+    const sheets = this.sheets();
+    const at = sheet ? sheets.find((ref) => ref.frameId === sheet.id) : undefined;
     return stampValues(node.type === "stamp" ? (node.stamp ?? {}) : {}, {
       title: frame?.text.trim().split("\n")[0] ?? "",
       project: this.projectName,
-      sheet: sheet
-        ? sheetNumber(sheet.id, frames, this.sheetsAround.before, this.sheetsAround.after)
-        : null,
+      sheet: at ? { n: at.n, of: sheets.length } : null,
     });
   }
 
@@ -2711,6 +2817,7 @@ export class CanvasEditor {
       shapeKind: this.shapeKind,
       frameType: this.frameType,
       sheetType: this.sheetType(),
+      sheetHover: this.sheetHover,
       selection: top
         ? {
             ids: nodes.map((node) => node.id),
@@ -2758,6 +2865,10 @@ export class CanvasEditor {
             step:
               top.type === "line" || this.plusBlock(top.id)
                 ? { value: top.step ?? null, next: nextStep(this.stepsAround(top)) }
+                : null,
+            sheetLink:
+              top.type === "line" || this.plusBlock(top.id)
+                ? { value: top.link ?? null, sheets: this.sheets() }
                 : null,
             callout:
               top.type === "callout"
@@ -2870,6 +2981,12 @@ export class CanvasEditor {
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
     const footnotes = this.footnoteLetters();
+    const sheets = this.sheets();
+    const sheetOf = (link: { frame: string } | undefined) => {
+      if (!link) return undefined;
+      const sheet = sheets.find((ref) => ref.frameId === link.frame);
+      return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
+    };
     // Ports with a line on them (drawn filled).
     const usedPorts = new Map<string, string[]>();
     for (const node of this.nodes) {
@@ -2926,6 +3043,7 @@ export class CanvasEditor {
           },
         }),
         ...(footnotes.byBlock.has(node.id) && { footnotes: footnotes.byBlock.get(node.id) }),
+        ...(node.link && { sheetLink: sheetOf(node.link) }),
       });
       if (node.type === "callout") this.fitCallout(node, view);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
@@ -4842,6 +4960,12 @@ export class CanvasEditor {
         start: screen,
         camera: this.camera,
       };
+    } else if ((event.metaKey || event.ctrlKey) && this.sheetLinkAt(world)) {
+      // ⌘/Ctrl+click on a link to another sheet opens it.
+      const link = this.sheetLinkAt(world) as SheetLink;
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      this.openSheet(link);
+      return;
     } else if ((event.metaKey || event.ctrlKey) && this.linkAt(world)) {
       // ⌘/Ctrl+click on a link in a block's text opens it (viewers too).
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
@@ -5043,6 +5167,7 @@ export class CanvasEditor {
         this.updateCursor(screen);
         this.updatePlus(screen);
         this.updateAddPort(screen);
+        this.updateSheetHover(world);
         const found = this.tool === "line" ? this.connectionAt(screen) : null;
         const target = found && this.placeOnSide(found, null, "start").target;
         if (JSON.stringify(target) !== JSON.stringify(this.connectTarget)) {

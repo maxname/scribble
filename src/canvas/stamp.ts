@@ -107,3 +107,41 @@ export function stampValues(
     sheet: defaults.sheet,
   };
 }
+
+// --- the project's sheets (stamps' numbers, links between sheets) ---
+
+export interface SheetRef {
+  pageId: string;
+  frameId: string;
+  name: string;
+  // 1-based, across the project.
+  n: number;
+}
+
+// Every sheet of the project in order: the pages' top-level frames, this
+// page's live ones (in reading order) in place of its thumbnail's.
+export function projectSheets(
+  pages: readonly { id: string; frames: readonly { id: string; name: string }[] }[],
+  pageId: string,
+  live: readonly { id: string; name: string; x: number; y: number }[],
+): SheetRef[] {
+  const here = [...live].sort((a, b) => a.y - b.y || a.x - b.x);
+  const sheets: SheetRef[] = [];
+  for (const page of pages) {
+    for (const frame of page.id === pageId ? here : page.frames) {
+      sheets.push({ pageId: page.id, frameId: frame.id, name: frame.name, n: sheets.length + 1 });
+    }
+  }
+  // A page not yet in the project's list (just made): its sheets at the end.
+  if (!pages.some((page) => page.id === pageId)) {
+    for (const frame of here) {
+      sheets.push({ pageId, frameId: frame.id, name: frame.name, n: sheets.length + 1 });
+    }
+  }
+  return sheets;
+}
+
+// «Лист 3 · Дашборды».
+export function sheetLabel(sheet: SheetRef): string {
+  return `Лист ${sheet.n} · ${sheet.name}`;
+}

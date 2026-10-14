@@ -21,6 +21,7 @@ import { parseLegend } from "./legend";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
+import { parseLineSheetLink, parseSheetLink } from "./sheet-links";
 import { parseStamp } from "./stamp";
 import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
@@ -197,6 +198,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const endBinding = parseBinding(get("endBinding"));
     const channels = parseChannels(get("channels"));
     const step = parseStep(get("step"));
+    const link = parseLineSheetLink(get("link"));
     return {
       id,
       type,
@@ -211,6 +213,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(finite(labelOffset) && { labelOffset: Math.max(-1000, Math.min(1000, labelOffset)) }),
       ...(channels && { channels }),
       ...(step && { step }),
+      ...(link && { link }),
     };
   }
   if (
@@ -233,6 +236,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const ports = type === "frame" ? [] : parsePorts(get("ports"));
     const replicas = type === "frame" ? null : parseReplicas(get("replicas"));
     const step = parseStep(get("step"));
+    const sheetLink = parseSheetLink(get("link"));
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
@@ -273,6 +277,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(ports.length > 0 && { ports }),
       ...(replicas && { replicas }),
       ...(step && type !== "frame" && { step }),
+      ...(sheetLink && type !== "frame" && { link: sheetLink }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&

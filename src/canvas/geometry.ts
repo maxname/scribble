@@ -7,6 +7,7 @@ import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import type { LegendSettings } from "./legend";
 import type { ShapeKind } from "./shapes";
+import type { LineSheetLink, SheetLink } from "./sheet-links";
 import type { StampFields } from "./stamp";
 import type { StepsSettings } from "./steps";
 import type { StickerNote } from "./sticker";
@@ -78,6 +79,8 @@ export interface ShapeNode extends Box {
   callout?: CalloutSettings;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
+  // Blocks: another sheet of the project they point at (sheet-links.ts).
+  link?: SheetLink;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
   // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).
@@ -96,6 +99,8 @@ export interface LineNode {
   y2: number;
   // Its step number («3a»), drawn on it (steps.ts).
   step?: string;
+  // A jump to another sheet at one of its ends (sheet-links.ts).
+  link?: LineSheetLink;
   // Bend points between the ends, in order (none for a straight line).
   points?: Point[];
   // Ends attached to shapes (null/absent: free end at x1,y1 / x2,y2). When the

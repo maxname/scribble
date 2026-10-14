@@ -16,7 +16,7 @@ import {
 import { useTheme } from "next-themes";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { AgentBubble, type BubbleStatus } from "@/agent/AgentBubble";
 import { AgentCommand } from "@/agent/AgentCommand";
@@ -36,6 +36,7 @@ import {
   useSetProjectCover,
   useUploadAssets,
 } from "@/api/queries";
+import type { Project } from "@/api/types";
 import { readNodes } from "@/canvas/doc";
 import type { Box } from "@/canvas/geometry";
 import { COLLAB_URL } from "@/collab/config";
@@ -53,7 +54,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DiagramPasteBar } from "@/diagram/DiagramPasteBar";
 import type { DiagramFormat } from "@/diagram/detect";
-import { coverFrameId } from "@/home/thumbnails";
+import { ProjectPreview } from "@/home/ProjectPreview";
+import { coverFrameId, projectFrames } from "@/home/thumbnails";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
@@ -129,6 +131,9 @@ export function PageCanvas({
   presence.current = { awareness, cursorUser };
   const pageName = usePage(projectId, pageId).data?.name;
   const members = useMembers(projectId);
+  const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   const project = useProject(projectId).data;
   // The project's named styles: a legend lists the blocks that wear one.
   const presetData = usePresets(projectId).data;
@@ -141,19 +146,19 @@ export function PageCanvas({
       })),
     [presetData],
   );
-  // For stamps: the project's name and how many sheets (top-level frames)
-  // its other pages have, from their thumbnails.
-  const projectInfo = useMemo(() => {
-    const pages = project?.pages ?? [];
-    const at = pages.findIndex((page) => page.id === pageId);
-    const count = (list: typeof pages) =>
-      list.reduce((sum, page) => sum + (page.preview?.frames?.length ?? 0), 0);
-    return {
+  // For stamps and links between sheets: the project's name and every
+  // page's sheets (top-level frames, from their thumbnails).
+  const projectInfo = useMemo(
+    () => ({
       name: project?.name ?? "",
-      before: at === -1 ? 0 : count(pages.slice(0, at)),
-      after: at === -1 ? 0 : count(pages.slice(at + 1)),
-    };
-  }, [project, pageId]);
+      pageId,
+      pages: (project?.pages ?? []).map((page) => ({
+        id: page.id,
+        frames: (page.preview?.frames ?? []).map((frame) => ({ id: frame.id, name: frame.name })),
+      })),
+    }),
+    [project, pageId],
+  );
   const projectInfoRef = useRef(projectInfo);
   projectInfoRef.current = projectInfo;
   useEffect(() => {
@@ -231,6 +236,7 @@ export function PageCanvas({
     shapeKind: "database",
     frameType: "schema",
     sheetType: "schema",
+    sheetHover: null,
     selection: null,
     zoom: 1,
     editing: null,
@@ -259,6 +265,8 @@ export function PageCanvas({
         uploadImages: (files) => uploadImages.current(files),
         iconStyle: () => loadIconStyle(userIdRef.current),
         onNotice: (message) => toast.info(message),
+        onOpenSheet: (page, frame) =>
+          navigateRef.current(`/projects/${projectId}/pages/${page}?frame=${frame}`),
         onShapeLibrary: () => setLibraryOpen(true),
         onQuickInsert: (screen) => setQuickAt(screen),
         onCommand: () => {
@@ -603,6 +611,9 @@ export function PageCanvas({
             <AgentBubble status={bubble} onOpen={() => openAgent(true)} />
           ))}
 
+        {state.sheetHover && project && (
+          <SheetPreviewCard project={project} hover={state.sheetHover} />
+        )}
         {!locked &&
           !state.editing &&
           state.tool === "select" &&
@@ -936,6 +947,15 @@ export function PageCanvas({
                 }
               : undefined
           }
+          sheetLink={
+            state.selection?.sheetLink && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.sheetLink,
+                  line: state.selection.types[0] === "line",
+                  onChange: (link) => editorRef.current?.setSheetLink(link),
+                }
+              : undefined
+          }
           callout={
             state.selection?.callout && state.selection.ids.length === 1
               ? {
@@ -1070,4 +1090,34 @@ function panelTarget({ selection, tool }: EditorState): StyleTarget {
     return selection.types.includes("line") ? "any" : "rect";
   }
   return tool === "select" ? "any" : tool;
+}
+
+// A linked sheet's thumbnail by its tag (sheet-links.ts): its name, page and
+// «Перейти · ⌘ клик».
+function SheetPreviewCard({
+  project,
+  hover,
+}: {
+  project: Project;
+  hover: { pageId: string; frameId: string; x: number; y: number };
+}) {
+  const frames = projectFrames(project);
+  const frame = frames.find((thumb) => thumb.frameId === hover.frameId);
+  if (!frame) return null;
+  return (
+    <div
+      className="pointer-events-none absolute z-20 flex w-56 items-center gap-2.5 rounded-md border bg-card p-2 shadow-float"
+      style={{ left: hover.x + 30, top: hover.y + 8 }}
+    >
+      <ProjectPreview
+        thumbs={{ kind: "frames", frames: [frame], cover: 0, pageCount: 1 }}
+        size="recent"
+      />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="truncate font-semibold text-xs">{frame.name}</span>
+        <span className="truncate text-[10.5px] text-muted-foreground">{frame.pageName}</span>
+        <span className="text-[10.5px] text-primary">Перейти · ⌘ клик</span>
+      </div>
+    </div>
+  );
 }

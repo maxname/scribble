@@ -62,6 +62,7 @@ import {
   richFromPlain,
 } from "./rich-text";
 import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
+import { jumpDirection } from "./sheet-links";
 import { STAMP_STATUS_INFO, type StampStatus, type StampValues } from "./stamp";
 import type { StepRow } from "./steps";
 import {
@@ -138,6 +139,8 @@ export interface DrawOptions {
   callout?: { leader: { dot: Point; path: Point[] } | null; letter: string | null };
   // Blocks with footnotes: their letters, on the top-right corner.
   footnotes?: readonly string[];
+  // A link to another sheet: «Лист 3 · Дашборды», or the sheet is gone.
+  sheetLink?: { label: string; broken: boolean };
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -291,6 +294,8 @@ export class NodeView {
   legendSize: { width: number; height: number } | null = null;
   // Where the block's ports are (world), for picking one.
   portBoxes: { id: string; box: Box }[] = [];
+  // Where its link to another sheet is drawn (world), for ⌘-click and hover.
+  sheetLinkBox: Box | null = null;
   private labelKey = "";
   private iconKey = "";
 
@@ -341,6 +346,7 @@ export class NodeView {
     const steps = options.steps ?? null;
     const callout = options.callout ?? null;
     const footnotes = options.footnotes ?? null;
+    const sheetLink = options.sheetLink ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -354,6 +360,7 @@ export class NodeView {
       steps,
       callout,
       footnotes,
+      sheetLink,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -367,6 +374,7 @@ export class NodeView {
       this.drawStepsList(node, textResolution, steps);
       this.drawCalloutDecor(node, textResolution, callout);
       this.drawFootnoteLetters(node, textResolution, footnotes);
+      this.drawSheetLink(node, textResolution, sheetLink);
     }
     this.drawIcons(node, image);
   }
@@ -1083,6 +1091,117 @@ export class NodeView {
       this.footnoteBadge(letter, right - width, node.y + 2, resolution);
       right -= width + 3;
     }
+  }
+
+  // A link to another sheet: under a block, a violet tag with an arrow; at a
+  // line's end, a pointed tag («на лист» / «из листа» over the sheet's
+  // name) out from the end. A gone sheet reads «Лист удалён», dashed red.
+  private drawSheetLink(
+    node: StyledNode,
+    resolution: number,
+    link: { label: string; broken: boolean } | null,
+  ): void {
+    this.sheetLinkBox = null;
+    if (!link) return;
+    const violet = resolveColor("#6d28d9", false);
+    const text = (words: string, size: number, weight: string, fill: number, spacing = 0) => {
+      const piece = new Text({
+        text: words,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: size,
+          fontWeight: weight as "400",
+          fill,
+          letterSpacing: spacing,
+        }),
+      });
+      piece.resolution = resolution;
+      this.decor.addChild(piece);
+      return piece;
+    };
+    if (node.type === "line") {
+      if (!node.link) return;
+      const path = linePath(node);
+      const at = node.link.end === "end" ? (path.at(-1) as Point) : (path[0] as Point);
+      const dir = jumpDirection(path, node.link.end);
+      const head = text(node.link.end === "end" ? "НА ЛИСТ" : "ИЗ ЛИСТА", 9.5, "700", violet, 0.47);
+      const name = text(
+        link.broken ? "Лист удалён" : link.label,
+        11.5,
+        "600",
+        resolveColor(link.broken ? "#7f1d1d" : "#28211d", false),
+      );
+      const tip = 14;
+      const width = Math.max(head.width, name.width) + 24 + tip;
+      const height = 44;
+      // The tag's body from the end outwards, its point at the far side.
+      const horizontal = dir.y === 0;
+      const box = horizontal
+        ? { x: dir.x > 0 ? at.x : at.x - width, y: at.y - height / 2, width, height }
+        : { x: at.x - width / 2, y: dir.y > 0 ? at.y : at.y - height, width, height };
+      const g = new Graphics();
+      const points =
+        horizontal && dir.x > 0
+          ? [
+              { x: box.x, y: box.y },
+              { x: box.x + width - tip, y: box.y },
+              { x: box.x + width, y: box.y + height / 2 },
+              { x: box.x + width - tip, y: box.y + height },
+              { x: box.x, y: box.y + height },
+            ]
+          : horizontal
+            ? [
+                { x: box.x + tip, y: box.y },
+                { x: box.x + width, y: box.y },
+                { x: box.x + width, y: box.y + height },
+                { x: box.x + tip, y: box.y + height },
+                { x: box.x, y: box.y + height / 2 },
+              ]
+            : [
+                { x: box.x, y: box.y },
+                { x: box.x + width, y: box.y },
+                { x: box.x + width, y: box.y + height },
+                { x: box.x, y: box.y + height },
+              ];
+      g.poly(flat(points))
+        .fill(resolveColor(link.broken ? "#fdf3f2" : "#f5f1fd", false))
+        .stroke({
+          width: 1.3,
+          color: link.broken ? resolveColor("#de8a84", false) : violet,
+          join: "round",
+        });
+      this.decor.addChildAt(g, this.decor.children.length - 2);
+      const left = box.x + (horizontal && dir.x < 0 ? tip + 10 : 12);
+      const top = box.y + (height - head.height - name.height - 1) / 2;
+      head.position.set(left, top);
+      name.position.set(left, top + head.height + 1);
+      this.sheetLinkBox = box;
+      return;
+    }
+    const color = link.broken ? resolveColor("#7f1d1d", false) : resolveColor("#5b21b6", false);
+    const words = text(link.broken ? "Лист удалён" : link.label, 10.5, "600", color);
+    const width = words.width + 14 + 15;
+    const box = { x: node.x, y: node.y + node.height + 6, width, height: 20 };
+    const g = new Graphics()
+      .roundRect(box.x, box.y, box.width, box.height, 4)
+      .fill(resolveColor(link.broken ? "#fdf3f2" : "#ffffff", false))
+      .stroke({
+        width: 1,
+        color: resolveColor(link.broken ? "#de8a84" : "#cfc8f0", false),
+        alignment: 1,
+      });
+    // The arrow (↗).
+    const ax = box.x + 7;
+    const ay = box.y + 4.5;
+    g.moveTo(ax + 1.5, ay + 9.5)
+      .lineTo(ax + 9.5, ay + 1.5)
+      .moveTo(ax + 3, ay + 1.5)
+      .lineTo(ax + 9.5, ay + 1.5)
+      .lineTo(ax + 9.5, ay + 8)
+      .stroke({ width: 1.6, color, cap: "round", join: "round" });
+    this.decor.addChildAt(g, this.decor.children.length - 1);
+    words.position.set(box.x + 22, box.y + (20 - words.height) / 2);
+    this.sheetLinkBox = box;
   }
 
   // A step's numbered circle (a pill for «3a»): dark, ringed in white and

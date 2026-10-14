@@ -368,8 +368,18 @@ export interface CalloutPanel {
   onShowTarget(id: string): void;
 }
 
+// A line's or block's link to another sheet (sheet-links.ts).
+export interface SheetLinkPanel {
+  value: { page: string; frame: string; end?: "start" | "end" } | null;
+  sheets: readonly { frameId: string; name: string; n: number }[];
+  line: boolean;
+  onChange(link: { frameId: string; end?: "start" | "end" } | null): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // A line or a block: its link to another sheet.
+  sheetLink?: SheetLinkPanel;
   // A callout is selected: its sections instead of the style ones.
   callout?: CalloutPanel;
   // A line or a block: its step number.
@@ -480,6 +490,7 @@ export function StylePanel({
   stepField,
   stepsList,
   callout,
+  sheetLink,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -868,6 +879,7 @@ export function StylePanel({
                       onChange={(kind) => kind !== "custom" && onChange(LINE_KIND_INFO[kind].style)}
                     />
                     {stepField && <StepField field={stepField} disabled={disabled} />}
+                    {sheetLink && <SheetLinkField field={sheetLink} disabled={disabled} />}
                     <div className="flex gap-1.5">
                       <div className="min-w-0 flex-1">
                         <ColorPicker
@@ -1199,7 +1211,7 @@ export function StylePanel({
                   </Section>
                 )}
                 {isBlock && !many && meta && (
-                  <MetaSection meta={meta} step={stepField} disabled={disabled} />
+                  <MetaSection meta={meta} step={stepField} link={sheetLink} disabled={disabled} />
                 )}
 
                 {!hasRouting && !many && (
@@ -1719,6 +1731,63 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
   );
 }
 
+function SheetLinkField({ field, disabled }: { field: SheetLinkPanel; disabled: boolean }) {
+  const current = field.value?.frame ?? "none";
+  const known = field.sheets.some((sheet) => sheet.frameId === current);
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">
+          {field.line ? "Переход" : "Ссылка"}
+        </span>
+        <ChoiceSelect
+          label={field.line ? "Переход на лист" : "Ссылка на лист"}
+          className="min-w-0 flex-1"
+          items={[
+            { value: "none", label: "Нет" },
+            ...(current !== "none" && !known ? [{ value: current, label: "Лист удалён" }] : []),
+            ...field.sheets.map((sheet) => ({
+              value: sheet.frameId,
+              label: `Лист ${sheet.n} · ${sheet.name}`,
+            })),
+          ]}
+          value={current}
+          disabled={disabled}
+          onChange={(frameId) => field.onChange(frameId === "none" ? null : { frameId })}
+        />
+      </div>
+      {field.line && field.value && (
+        <div className="flex items-center gap-2">
+          <span className="w-18 shrink-0 text-muted-foreground text-xs">Конец</span>
+          <Segmented
+            label="Конец линии с переходом"
+            className="min-w-0 flex-1"
+            value={[field.value.end ?? "end"]}
+            disabled={disabled}
+            onChange={([end]) =>
+              end &&
+              field.value &&
+              field.onChange({ frameId: field.value.frame, end: end as "start" | "end" })
+            }
+            items={[
+              {
+                value: "start",
+                label: "«Из листа» на входе",
+                content: <span className="text-xs">Вход</span>,
+              },
+              {
+                value: "end",
+                label: "«На лист» на выходе",
+                content: <span className="text-xs">Выход</span>,
+              },
+            ]}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
 function StepField({ field, disabled }: { field: StepPanel; disabled: boolean }) {
   return (
     <div className="flex items-center gap-1.5">
@@ -1891,10 +1960,12 @@ function StampSection({ stamp, disabled }: { stamp: StampPanel; disabled: boolea
 function MetaSection({
   meta,
   step,
+  link,
   disabled,
 }: {
   meta: MetaPanel;
   step?: StepPanel;
+  link?: SheetLinkPanel;
   disabled: boolean;
 }) {
   const addCallout = meta.onAddCallout;
@@ -1912,6 +1983,7 @@ function MetaSection({
   return (
     <Section title="Экземпляры и метки" aside={`${used} из ${MAX_BADGES} меток`}>
       {step && <StepField field={step} disabled={disabled} />}
+      {link && <SheetLinkField field={link} disabled={disabled} />}
       <div className="flex items-center gap-2">
         <span className="w-18 shrink-0 text-muted-foreground text-xs">Реплики</span>
         <Stepper
