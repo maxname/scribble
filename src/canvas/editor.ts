@@ -66,6 +66,7 @@ import {
   addNode,
   deleteNode,
   type GeometryPatch,
+  geometryOf,
   MAX_ICONS,
   makeFrame,
   type NewNode,
@@ -1810,7 +1811,7 @@ export class CanvasEditor {
         const d = deltas[i] as Point;
         if (d.x === 0 && d.y === 0) return;
         for (const node of unit.nodes) {
-          updateNode(this.doc, node.id, withoutIdentity(translateNode(node, d.x, d.y)));
+          updateNode(this.doc, node.id, geometryOf(translateNode(node, d.x, d.y)));
         }
       });
     });
@@ -3225,7 +3226,7 @@ export class CanvasEditor {
     this.history?.step();
     this.doc.transact(() => {
       for (const moved of this.withContent([node.id])) {
-        updateNode(this.doc, moved.id, withoutIdentity(translateNode(moved, snap(dx), snap(dy))));
+        updateNode(this.doc, moved.id, geometryOf(translateNode(moved, snap(dx), snap(dy))));
       }
     });
   }
@@ -3543,7 +3544,7 @@ export class CanvasEditor {
         updateNode(
           this.doc,
           moved.id,
-          withoutIdentity(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+          geometryOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
         );
       }
     }
@@ -7317,7 +7318,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               original.id,
-              withoutIdentity(translateNode(original, delta.x, delta.y)),
+              geometryOf(translateNode(original, delta.x, delta.y)),
             );
           }
         });
@@ -7364,9 +7365,16 @@ export class CanvasEditor {
         const size = edge - (settings.vertical ? lane.box.x : lane.box.y);
         const resized = resizeLane(original, settings, index, size);
         const vertical = !!settings.vertical;
+        // Only the sizes come from the start: titles may have changed meanwhile.
+        const current = this.nodes.find((node) => node.id === original.id);
+        const now = (current?.type === "lanes" && current.lanes) || settings;
+        const sizes = new Map(resized.settings.items.map((item) => [item.id, item.size]));
         this.doc.transact(() => {
           updateNode(this.doc, original.id, {
-            lanes: resized.settings,
+            lanes: {
+              ...now,
+              items: now.items.map((item) => ({ ...item, size: sizes.get(item.id) ?? item.size })),
+            },
             ...(vertical ? { width: resized.length } : { height: resized.length }),
           });
           for (const { node, lane: at } of interaction.members) {
@@ -7374,7 +7382,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               node.id,
-              withoutIdentity(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+              geometryOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
             );
           }
         });
@@ -7411,7 +7419,7 @@ export class CanvasEditor {
         const scaled = scaleNodes(interaction.originals, interaction.box, to);
         this.doc.transact(() => {
           for (const node of scaled) {
-            updateNode(this.doc, node.id, withoutIdentity(node));
+            updateNode(this.doc, node.id, geometryOf(node));
           }
         });
         return;
@@ -7859,17 +7867,6 @@ export class CanvasEditor {
 
 function handleCursor(handle: Handle): string {
   return handle === "start" || handle === "end" ? "crosshair" : BOX_HANDLE_CURSORS[handle];
-}
-
-// Geometry fields only: what a move or resize writes back.
-function withoutIdentity(node: CanvasNode): GeometryPatch {
-  const { id: _id, type: _type, style, text: _text, ...fields } = node as StyledNode;
-  if (node.type === "line" && style?.routing === "orthogonal") {
-    // The route is computed (connectors.ts), not the user's bends.
-    const { points: _points, ...rest } = fields as GeometryPatch & { points?: unknown };
-    return rest;
-  }
-  return fields;
 }
 
 // The point of a shape's side nearest to `p` (sampled along the side's

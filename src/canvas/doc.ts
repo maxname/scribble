@@ -368,6 +368,21 @@ export function updateNode(doc: Y.Doc, id: string, patch: GeometryPatch): void {
   writeFields(doc, id, patch);
 }
 
+// What a move or a resize writes back: the box, or a line's ends and bends
+// (none for an orthogonal line: its route is computed — connectors.ts).
+// Nothing else, so a drag from a snapshot taken at its start never puts back
+// fields others (or the agent) changed meanwhile.
+export function geometryOf(node: CanvasNode & { style?: Partial<NodeStyle> }): GeometryPatch {
+  if (node.type !== "line") {
+    const { x, y, width, height } = node;
+    return { x, y, width, height };
+  }
+  const { x1, y1, x2, y2, points } = node;
+  return points && node.style?.routing !== "orthogonal"
+    ? { x1, y1, x2, y2, points }
+    : { x1, y1, x2, y2 };
+}
+
 // Turns a rectangle into a frame (same geometry, style and text — the text
 // becomes the frame's name).
 export function makeFrame(doc: Y.Doc, id: string): void {
@@ -427,11 +442,24 @@ function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): vo
   }
   doc.transact(() => {
     for (const [key, value] of Object.entries(patch)) {
-      if (map.get(key) !== value) {
+      if (!sameValue(map.get(key), value)) {
         map.set(key, value);
       }
     }
   });
+}
+
+// Structured values (bends, bindings…) come as fresh copies on every pointer
+// move: equal ones are not written again.
+function sameValue(stored: unknown, value: unknown): boolean {
+  return (
+    stored === value ||
+    (typeof stored === "object" &&
+      stored !== null &&
+      typeof value === "object" &&
+      value !== null &&
+      JSON.stringify(stored) === JSON.stringify(value))
+  );
 }
 
 // Rewrites the z-order. Starting from the effective order (see readNodes) also
