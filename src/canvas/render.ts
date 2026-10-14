@@ -48,6 +48,7 @@ import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
 import { LANE_COLORS, laneBoxes, parseLanes } from "./lanes";
 import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
+import { layoutMindmap, parseMindmap } from "./mindmap";
 import {
   arrowHead,
   cutPath,
@@ -68,6 +69,7 @@ import {
   TABLE_RADIUS,
   ZONE_RADIUS,
 } from "./outline";
+import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
   CODE_SCALE,
@@ -166,6 +168,8 @@ export interface DrawOptions {
   // Sequence diagrams: participants' names from their blocks, and what is
   // picked in it.
   sequence?: { names: Readonly<Record<string, string>>; selection: SequenceSelection | null };
+  // Mind maps: what is picked and edited, sheet links' labels.
+  mindmap?: MindDecor;
   // Swimlanes: the lane picked on the canvas (a violet frame and its
   // height handle).
   lanes?: { selected: number | null };
@@ -381,6 +385,7 @@ export class NodeView {
     const selectedLane = options.lanes?.selected ?? null;
     const tableExtras = options.table ?? null;
     const sequenceExtras = options.sequence ?? null;
+    const mindExtras = options.mindmap ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -399,6 +404,7 @@ export class NodeView {
       selectedLane,
       tableExtras,
       sequenceExtras,
+      mindExtras,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -416,6 +422,15 @@ export class NodeView {
       this.drawZoneTag(node, textResolution);
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
+      if (node.type === "mindmap") {
+        drawMindmap(
+          this.decor,
+          layoutMindmap(node.mindmap ?? parseMindmap(null), node),
+          textResolution,
+          mindExtras ?? { selection: null, editing: null, links: {} },
+          fillGradient,
+        );
+      }
       if (node.type === "sequence") {
         const settings = node.sequence ?? parseSequence(null);
         const names = sequenceExtras?.names ?? {};
@@ -528,7 +543,8 @@ export class NodeView {
       node.type === "zone" ||
       node.type === "lanes" ||
       node.type === "table" ||
-      node.type === "sequence"
+      node.type === "sequence" ||
+      node.type === "mindmap"
     ) {
       this.label.visible = false;
       return;
@@ -793,7 +809,8 @@ export class NodeView {
       node.type === "legend" ||
       node.type === "stamp" ||
       node.type === "steps" ||
-      node.type === "sequence"
+      node.type === "sequence" ||
+      node.type === "mindmap"
     ) {
       for (const graphics of [
         this.shadow,

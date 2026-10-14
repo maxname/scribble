@@ -176,6 +176,27 @@ import {
 } from "./lanes";
 import { layerName } from "./layers";
 import { gatherLegend, type LegendRow, type LegendSettings, legendRows } from "./legend";
+import {
+  addChild,
+  addSibling,
+  findNode,
+  layoutMindmap,
+  type MindColor,
+  type MindLayout,
+  type MindmapLayout,
+  type MindmapSettings,
+  type MindNode,
+  mindHit,
+  mindNeighbour,
+  moveNode,
+  outdent,
+  parseMindmap,
+  removeNode,
+  reparent,
+  updateTree,
+  walk,
+} from "./mindmap";
+import { parseOutline, toOutline } from "./mindmap-text";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
 import {
   insertBend,
@@ -387,6 +408,15 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
+  // The topmost selected mind map: its tree, the picked node (with its
+  // parent and depth), the sheets a node may link to and the outline.
+  mindmap: {
+    settings: MindmapSettings;
+    picked: { node: MindNode; depth: number; parentLayout: MindLayout } | null;
+    sheets: { frameId: string; label: string }[];
+    text: string;
+    lines: Record<string, number>;
+  } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -424,6 +454,16 @@ export interface EditorState {
   editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
   canUndo: boolean;
   canRedo: boolean;
+  // A mind map node's words being typed: where (screen px) and how.
+  mindEdit: {
+    item: string;
+    text: string;
+    box: Box;
+    fontSize: number;
+    bold: boolean;
+    center: boolean;
+    dark: boolean;
+  } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только со схемы» / «везде» / cancel.
   deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
@@ -636,6 +676,8 @@ type Interaction =
       guides?: GuideSnap | null;
     }
   | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // Dragging a mind map's branch to another parent (a click picks it).
+  | { kind: "mindDrag"; pointerId: number; id: string; item: string; start: Point; current: Point }
   // Pulling a new message from a lifeline of the selected sequence diagram.
   | {
       kind: "seqMessage";
@@ -2245,6 +2287,399 @@ export class CanvasEditor {
     if (patch.target === null) delete next.target;
     this.history?.step(`callout:${Object.keys(patch).join(",")}`);
     updateNode(this.doc, node.id, { callout: next });
+  }
+
+  // --- mind maps ---
+
+  private selectedMind: { nodeId: string; item: string } | null = null;
+  private mindEditing: { nodeId: string; item: string; text: string } | null = null;
+
+  private mindLinks(node: StyledNode): Record<string, string> {
+    const links: Record<string, string> = {};
+    if (node.type !== "mindmap") return links;
+    const sheets = this.sheets();
+    walk((node.mindmap ?? parseMindmap(null)).root, (item) => {
+      const sheet = item.link && sheets.find((ref) => ref.frameId === item.link?.frame);
+      if (sheet) links[item.id] = `Лист ${sheet.n}`;
+    });
+    return links;
+  }
+
+  private mindLayout(node: StyledNode & ShapeNode): MindmapLayout {
+    return layoutMindmap(node.mindmap ?? parseMindmap(null), node);
+  }
+
+  private mindInfo(node: StyledNode & ShapeNode): Selection["mindmap"] {
+    const settings = node.mindmap ?? parseMindmap(null);
+    const id = this.selectedMind?.nodeId === node.id ? this.selectedMind.item : null;
+    const found = id ? findNode(settings.root, id) : null;
+    let parentLayout: MindLayout = settings.root.layout ?? "mindmap";
+    if (found) {
+      // The structure the node would inherit: its nearest ancestor's own.
+      walk(settings.root, (item) => {
+        if (item.layout && findNode(item, found.node.id) && item.id !== found.node.id) {
+          parentLayout = item.layout;
+        }
+      });
+    }
+    const { text, lines } = toOutline(settings);
+    return {
+      settings,
+      picked: found ? { node: found.node, depth: found.depth, parentLayout } : null,
+      sheets: this.sheets().map((sheet) => ({ frameId: sheet.frameId, label: sheetLabel(sheet) })),
+      text,
+      lines: Object.fromEntries(lines),
+    };
+  }
+
+  private fitMindmap(node: StyledNode & ShapeNode): void {
+    if (this.locked) return;
+    const layout = this.mindLayout(node);
+    if (Math.abs(layout.width - node.width) < 1 && Math.abs(layout.height - node.height) < 1)
+      return;
+    queueMicrotask(() => {
+      if (!this.nodes.some((other) => other.id === node.id)) return;
+      updateNode(this.doc, node.id, { width: layout.width, height: layout.height });
+      this.growFrame(node, layout);
+    });
+  }
+
+  private writeMindmap(node: StyledNode & ShapeNode, root: MindNode, mergeKey?: string): void {
+    const settings = parseMindmap({ root });
+    const layout = layoutMindmap(settings, node);
+    this.history?.step(mergeKey);
+    this.doc.transact(() => {
+      updateNode(this.doc, node.id, {
+        mindmap: settings,
+        width: layout.width,
+        height: layout.height,
+      });
+      this.growFrame(node, layout);
+    });
+  }
+
+  private pickedMind(): { node: StyledNode & ShapeNode; item: string } | null {
+    const node = this.nodes.find((other) => other.id === this.selectedMind?.nodeId);
+    if (node?.type !== "mindmap" || !this.selectedIds.includes(node.id) || this.locked) return null;
+    return { node, item: this.selectedMind?.item as string };
+  }
+
+  // The map the toolbar works on: the selected one, or the one in the
+  // selected (or last) mind-map frame — made when there is none.
+  private ensureMindmap(): (StyledNode & ShapeNode) | null {
+    if (this.locked) return null;
+    const selected = this.selectedNodes().find((node) => node.type === "mindmap");
+    if (selected?.type === "mindmap") return selected;
+    const first = this.selectedIds[0];
+    const frameId =
+      (first && [first, ...ancestors(this.tree, first)].at(-1)) ?? this.lastSheetFrame;
+    const frame = frameId ? this.nodes.find((node) => node.id === frameId) : undefined;
+    if (frame?.type !== "frame") return null;
+    const inside = descendants(this.tree, [frame.id]);
+    const found = this.nodes.find((node) => node.type === "mindmap" && inside.has(node.id));
+    if (found?.type === "mindmap") return found;
+    const id = this.addMindmap(frame);
+    const node = this.nodes.find((other) => other.id === id);
+    return node?.type === "mindmap" ? node : null;
+  }
+
+  // A new map in a frame: a centre and three branches.
+  private addMindmap(frame: StyledNode & ShapeNode): string {
+    const branch = (text: string): MindNode => ({ id: crypto.randomUUID(), text, children: [] });
+    const settings = parseMindmap({
+      root: {
+        id: crypto.randomUUID(),
+        text: "Тема",
+        layout: "mindmap",
+        children: [branch("Цели"), branch("Идеи"), branch("Риски")],
+      },
+    });
+    const at = snapPoint({ x: frame.x + 48, y: frame.y + 64 });
+    const layout = layoutMindmap(settings, at);
+    const id = addNode(this.doc, {
+      type: "mindmap",
+      ...at,
+      width: layout.width,
+      height: layout.height,
+      parent: frame.id,
+      mindmap: settings,
+      text: "Карта мыслей",
+    });
+    this.sync();
+    return id;
+  }
+
+  private pickMind(nodeId: string, item: string | null): void {
+    this.selectedIds = [nodeId];
+    this.selectedMind = item ? { nodeId, item } : null;
+    this.render();
+    this.emit();
+  }
+
+  // The panel or the outline picks a node (null: the map as a whole).
+  selectMind(item: string | null): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "mindmap");
+    if (node) this.pickMind(node.id, item);
+  }
+
+  // Tab: a child of the picked node (or of the centre), typed straight away.
+  addMindChild(): void {
+    const node = this.pickedMind()?.node ?? this.ensureMindmap();
+    if (!node) return;
+    const root = (node.mindmap ?? parseMindmap(null)).root;
+    const parent = this.selectedMind?.nodeId === node.id ? this.selectedMind.item : root.id;
+    const child: MindNode = { id: crypto.randomUUID(), text: "", children: [] };
+    this.writeMindmap(node, addChild(root, parent, child));
+    this.tool = "select";
+    this.pickMind(node.id, child.id);
+    this.startMindEdit(child.id);
+  }
+
+  // Enter: a sibling after the picked node, typed straight away.
+  addMindSibling(): void {
+    const picked = this.pickedMind();
+    if (!picked) return;
+    const root = (picked.node.mindmap ?? parseMindmap(null)).root;
+    const sibling: MindNode = { id: crypto.randomUUID(), text: "", children: [] };
+    this.writeMindmap(picked.node, addSibling(root, picked.item, sibling));
+    this.pickMind(picked.node.id, sibling.id);
+    this.startMindEdit(sibling.id);
+  }
+
+  removeMind(item?: string): void {
+    const picked = this.pickedMind();
+    if (!picked) return;
+    const root = (picked.node.mindmap ?? parseMindmap(null)).root;
+    const id = item ?? picked.item;
+    if (id === root.id) return;
+    const found = findNode(root, id);
+    this.writeMindmap(picked.node, removeNode(root, id));
+    this.pickMind(picked.node.id, found?.parent?.id ?? null);
+  }
+
+  moveMind(by: -1 | 1): void {
+    const picked = this.pickedMind();
+    if (!picked) return;
+    const root = (picked.node.mindmap ?? parseMindmap(null)).root;
+    this.writeMindmap(picked.node, moveNode(root, picked.item, by));
+  }
+
+  outdentMind(): void {
+    const picked = this.pickedMind();
+    if (!picked) return;
+    const root = (picked.node.mindmap ?? parseMindmap(null)).root;
+    this.writeMindmap(picked.node, outdent(root, picked.item));
+  }
+
+  // A node's words, colour, structure, marks or folding changed.
+  setMindNode(
+    item: string,
+    patch: {
+      text?: string;
+      color?: MindColor | null;
+      layout?: MindLayout | null;
+      progress?: number | null;
+      priority?: 1 | 2 | 3 | null;
+      done?: boolean;
+      note?: string;
+      link?: string | null;
+      collapsed?: boolean;
+    },
+  ): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "mindmap");
+    if (node?.type !== "mindmap" || this.locked) return;
+    const root = (node.mindmap ?? parseMindmap(null)).root;
+    const sheet = patch.link ? this.sheets().find((ref) => ref.frameId === patch.link) : null;
+    const next = updateTree(root, item, (current) => {
+      const changed: Record<string, unknown> = { ...current };
+      const set = (key: string, value: unknown) => {
+        if (value === null || value === false || value === "") delete changed[key];
+        else if (value !== undefined) changed[key] = value;
+      };
+      set("text", patch.text?.replace(/\s*\n\s*/g, " "));
+      if (patch.text !== undefined) changed.text = patch.text.replace(/\s*\n\s*/g, " ");
+      set("color", patch.color);
+      set("layout", patch.layout);
+      set("progress", patch.progress);
+      set("priority", patch.priority);
+      set("done", patch.done === undefined ? undefined : patch.done || null);
+      set("note", patch.note);
+      set("collapsed", patch.collapsed === undefined ? undefined : patch.collapsed || null);
+      if (patch.link === null) delete changed.link;
+      else if (sheet) changed.link = { page: sheet.pageId, frame: sheet.frameId };
+      return changed as unknown as MindNode;
+    });
+    this.writeMindmap(node, next, `mind:${item}:${Object.keys(patch).join(",")}`);
+  }
+
+  // «Структура» for the whole map, or for the picked branch (null: as its
+  // parent).
+  setMindLayout(layout: MindLayout | null): void {
+    const node = this.ensureMindmap();
+    if (!node) return;
+    const root = (node.mindmap ?? parseMindmap(null)).root;
+    const item = this.selectedMind?.nodeId === node.id ? this.selectedMind.item : root.id;
+    this.selectedIds = [node.id];
+    this.setMindNode(item, { layout: item === root.id ? (layout ?? "mindmap") : layout });
+  }
+
+  toggleMind(): void {
+    const picked = this.pickedMind();
+    if (!picked) return;
+    const found = findNode((picked.node.mindmap ?? parseMindmap(null)).root, picked.item);
+    if (!found || found.node.children.length === 0) return;
+    this.setMindNode(picked.item, { collapsed: !found.node.collapsed });
+  }
+
+  // The outline beside the map changed: the map follows.
+  setMindOutline(text: string): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "mindmap");
+    if (node?.type !== "mindmap" || this.locked) return;
+    const parsed = parseOutline(text, node.mindmap ?? parseMindmap(null));
+    this.writeMindmap(node, parsed.settings.root, "mind:outline");
+  }
+
+  // Typing a node's words in place (the canvas shows an input over it).
+  startMindEdit(item: string, initial?: string): void {
+    const picked = this.pickedMind();
+    if (!picked) return;
+    const found = findNode((picked.node.mindmap ?? parseMindmap(null)).root, item);
+    if (!found) return;
+    this.mindEditing = { nodeId: picked.node.id, item, text: initial ?? found.node.text };
+    this.render();
+    this.emit();
+  }
+
+  // The words typed: written (empty new nodes are dropped), and `then` runs:
+  // Tab a child, Enter a sibling.
+  finishMindEdit(text: string | null, then?: "child" | "sibling"): void {
+    const editing = this.mindEditing;
+    if (!editing) return;
+    this.mindEditing = null;
+    const node = this.nodes.find((other) => other.id === editing.nodeId);
+    if (node?.type === "mindmap" && text !== null) {
+      const root = (node.mindmap ?? parseMindmap(null)).root;
+      const found = findNode(root, editing.item);
+      if (found && !text.trim() && !found.node.text && found.parent) {
+        this.writeMindmap(node, removeNode(root, editing.item), `mind:${editing.item}:text`);
+        this.pickMind(node.id, found.parent.id);
+      } else if (found && text !== found.node.text) {
+        this.selectedIds = [node.id];
+        this.setMindNode(editing.item, { text: text.trim() || found.node.text });
+      }
+    }
+    if (then === "child") this.addMindChild();
+    else if (then === "sibling") this.addMindSibling();
+    else {
+      this.render();
+      this.emit();
+    }
+  }
+
+  private mindEditState(): EditorState["mindEdit"] {
+    const editing = this.mindEditing;
+    if (!editing) return null;
+    const node = this.nodes.find((other) => other.id === editing.nodeId);
+    if (node?.type !== "mindmap") return null;
+    const laid = this.mindLayout(node).nodes.find((n) => n.node.id === editing.item);
+    if (!laid) return null;
+    const topLeft = worldToScreen(this.camera, { x: laid.box.x, y: laid.box.y });
+    const zoom = this.camera.zoom;
+    const font = { center: 17, pill: 13, line: 12.5, small: 11.5 }[laid.level];
+    return {
+      item: editing.item,
+      text: editing.text,
+      box: {
+        x: topLeft.x,
+        y: topLeft.y,
+        width: Math.max(120, laid.box.width) * zoom,
+        height: laid.box.height * zoom,
+      },
+      fontSize: font * zoom,
+      bold: laid.level === "center" || laid.level === "pill",
+      center: laid.level === "center" || laid.level === "pill",
+      dark: laid.level === "center",
+    };
+  }
+
+  // What a press in a mind map reaches.
+  private mindAt(world: Point): { node: StyledNode & ShapeNode; item: string } | null {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (node.type !== "mindmap" || this.agentLocked(node.id)) continue;
+      if (
+        world.x < node.x ||
+        world.x > node.x + node.width ||
+        world.y < node.y ||
+        world.y > node.y + node.height
+      ) {
+        continue;
+      }
+      const item = mindHit(this.mindLayout(node), world);
+      return item ? { node, item } : null;
+    }
+    return null;
+  }
+
+  // Keys for the picked node: true when handled.
+  private mindKey(event: KeyboardEvent): boolean {
+    const picked = this.pickedMind();
+    if (!picked || this.mindEditing) return false;
+    const root = (picked.node.mindmap ?? parseMindmap(null)).root;
+    const key = event.key;
+    if (key === "Tab") {
+      event.preventDefault();
+      if (event.shiftKey) this.outdentMind();
+      else this.addMindChild();
+      return true;
+    }
+    if (key === "Enter") {
+      event.preventDefault();
+      if (picked.item === root.id) this.addMindChild();
+      else this.addMindSibling();
+      return true;
+    }
+    if (key === " ") {
+      event.preventDefault();
+      this.toggleMind();
+      return true;
+    }
+    if (key === "F2") {
+      event.preventDefault();
+      this.startMindEdit(picked.item);
+      return true;
+    }
+    if (key === "Delete" || key === "Backspace") {
+      event.preventDefault();
+      if (picked.item !== root.id) this.removeMind();
+      return true;
+    }
+    if (key === "Escape") {
+      this.pickMind(picked.node.id, null);
+      return true;
+    }
+    if (key.startsWith("Arrow")) {
+      event.preventDefault();
+      if (event.altKey && (key === "ArrowUp" || key === "ArrowDown")) {
+        this.moveMind(key === "ArrowUp" ? -1 : 1);
+        return true;
+      }
+      const next = mindNeighbour(
+        this.mindLayout(picked.node),
+        root,
+        picked.item,
+        key as "ArrowLeft",
+      );
+      if (next) this.pickMind(picked.node.id, next);
+      return true;
+    }
+    // Typing starts editing the words with that letter.
+    if (key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      this.startMindEdit(picked.item, key);
+      return true;
+    }
+    return false;
   }
 
   // --- sequence diagrams ---
@@ -4130,6 +4565,7 @@ export class CanvasEditor {
       frameType: this.frameType,
       sheetType: this.sheetType(),
       sheetHover: this.sheetHover,
+      mindEdit: this.mindEditState(),
       deleteUsed: this.deleteUsed && {
         names: this.deleteUsed.names,
         referrers: this.deleteUsed.referrers.map((referrer) => ({
@@ -4208,6 +4644,7 @@ export class CanvasEditor {
             table: top.type === "table" ? this.tableInfo(top) : null,
             flowStep: this.flowStepInfo(top),
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
+            mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
             canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
@@ -4418,6 +4855,16 @@ export class CanvasEditor {
               : [],
           },
         }),
+        ...(node.type === "mindmap" && {
+          mindmap: {
+            selection:
+              this.selectedMind?.nodeId === node.id && this.selectedIds.includes(node.id)
+                ? this.selectedMind.item
+                : null,
+            editing: this.mindEditing?.nodeId === node.id ? this.mindEditing.item : null,
+            links: this.mindLinks(node),
+          },
+        }),
         ...(node.type === "sequence" && {
           sequence: {
             names: this.seqNames(node),
@@ -4439,6 +4886,7 @@ export class CanvasEditor {
       if (node.type === "callout") this.fitCallout(node, view);
       if (node.type === "table") this.fitTable(node);
       if (node.type === "sequence") this.fitSequence(node);
+      if (node.type === "mindmap") this.fitMindmap(node);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
         this.fitLegend(node, view);
       }
@@ -4599,7 +5047,8 @@ export class CanvasEditor {
       node.type === "zone" ||
       node.type === "lanes" ||
       node.type === "table" ||
-      node.type === "sequence"
+      node.type === "sequence" ||
+      node.type === "mindmap"
     ) {
       return;
     }
@@ -5514,6 +5963,35 @@ export class CanvasEditor {
 
   private renderSelection(): void {
     this.overlay.clear();
+    const dragging = this.interaction;
+    if (dragging.kind === "mindDrag") {
+      const node = this.nodes.find((other) => other.id === dragging.id);
+      if (node?.type === "mindmap") {
+        const layout = this.mindLayout(node);
+        const target = mindHit(layout, dragging.current);
+        const box = layout.nodes.find((n) => n.node.id === target && target !== dragging.item)?.box;
+        const moved = Math.hypot(
+          dragging.current.x - dragging.start.x,
+          dragging.current.y - dragging.start.y,
+        );
+        if (box && moved * this.camera.zoom > 6) {
+          const a = worldToScreen(this.camera, { x: box.x, y: box.y });
+          this.overlay
+            .roundRect(
+              a.x - 4,
+              a.y - 4,
+              box.width * this.camera.zoom + 8,
+              box.height * this.camera.zoom + 8,
+              8,
+            )
+            .stroke({ width: 2, color: this.ring });
+        }
+        if (moved * this.camera.zoom > 6) {
+          const p = worldToScreen(this.camera, dragging.current);
+          this.overlay.circle(p.x, p.y, 4).fill(this.ring);
+        }
+      }
+    }
     const pulling = this.interaction;
     if (pulling.kind === "seqMessage") {
       const node = this.nodes.find((other) => other.id === pulling.id);
@@ -6420,6 +6898,10 @@ export class CanvasEditor {
     const seq =
       this.tool === "select" && !this.spaceDown && !this.locked ? this.seqAt(world) : null;
     if (!seq || !("pick" in seq)) this.selectedSeq = null;
+    const mind =
+      this.tool === "select" && !this.spaceDown && !this.locked ? this.mindAt(world) : null;
+    if (this.mindEditing) this.finishMindEdit(this.mindEditing.text);
+    if (!mind) this.selectedMind = null;
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -6440,6 +6922,19 @@ export class CanvasEditor {
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
       return;
+    } else if (mind && event.button === 0) {
+      this.selectedIds = [mind.node.id];
+      this.selectedMind = { nodeId: mind.node.id, item: mind.item };
+      this.interaction = {
+        kind: "mindDrag",
+        pointerId: event.pointerId,
+        id: mind.node.id,
+        item: mind.item,
+        start: world,
+        current: world,
+      };
+      this.render();
+      this.emit();
     } else if (seq && "pick" in seq && event.button === 0) {
       this.selectedIds = [seq.node.id];
       this.selectedSeq = { nodeId: seq.node.id, ...seq.pick };
@@ -6795,7 +7290,8 @@ export class CanvasEditor {
         updateNode(this.doc, line.id, { channels: { ...line.channels, [axis]: t } });
         return;
       }
-      case "seqMessage": {
+      case "seqMessage":
+      case "mindDrag": {
         interaction.current = world;
         this.render();
         return;
@@ -6924,6 +7420,23 @@ export class CanvasEditor {
     if (interaction.kind === "move" && interaction.target !== undefined) {
       this.dropInto(interaction.target);
     }
+    if (interaction.kind === "mindDrag") {
+      const node = this.nodes.find((other) => other.id === interaction.id);
+      const world = screenToWorld(this.camera, this.localPoint(event));
+      this.cancelInteraction();
+      const moved = Math.hypot(world.x - interaction.start.x, world.y - interaction.start.y);
+      if (node?.type === "mindmap" && moved * this.camera.zoom > 6 && event.type === "pointerup") {
+        const target = mindHit(this.mindLayout(node), world);
+        const root = (node.mindmap ?? parseMindmap(null)).root;
+        if (target && target !== interaction.item) {
+          const next = reparent(root, interaction.item, target);
+          if (next !== root) this.writeMindmap(node, next);
+        }
+      }
+      this.render();
+      this.emit();
+      return;
+    }
     if (interaction.kind === "seqMessage" && event.type === "pointerup") {
       const node = this.nodes.find((other) => other.id === interaction.id);
       const world = screenToWorld(this.camera, this.localPoint(event));
@@ -6996,6 +7509,9 @@ export class CanvasEditor {
       if (made?.type === "frame" && frameTypeOf(made) === "sequence") {
         this.addSequence(made);
       }
+      if (made?.type === "frame" && frameTypeOf(made) === "mindmap") {
+        this.addMindmap(made);
+      }
       // A new sticker, or a flowchart's step, is written straight away.
       if (
         node.type === "sticker" ||
@@ -7029,6 +7545,12 @@ export class CanvasEditor {
       return;
     }
     const screen = this.localPoint(event);
+    const mind = this.mindAt(screenToWorld(this.camera, screen));
+    if (mind) {
+      this.pickMind(mind.node.id, mind.item);
+      this.startMindEdit(mind.item);
+      return;
+    }
     const node = this.labelAt(screen) ?? this.nodeAt(screen);
     // On a group (not entered yet): go into it and select what is under the
     // pointer there.
@@ -7103,6 +7625,7 @@ export class CanvasEditor {
       return;
     }
     if (!["Meta", "Control", "Shift", "Alt"].includes(event.key)) this.clearAgentMarks();
+    if (!event.metaKey && !event.ctrlKey && this.mindKey(event)) return;
     // ⌘/Ctrl+D duplicates (and keeps the browser from bookmarking the page).
     if (
       (event.metaKey || event.ctrlKey) &&

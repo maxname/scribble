@@ -4,7 +4,14 @@ import type { DiagramFormat } from "./detect";
 
 // Token classes (the design's colours): keywords and arrows in the primary
 // colour, brackets muted, labels deep blue, comments muted.
-const RULES: Record<Exclude<DiagramFormat, "drawio">, [RegExp, string][]> = {
+type CodeFormat = Exclude<DiagramFormat, "drawio"> | "markdown";
+
+const RULES: Record<CodeFormat, [RegExp, string][]> = {
+  markdown: [
+    [/^\s*#.*$/, "font-semibold text-foreground"],
+    [/^\s*(?:[-*+•]|\d+[.)])\s/, "font-medium text-primary"],
+    [/\[[ xX]\]/, "text-[#2f8f5b]"],
+  ],
   mermaid: [
     [/%%.*$/, "text-muted-foreground italic"],
     [
@@ -29,7 +36,7 @@ const RULES: Record<Exclude<DiagramFormat, "drawio">, [RegExp, string][]> = {
   ],
 };
 
-function highlight(line: string, format: Exclude<DiagramFormat, "drawio">): ReactNode[] {
+function highlight(line: string, format: CodeFormat): ReactNode[] {
   const rules = RULES[format];
   const out: ReactNode[] = [];
   let rest = line;
@@ -69,7 +76,7 @@ export function CodeEditor({
 }: {
   value: string;
   onChange(value: string): void;
-  format: Exclude<DiagramFormat, "drawio">;
+  format: CodeFormat;
   errorLines: ReadonlySet<number>;
   // A line to tint (what is picked on the canvas), and where the caret goes.
   activeLine?: number;

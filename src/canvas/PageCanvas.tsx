@@ -2,8 +2,10 @@ import {
   IconArrowBackUp,
   IconArrowForwardUp,
   IconArrowRight,
+  IconBinaryTree2,
   IconBracketsContain,
   IconCircle,
+  IconCirclePlus,
   IconFrame,
   IconLayoutRows,
   IconLine,
@@ -77,6 +79,8 @@ import { FrameTypeList } from "./FrameTypeMenu";
 import { FLOW_INFO, FLOW_KINDS, type FlowKind, isFlowKind } from "./flow";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
+import { MindEditInput } from "./MindEditInput";
+import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
 import { SequenceText } from "./SequenceText";
@@ -270,6 +274,9 @@ export function PageCanvas({
   initial.current = { locked, dark, defaultStyle };
   // The scenario's text beside a selected sequence diagram.
   const [sequenceText, setSequenceText] = useState(false);
+  // The outline beside a selected mind map, and the toolbar's structure menu.
+  const [mindText, setMindText] = useState(false);
+  const [structureMenu, setStructureMenu] = useState(false);
   const [state, setState] = useState<EditorState>({
     tool: "select",
     shapeKind: "database",
@@ -277,6 +284,7 @@ export function PageCanvas({
     sheetType: "schema",
     sheetHover: null,
     deleteUsed: null,
+    mindEdit: null,
     selection: null,
     zoom: 1,
     editing: null,
@@ -629,6 +637,30 @@ export function PageCanvas({
             onClose={() => setSequenceText(false)}
           />
         )}
+        {mindText && state.selection?.mindmap && state.selection.ids.length === 1 && (
+          <SequenceText
+            key={state.selection.ids[0]}
+            title="Конспект · Markdown"
+            format="markdown"
+            text={state.selection.mindmap.text}
+            lines={state.selection.mindmap.lines}
+            picked={state.selection.mindmap.picked?.node.id ?? null}
+            readOnly={locked}
+            onChange={(text) => {
+              editorRef.current?.setMindOutline(text);
+              return [];
+            }}
+            onPick={(id) => id && editorRef.current?.selectMind(id)}
+            onClose={() => setMindText(false)}
+          />
+        )}
+        {state.mindEdit && (
+          <MindEditInput
+            key={state.mindEdit.item}
+            edit={state.mindEdit}
+            onDone={(text, then) => editorRef.current?.finishMindEdit(text, then)}
+          />
+        )}
         {state.deleteUsed && (
           <DeleteUsedDialog
             ask={state.deleteUsed}
@@ -750,7 +782,9 @@ export function PageCanvas({
           >
             {(state.sheetType === "er"
               ? ER_TOOLS
-              : state.sheetType === "flow" || state.sheetType === "sequence"
+              : state.sheetType === "flow" ||
+                  state.sheetType === "sequence" ||
+                  state.sheetType === "mindmap"
                 ? FLOW_TOOLS
                 : TOOLS
             ).map(({ tool, label, shortcut, icon }) =>
@@ -830,6 +864,67 @@ export function PageCanvas({
                 </Tooltip>
               ))}
           </ToggleGroup>
+          {state.sheetType === "mindmap" && (
+            <>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Узел"
+                      disabled={locked}
+                      onClick={() => editorRef.current?.addMindChild()}
+                    />
+                  }
+                >
+                  <Icon icon={IconCirclePlus} />
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  Узел <Kbd>Tab</Kbd>
+                </TooltipContent>
+              </Tooltip>
+              <Popover open={structureMenu} onOpenChange={setStructureMenu}>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <PopoverTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Структура ветки"
+                            disabled={locked}
+                          />
+                        }
+                      />
+                    }
+                  >
+                    <Icon icon={IconBinaryTree2} />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Структура ветки</TooltipContent>
+                </Tooltip>
+                <PopoverContent side="top" sideOffset={10} className="w-64 gap-0 p-1.5">
+                  {MIND_LAYOUTS.map((layout) => (
+                    <button
+                      key={layout}
+                      type="button"
+                      className="flex w-full flex-col items-start rounded-md px-2.5 py-1.5 text-left hover:bg-muted"
+                      onClick={() => {
+                        editorRef.current?.setMindLayout(layout);
+                        setStructureMenu(false);
+                      }}
+                    >
+                      <span className="font-medium text-sm">{MIND_LAYOUT_INFO[layout].name}</span>
+                      <span className="text-muted-foreground text-xs">
+                        {MIND_LAYOUT_INFO[layout].hint}
+                      </span>
+                    </button>
+                  ))}
+                </PopoverContent>
+              </Popover>
+            </>
+          )}
           {state.sheetType === "sequence" &&
             SEQUENCE_ACTIONS.map((action) => (
               <Tooltip key={action.key}>
@@ -1134,6 +1229,21 @@ export function PageCanvas({
                   ...state.selection.flowStep,
                   onKind: (kind) => editorRef.current?.setFlowKind(kind),
                   onLane: (index) => editorRef.current?.moveToLane(index),
+                }
+              : undefined
+          }
+          mindmap={
+            state.selection?.mindmap && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.mindmap,
+                  textOpen: mindText,
+                  onText: setMindText,
+                  onLayout: (layout) => editorRef.current?.setMindLayout(layout),
+                  onNode: (item, patch) => editorRef.current?.setMindNode(item, patch),
+                  onAddChild: () => editorRef.current?.addMindChild(),
+                  onMove: (by) => editorRef.current?.moveMind(by),
+                  onOutdent: () => editorRef.current?.outdentMind(),
+                  onRemove: () => editorRef.current?.removeMind(),
                 }
               : undefined
           }

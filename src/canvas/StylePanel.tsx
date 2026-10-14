@@ -6,6 +6,7 @@ import {
   IconArrowsLeftRight,
   IconArrowsVertical,
   IconArrowUp,
+  IconBinaryTree2,
   IconCategory,
   IconChevronDown,
   IconChevronUp,
@@ -106,6 +107,7 @@ import type { CanvasNode, Side } from "./geometry";
 import type { LanesSettings } from "./lanes";
 import type { LegendRow, LegendSettings } from "./legend";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
+import { type MindmapPanelProps, MindmapSections } from "./MindmapPanel";
 import { type SequencePanelProps, SequenceSections } from "./SequencePanel";
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
@@ -263,6 +265,7 @@ const TITLES: Record<StyleTarget, string> = {
   lanes: "Дорожки",
   table: "Таблица",
   sequence: "Последовательность",
+  mindmap: "Карта мыслей",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -282,6 +285,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   lanes: IconLayoutRows,
   table: IconTableColumn,
   sequence: IconArrowsLeftRight,
+  mindmap: IconBinaryTree2,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -477,6 +481,8 @@ export interface StylePanelProps {
   table?: TablePanel;
   // A sequence diagram is selected: its sections instead of the style ones.
   sequence?: SequencePanelProps;
+  // A mind map is selected: its sections instead of the style ones.
+  mindmap?: MindmapPanelProps;
   // A flowchart's step: its kind and lane, instead of the form.
   flowStep?: FlowStepPanel;
   // A reference to a block: which, and «Отвязать».
@@ -599,6 +605,7 @@ export function StylePanel({
   lanes,
   table,
   sequence,
+  mindmap,
   flowStep,
   refBlock,
   sheetLink,
@@ -776,6 +783,7 @@ export function StylePanel({
         {lanes && <LanesSection lanes={lanes} disabled={disabled} />}
         {table && <TableSections key={table.id} table={table} disabled={disabled} />}
         {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
+        {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
         {!sticker &&
           !legend &&
           !port &&
@@ -785,7 +793,8 @@ export function StylePanel({
           !zone &&
           !lanes &&
           !table &&
-          !sequence && (
+          !sequence &&
+          !mindmap && (
             <>
               {flowStep && <FlowStepSection step={flowStep} disabled={disabled} />}
               {form && !group && !flowStep && (

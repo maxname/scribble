@@ -1,5 +1,6 @@
 import {
   IconArrowsLeftRight,
+  IconBinaryTree2,
   IconCategory,
   IconChevronDown,
   IconChevronRight,
@@ -48,6 +49,7 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   lanes: IconLayoutRows,
   table: IconTableColumn,
   sequence: IconArrowsLeftRight,
+  mindmap: IconBinaryTree2,
 };
 
 // The outline rows of the page document, derived from it on every change

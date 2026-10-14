@@ -1,0 +1,284 @@
+import { IconArrowDown, IconArrowUp, IconListTree, IconTrash } from "@tabler/icons-react";
+import { Icon } from "@/components/icon";
+import { Button } from "@/components/ui/button";
+import {
+  countNodes,
+  MIND_COLOR_INFO,
+  MIND_COLORS,
+  MIND_LAYOUT_INFO,
+  MIND_LAYOUTS,
+  type MindColor,
+  type MindLayout,
+  type MindmapSettings,
+  type MindNode,
+} from "./mindmap";
+import { ChoiceSelect, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
+
+export interface MindmapPanelProps {
+  settings: MindmapSettings;
+  picked: { node: MindNode; depth: number; parentLayout: MindLayout } | null;
+  sheets: readonly { frameId: string; label: string }[];
+  textOpen: boolean;
+  onText(open: boolean): void;
+  onLayout(layout: MindLayout | null): void;
+  onNode(
+    item: string,
+    patch: {
+      text?: string;
+      color?: MindColor | null;
+      layout?: MindLayout | null;
+      progress?: number | null;
+      priority?: 1 | 2 | 3 | null;
+      done?: boolean;
+      note?: string;
+      link?: string | null;
+      collapsed?: boolean;
+    },
+  ): void;
+  onAddChild(): void;
+  onMove(by: -1 | 1): void;
+  onOutdent(): void;
+  onRemove(): void;
+}
+
+const LAYOUT_ITEMS = MIND_LAYOUTS.map((layout) => ({
+  value: layout,
+  label: MIND_LAYOUT_INFO[layout].name,
+}));
+
+// The panel of a mind map: the map's structure and the outline, then the
+// picked node — its words, branch colour, own structure, marks and place.
+export function MindmapSections({
+  panel,
+  disabled,
+}: {
+  panel: MindmapPanelProps;
+  disabled: boolean;
+}) {
+  const { settings, picked } = panel;
+  const root = settings.root;
+  const node = picked?.node;
+  const isRoot = node?.id === root.id;
+  return (
+    <>
+      <Section title="Карта" aside={`${countNodes(root) + 1} узлов`}>
+        <ChoiceSelect
+          label="Структура"
+          showLabel
+          items={LAYOUT_ITEMS}
+          value={root.layout ?? "mindmap"}
+          disabled={disabled}
+          onChange={(layout) => panel.onNode(root.id, { layout })}
+        />
+        <span className="text-[11.5px] text-muted-foreground leading-snug">
+          {MIND_LAYOUT_INFO[root.layout ?? "mindmap"].hint}. Данные не меняются — меняется только
+          рисунок.
+        </span>
+        <Button
+          variant={panel.textOpen ? "secondary" : "outline"}
+          className="w-full"
+          onClick={() => panel.onText(!panel.textOpen)}
+        >
+          <Icon icon={IconListTree} data-icon="inline-start" />
+          {panel.textOpen ? "Скрыть конспект" : "Карта + конспект"}
+        </Button>
+        <span className="text-[11.5px] text-muted-foreground leading-snug">
+          Tab — дочерний, Enter — соседний, Space — свернуть, ⌥↑↓ — переставить, ⇧Tab — на уровень
+          выше. Ветку можно перетащить к новому родителю.
+        </span>
+      </Section>
+
+      {node && picked && (
+        <Section
+          title={isRoot ? "Центр" : "Узел"}
+          aside={isRoot ? undefined : `уровень ${picked.depth}`}
+        >
+          <TextField
+            key={`${node.id}-text`}
+            label="Текст"
+            value={node.text}
+            disabled={disabled}
+            onCommit={(text) => panel.onNode(node.id, { text })}
+          />
+          {!isRoot && (
+            <>
+              <div className="flex items-center gap-2">
+                <span className="w-18 shrink-0 text-muted-foreground text-xs">Цвет</span>
+                <div className="flex flex-1 flex-wrap gap-1">
+                  {MIND_COLORS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      aria-label={MIND_COLOR_INFO[color].name}
+                      aria-pressed={node.color === color}
+                      disabled={disabled}
+                      onClick={() =>
+                        panel.onNode(node.id, { color: node.color === color ? null : color })
+                      }
+                      className="size-6 rounded-full border-2 outline-none aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
+                      style={{
+                        background: MIND_COLOR_INFO[color].fill,
+                        borderColor: MIND_COLOR_INFO[color].line,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <ChoiceSelect
+                label="Структура ветки"
+                showLabel
+                items={
+                  [
+                    {
+                      value: "inherit",
+                      label: `Как у родителя — ${MIND_LAYOUT_INFO[picked.parentLayout].name.toLowerCase()}`,
+                    },
+                    ...LAYOUT_ITEMS.filter(
+                      (item) => item.value !== "mindmap" && item.value !== "ishikawa",
+                    ),
+                  ] as { value: string; label: string }[]
+                }
+                value={node.layout ?? ("inherit" as string)}
+                disabled={disabled}
+                onChange={(value) =>
+                  panel.onNode(node.id, {
+                    layout: value === "inherit" ? null : (value as MindLayout),
+                  })
+                }
+              />
+            </>
+          )}
+        </Section>
+      )}
+
+      {node && picked && (
+        <Section title="Метки">
+          <div className="flex items-center gap-2">
+            <span className="w-18 shrink-0 text-muted-foreground text-xs">Прогресс</span>
+            <Segmented
+              label="Прогресс"
+              className="min-w-0 flex-1"
+              value={[node.progress === undefined ? "none" : String(node.progress)]}
+              disabled={disabled}
+              onChange={([value]) =>
+                value &&
+                panel.onNode(node.id, { progress: value === "none" ? null : Number(value) })
+              }
+              items={["none", "25", "50", "75", "100"].map((value) => ({
+                value,
+                label: value === "none" ? "Без прогресса" : `${value}%`,
+                content: <span className="text-[11px]">{value === "none" ? "—" : value}</span>,
+              }))}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="w-18 shrink-0 text-muted-foreground text-xs">Приоритет</span>
+            <Segmented
+              label="Приоритет"
+              className="min-w-0 flex-1"
+              value={[node.priority ? String(node.priority) : "none"]}
+              disabled={disabled}
+              onChange={([value]) =>
+                value &&
+                panel.onNode(node.id, {
+                  priority: value === "none" ? null : (Number(value) as 1 | 2 | 3),
+                })
+              }
+              items={["none", "1", "2", "3"].map((value) => ({
+                value,
+                label: value === "none" ? "Без приоритета" : `Приоритет ${value}`,
+                content: <span className="text-xs">{value === "none" ? "—" : `!${value}`}</span>,
+              }))}
+            />
+          </div>
+          <SwitchRow
+            label="Готово"
+            checked={!!node.done}
+            disabled={disabled}
+            onChange={(done) => panel.onNode(node.id, { done })}
+          />
+          <TextField
+            key={`${node.id}-note`}
+            label="Заметка"
+            value={node.note ?? ""}
+            placeholder="Необязательно"
+            disabled={disabled}
+            onCommit={(note) => panel.onNode(node.id, { note })}
+          />
+          <ChoiceSelect
+            label="Ссылка на лист"
+            showLabel
+            items={[
+              { value: "none", label: "Нет" },
+              ...panel.sheets.map((sheet) => ({ value: sheet.frameId, label: sheet.label })),
+            ]}
+            value={node.link?.frame ?? "none"}
+            disabled={disabled}
+            onChange={(link) => panel.onNode(node.id, { link: link === "none" ? null : link })}
+          />
+          {node.children.length > 0 && (
+            <SwitchRow
+              label={`Свернуть · внутри ${countNodes(node)}`}
+              checked={!!node.collapsed}
+              disabled={disabled}
+              onChange={(collapsed) => panel.onNode(node.id, { collapsed })}
+            />
+          )}
+        </Section>
+      )}
+
+      {node && picked && (
+        <Section title="Место">
+          <Button
+            variant="outline"
+            className="w-full"
+            disabled={disabled}
+            onClick={panel.onAddChild}
+          >
+            Добавить дочерний{" "}
+            <span className="ml-auto font-mono text-muted-foreground text-xs">Tab</span>
+          </Button>
+          {!isRoot && (
+            <div className="flex gap-1">
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Выше"
+                disabled={disabled}
+                onClick={() => panel.onMove(-1)}
+              >
+                <Icon icon={IconArrowUp} />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Ниже"
+                disabled={disabled}
+                onClick={() => panel.onMove(1)}
+              >
+                <Icon icon={IconArrowDown} />
+              </Button>
+              <Button
+                variant="outline"
+                className="flex-1 px-2"
+                disabled={disabled || picked.depth < 2}
+                onClick={panel.onOutdent}
+              >
+                Уровень выше
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Удалить ветку"
+                disabled={disabled}
+                onClick={panel.onRemove}
+              >
+                <Icon icon={IconTrash} />
+              </Button>
+            </div>
+          )}
+        </Section>
+      )}
+    </>
+  );
+}

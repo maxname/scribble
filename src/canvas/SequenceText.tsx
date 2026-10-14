@@ -9,6 +9,8 @@ import type { TextError } from "./sequence-text";
 // (when it has no errors — they are marked on their lines), the caret's line
 // picks its message on the canvas and the picked message tints its line.
 export function SequenceText({
+  title = "Текст · Mermaid",
+  format = "mermaid",
   text,
   lines,
   picked,
@@ -22,8 +24,11 @@ export function SequenceText({
   lines: Readonly<Record<string, number>>;
   picked: string | null;
   readOnly: boolean;
+  title?: string;
+  format?: "mermaid" | "markdown";
   onChange(text: string): TextError[];
-  onImport(text: string): TextError[];
+  // A PlantUML import (sequence diagrams only).
+  onImport?(text: string): TextError[];
   onPick(id: string | null): void;
   onClose(): void;
 }) {
@@ -41,11 +46,9 @@ export function SequenceText({
   return (
     <div className="absolute top-3 left-3 z-10 flex h-[min(560px,calc(100%-96px))] w-[380px] flex-col gap-2 rounded-[14px] border bg-card p-3 shadow-float">
       <div className="flex items-center gap-2">
-        <span className="font-semibold text-sm">
-          {importing ? "Импорт PlantUML" : "Текст · Mermaid"}
-        </span>
+        <span className="font-semibold text-sm">{importing ? "Импорт PlantUML" : title}</span>
         <div className="ml-auto flex items-center gap-1">
-          {!readOnly && (
+          {!readOnly && onImport && (
             <Button
               variant={importing ? "secondary" : "ghost"}
               size="sm"
@@ -66,7 +69,7 @@ export function SequenceText({
       </div>
       <CodeEditor
         value={draft}
-        format={importing ? "plantuml" : "mermaid"}
+        format={importing ? "plantuml" : format}
         errorLines={new Set(errors.map((error) => error.line))}
         activeLine={importing ? undefined : active}
         onCaretLine={(line) => !importing && onPick(byLine.get(line) ?? null)}
@@ -86,7 +89,7 @@ export function SequenceText({
         <Button
           disabled={readOnly}
           onClick={() => {
-            const found = onImport(draft);
+            const found = onImport?.(draft) ?? [];
             setErrors(found);
             if (found.length === 0) {
               setImporting(false);

@@ -24,6 +24,7 @@ export function textBox(node: ShapeNode): Box {
     case "steps":
     case "table":
     case "sequence":
+    case "mindmap":
       // Drawn from their rows and fields, no label of their own.
       return node;
     case "rect":

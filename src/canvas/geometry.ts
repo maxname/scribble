@@ -8,6 +8,7 @@ import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
 import type { LegendSettings } from "./legend";
+import type { MindmapSettings } from "./mindmap";
 import type { SequenceSettings } from "./sequence";
 import type { ShapeKind } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
@@ -48,7 +49,8 @@ export type ShapeType =
   | "zone"
   | "lanes"
   | "table"
-  | "sequence";
+  | "sequence"
+  | "mindmap";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -94,6 +96,9 @@ export interface ShapeNode extends Box {
   // Sequence diagrams (type "sequence"): participants and the scenario
   // (sequence.ts); laid out from their order.
   sequence?: SequenceSettings;
+  // Mind maps (type "mindmap"): the tree of ideas (mindmap.ts), laid out
+  // by its structure.
+  mindmap?: MindmapSettings;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).
@@ -293,6 +298,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "callout":
     case "table":
     case "sequence":
+    case "mindmap":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&

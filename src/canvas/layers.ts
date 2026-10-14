@@ -42,6 +42,7 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   lanes: "Дорожки",
   table: "Таблица",
   sequence: "Последовательность",
+  mindmap: "Карта мыслей",
 };
 
 // A node's name: the first line of its label, else its type.

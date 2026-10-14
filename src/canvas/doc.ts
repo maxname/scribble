@@ -20,6 +20,7 @@ import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { parseIconLooks } from "./icon-look";
 import { parseLanes } from "./lanes";
 import { parseLegend } from "./legend";
+import { parseMindmap } from "./mindmap";
 import { MAX_BENDS } from "./polyline";
 import { parseRef } from "./refs";
 import { parseRich, type RichParagraph } from "./rich-text";
@@ -235,7 +236,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "zone" ||
     type === "lanes" ||
     type === "table" ||
-    type === "sequence"
+    type === "sequence" ||
+    type === "mindmap"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -268,7 +270,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       type === "zone" ||
       type === "lanes" ||
       type === "table" ||
-      type === "sequence"
+      type === "sequence" ||
+      type === "mindmap"
     ) {
       return {
         id,
@@ -285,6 +288,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
         ...(type === "table" && { table: parseTable(get("table")) }),
         ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
+        ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

@@ -44,7 +44,7 @@ export const FRAME_TYPE_INFO: Record<FrameType, FrameTypeInfo> = {
     hint: "узлы от центра, 7 структур",
     tint: { bg: "#e3f2ea", fg: "#14532d" },
     icon: "M11 10h2a2 2 0 0 1 0 4h-2a2 2 0 0 1 0-4zM9 12C6 12 6 6 3 6M9 12C6 12 6 18 3 18M15 12c3 0 3-6 6-6M15 12c3 0 3 6 6 6",
-    ready: false,
+    ready: true,
   },
   flow: {
     id: "flow",
