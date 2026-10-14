@@ -841,8 +841,18 @@ export class CanvasEditor {
   // What the agent's last edits added or changed, outlined in green until
   // the next action.
   private marks = new Map<string, AgentMark>();
-  // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
-  private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
+  // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable
+  // panel. Resized in the next frame, right before it is drawn (a canvas is
+  // blank once resized), what comes into view included.
+  private resized = false;
+  private readonly resizeObserver = new ResizeObserver(() => {
+    this.resized = true;
+    this.requestFrame();
+  });
+  // The canvas is drawn on demand (no ticker): at most once a frame, after
+  // something on it changed. Then the overlays following it are told.
+  private frameRequest = 0;
+  private readonly frameListeners = new Set<() => void>();
 
   private readonly host: HTMLElement;
   private readonly doc: Y.Doc;
@@ -866,12 +876,16 @@ export class CanvasEditor {
       resolution: window.devicePixelRatio || 1,
       // The canvas tone and dot grid are CSS on the host (paintBackground).
       backgroundAlpha: 0,
+      // Drawn on demand (requestFrame), not on every frame while idle.
+      autoStart: false,
     });
     if (this.destroyed) {
       this.app.destroy(true, { children: true });
       return;
     }
     this.ready = true;
+    // A restored GL context starts out blank: drawn again.
+    this.app.renderer.runners.contextChange.add({ contextChange: () => this.requestFrame() });
     const canvas = this.app.canvas;
     canvas.style.display = "block";
     canvas.style.touchAction = "none";
@@ -966,6 +980,38 @@ export class CanvasEditor {
     this.render();
   };
 
+  // Draws the canvas in the next animation frame (once, however many
+  // changes come before it).
+  private requestFrame(): void {
+    if (this.frameRequest || !this.ready || this.destroyed) {
+      return;
+    }
+    this.frameRequest = requestAnimationFrame(() => {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.resized) {
+        this.resized = false;
+        this.app.renderer.resize(this.host.clientWidth, this.host.clientHeight);
+        this.render(); // part of this frame (it is still pending)
+      }
+      this.frameRequest = 0;
+      this.app.render();
+      for (const listener of this.frameListeners) {
+        listener();
+      }
+    });
+  }
+
+  // Calls `listener` after each frame drawn (the camera or the content may
+  // have moved): overlays on the canvas follow it without polling.
+  onFrame(listener: () => void): () => void {
+    this.frameListeners.add(listener);
+    return () => {
+      this.frameListeners.delete(listener);
+    };
+  }
+
   // Tells the page where the view is, once it has settled (redraws that do
   // not move it don't put that off).
   private scheduleCameraReport(): void {
@@ -996,6 +1042,8 @@ export class CanvasEditor {
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
     }
+    cancelAnimationFrame(this.frameRequest);
+    this.frameListeners.clear();
     this.setAwareness(null, null);
     this.images?.destroy();
     this.stopObserving?.();
@@ -1557,6 +1605,7 @@ export class CanvasEditor {
     }
     this.renderAgents(states);
     this.updateAgentLocks();
+    this.requestFrame();
   };
 
   // Each agent at work: a dashed box round its area with «Агент · …» on a
@@ -4968,6 +5017,7 @@ export class CanvasEditor {
     this.renderSelection();
     this.renderAgentMarks();
     this.positionTextarea();
+    this.requestFrame();
   }
 
   // --- clipboard ---
@@ -6929,6 +6979,7 @@ export class CanvasEditor {
   private cancelInteraction(): void {
     this.interaction = { kind: "idle" };
     this.preview.root.visible = false;
+    this.requestFrame();
   }
 
   // --- input ---
