@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { leaveGuard } from "./leave-guard";
+import { type SavePill, saveTracker } from "./save-status";
 
 export type CollabStatus = "connecting" | "synced" | "unauthorized" | "disconnected";
 
@@ -13,6 +15,10 @@ interface CollabState {
   readOnly: boolean;
   // Presence (who is here, cursors); read-only connections share it too.
   awareness: Awareness | null;
+  // Whether my changes reached the server, for a status pill (save-status.ts):
+  // «saving» when they wait over a second, «saved» for a moment after that,
+  // «unsaved» when the connection is lost before they are in, else null.
+  save: SavePill;
 }
 
 const INITIAL: CollabState = {
@@ -20,6 +26,7 @@ const INITIAL: CollabState = {
   status: "connecting",
   readOnly: false,
   awareness: null,
+  save: null,
 };
 
 // Opens a shared Yjs document (`page:<id>` / `component:<id>`, or the
@@ -27,6 +34,7 @@ const INITIAL: CollabState = {
 // Hocuspocus server, authenticating with the current OIDC access token. The
 // server re-authorizes on reconnect (it drops connections after permission
 // changes) and on token sync, which is sent whenever the token is renewed.
+// While my changes are not saved, closing or reloading the tab asks first.
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -51,25 +59,68 @@ export function useCollabDoc(name: string, url: string): CollabState {
       setState((current) => (current.doc === doc ? { ...current, ...patch } : current));
     setState({ ...INITIAL, doc });
 
+    // My changes wait for the server's acknowledgement: the provider counts
+    // them, with the sync handshake (nothing of mine to save on its own),
+    // down to 0 once everything is in. Read-only connections never save.
+    // This runs on every keystroke and drag step, so React hears only of
+    // pill changes.
+    let mine = false;
+    let readOnly = false;
+    let closed = false;
+    let release: (() => void) | undefined;
+    const saves = saveTracker((save) => update({ save }));
+    const unsynced = (count: number) => {
+      if (closed) return;
+      if (count === 0) mine = false;
+      const pending = mine && !readOnly ? count : 0;
+      if (pending > 0) {
+        release ??= leaveGuard?.hold();
+      } else {
+        release?.();
+        release = undefined;
+      }
+      saves.set({ unsynced: pending });
+    };
+    const online = (status: CollabStatus) => {
+      update({ status });
+      if (!closed) saves.set({ online: status === "synced" });
+    };
+
     const provider = new HocuspocusProvider({
       url,
       name,
       document: doc,
       token: () => tokenRef.current ?? "",
-      onAuthenticated: ({ scope }) => update({ readOnly: scope === "readonly" }),
-      onSynced: () => update({ status: "synced" }),
-      onAuthenticationFailed: () => update({ status: "unauthorized" }),
-      onDisconnect: () => update({ status: "disconnected" }),
+      onAuthenticated: ({ scope }) => {
+        readOnly = scope === "readonly";
+        update({ readOnly });
+      },
+      onSynced: () => online("synced"),
+      onAuthenticationFailed: () => online("unauthorized"),
+      onDisconnect: () => online("disconnected"),
       onStatus: ({ status }) => {
         if (status === "connecting") {
-          update({ status: "connecting" });
+          online("connecting");
         }
       },
+      onUnsyncedChanges: ({ number }) => unsynced(number),
     });
     providerRef.current = provider;
     update({ awareness: provider.awareness });
+    // After the provider's own listener, which has counted the change.
+    const onUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin === provider) return;
+      mine = true;
+      unsynced(provider.unsyncedChanges);
+    };
+    doc.on("update", onUpdate);
 
     return () => {
+      // Closing (another page, the tab): the guard and the pill go with it.
+      closed = true;
+      doc.off("update", onUpdate);
+      saves.stop();
+      release?.();
       providerRef.current = null;
       provider.destroy();
       doc.destroy();
