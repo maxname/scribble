@@ -15,6 +15,8 @@ const CODE_MESSAGES: Record<string, string> = {
   bad_file: "Файл повреждён или создан в несовместимой версии scribble.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
   too_large: "Файл больше 512 КБ.",
+  // The server's default cap on request bodies (server/api/app.ts).
+  body_too_large: "Слишком большой запрос: сервер принимает не больше 1 МБ.",
   user_not_found:
     "Пользователь с таким email не зарегистрирован. Ему нужно хотя бы раз войти в scribble.",
   internal: "Внутренняя ошибка сервера. Попробуйте позже.",

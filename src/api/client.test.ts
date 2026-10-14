@@ -116,6 +116,12 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains the request body limit", () => {
+    expect(localizeApiError(413, "body_too_large", "request body is larger than 1 MB")).toBe(
+      "Слишком большой запрос: сервер принимает не больше 1 МБ.",
+    );
+  });
+
   it("names what was not found", () => {
     expect(localizeApiError(404, "not_found", "page not found")).toBe("Страница не найдена.");
     expect(localizeApiError(404, "not_found", "route not found")).toBe("Не найдено.");

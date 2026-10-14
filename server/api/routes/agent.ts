@@ -29,6 +29,8 @@ export interface AgentDeps {
 }
 
 // Attached files make requests and saved conversations large.
+export const AGENT_BODY_LIMIT = 16 * 1024 * 1024;
+
 const limit = (maxSize: number) =>
   bodyLimit({
     maxSize,
@@ -50,7 +52,7 @@ export function registerAgentRoutes(
 
   // Answers about a page. The response streams NDJSON: {delta} pieces of the
   // answer, then {done} or {error}. Closing the request stops the model.
-  app.post("/api/projects/:pid/pages/:id/agent", limit(16 * 1024 * 1024), async (c) => {
+  app.post("/api/projects/:pid/pages/:id/agent", limit(AGENT_BODY_LIMIT), async (c) => {
     const projectId = pathId(c, "pid", "project");
     const pageId = pathId(c, "id", "page");
     const role = await requireRole(c, store, projectId, "agent:ask");
@@ -138,7 +140,7 @@ export function registerAgentRoutes(
 
   app.put(
     "/api/projects/:pid/pages/:id/agent/conversations/:cid",
-    limit(16 * 1024 * 1024),
+    limit(AGENT_BODY_LIMIT),
     async (c) => {
       const { projectId, userId } = await projectOf(c);
       const pageId = pathId(c, "id", "page");
