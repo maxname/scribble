@@ -93,6 +93,8 @@ export function ResultCard({
   const live = message.decision === "applied" || message.decision === "partial";
   const undoable = canEdit && live && canRollBack(message.id);
   const by = me?.name ?? "Вы";
+  // What the last rollback had to leave («… не тронул: его изменили после ответа»).
+  const leftNote = message.lastRollback ? rollbackNote(message.lastRollback) : null;
   const status =
     message.decision === "rolledback"
       ? "Откачено"
@@ -176,10 +178,8 @@ export function ResultCard({
             Пропущено правок: {proposal.skipped}
           </div>
         )}
-        {message.lastRollback && rollbackNote(message.lastRollback) && (
-          <div className="px-1.5 py-1 text-[12px] text-warning leading-snug">
-            {rollbackNote(message.lastRollback)}
-          </div>
+        {leftNote && (
+          <div className="px-1.5 py-1 text-[12px] text-warning leading-snug">{leftNote}</div>
         )}
         {message.decision === "rolledback" && message.rollback && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">

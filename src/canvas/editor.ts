@@ -1077,6 +1077,7 @@ export class CanvasEditor {
   // what others changed since stays (src/agent/edits.ts). Null for viewers.
   rollbackAgentEdits(records: readonly EditRecord[]): RollbackResult | null {
     if (this.options.readOnly || !this.history) return null;
+    if (records.length === 0) return { reverted: [], conflicts: [], left: [] };
     this.history.step();
     const result = rollbackEdits(this.doc, records);
     for (const record of records) for (const change of record.changes) this.marks.delete(change.id);
