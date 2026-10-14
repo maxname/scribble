@@ -1,7 +1,7 @@
 // The REST API as a test user: arranging and checking data without the UI.
 
 import type { APIRequestContext } from "@playwright/test";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { MemberRecord } from "../../server/db/members.ts";
 import type { PageRecord } from "../../server/db/pages.ts";
 import type { ProjectRecord } from "../../server/db/projects.ts";
@@ -96,6 +96,62 @@ export class ApiClient {
     if (status !== 204 && status !== 404) {
       throw new ApiError(status, undefined, `DELETE /projects/${projectId}: ${status}`);
     }
+  }
+
+  // A new project from a .scribble file holding `pages` (their nodes as the
+  // page document stores them), as «Импорт» on Home makes one; its id.
+  async importProject(
+    name: string,
+    pages: { name: string; nodes: StoredNode[] }[],
+  ): Promise<string> {
+    const files: Record<string, Uint8Array> = {
+      "manifest.json": strToU8(
+        JSON.stringify({
+          format: "scribble",
+          version: 1,
+          exportedAt: "",
+          project: { name },
+          pages: pages.map((page, index) => ({ name: page.name, file: `pages/${index + 1}.json` })),
+          assets: [],
+          presets: [],
+          colors: [],
+        }),
+      ),
+    };
+    for (const [index, page] of pages.entries()) {
+      files[`pages/${index + 1}.json`] = strToU8(JSON.stringify({ nodes: page.nodes }));
+    }
+    const path = `/projects/import?name=${encodeURIComponent(name)}`;
+    const data = Buffer.from(zipSync(files));
+    const post = async () =>
+      this.request.post(`${API_URL}${path}`, {
+        headers: {
+          Authorization: `Bearer ${await accessToken(this.user)}`,
+          "Content-Type": "application/zip",
+        },
+        data,
+      });
+    // Only a couple of imports and exports run at once (429 `busy` past
+    // them): parallel tests wait their turn.
+    let response = await post();
+    for (let attempt = 1; response.status() === 429 && attempt <= BUSY_RETRIES; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      response = await post();
+    }
+    // NDJSON progress, ending with {done, projectId} (or {error}).
+    const text = await response.text();
+    const last = JSON.parse(text.trim().split("\n").at(-1) || "null") as {
+      done?: boolean;
+      projectId?: string;
+    } | null;
+    if (!response.ok() || !last?.done || !last.projectId) {
+      throw new ApiError(
+        response.status(),
+        undefined,
+        `POST ${path} as ${this.user}: ${response.status()} ${text.slice(0, 200)}`,
+      );
+    }
+    return last.projectId;
   }
 
   listPages(projectId: string): Promise<PageRecord[]> {

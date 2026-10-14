@@ -1,0 +1,631 @@
+// Starting to edit a label without typing, and leaving it, moves nothing on
+// screen: the field typing the words takes their place exactly — a block's
+// text (plain, bold, inline code, lists, a long word), a line's label, a
+// frame's name, a mind map's centre and short branches on both sides — at
+// 50, 100 and 200 % (editor.ts positionTextarea, MindEditInput.tsx,
+// label-layout.ts). The canvas draws the words with Pixi, out of the DOM, so
+// they are compared on screen: the words as drawn («view»), the field over
+// them («field»), and the field with its words made clear («blank»: what is
+// left). Each one's ink — where it differs from the blank — must take the
+// same box within a pixel (two below 100 %), the field itself paints
+// nothing and takes the label's metrics (checked on it), and after leaving
+// the canvas draws what it did. Then: an editor taken down mid-edit goes
+// cleanly.
+
+import type { Locator, Page, WebSocketRoute } from "@playwright/test";
+import { DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
+import { layoutMindmap, parseMindmap } from "../src/canvas/mindmap.ts";
+import type { StoredNode } from "./support/api.ts";
+import { openPage } from "./support/canvas.ts";
+import { isCollabSocket } from "./support/collab.ts";
+import { expect, test } from "./support/fixtures.ts";
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface Box extends Point {
+  width: number;
+  height: number;
+}
+
+// The canvas' view: a world point p shows at p × zoom + (x, y) in the
+// canvas host (screen px). A new page's view (editor.ts).
+interface View extends Point {
+  zoom: number;
+}
+const START: View = { x: 64, y: 64, zoom: 1 };
+
+const ZOOMS = [1, 0.5, 2];
+// A pixel is ink where a channel differs from the blank by more than this:
+// the cores of letters, not their soft edges, the faint canvas dots or the
+// edge of a code patch (their middle weighs in from a third of it).
+const INK = 96;
+// How far the words' middle may move (screen px), and their edges: both put
+// the words on the same baseline, but the browser then draws each line on
+// whole pixels (its box rounded, the baseline in it rounded down: up to a
+// pixel higher), and the canvas from a texture that may sit between pixels
+// (a pixel softer), so an edge may come out a pixel further either way.
+const CENTRE = 1.25;
+const EDGES = 2;
+
+// What the field's words are hidden with for «blank» (their decorations,
+// list markers and task boxes too; patches behind code stay).
+const CLEAR_WORDS = `
+  .rich-editor, .rich-editor *, .rich-editor *::before,
+  textarea, input[aria-label="Текст узла"] {
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+    text-decoration-color: transparent !important;
+    border-color: transparent !important;
+  }`;
+
+interface Case {
+  title: string;
+  // The page's nodes; built in the browser when they depend on its fonts.
+  nodes: StoredNode[] | ((page: Page) => Promise<StoredNode[]>);
+  // What the view zooms about (world px): it stays put on screen.
+  focus: Point;
+  // The part of the screen compared (screen px) for a view of the nodes.
+  region(view: View, nodes: StoredNode[]): Box;
+  // Where a press reaches it (world px).
+  at: Point;
+  // A block is edited from unselected (a double-click); a line, a frame and
+  // a mind map node are picked first, then a key starts editing.
+  start: "dblclick" | "Enter" | "F2";
+  // Leaving: Escape; a mind map node is kept with Enter (unchanged).
+  leave: "Escape" | "Enter";
+  // The field's own checks at a zoom.
+  check?(field: Locator, view: View): Promise<void>;
+}
+
+const screen = (view: View, p: Point): Point => ({
+  x: p.x * view.zoom + view.x,
+  y: p.y * view.zoom + view.y,
+});
+
+const screenBox = (view: View, box: Box, inset = 0): Box => {
+  const at = screen(view, box);
+  return {
+    x: at.x + inset,
+    y: at.y + inset,
+    width: box.width * view.zoom - 2 * inset,
+    height: box.height * view.zoom - 2 * inset,
+  };
+};
+
+// A block: its words wrap in it 8 px in from its edges (text.ts).
+const BLOCK = { x: 64, y: 96 };
+function blockCase(
+  title: string,
+  size: { width: number; height: number },
+  fields: Omit<StoredNode, "id" | "type">,
+  check?: Case["check"],
+): Case {
+  const box = { ...BLOCK, ...size };
+  return {
+    title,
+    nodes: [{ id: "block", type: "rect", ...box, ...fields }],
+    focus: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    // Inside its outline (the editing ring is outside).
+    region: (view, nodes) => screenBox(view, nodes[0] as Box, 3),
+    at: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    start: "dblclick",
+    leave: "Escape",
+    check,
+  };
+}
+
+// A horizontal line; its label sits on its middle.
+function lineCase(title: string, fields: Omit<StoredNode, "id" | "type">, lines: number): Case {
+  const [x1, x2, y] = [64, 448, 160];
+  const middle = { x: (x1 + x2) / 2, y };
+  return {
+    title,
+    nodes: [{ id: "line", type: "line", x1, y1: y, x2, y2: y, ...fields }],
+    focus: middle,
+    // Narrower than the 200 px the label wraps at, not reaching the ends.
+    region: (view) =>
+      screenBox(view, { x: middle.x - 70, y: middle.y - 40, width: 140, height: 80 }),
+    at: { x: x1 + (x2 - x1) / 4, y },
+    start: "Enter",
+    leave: "Escape",
+    async check(field, view) {
+      // As tall as its lines (1.25 or the label's own line height), not two
+      // rows of the browser's default.
+      const fontSize = 14;
+      const lineHeight = (fields.lineHeight as number | undefined) ?? 1.25;
+      const box = await field.boundingBox();
+      expect(box?.height).toBeCloseTo(lines * fontSize * lineHeight * view.zoom, 0);
+      expect(await field.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+    },
+  };
+}
+
+const FRAME = { x: 64, y: 128, width: 320, height: 160 };
+
+// A mind map: the centre, a pill to each side, short words under each.
+const MIND_ROOT = {
+  id: "root",
+  text: "Тема",
+  children: [
+    {
+      id: "goals",
+      text: "Цели",
+      children: [
+        { id: "goal", text: "Цели", children: [{ id: "aim", text: "Срок", children: [] }] },
+      ],
+    },
+    { id: "risks", text: "Риски", children: [{ id: "risk", text: "Цели", children: [] }] },
+  ],
+};
+const MIND_AT = { x: 96, y: 96 };
+const mindLayout = layoutMindmap(parseMindmap({ root: MIND_ROOT }), MIND_AT);
+const mindNodes: StoredNode[] = [
+  {
+    id: "frame",
+    type: "frame",
+    frameType: "mindmap",
+    text: "Карта",
+    x: MIND_AT.x - 32,
+    y: MIND_AT.y - 32,
+    width: mindLayout.width + 64,
+    height: mindLayout.height + 64,
+  },
+  {
+    id: "map",
+    type: "mindmap",
+    parent: "frame",
+    ...MIND_AT,
+    width: mindLayout.width,
+    height: mindLayout.height,
+    mindmap: { root: MIND_ROOT },
+  },
+];
+
+// `weight`: the words' weight on the canvas (render-mindmap.ts).
+function mindCase(title: string, item: string, weight: string, side?: 1 | -1): Case {
+  const laid = mindLayout.nodes.find(
+    (node) => node.node.id === item && (side === undefined || node.side === side),
+  );
+  if (!laid) throw new Error(`No ${item} in the mind map`);
+  const { box } = laid;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  return {
+    title,
+    nodes: mindNodes,
+    focus: centre,
+    // The node's box (its selection ring is outside).
+    region: (view) => screenBox(view, box),
+    at: centre,
+    start: "F2",
+    leave: "Enter",
+    async check(field, view) {
+      // Clear, in the canvas' weight, no wider than the node (short words
+      // are not widened).
+      const style = await field.evaluate((el) => {
+        const css = getComputedStyle(el);
+        return {
+          background: css.backgroundColor,
+          border: css.borderTopWidth,
+          weight: css.fontWeight,
+        };
+      });
+      expect(style).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", weight });
+      expect((await field.boundingBox())?.width).toBeLessThanOrEqual(box.width * view.zoom);
+    },
+  };
+}
+
+// The words' width in a font, as the canvas measures them.
+async function measure(page: Page, font: string, words: string[]): Promise<number[]> {
+  return page.evaluate(
+    async ({ font, words }) => {
+      await document.fonts.load(font);
+      const context = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+      context.font = font;
+      return words.map((text) => context.measureText(text).width);
+    },
+    { font, words },
+  );
+}
+
+const SANS = '"IBM Plex Sans Variable", sans-serif';
+
+const CASES: Case[] = [
+  blockCase(
+    "a block's two lines",
+    { width: 192, height: 96 },
+    {
+      text: "Текст блока\nВторая строка",
+    },
+  ),
+  {
+    // As wide as bold words are at 600 (the canvas' weight) and narrower
+    // than at 700: they stay on one line only if the field is semibold too.
+    ...blockCase("bold words at the wrap boundary", { width: 0, height: 64 }, {}, async (field) => {
+      expect(
+        await field
+          .locator("b")
+          .first()
+          .evaluate((el) => getComputedStyle(el).fontWeight),
+      ).toBe("600");
+    }),
+    async nodes(page) {
+      const words = "Жирный текст";
+      const [semibold = 0, ...pieces] = await measure(page, `600 14px ${SANS}`, [
+        words,
+        "Жирный",
+        " ",
+        "текст",
+      ]);
+      const [bold = 0] = await measure(page, `700 14px ${SANS}`, [words]);
+      const fits = Math.max(
+        semibold,
+        pieces.reduce((sum, w) => sum + w, 0),
+      );
+      expect(bold - fits, "bold must be wider than semibold").toBeGreaterThan(0.6);
+      const width = 16 + fits + (bold - fits) / 2;
+      return [
+        {
+          id: "block",
+          type: "rect",
+          ...BLOCK,
+          width,
+          height: 64,
+          text: words,
+          rich: [{ runs: [{ text: words, b: true }] }],
+        },
+      ];
+    },
+    // About 115 px wide.
+    focus: { x: BLOCK.x + 56, y: BLOCK.y + 32 },
+    at: { x: BLOCK.x + 56, y: BLOCK.y + 32 },
+  },
+  blockCase(
+    "inline code",
+    { width: 192, height: 96 },
+    {
+      text: "Сначала fetch(), затем json() и render() в конце",
+      rich: [
+        {
+          runs: [
+            { text: "Сначала " },
+            { text: "fetch()", code: true },
+            { text: ", затем " },
+            { text: "json()", code: true },
+            { text: " и " },
+            { text: "render()", code: true },
+            { text: " в конце" },
+          ],
+        },
+      ],
+    },
+    async (field, view) => {
+      // The patch reaches past the words without taking room.
+      const code = await field
+        .locator("code")
+        .first()
+        .evaluate((el) => {
+          const css = getComputedStyle(el);
+          return [css.paddingLeft, css.marginLeft].map((value) => Number.parseFloat(value));
+        });
+      expect(code[0]).toBeCloseTo(2 * view.zoom, 3);
+      expect((code[0] ?? 0) + (code[1] ?? 0)).toBeCloseTo(0, 3);
+    },
+  ),
+  blockCase(
+    "bullet and numbered lists",
+    { width: 192, height: 112 },
+    {
+      textAlign: "left",
+      text: "Первый пункт\nВторой\nШаг один\nШаг два",
+      rich: [
+        { list: "bullet", runs: [{ text: "Первый пункт" }] },
+        { list: "bullet", runs: [{ text: "Второй" }] },
+        { list: "number", runs: [{ text: "Шаг один" }] },
+        { list: "number", runs: [{ text: "Шаг два" }] },
+      ],
+    },
+  ),
+  blockCase(
+    "a word longer than the block",
+    { width: 128, height: 96 },
+    {
+      text: "Сверхдлиннаяаббревиатурабезпробелов",
+    },
+  ),
+  lineCase("a line's label", { text: "Метка" }, 1),
+  lineCase("a line's two-line label, line height 2", { text: "Первая\nВторая", lineHeight: 2 }, 2),
+  {
+    title: "a frame's name after its type icon",
+    nodes: [{ id: "frame", type: "frame", text: "Фрейм параметров", ...FRAME }],
+    focus: { x: FRAME.x, y: FRAME.y },
+    // The name above the frame, screen-sized, the type icon before it
+    // (stays while renamed), 4 px over the frame's edge.
+    region: (view) => {
+      const corner = screen(view, FRAME);
+      return { x: corner.x - 2, y: corner.y - 24, width: 200, height: 21 };
+    },
+    at: { x: FRAME.x + 4, y: FRAME.y - 4 },
+    start: "Enter",
+    leave: "Escape",
+    async check(field, view) {
+      const corner = screen(view, FRAME);
+      const host = await field
+        .page()
+        .getByRole("application", { name: "Холст страницы" })
+        .boundingBox();
+      const box = await field.boundingBox();
+      // After the icon (12 + 6 px), as wide as the words, painting nothing.
+      expect((box?.x ?? 0) - (host?.x ?? 0) - corner.x).toBeCloseTo(18, 1);
+      expect(box?.width).toBeLessThan(140);
+      expect(await field.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+    },
+  },
+  mindCase("a mind map's centre", "root", "600"),
+  mindCase("short words on a right branch", "goal", "500", 1),
+  mindCase("short words on a left branch", "risk", "500", -1),
+  mindCase("small words a level further", "aim", "400", 1),
+];
+
+// Zooms the view by `factor` about `anchor` (screen px in the canvas), as a
+// ⌘/Ctrl+wheel does (editor.ts wheelZoomFactor: e^(−deltaY / 100)).
+async function zoomBy(page: Page, host: Box, view: View, anchor: Point, factor: number) {
+  await page.mouse.move(host.x + anchor.x, host.y + anchor.y);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -100 * Math.log(factor));
+  await page.keyboard.up("Control");
+  const zoom = view.zoom * factor;
+  const world = { x: (anchor.x - view.x) / view.zoom, y: (anchor.y - view.y) / view.zoom };
+  const next = { zoom, x: anchor.x - world.x * zoom, y: anchor.y - world.y * zoom };
+  // The toolbar's zoom button shows it.
+  await expect(page.locator("[data-toolbar-slot=zoom]")).toHaveText(`${Math.round(zoom * 100)}%`);
+  return next;
+}
+
+// A screenshot of a part of the canvas (screen px in it), as base64 PNG.
+async function shot(page: Page, host: Box, region: Box): Promise<string> {
+  const x = Math.floor(host.x + region.x);
+  const y = Math.floor(host.y + region.y);
+  const clip = {
+    x,
+    y,
+    width: Math.ceil(host.x + region.x + region.width) - x,
+    height: Math.ceil(host.y + region.y + region.height) - y,
+  };
+  return (await page.screenshot({ clip, caret: "hide", animations: "disabled" })).toString(
+    "base64",
+  );
+}
+
+// Where some words' ink is (px in the region): its box, and its middle
+// weighted by how dark it is (blur moves the box's edges, not the middle).
+interface Ink extends Box {
+  centre: Point;
+}
+
+interface Inks {
+  view: Ink | null;
+  field: Ink | null;
+  // How many pixels changed after leaving editing.
+  changed: number;
+}
+
+// The inks of the shots (decoded in the browser: no PNG reader here).
+function inks(page: Page, shots: { view: string; field: string; blank: string; after: string }) {
+  return page.evaluate(
+    async ({ shots, threshold }) => {
+      const pixels = async (data: string) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d") as CanvasRenderingContext2D;
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, image.width, image.height);
+      };
+      const [view, field, blank, after] = await Promise.all([
+        pixels(shots.view),
+        pixels(shots.field),
+        pixels(shots.blank),
+        pixels(shots.after),
+      ]);
+      const difference = (a: ImageData, b: ImageData, i: number) =>
+        Math.max(
+          Math.abs((a.data[i] ?? 0) - (b.data[i] ?? 0)),
+          Math.abs((a.data[i + 1] ?? 0) - (b.data[i + 1] ?? 0)),
+          Math.abs((a.data[i + 2] ?? 0) - (b.data[i + 2] ?? 0)),
+        );
+      const ink = (a: ImageData, b: ImageData) => {
+        let [left, top, right, bottom] = [Infinity, Infinity, -1, -1];
+        let [sum, sumX, sumY] = [0, 0, 0];
+        for (let y = 0; y < a.height; y++) {
+          for (let x = 0; x < a.width; x++) {
+            const d = difference(a, b, (y * a.width + x) * 4);
+            if (d > threshold / 3) {
+              sum += d;
+              sumX += d * (x + 0.5);
+              sumY += d * (y + 0.5);
+            }
+            if (d > threshold) {
+              left = Math.min(left, x);
+              top = Math.min(top, y);
+              right = Math.max(right, x + 1);
+              bottom = Math.max(bottom, y + 1);
+            }
+          }
+        }
+        return right < 0
+          ? null
+          : {
+              x: left,
+              y: top,
+              width: right - left,
+              height: bottom - top,
+              centre: { x: sumX / sum, y: sumY / sum },
+            };
+      };
+      let changed = 0;
+      for (let i = 0; i < view.data.length; i += 4) {
+        if (difference(after, view, i) > threshold) changed++;
+      }
+      return { view: ink(view, blank), field: ink(field, blank), changed };
+    },
+    { shots, threshold: INK },
+  ) as Promise<Inks>;
+}
+
+const edges = (box: Box): [number, number, number, number] => [
+  box.x,
+  box.y,
+  box.x + box.width,
+  box.y + box.height,
+];
+
+const inkText = (ink: Ink | null) =>
+  ink
+    ? `[${edges(ink).join(", ")}] middle (${ink.centre.x.toFixed(2)}, ${ink.centre.y.toFixed(2)})`
+    : "none";
+
+for (const item of CASES) {
+  test(`entering and leaving editing moves nothing: ${item.title}`, async ({ page, api }) => {
+    test.setTimeout(90_000);
+    await page.goto("/");
+    const nodes = typeof item.nodes === "function" ? await item.nodes(page) : item.nodes;
+    const projectId = await api.importProject(`e2e text parity: ${item.title}`, [
+      { name: "Текст", nodes },
+    ]);
+    try {
+      const [first] = await api.listPages(projectId);
+      const canvas = await openPage(page, projectId, first?.id);
+      await page.evaluate(() => document.fonts.ready);
+      const host = (await canvas.host.boundingBox()) as Box;
+      // An empty spot of the canvas: the pointer rests there (no hover
+      // outline, no «+» round a block), a click there selects nothing.
+      const empty = { x: host.x + 12, y: host.y + host.height - 12 };
+      const field = page.locator(
+        ".rich-editor, textarea[aria-label='Текст фигуры'], input[aria-label='Текст узла']",
+      );
+      let view = START;
+      for (const zoom of ZOOMS) {
+        // Live: a reconnect makes the page read-only for a moment.
+        await canvas.waitReady();
+        if (zoom !== view.zoom) {
+          view = await zoomBy(page, host, view, screen(view, item.focus), zoom / view.zoom);
+        }
+        const region = item.region(view, nodes);
+        const at = screen(view, item.at);
+        const press = { x: host.x + at.x, y: host.y + at.y };
+        // The view: a block unselected, the rest picked.
+        if (item.start !== "dblclick") await page.mouse.click(press.x, press.y);
+        await page.mouse.move(empty.x, empty.y);
+        // Labels are drawn sharp again a moment after a zoom.
+        await page.waitForTimeout(400);
+        const viewShot = await shot(page, host, region);
+        if (item.start === "dblclick") {
+          await page.mouse.dblclick(press.x, press.y);
+          await page.mouse.move(empty.x, empty.y);
+        } else {
+          await page.keyboard.press(item.start);
+        }
+        await expect(field).toBeFocused();
+        await item.check?.(field, view);
+        const fieldShot = await shot(page, host, region);
+        const clear = await page.addStyleTag({ content: CLEAR_WORDS });
+        const blankShot = await shot(page, host, region);
+        await clear.evaluate((style) => (style as Element).remove());
+        await page.keyboard.press(item.leave);
+        await expect(field).toHaveCount(0);
+        // A block unselected again, as it was.
+        if (item.start === "dblclick") await page.mouse.click(empty.x, empty.y);
+        await page.waitForTimeout(100);
+        const afterShot = await shot(page, host, region);
+
+        const found = await inks(page, {
+          view: viewShot,
+          field: fieldShot,
+          blank: blankShot,
+          after: afterShot,
+        });
+        const { view: drawn, field: typed } = found;
+        const where = `${item.title} at ${zoom * 100}%: view ${inkText(drawn)}, field ${inkText(typed)}, changed after ${found.changed}`;
+        test.info().annotations.push({ type: "parity", description: where });
+        expect(drawn, `the canvas draws the words (${where})`).not.toBeNull();
+        expect(typed, `the field shows them (${where})`).not.toBeNull();
+        if (!drawn || !typed) continue;
+        const typedEdges = edges(typed);
+        const moved = Math.max(
+          ...edges(drawn).map((edge, i) => Math.abs(edge - (typedEdges[i] ?? edge))),
+        );
+        const shifted = Math.max(
+          Math.abs(drawn.centre.x - typed.centre.x),
+          Math.abs(drawn.centre.y - typed.centre.y),
+        );
+        if (moved > EDGES || shifted > CENTRE) {
+          // What was compared, to look at.
+          for (const [name, data] of Object.entries({ viewShot, fieldShot, blankShot })) {
+            await test.info().attach(`${zoom * 100}% ${name}.png`, {
+              body: Buffer.from(data, "base64"),
+              contentType: "image/png",
+            });
+          }
+        }
+        expect.soft(shifted, `the words' middle (${where})`).toBeLessThanOrEqual(CENTRE);
+        expect.soft(moved, `the words' edges (${where})`).toBeLessThanOrEqual(EDGES);
+        expect.soft(found.changed, `leaving editing draws the same (${where})`).toBe(0);
+      }
+    } finally {
+      await api.deleteProject(projectId);
+    }
+  });
+}
+
+// The page loaded anew while a block's text is being edited (the server
+// refused a change: the canvas drops its copy of the document and its
+// editor): the editor goes down cleanly — the field's blur, fired by its
+// removal, finds nothing left to finish (it finished editing a second time
+// mid-removal and threw, so the rest of the editor was never freed).
+test("an editor taken down while its text is edited goes cleanly", async ({ page, api }) => {
+  const projectId = await api.importProject("e2e text parity: down while editing", [
+    {
+      name: "Текст",
+      nodes: [{ id: "block", type: "rect", x: 0, y: 0, width: 192, height: 96, text: "Блок" }],
+    },
+  ]);
+  try {
+    const [first] = await api.listPages(projectId);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const sockets: WebSocketRoute[] = [];
+    await page.routeWebSocket(isCollabSocket, (route) => {
+      route.connectToServer();
+      sockets.push(route);
+    });
+    const canvas = await openPage(page, projectId, first?.id);
+    const centre = await canvas.world({ x: 96, y: 48 });
+    await page.mouse.dblclick(centre.x, centre.y);
+    const field = page.getByRole("textbox", { name: "Текст блока" });
+    await expect(field).toBeFocused();
+
+    for (const socket of sockets.splice(0)) {
+      await socket.close(DOCUMENT_TOO_LARGE);
+    }
+    await expect(field).toHaveCount(0);
+    await canvas.waitReady();
+    expect(errors).toEqual([]);
+    // The new editor works.
+    await page.mouse.dblclick(centre.x, centre.y);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveText("Блок");
+  } finally {
+    await api.deleteProject(projectId);
+  }
+});
