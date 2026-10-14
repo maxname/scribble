@@ -195,13 +195,24 @@
 }
 
 /* The block text editor over the canvas (editor.ts startRichEditing): laid
-   out like the canvas draws formatted text (rich-text.ts, render.ts) — print
-   colours, list indent 1.4em, code 0.9em mono on a warm patch, blue links. */
+   out like the canvas draws formatted text (rich-text.ts layoutRich,
+   render.ts drawRich), so editing moves nothing — print colours, bold as
+   semibold, list indent 1.4em with the marker ending 0.4em before the text,
+   code 0.9em mono on a warm patch that takes no room, blue links. Sizes are
+   world px × --u (the zoom). */
 @layer components {
+  .rich-editor b,
+  .rich-editor strong {
+    font-weight: 600;
+  }
   .rich-editor ul,
   .rich-editor ol {
     margin: 0;
     padding-left: 1.4em;
+    list-style: none;
+  }
+  .rich-editor ol {
+    counter-reset: rich-item;
   }
   /* Space after each paragraph (--para, set by the editor; a paragraph's own
      inline margin wins), none after the last one. */
@@ -209,20 +220,29 @@
   .rich-editor li {
     margin-bottom: var(--para, 0);
   }
+  /* Markers as the canvas draws them: «•» or «1.» in the label's font. */
+  .rich-editor :where(ul:not([data-check]), ol) > li {
+    position: relative;
+  }
+  .rich-editor :where(ol) > li {
+    counter-increment: rich-item;
+  }
+  .rich-editor :where(ul:not([data-check]), ol) > li::before {
+    position: absolute;
+    right: calc(100% + 0.4em);
+    white-space: nowrap;
+  }
+  .rich-editor :where(ul:not([data-check])) > li::before {
+    content: "•";
+  }
+  .rich-editor :where(ol) > li::before {
+    content: counter(rich-item) ".";
+  }
   .rich-editor > div:last-child,
   .rich-editor > :is(ul, ol):last-child > li:last-child {
     margin-bottom: 0;
   }
-  .rich-editor ul {
-    list-style: disc;
-  }
-  .rich-editor ol {
-    list-style: decimal;
-  }
   /* Task lists (stickers): a box in the indent, ticked items struck through. */
-  .rich-editor ul[data-check] {
-    list-style: none;
-  }
   .rich-editor ul[data-check] > li {
     position: relative;
   }
@@ -247,12 +267,15 @@
     text-decoration: line-through;
     opacity: 0.7;
   }
+  /* The patch reaches 2 world px past the words on both sides without
+     moving them (padding and margin cancel out), as on the canvas. */
   .rich-editor code {
     font-family: var(--font-mono);
     font-size: 0.9em;
     background: #f2efed;
-    border-radius: 3px;
-    padding: 0 2px;
+    border-radius: calc(var(--u, 1px) * 3);
+    padding: 0 calc(var(--u, 1px) * 2);
+    margin: 0 calc(var(--u, 1px) * -2);
   }
   .rich-editor a {
     color: #1d4ed8;

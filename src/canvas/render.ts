@@ -75,8 +75,8 @@ import { RefCache } from "./ref-cache";
 import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
-  CODE_SCALE,
   layoutRich,
+  pieceSize,
   type RichLayout,
   type RichMarks,
   type RichParagraph,
@@ -229,13 +229,14 @@ export function richLabelLayout(
   const { box, align, vertical } = labelPlace(node);
   const styles = new Map<string, TextStyle>();
   const styleFor = (marks: RichMarks, fill: number) => {
-    const size = marks.size ?? style.fontSize;
+    const size = pieceSize(marks, style.fontSize);
     const key = `${marks.code ? 1 : 0}${marks.b ? 1 : 0}${marks.i ? 1 : 0}${size}/${fill}`;
     let textStyle = styles.get(key);
     if (!textStyle) {
       textStyle = new TextStyle({
         fontFamily: FONT_STACKS[marks.code ? "mono" : style.fontFamily],
-        fontSize: marks.code ? size * CODE_SCALE : size,
+        fontSize: size,
+        // Bold is semibold, in the editor too (index.css `.rich-editor b`).
         fontWeight: marks.b || style.bold ? "600" : "400",
         fontStyle: marks.i || style.italic ? "italic" : "normal",
         fill,
@@ -253,7 +254,7 @@ export function richLabelLayout(
   // centred in it).
   const ownBaseline = (marks: RichMarks) => {
     const { ascent, descent } = metrics(marks);
-    return ((marks.size ?? style.fontSize) * style.lineHeight - (ascent + descent)) / 2 + ascent;
+    return (pieceSize(marks, style.fontSize) * style.lineHeight - (ascent + descent)) / 2 + ascent;
   };
   const layout = layoutRich(rich, {
     width: box.width,
@@ -921,8 +922,9 @@ export class NodeView {
             : base;
         const x = left + segment.x;
         const size = segment.fontSize;
+        // The piece's own line box (code's is smaller, like its letters).
         const boxTop = top + segment.y;
-        const boxHeight = size * style.lineHeight;
+        const boxHeight = pieceSize(segment, style.fontSize) * style.lineHeight;
         const thickness = Math.max(1, size / 14);
         if (segment.bg || segment.code) {
           const height = segment.code ? size * 1.15 : boxHeight;

@@ -235,6 +235,7 @@ import {
   LABEL_FONTS,
   labelLayout,
   NodeView,
+  richLabelLayout,
 } from "./render";
 import { mindMarksWidth } from "./render-mindmap";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
@@ -5425,9 +5426,11 @@ export class CanvasEditor {
     const base = toCss(resolveTextColor(node.style, false));
     const rich = richFromDom(editable, base, node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
-    // An auto-sized sticker grows (and shrinks) with its text.
+    // An auto-sized sticker grows (and shrinks) with its text, as the canvas
+    // lays it out (as when it is picked).
     if (node.type === "sticker" && node.note?.size === "auto") {
-      const height = autoHeight(node.note, editable.scrollHeight / this.camera.zoom);
+      const words = richLabelLayout(node, rich).layout.height;
+      const height = autoHeight(node.note, words);
       if (height !== node.height) updateNode(this.doc, node.id, { height });
     }
     this.positionTextarea();
