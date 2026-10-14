@@ -27,7 +27,7 @@ export function initials(name: string): string {
 function UserAvatar({ name, className }: { name: string; className?: string }) {
   return (
     <Avatar className={className}>
-      <AvatarFallback className="bg-primary/16 font-semibold text-primary">
+      <AvatarFallback className="bg-primary-soft font-semibold text-primary-soft-foreground">
         {initials(name)}
       </AvatarFallback>
     </Avatar>

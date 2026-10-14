@@ -22,6 +22,7 @@ import { PageCanvas } from "@/canvas/PageCanvas";
 import { useProjectPresence } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
+import { LoadError } from "@/components/load-error";
 import { RoleBadge } from "@/components/role-badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,12 +39,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DiagramImportDialog } from "@/diagram/DiagramImportDialog";
+import { loadState } from "@/lib/load-state";
 import { errorMessage } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
 import { projectPath } from "@/tabs/model";
 import { useTabs } from "@/tabs/store";
 import { SIDEBAR_WIDTH, useOutline, useSection } from "./outline-store";
-import { PagesSidebar } from "./PagesSidebar";
+import { type PagesFailed, PagesSidebar } from "./PagesSidebar";
 import { PresenceStack } from "./PresenceStack";
 import { ProjectDialogs } from "./ProjectDialogs";
 import { ShareDialog } from "./ShareDialog";
@@ -148,6 +150,12 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   // The canvas' properties panel, shown until hidden (remembered).
   const properties = useSection("properties");
   const activePage = pages.data?.find((page) => page.id === pageId);
+  // The page list failed with nothing to show: an error with «Повторить» in
+  // the canvas area and the sidebar instead of an endless wait.
+  const pagesFailed: PagesFailed | null =
+    loadState(pages) === "error"
+      ? { error: pages.error, retrying: pages.isFetching, retry: () => void pages.refetch() }
+      : null;
 
   // Keep the tab's title in sync (the tab may appear only after hydration).
   useEffect(() => {
@@ -315,6 +323,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
           <PagesSidebar
             projectId={project.id}
             pages={pages.data}
+            pagesFailed={pagesFailed}
             activePageId={activePage?.id}
             canEdit={canEdit}
           />
@@ -327,6 +336,13 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               projectId={project.id}
               pageId={activePage.id}
               canEdit={canEdit}
+            />
+          ) : pagesFailed ? (
+            <LoadError
+              title="Не удалось загрузить страницы"
+              error={pagesFailed.error}
+              retrying={pagesFailed.retrying}
+              onRetry={pagesFailed.retry}
             />
           ) : (
             <div className="flex h-full items-center justify-center">
