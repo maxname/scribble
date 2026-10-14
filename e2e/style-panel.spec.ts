@@ -49,6 +49,7 @@ test("«Обрезать содержимое» and «Обложка проек�
     .toBe(1);
   await page.reload();
   await canvas.waitReady();
+  await canvas.showSidebar();
   await canvas.layer("Фрейм 1").click();
 
   // A switch row: the innermost element holding its label and its switch.

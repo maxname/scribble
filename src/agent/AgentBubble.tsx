@@ -29,9 +29,9 @@ export function AgentBubble({ status, onOpen }: { status: BubbleStatus; onOpen()
   }, [status.kind, detail]);
 
   const pillBox =
-    "flex h-8 items-center gap-2 whitespace-nowrap rounded-full border bg-card px-3 text-[12.5px] shadow-[0_4px_14px_rgb(40_33_29/.10)]";
+    "flex h-8 max-w-full items-center gap-2 whitespace-nowrap rounded-full border bg-card px-3 text-[12.5px] shadow-[0_4px_14px_rgb(40_33_29/.10)]";
   return (
-    <div className="absolute right-4 bottom-4 z-20 flex flex-col items-end gap-2">
+    <div className="absolute right-4 bottom-4 z-20 flex max-w-[calc(100%-2rem)] flex-col items-end gap-2">
       {pill && status.kind === "hint" && (
         <div className="flex items-center gap-1.5 whitespace-nowrap rounded-[7px] bg-foreground px-2.5 py-1.5 text-background text-xs">
           Спросить агента <span className="font-mono text-[11px] opacity-70">⌘J</span>
@@ -40,24 +40,24 @@ export function AgentBubble({ status, onOpen }: { status: BubbleStatus; onOpen()
       {pill && status.kind === "working" && (
         <div className={pillBox} role="status">
           <span className="font-semibold">Агент</span>
-          <span className="text-muted-foreground">{detail}</span>
+          <span className="min-w-0 truncate text-muted-foreground">{detail}</span>
         </div>
       )}
       {pill && status.kind === "ask" && (
         <div className={pillBox} role="status">
-          <span className="size-1.75 rounded-full bg-warning" />
+          <span className="size-1.75 shrink-0 rounded-full bg-warning" />
           <span className="font-semibold">Агент ждёт ответа</span>
-          <span className="text-muted-foreground">{detail}</span>
+          <span className="min-w-0 truncate text-muted-foreground">{detail}</span>
         </div>
       )}
       {pill && status.kind === "done" && (
         <div className={pillBox} role="status">
-          <span className="size-1.75 rounded-full bg-success" />
+          <span className="size-1.75 shrink-0 rounded-full bg-success" />
           <span className="font-semibold">Готово</span>
-          <span className="text-muted-foreground">{detail}</span>
+          <span className="min-w-0 truncate text-muted-foreground">{detail}</span>
           {status.onRollback && (
             <>
-              <span className="h-4 w-px bg-border" />
+              <span className="h-4 w-px shrink-0 bg-border" />
               <button
                 type="button"
                 onClick={status.onRollback}

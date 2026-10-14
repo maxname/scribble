@@ -1,5 +1,5 @@
 import { projectFileName } from "@shared/project-file";
-import { IconDownload, IconFileZip, IconPhoto } from "@tabler/icons-react";
+import { IconAlertTriangle, IconDownload, IconFileZip, IconPhoto } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
@@ -7,8 +7,16 @@ import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useExportSummary } from "@/api/queries";
 import type { Project } from "@/api/types";
+import { useExportPrefs } from "@/canvas/export-prefs";
+import {
+  EXPORT_MAX_SIDE,
+  type ExportOutput,
+  exportOutput,
+  formatPixels,
+} from "@/canvas/export-size";
 import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
 import { FRAME_TYPE_INFO, isFrameType } from "@/canvas/frame-types";
+import { reducedNote, ScalePicker } from "@/canvas/PngExport";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,6 +31,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
+import { plural } from "@/lib/plural";
 import { type ArchiveProgress, buildPngArchive } from "./png-archive";
 
 type Kind = "file" | "png";
@@ -62,6 +71,9 @@ export function ExportDialog({
   const [stickers, setStickers] = useState(false);
   // Frames left out of the pictures.
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  // The pictures' scale, remembered in this browser (the canvas' «PNG» too).
+  const scale = useExportPrefs((prefs) => prefs.scale);
+  const setScale = useExportPrefs((prefs) => prefs.setScale);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ArchiveProgress | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -92,6 +104,14 @@ export function ExportDialog({
     if (list.length === 0) return sum + 1;
     return sum + list.filter((frame) => !excluded.has(frame.id)).length;
   }, 0);
+  // A frame's picture at the scale: about its size (its content, cropped).
+  const pictureOf = (frame: { width?: number; height?: number }) =>
+    frame.width && frame.height
+      ? exportOutput({ x: 0, y: 0, width: frame.width, height: frame.height }, scale)
+      : null;
+  const reduced = chosenPages
+    .flatMap((page) => page.preview?.frames ?? [])
+    .filter((frame) => !excluded.has(frame.id) && pictureOf(frame)?.reduced).length;
   const toggle = (ids: readonly string[], on: boolean) =>
     setExcluded((current) => {
       const next = new Set(current);
@@ -134,6 +154,7 @@ export function ExportDialog({
         const blob = await buildPngArchive({
           pages: chosen,
           stickers,
+          scale,
           frames: new Set(
             chosenPages.flatMap((page) =>
               (page.preview?.frames ?? []).flatMap((frame) =>
@@ -163,7 +184,7 @@ export function ExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="gap-0 p-0 sm:max-w-[520px]">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] gap-0 p-0 sm:max-w-[520px]">
         <DialogHeader className="gap-1 px-5 pt-5 pr-12">
           <DialogTitle className="font-semibold text-[17px]">Экспорт «{project.name}»</DialogTitle>
           <DialogDescription className="text-[13px]">
@@ -204,6 +225,12 @@ export function ExportDialog({
               </ScopeButton>
             </div>
           </div>
+          {kind !== "file" && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-semibold text-muted-foreground text-xs">Масштаб</span>
+              <ScalePicker value={scale} onChange={setScale} className="w-44" />
+            </div>
+          )}
           {kind !== "file" &&
             chosenPages
               .filter((page) => (page.preview?.frames?.length ?? 0) > 0)
@@ -241,17 +268,21 @@ export function ExportDialog({
                           <span className="shrink-0 text-muted-foreground text-xs">
                             {FRAME_TYPE_INFO[isFrameType(frame.type) ? frame.type : "schema"].name}
                           </span>
-                          {frame.width && frame.height && (
-                            <span className="w-20 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
-                              {frame.width} × {frame.height}
-                            </span>
-                          )}
+                          <FramePicture picture={pictureOf(frame)} />
                         </label>
                       ))}
                     </div>
                   </div>
                 );
               })}
+          {kind !== "file" && reduced > 0 && (
+            <p className="flex items-start gap-1.5 text-warning text-xs leading-snug">
+              <Icon icon={IconAlertTriangle} className="mt-px size-3.5 shrink-0" />
+              {reduced}{" "}
+              {plural(reduced, ["фрейм уменьшен", "фрейма уменьшены", "фреймов уменьшены"])} до{" "}
+              {EXPORT_MAX_SIDE} px по длинной стороне
+            </p>
+          )}
           {kind !== "file" && (
             <div className="flex flex-col">
               <CheckRow checked={stickers} onChange={setStickers}>
@@ -274,14 +305,22 @@ export function ExportDialog({
           )}
         </div>
         <DialogFooter className="mx-0 mt-4 mb-0 flex-row items-center gap-2 bg-transparent px-5 py-3 sm:justify-start">
-          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground text-xs">
-            {progress
-              ? progress.frames > 0
-                ? `Страница ${progress.page} из ${progress.pages} · фрейм ${progress.frame} из ${progress.frames}`
-                : `Страница ${progress.page} из ${progress.pages}`
-              : kind === "file"
-                ? `${fileName} · ≈ ${formatBytes(estimate)}`
-                : `${fileName} · ${frames} PNG`}
+          <span className="flex min-w-0 flex-1 gap-1 whitespace-nowrap font-mono text-muted-foreground text-xs">
+            {progress ? (
+              <span className="truncate">
+                {progress.frames > 0
+                  ? `Страница ${progress.page} из ${progress.pages} · фрейм ${progress.frame} из ${progress.frames}`
+                  : `Страница ${progress.page} из ${progress.pages}`}
+              </span>
+            ) : (
+              <>
+                {/* The name gives way first: the count and size stay. */}
+                <span className="min-w-0 truncate">{fileName}</span>
+                <span className="shrink-0">
+                  {kind === "file" ? `· ≈ ${formatBytes(estimate)}` : `· ${frames} PNG · ${scale}×`}
+                </span>
+              </>
+            )}
           </span>
           <Button variant="outline" onClick={() => close(false)}>
             Отмена
@@ -300,6 +339,24 @@ export function ExportDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// A frame's picture size at the scale («≈ 3200 × 1800 px»; the content is
+// cropped, so it may come out smaller), marked when it had to be reduced.
+function FramePicture({ picture }: { picture: ExportOutput | null }) {
+  if (!picture) return null;
+  return (
+    <span
+      title={picture.reduced ? reducedNote(picture) : "Размер картинки: по содержимому фрейма"}
+      className={cn(
+        "flex w-32 shrink-0 items-center justify-end gap-1 font-mono text-[11px]",
+        picture.reduced ? "text-warning" : "text-muted-foreground",
+      )}
+    >
+      {picture.reduced && <Icon icon={IconAlertTriangle} className="size-3" />}≈{" "}
+      {formatPixels(picture)}
+    </span>
   );
 }
 

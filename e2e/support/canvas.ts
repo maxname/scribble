@@ -164,6 +164,17 @@ export class CanvasPage {
     );
   }
 
+  // Opens the sidebar (with «Структура страницы») where the window folded it
+  // to leave the canvas its room (768 px for editors, workspace-layout.ts);
+  // the properties panel then floats over the canvas.
+  async showSidebar(): Promise<void> {
+    const show = this.page.getByRole("button", { name: "Показать боковую панель" });
+    if (await show.isVisible()) {
+      await show.click();
+      await expect(this.layers).toBeVisible();
+    }
+  }
+
   // A row of «Структура страницы» by its name (a node's label, else its type).
   layer(name: string): Locator {
     return this.layers.getByRole("button", { name, exact: true });

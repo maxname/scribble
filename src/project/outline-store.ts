@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { Camera } from "@/canvas/viewport";
+import { SIDEBAR_WIDTH } from "./workspace-layout";
+
+export { SIDEBAR_WIDTH };
 
 // Pages whose folding is remembered (the most recently changed ones).
 const MAX_PAGES = 100;
@@ -43,7 +46,6 @@ const DEFAULT_AGENT: AgentWindow = {
   top: AGENT_WINDOW.top,
 };
 
-export const SIDEBAR_WIDTH = { default: 240, min: 180, max: 420 };
 const DEFAULT_SIDEBAR = { width: SIDEBAR_WIDTH.default, hidden: false };
 
 const isCamera = (value: unknown): value is Camera => {
