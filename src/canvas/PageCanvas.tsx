@@ -293,7 +293,7 @@ export function PageCanvas({
         useActivePage.getState().set({ pageId: null, doc: null, editor: null, selectedIds: [] });
       }
     };
-  }, [doc, pageId]);
+  }, [doc, pageId, projectId]);
 
   useEffect(() => {
     editorRef.current?.setAwareness(awareness, cursorUser);
