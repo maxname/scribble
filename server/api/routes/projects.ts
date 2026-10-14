@@ -119,8 +119,15 @@ export function registerProjectRoutes(
             await send({ done: true, project, ...result });
           } catch (error) {
             if (error instanceof StoreError) {
-              // Expected: e.g. a page too large to store.
-              await send({ error: { code: error.code, message: error.message } });
+              // Expected: e.g. a page too large to store, or the user owns
+              // as many projects as they may.
+              await send({
+                error: {
+                  code: error.code,
+                  message: error.message,
+                  ...(error.details && { details: error.details }),
+                },
+              });
             } else if (!(error instanceof ImportCancelled)) {
               console.error("project import failed", error);
               await send({

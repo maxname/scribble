@@ -6,6 +6,7 @@ import { checkImage } from "../assets.ts";
 import type { ProjectFile } from "../import.ts";
 import { nodesState } from "../page-doc.ts";
 import { StoreError } from "./errors.ts";
+import { claimOwnedProject, type ProjectLimits } from "./projects.ts";
 import { withTransaction } from "./tx.ts";
 
 export type ImportEvent =
@@ -31,7 +32,8 @@ export class ImportCancelled extends Error {}
 // that no longer validate are skipped. `cancelled` is polled between steps
 // (the client went away) and rolls everything back. A page whose document
 // would be over the limit of a stored document (shared/collab-limits.ts:
-// nothing could be added to it) fails it as "unpacked_too_large".
+// nothing could be added to it) fails it as "unpacked_too_large"; a user
+// who owns as many projects as they may, as "project_limit".
 export function importProject(
   pool: Pool,
   userId: string,
@@ -39,12 +41,16 @@ export function importProject(
   name: string,
   onEvent: (event: ImportEvent) => void,
   cancelled: () => boolean,
-  { maxDocumentBytes = MAX_DOCUMENT_BYTES } = {},
+  {
+    maxDocumentBytes = MAX_DOCUMENT_BYTES,
+    maxOwned,
+  }: { maxDocumentBytes?: number } & ProjectLimits = {},
 ): Promise<ImportResult> {
   const check = () => {
     if (cancelled()) throw new ImportCancelled("import cancelled");
   };
   return withTransaction(pool, async (client) => {
+    await claimOwnedProject(client, userId, { maxOwned });
     const project = await client.query<{ id: string }>(
       "insert into projects (name, created_by) values ($1, $2) returning id",
       [name, userId],

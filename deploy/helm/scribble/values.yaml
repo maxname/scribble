@@ -45,6 +45,9 @@ server:
     # Imports and exports at once per server pod, together; the next one is
     # asked to try again in a minute.
     maxConcurrent: 1
+  # Projects a user may own (created or imported; 0 = no limit): bounds what
+  # one account stores, and the agent's daily budgets, which are per project.
+  maxProjectsPerUser: 1000
   # Extra environment variables (name/value pairs or valueFrom).
   extraEnv: []
   podAnnotations: {}

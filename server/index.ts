@@ -120,7 +120,7 @@ console.log(
 
 const app = createApp({
   verifyToken: async (token) => (await verifyToken(token)).user,
-  store: createPgStore(pool),
+  store: createPgStore(pool, { maxOwned: config.maxProjectsPerUser }),
   notifier,
   corsOrigins: config.api.corsOrigins,
   ...(agent && { agent }),

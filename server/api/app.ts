@@ -75,7 +75,7 @@ function toHttpError(error: unknown): HttpError {
     return new HttpError(400, "validation", error.message, { field: error.field });
   }
   if (error instanceof StoreError) {
-    return new HttpError(STORE_ERROR_STATUS[error.code], error.code, error.message);
+    return new HttpError(STORE_ERROR_STATUS[error.code], error.code, error.message, error.details);
   }
   if (error instanceof HTTPException) {
     return new HttpError(error.status === 404 ? 404 : 400, "bad_request", error.message);

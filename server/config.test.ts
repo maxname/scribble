@@ -16,7 +16,14 @@ describe("loadConfig", () => {
       },
       agent: null,
       workers: { heapMb: 256, maxConcurrent: 1 },
+      maxProjectsPerUser: 1000,
     });
+  });
+
+  it("caps the projects a user may own as the administrator says (0: no limit)", () => {
+    expect(loadConfig({ MAX_PROJECTS_PER_USER: "50" }).maxProjectsPerUser).toBe(50);
+    expect(loadConfig({ MAX_PROJECTS_PER_USER: "0" }).maxProjectsPerUser).toBe(0);
+    expect(() => loadConfig({ MAX_PROJECTS_PER_USER: "-1" })).toThrow(/MAX_PROJECTS_PER_USER/);
   });
 
   it("sizes the project file workers as the administrator says", () => {

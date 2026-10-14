@@ -68,6 +68,15 @@ function agentLimitMessage(code: string, details: Record<string, unknown>): stri
   }
 }
 
+// The projects a user may own (MAX_PROJECTS_PER_USER on the server).
+function projectLimitMessage(details: Record<string, unknown>): string {
+  const limit = typeof details.limit === "number" && details.limit > 0 ? details.limit : 0;
+  const owned = limit
+    ? `${limit} ${plural(limit, ["проектом", "проектами", "проектами"])} — больше нельзя`
+    : "предельным числом проектов";
+  return `Вы уже владеете ${owned}. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.`;
+}
+
 export function localizeApiError(
   status: number,
   code: string,
@@ -77,6 +86,9 @@ export function localizeApiError(
   const limited = agentLimitMessage(code, details);
   if (limited) {
     return limited;
+  }
+  if (code === "project_limit") {
+    return projectLimitMessage(details);
   }
   if (code === "not_found") {
     return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";

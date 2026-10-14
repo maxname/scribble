@@ -61,6 +61,20 @@ describe("POST /api/projects/import", () => {
     });
   });
 
+  it("ends the stream with the limit when the user owns as many projects as they may", async () => {
+    const post = setup(async () => {
+      throw new StoreError("project_limit", "a user can own at most 3 projects", { limit: 3 });
+    });
+    const lines = (await (await post()).text()).trim().split("\n");
+    expect(JSON.parse(lines.at(-1) ?? "")).toEqual({
+      error: {
+        code: "project_limit",
+        message: "a user can own at most 3 projects",
+        details: { limit: 3 },
+      },
+    });
+  });
+
   it("refuses broken and oversized files before streaming", async () => {
     const post = setup(async () => RESULT);
     const broken = await post(new Uint8Array([1, 2, 3]));

@@ -1,5 +1,6 @@
 import { type AgentLimits, DEFAULT_AGENT_LIMITS } from "./agent/limits.ts";
 import { MAX_OUTPUT_TOKENS } from "./agent/llm.ts";
+import { DEFAULT_MAX_OWNED_PROJECTS } from "./db/projects.ts";
 import { DEFAULT_WORKERS, type WorkerConfig } from "./worker.ts";
 
 export interface ServerConfig {
@@ -13,6 +14,8 @@ export interface ServerConfig {
   agent: AgentConfig | null;
   // Project file imports and exports: each worker's heap, how many at once.
   workers: WorkerConfig;
+  // Projects a user may own (0: no limit).
+  maxProjectsPerUser: number;
 }
 
 export const AGENT_PROVIDERS = ["anthropic", "openai"] as const;
@@ -205,5 +208,10 @@ export function loadConfig(env: Env): ServerConfig {
     },
     agent: loadAgent(env),
     workers: loadWorkers(env),
+    maxProjectsPerUser: parseCount(
+      env.MAX_PROJECTS_PER_USER,
+      DEFAULT_MAX_OWNED_PROJECTS,
+      "MAX_PROJECTS_PER_USER",
+    ),
   };
 }
