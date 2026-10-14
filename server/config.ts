@@ -1,4 +1,5 @@
 import { type AgentLimits, DEFAULT_AGENT_LIMITS } from "./agent/limits.ts";
+import { MAX_OUTPUT_TOKENS } from "./agent/llm.ts";
 
 export interface ServerConfig {
   host: string;
@@ -68,8 +69,8 @@ function parseList(value: string | undefined, fallback: string[]): string[] {
 // AGENT_PROVIDER picks the vendor (anthropic | openai | none); unset, the
 // first one with a key wins. AGENT_MODEL and ANTHROPIC_BASE_URL /
 // OPENAI_BASE_URL override the vendor's defaults. AGENT_RATE_PER_MINUTE,
-// AGENT_MAX_CONCURRENT (per user) and AGENT_DAILY_TOKENS_PER_PROJECT bound
-// what it costs (0: no limit).
+// AGENT_MAX_CONCURRENT (per user) and AGENT_DAILY_TOKENS_PER_PROJECT (a
+// token budget, not money) bound what it costs (0: no limit).
 function loadAgent(env: Env): AgentConfig | null {
   const keys: Record<AgentProvider, string | undefined> = {
     anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
@@ -109,13 +110,25 @@ function loadAgent(env: Env): AgentConfig | null {
         DEFAULT_AGENT_LIMITS.maxConcurrent,
         "AGENT_MAX_CONCURRENT",
       ),
-      dailyTokens: parseCount(
-        env.AGENT_DAILY_TOKENS_PER_PROJECT,
-        DEFAULT_AGENT_LIMITS.dailyTokens,
-        "AGENT_DAILY_TOKENS_PER_PROJECT",
-      ),
+      dailyTokens: parseDailyTokens(env.AGENT_DAILY_TOKENS_PER_PROJECT),
     },
   };
+}
+
+// The project's day of tokens holds at least one question: each reserves its
+// input and the answer's cap before it is sent (agent/limits.ts), so a
+// smaller budget would turn every question away.
+export const MIN_DAILY_TOKENS = 2 * MAX_OUTPUT_TOKENS;
+
+function parseDailyTokens(value: string | undefined): number {
+  const name = "AGENT_DAILY_TOKENS_PER_PROJECT";
+  const tokens = parseCount(value, DEFAULT_AGENT_LIMITS.dailyTokens, name);
+  if (tokens > 0 && tokens < MIN_DAILY_TOKENS) {
+    throw new Error(
+      `${name} must be 0 (no limit) or at least ${MIN_DAILY_TOKENS}: each question reserves up to ${MAX_OUTPUT_TOKENS} tokens for the answer plus its input, got "${value}"`,
+    );
+  }
+  return tokens;
 }
 
 // Defaults match docker-compose.yml, so `pnpm dev:server` works out of the box.

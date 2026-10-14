@@ -12,7 +12,13 @@ import {
 } from "../../../shared/schemas.ts";
 import { attachedText, mergeMessages } from "../../agent/history.ts";
 import type { AgentLimiter, LimitCode } from "../../agent/limits.ts";
-import { type ChatMessage, type ChatStream, type ChatUsage, LlmError } from "../../agent/llm.ts";
+import {
+  type ChatMessage,
+  type ChatStream,
+  type ChatUsage,
+  LlmError,
+  MAX_OUTPUT_TOKENS,
+} from "../../agent/llm.ts";
 import { describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
@@ -48,8 +54,9 @@ const LIMIT_MESSAGES: Record<LimitCode, string> = {
   agent_budget_exhausted: "the project has used up the agent's tokens for today",
 };
 
-// Usage the vendor did not report, roughly: ~3 characters a token (Russian
-// takes more tokens than English), a picture ~1600 tokens.
+// A request's input before it is sent (for its reservation), and usage the
+// vendor did not report, roughly: ~3 characters a token (Russian takes more
+// tokens than English), a picture ~1600 tokens.
 const estimateTokens = (characters: number) => Math.ceil(characters / 3);
 const estimateInput = (system: string, messages: readonly ChatMessage[]) =>
   estimateTokens(system.length + messages.reduce((sum, message) => sum + message.text.length, 0)) +
@@ -88,28 +95,12 @@ export function registerAgentRoutes(
     if (!page) {
       throw notFound("page");
     }
-    // Within the user's and the project's limits (viewers ask too).
-    const user = c.get("user");
-    const slot = await agent.limiter.acquire(user.id, projectId);
-    if (!slot.ok) {
-      c.header("Retry-After", String(slot.retryAfter));
-      throw new HttpError(429, slot.code, LIMIT_MESSAGES[slot.code], {
-        retryAfter: slot.retryAfter,
-        limit: slot.limit,
-      });
-    }
-    let system: string;
-    try {
-      // Editors get proposals (applied in the browser, through their own
-      // connection, so the collab permissions still hold).
-      system = agentSystem(
-        describePage(page.name, await agent.readPage(pageId), selection),
-        can(role, "page:edit"),
-      );
-    } catch (error) {
-      await slot.release().catch(() => {});
-      throw error;
-    }
+    // Editors get proposals (applied in the browser, through their own
+    // connection, so the collab permissions still hold).
+    const system = agentSystem(
+      describePage(page.name, await agent.readPage(pageId), selection),
+      can(role, "page:edit"),
+    );
     const sent = messages.map(({ role, text, attachments = [] }) => {
       const images = attachments.filter(isImageAttachment);
       const files = attachments.filter(
@@ -125,6 +116,22 @@ export function registerAgentRoutes(
         ...(images.length > 0 && { images: images.map((image) => image.image) }),
       };
     });
+    // Within the user's and the project's limits (viewers ask too): the
+    // most this request may use — its input and the answer's cap — is
+    // reserved of the project's day before the vendor is asked.
+    const user = c.get("user");
+    const slot = await agent.limiter.acquire(
+      user.id,
+      projectId,
+      estimateInput(system, sent) + MAX_OUTPUT_TOKENS,
+    );
+    if (!slot.ok) {
+      c.header("Retry-After", String(slot.retryAfter));
+      throw new HttpError(429, slot.code, LIMIT_MESSAGES[slot.code], {
+        retryAfter: slot.retryAfter,
+        limit: slot.limit,
+      });
+    }
     // The vendor's request ends with the client's, or when it runs too long.
     const closed = c.req.raw.signal;
     const timer = new AbortController();
@@ -164,14 +171,18 @@ export function registerAgentRoutes(
         });
       } finally {
         clearTimeout(timeout);
-        // What the vendor did not report (a stream cut short) is estimated.
+        // What it used replaces the reservation, whatever the ending (an
+        // error, the client gone, the time up). What the vendor did not
+        // report (a stream cut short) is estimated. When settling fails, the
+        // reservation stays counted.
         const input = usage.input ?? estimateInput(system, sent);
         const output = usage.output ?? estimateTokens(answered);
         const estimated = usage.input === undefined || usage.output === undefined;
-        await agent.limiter
-          .spend(projectId, input + output)
-          .catch((error: unknown) => console.warn("agent usage not counted", error));
-        await slot.release().catch(() => {});
+        await slot
+          .settle(input + output)
+          .catch((error: unknown) =>
+            console.warn("agent usage not settled, its reservation stays counted", error),
+          );
         console.info(
           `agent request: project=${projectId} user=${user.id} provider=${agent.provider} model=${agent.model} input=${input} output=${output}${estimated ? " (estimated)" : ""}`,
         );

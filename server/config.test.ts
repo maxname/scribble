@@ -72,6 +72,17 @@ describe("loadConfig", () => {
     }
   });
 
+  it("refuses a daily budget too small for a single answer", () => {
+    const env = { ANTHROPIC_API_KEY: "sk-a" };
+    // Each question reserves up to 12000 tokens for its answer plus its input.
+    expect(() => loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_PROJECT: "10000" })).toThrow(
+      /AGENT_DAILY_TOKENS_PER_PROJECT must be 0 \(no limit\) or at least 24000/,
+    );
+    expect(
+      loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_PROJECT: "24000" }).agent?.limits.dailyTokens,
+    ).toBe(24_000);
+  });
+
   it("reads the API listener and CORS origins from the environment", () => {
     const { api } = loadConfig({
       API_HOST: "0.0.0.0",

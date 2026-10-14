@@ -59,7 +59,10 @@ agent:
     ratePerMinute: 10
     # Answers streaming at once per user.
     maxConcurrent: 2
-    # Input + output tokens per project a day (UTC).
+    # Input + output tokens per project a day (UTC): a token budget, not
+    # money (set a spending limit at the vendor for the bill). Each question
+    # reserves its input and up to 12000 answer tokens before it is sent, so
+    # 0 or at least 24000.
     dailyTokensPerProject: 2000000
 
 web:
