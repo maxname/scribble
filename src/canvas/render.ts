@@ -47,7 +47,7 @@ import {
   type RichParagraph,
   richFromPlain,
 } from "./rich-text";
-import { shapeDrawing } from "./shapes";
+import { shapeDrawing, shapeTones } from "./shapes";
 import {
   canvasBackground,
   colorAlpha,
@@ -108,6 +108,8 @@ const SHADOWS: Record<"line" | "sheet", ShadowLook> = {
   sheet: { x: 0, y: 1, blur: 1, alpha: { light: 0.1, dark: 0.4 } },
 };
 const SHADOW_COLOR = 0x000000;
+// The ground under a library shape (the warm ink, at 7%).
+const GROUND_SHADOW = 0x28211d;
 // Links in formatted labels, and the patch behind inline code (print colours).
 const LINK_COLOR = 0x1d4ed8;
 const CODE_BACKGROUND = 0xf2efed;
@@ -611,10 +613,11 @@ export class NodeView {
     }
   }
 
-  // A library shape (shapes.ts): its parts filled and outlined in order —
-  // when both colours are opaque, each part covers the ones before it (the
-  // front person of «Группа» hides the one behind); its details outlined
-  // solid and its dots in the border colour.
+  // A library shape (shapes.ts): its marks in order — when both colours are
+  // opaque each covers the ones before it (the front person of «Группа»
+  // hides the ones behind) —, filled with the block's fill and the two face
+  // tones made from it, the body outlined in the block's border style and
+  // the details solid; a faint shadow on the ground under it.
   private drawLibraryShape(
     node: StyledNode & ShapeNode,
     dark: boolean,
@@ -624,34 +627,51 @@ export class NodeView {
   ): void {
     const { style } = node;
     const drawing = shapeDrawing(node.kind ?? "process", node);
-    const opaque = style.fillStyle === "solid" || style.fillStyle === "gradient";
-    let fill: number | FillGradient = fillColor;
-    if (style.fillStyle === "gradient") {
-      fill = fillGradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark));
-    }
+    const opaque = isOpaqueFill(style);
+    const tones = shapeTones(fillColor, strokeColor);
+    const own =
+      style.fillStyle === "gradient"
+        ? fillGradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark))
+        : null;
     const inOrder =
       opaque && colorAlpha(style.fillColor) === 1 && colorAlpha(style.strokeColor) === 1;
-    const solid = { ...style, strokeStyle: "solid" as const };
-    for (const part of drawing.parts) {
-      if (inOrder) {
-        this.stroke.poly(flat(part.points)).fill(fill);
-      } else if (opaque) {
-        this.fill.poly(flat(part.points)).fill(fill);
-      } else if (patterned) {
-        this.patternMask.poly(flat(part.points)).fill(0xffffff);
+    const fills = inOrder ? this.stroke : this.fill;
+    if (opaque) {
+      const { x, y, rx, ry } = drawing.shadow;
+      fills.ellipse(x, y, rx, ry).fill({ color: GROUND_SHADOW, alpha: 0.07 });
+    }
+    const outlined = style.strokeStyle !== "none";
+    for (const mark of drawing.marks) {
+      const stroke = mark.stroke ?? "border";
+      for (const path of mark.paths) {
+        const points = flat(path.points);
+        if (mark.fill === "border") {
+          this.stroke.poly(points).fill(strokeColor);
+        } else if (mark.fill && patterned) {
+          this.patternMask.poly(points).fill(0xffffff);
+        } else if (mark.fill && opaque) {
+          const fill =
+            mark.fill !== "fill"
+              ? tones[mark.fill]
+              : (own ?? (mark.gradient ? fillGradient("south", tones.top, fillColor) : fillColor));
+          fills.poly(points).fill(fill);
+        }
+        if (stroke === "none" || !outlined || (stroke === "white" && !opaque)) continue;
+        if (mark.body) {
+          strokeOutline(this.stroke, path, style, strokeColor);
+        } else {
+          this.stroke.poly(points, path.closed).stroke({
+            width: style.strokeWidth * (mark.width ?? 1),
+            color: stroke === "white" ? 0xffffff : strokeColor,
+            alpha: mark.alpha ?? 1,
+            join: "round",
+            cap: "round",
+          });
+        }
       }
-      strokeOutline(this.stroke, part, style, strokeColor);
     }
     if (patterned) {
       drawPattern(this.pattern, nodeBounds(node), style.fillStyle, fillColor);
-    }
-    if (style.strokeStyle !== "none") {
-      for (const detail of drawing.details) {
-        strokeOutline(this.stroke, detail, solid, strokeColor);
-      }
-      for (const dot of drawing.dots) {
-        this.stroke.circle(dot.x, dot.y, dot.r).fill(strokeColor);
-      }
     }
   }
 

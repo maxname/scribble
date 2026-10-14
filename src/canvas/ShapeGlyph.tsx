@@ -1,16 +1,25 @@
+import { useId } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { Point } from "./geometry";
-import { type ShapeCategory, type ShapeId, shapeDrawing, shapeInfo } from "./shapes";
+import {
+  type ShapeCategory,
+  type ShapeDrawing,
+  type ShapeId,
+  shapeDrawing,
+  shapeInfo,
+  shapeTones,
+} from "./shapes";
+import { toCss } from "./style";
 import { ellipsePath, parsePath, rectPath, type Subpath } from "./svg-path";
 
 // The library's colours per group (the design's sheet): fill and border.
-const TINTS: Record<ShapeCategory, [string, string]> = {
-  basic: ["#ffffff", "#57504b"],
-  infra: ["#e6eefb", "#7fa0da"],
-  network: ["#e3f2ea", "#6fb08c"],
-  devices: ["#fdebdd", "#e39a62"],
-  flow: ["#ffffff", "#57504b"],
+const TINTS: Record<ShapeCategory, [number, number]> = {
+  basic: [0xffffff, 0x57504b],
+  infra: [0xe6eefb, 0x7fa0da],
+  network: [0xe3f2ea, 0x6fb08c],
+  devices: [0xfdebdd, 0xe39a62],
+  flow: [0xffffff, 0x57504b],
 };
 
 const pathData = (paths: readonly Subpath[]) =>
@@ -21,9 +30,86 @@ const pathData = (paths: readonly Subpath[]) =>
     )
     .join("");
 
+// A shape's drawing as SVG, coloured as on the canvas (`fill` and `border`
+// as 0xrrggbb, the face tones made from them); `mono`: outlines only, in
+// the current colour.
+export function ShapeMarks({
+  drawing,
+  fill,
+  border,
+  strokeWidth,
+  mono = false,
+  shadow = true,
+}: {
+  drawing: ShapeDrawing;
+  fill: number;
+  border: number;
+  strokeWidth: number;
+  mono?: boolean;
+  shadow?: boolean;
+}) {
+  const gradient = `shape-${useId().replace(/[^\w-]/g, "")}`;
+  const tones = shapeTones(fill, border);
+  const ground = drawing.shadow;
+  return (
+    <g strokeLinejoin="round" strokeLinecap="round">
+      {!mono && (
+        <defs>
+          <linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor={toCss(tones.top)} />
+            <stop offset="1" stopColor={toCss(fill)} />
+          </linearGradient>
+        </defs>
+      )}
+      {!mono && shadow && (
+        <ellipse
+          cx={ground.x}
+          cy={ground.y}
+          rx={ground.rx}
+          ry={ground.ry}
+          fill="#28211d"
+          opacity={0.07}
+        />
+      )}
+      {drawing.marks.map((mark, i) => {
+        const stroke = mark.stroke ?? "border";
+        if (mono && stroke === "white") return null;
+        const fillCss = !mark.fill
+          ? "none"
+          : mono
+            ? mark.fill === "border"
+              ? "currentColor"
+              : "none"
+            : mark.fill === "fill" && mark.gradient
+              ? `url(#${gradient})`
+              : toCss(tones[mark.fill]);
+        const strokeCss =
+          stroke === "none"
+            ? "none"
+            : mono
+              ? "currentColor"
+              : stroke === "white"
+                ? "#ffffff"
+                : toCss(border);
+        return (
+          <path
+            // biome-ignore lint/suspicious/noArrayIndexKey: marks have no identity
+            key={i}
+            d={pathData(mark.paths)}
+            fill={fillCss}
+            stroke={strokeCss}
+            strokeOpacity={mark.alpha ?? 1}
+            strokeWidth={strokeWidth * (mark.width ?? 1)}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
 // A small picture of a shape (library, quick insert, the form field), drawn
-// from the same outline as the canvas, in its usual proportions inside
-// `width` × `height`. `mono`: an outline in the current colour (toolbar).
+// like the canvas, in its usual proportions inside `width` × `height`.
+// `mono`: an outline in the current colour (toolbar).
 export function ShapeGlyph({
   id,
   width,
@@ -47,25 +133,27 @@ export function ShapeGlyph({
     width: sw * scale,
     height: sh * scale,
   };
-  let parts: Subpath[];
-  let details: Subpath[] = [];
-  let dots: { x: number; y: number; r: number }[] = [];
-  if (id === "rect") {
-    parts = parsePath(rectPath(box.x, box.y, box.width, box.height, 2));
-  } else if (id === "ellipse") {
-    parts = parsePath(
-      ellipsePath(box.x + box.width / 2, box.y + box.height / 2, box.width / 2, box.height / 2),
-    );
-  } else if (id === "triangle") {
-    parts = parsePath(
-      `M${box.x + box.width / 2} ${box.y}L${box.x + box.width} ${box.y + box.height}H${box.x}Z`,
-    );
-  } else {
-    const drawing = shapeDrawing(id, box);
-    parts = drawing.parts;
-    details = drawing.details;
-    dots = drawing.dots.map((dot) => ({ ...dot, r: Math.max(0.8, dot.r * scale * 1.6) }));
-  }
+  const basic = (d: string): ShapeDrawing => ({
+    marks: [{ paths: parsePath(d), fill: "fill", body: true }],
+    shadow: { x: 0, y: 0, rx: 0, ry: 0 },
+  });
+  const drawing =
+    id === "rect"
+      ? basic(rectPath(box.x, box.y, box.width, box.height, 2))
+      : id === "ellipse"
+        ? basic(
+            ellipsePath(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+              box.width / 2,
+              box.height / 2,
+            ),
+          )
+        : id === "triangle"
+          ? basic(
+              `M${box.x + box.width / 2} ${box.y}L${box.x + box.width} ${box.y + box.height}H${box.x}Z`,
+            )
+          : shapeDrawing(id, box);
   const [fill, border] = TINTS[info.category];
   return (
     <svg
@@ -76,30 +164,14 @@ export function ShapeGlyph({
       className={className}
       style={{ display: "block", flex: "none", overflow: "visible" }}
     >
-      <g
-        fill={mono ? "none" : fill}
-        stroke={mono ? "currentColor" : border}
+      <ShapeMarks
+        drawing={drawing}
+        fill={fill}
+        border={border}
         strokeWidth={stroke}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      >
-        {parts.map((part, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: parts have no identity
-          <path key={i} d={pathData([part])} />
-        ))}
-        {details.length > 0 && <path d={pathData(details)} fill="none" />}
-        {dots.map((dot, i) => (
-          <circle
-            // biome-ignore lint/suspicious/noArrayIndexKey: dots have no identity
-            key={i}
-            cx={dot.x}
-            cy={dot.y}
-            r={dot.r}
-            fill={mono ? "currentColor" : border}
-            stroke="none"
-          />
-        ))}
-      </g>
+        mono={mono}
+        shadow={info.category !== "basic"}
+      />
     </svg>
   );
 }

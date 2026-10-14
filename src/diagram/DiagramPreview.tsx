@@ -1,6 +1,7 @@
 import { boundaryPoint, type StyledShape } from "@/canvas/connectors";
 import type { NewNode } from "@/canvas/doc";
 import type { Point } from "@/canvas/geometry";
+import { ShapeMarks } from "@/canvas/ShapeGlyph";
 import { labelBelow, shapeDrawing } from "@/canvas/shapes";
 import {
   DEFAULT_STYLE,
@@ -21,27 +22,15 @@ const d = (paths: readonly Subpath[]) =>
 
 type Item = { id: string; node: NewNode };
 
-function outline(node: Exclude<NewNode, { type: "line" }>): {
-  parts: Subpath[];
-  details: Subpath[];
-} {
+function outline(node: Exclude<NewNode, { type: "line" | "shape" }>): Subpath[] {
   const { x, y, width: w, height: h } = node;
   switch (node.type) {
     case "ellipse":
-      return { parts: parsePath(ellipsePath(x + w / 2, y + h / 2, w / 2, h / 2)), details: [] };
+      return parsePath(ellipsePath(x + w / 2, y + h / 2, w / 2, h / 2));
     case "triangle":
-      return { parts: parsePath(`M${x + w / 2} ${y}L${x + w} ${y + h}H${x}Z`), details: [] };
-    case "shape": {
-      const drawing = shapeDrawing(node.kind ?? "process", node);
-      return { parts: drawing.parts, details: drawing.details };
-    }
+      return parsePath(`M${x + w / 2} ${y}L${x + w} ${y + h}H${x}Z`);
     default:
-      return {
-        parts: parsePath(
-          rectPath(x, y, w, h, node.type === "frame" ? 4 : (node.style?.radius ?? 0)),
-        ),
-        details: [],
-      };
+      return parsePath(rectPath(x, y, w, h, node.type === "frame" ? 4 : (node.style?.radius ?? 0)));
   }
 }
 
@@ -95,7 +84,6 @@ export function DiagramPreview({ items }: { items: readonly Item[] }) {
       </defs>
       {blocks.map((b) => {
         const style = { ...DEFAULT_STYLE, ...b.node.style } as NodeStyle;
-        const { parts, details } = outline(b.node);
         const fill =
           b.node.type === "frame"
             ? toCss(resolveColor(style.fillColor, false))
@@ -116,15 +104,21 @@ export function DiagramPreview({ items }: { items: readonly Item[] }) {
             : b.node.y + b.node.height / 2;
         return (
           <g key={b.id}>
-            <path
-              d={d(parts)}
-              fill={fill}
-              stroke={stroke}
-              strokeWidth={1.5}
-              strokeLinejoin="round"
-            />
-            {details.length > 0 && (
-              <path d={d(details)} fill="none" stroke={stroke} strokeWidth={1.5} />
+            {b.node.type === "shape" ? (
+              <ShapeMarks
+                drawing={shapeDrawing(b.node.kind ?? "process", b.node)}
+                fill={resolveColor(style.fillColor, false)}
+                border={resolveColor(style.strokeColor, false)}
+                strokeWidth={1.5}
+              />
+            ) : (
+              <path
+                d={d(outline(b.node))}
+                fill={fill}
+                stroke={stroke}
+                strokeWidth={1.5}
+                strokeLinejoin="round"
+              />
             )}
             {lines.map((line, i) => (
               <text
