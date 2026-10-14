@@ -33,6 +33,7 @@ import { agentWork, partialEdits } from "@/agent/activity";
 import { canRollBack, pendingAsk, registerApplier, useAgent } from "@/agent/agent-store";
 import { writeEdits } from "@/agent/edits";
 import { CHANGES, plural } from "@/agent/Proposal";
+import { useAgentBackground } from "@/agent/useAgentBackground";
 import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
@@ -379,11 +380,15 @@ export function PageCanvas({
     return () => window.clearInterval(timer);
   }, [focusFrame, status, setSearchParams]);
 
-  // The agent writes its edits into this page as they come (editors).
+  // The agent writes its edits into this page as they come (editors); edits
+  // that waited for it (it was left meanwhile) come in when it registers.
   const conversation = useAgent((agent) => agent.conversations[pageId]);
   const activeEditor = useActivePage((page) => page.editor);
+  // Right after a page switch the previous page's editor is still active.
+  const ownEditor = useActivePage((page) => page.pageId === pageId);
+  const agentBackground = useAgentBackground();
   useEffect(() => {
-    if (!activeEditor || !canEdit || readOnly) return;
+    if (!activeEditor || !ownEditor || !canEdit || readOnly) return;
     return registerApplier(pageId, {
       write: (edits, ids, first, newStep) =>
         activeEditor.applyAgentEdits(
@@ -393,7 +398,7 @@ export function PageCanvas({
       rollback: (records) => activeEditor.rollbackAgentEdits(records),
       show: (ids) => activeEditor.showAgentEdits(ids),
     });
-  }, [activeEditor, pageId, canEdit, readOnly]);
+  }, [activeEditor, ownEditor, pageId, canEdit, readOnly]);
   // While it works and while it waits for an answer, the agent is shown at
   // work (to me and to others) and its area is closed to others' edits.
   const lastAnswer = conversation?.at(-1);
@@ -536,6 +541,8 @@ export function PageCanvas({
       pageId,
       text,
       selection: state.selection?.ids ?? [],
+      canEdit: canEdit && !readOnly,
+      background: agentBackground,
     });
   };
 

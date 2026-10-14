@@ -37,6 +37,7 @@ import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
 import type { AgentEdit } from "./edits";
 import { AskCard, LockNote, ResultCard, WorkSteps } from "./Proposal";
+import { useAgentBackground } from "./useAgentBackground";
 import { clampWindow, useWindowBox, WINDOW_BOTTOM } from "./window-box";
 import { parseWork } from "./work";
 
@@ -325,6 +326,7 @@ export function AgentPanel({
     [working, nodes],
   );
   const me = useMe();
+  const background = useAgentBackground();
   const navigate = useNavigate();
   const open = useAgent((state) => state.open);
   const reapply = useAgent((state) => state.reapply);
@@ -365,6 +367,8 @@ export function AgentPanel({
       selection: selectedIds,
       attachments: files,
       ...(me && { author: { id: me.id, name: me.name } }),
+      canEdit,
+      background,
     });
     setDraft("");
     setFiles([]);

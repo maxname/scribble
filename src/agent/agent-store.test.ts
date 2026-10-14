@@ -12,6 +12,7 @@ import {
   pendingAsk,
   registerApplier,
   savedMessages,
+  setPageOpener,
   upstreamMessage,
   useAgent,
 } from "./agent-store";
@@ -239,7 +240,9 @@ describe("answers' edits", () => {
     const doc = new Y.Doc();
     const unmount = registerApplier(pageId, docApplier(doc));
     const { api, send, end } = streamed();
-    useAgent.getState().ask({ api, projectId: "p", pageId, text: "?", selection: [] });
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
     send(
       '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64},' +
         '{"op":"set","id":"deadbeef","text":"?"},{"op":"set","id":"a","text":"A"}]</edits>',
@@ -258,7 +261,9 @@ describe("answers' edits", () => {
     addNode(doc, { type: "rect", x: 0, y: 0, width: 64, height: 64, text: "Nginx" }, "nginx-id");
     const unmount = registerApplier(pageId, docApplier(doc));
     const { api, send, end } = streamed();
-    useAgent.getState().ask({ api, projectId: "p", pageId, text: "?", selection: [] });
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
     send(
       '<edits>[{"op":"set","id":"nginx-id","text":"Ingress"},' +
         '{"op":"add","key":"db","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"БД"},' +
@@ -293,7 +298,9 @@ describe("answers' edits", () => {
     const doc = new Y.Doc();
     const unmount = registerApplier(pageId, docApplier(doc));
     const { api, send, end } = streamed();
-    useAgent.getState().ask({ api, projectId: "p", pageId, text: "?", selection: [] });
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
     send(
       '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"A"},' +
         '{"op":"add","key":"b","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"B"},' +
@@ -317,7 +324,9 @@ describe("rollback records", () => {
   // One answer adding a block on the page; returns the answer's id.
   async function answer(pageId: string) {
     const stream = streamed();
-    useAgent.getState().ask({ api: stream.api, projectId: "p", pageId, text: "?", selection: [] });
+    useAgent
+      .getState()
+      .ask({ api: stream.api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
     stream.send(
       '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64}]</edits>',
     );
@@ -354,5 +363,143 @@ describe("rollback records", () => {
     for (let i = 0; i < 21; i++) ids.push(await answer(pageId));
     expect(ids.map(canRollBack)).toEqual([false, ...Array(20).fill(true)]);
     unmount();
+  });
+});
+
+describe("edits while the page is not on the canvas", () => {
+  // The server's copy of each page, opened in the background (or refused).
+  function server(refuse?: string) {
+    const docs = new Map<string, Y.Doc>();
+    const log: string[] = [];
+    setPageOpener(async (pageId) => {
+      log.push("open");
+      if (refuse) throw new Error(refuse);
+      const doc = docs.get(pageId) ?? new Y.Doc();
+      docs.set(pageId, doc);
+      return {
+        doc,
+        flush: async () => {
+          log.push("flush");
+        },
+        close: () => log.push("close"),
+      };
+    });
+    return { docs, log };
+  }
+  const background = { token: () => "token", style: () => ({}) };
+  const block = (key: string) =>
+    `<edits>[{"op":"add","key":"${key}","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"${key}"}]</edits>\n`;
+  const texts = (doc: Y.Doc | undefined) => (doc ? readNodes(doc).map((node) => node.text) : []);
+
+  it("writes the blocks that closed meanwhile, in order, once the canvas is back", async () => {
+    const pageId = "audit-page";
+    server();
+    const writes: AgentEdit[] = [];
+    const applier = docApplier(new Y.Doc(), writes);
+    const unmount = registerApplier(pageId, applier);
+    const { api, send, end } = streamed();
+    useAgent.getState().ask({
+      api,
+      projectId: "audit-project",
+      pageId,
+      text: "make two blocks",
+      selection: [],
+      canEdit: true,
+      background,
+    });
+    unmount();
+    send(block("a"));
+    const unmountAgain = registerApplier(pageId, applier);
+    send(block("b"));
+    await end();
+    unmountAgain();
+    expect(writes.map((edit) => edit.op === "add" && edit.key)).toEqual(["a", "b"]);
+    expect(lastAnswer(pageId)?.proposal?.edits).toHaveLength(2);
+  });
+
+  it("writes them into the page opened in the background, and rolls them back there", async () => {
+    const pageId = "background-page";
+    const { docs, log } = server();
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    send(block("b"));
+    await end();
+    expect(texts(docs.get(pageId))).toEqual(["a", "b"]);
+    expect(log).toEqual(["open", "flush", "close"]);
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({ decision: "applied", streaming: false });
+    useAgent.getState().rollBack(pageId, answer?.id as string, "Ирина");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(texts(docs.get(pageId))).toEqual([]);
+    expect(lastAnswer(pageId)?.decision).toBe("rolledback");
+    expect(log.slice(3)).toEqual(["open", "flush", "close"]);
+  });
+
+  it("saves what went into the background before the canvas takes over", async () => {
+    const pageId = "back-again-page";
+    const { docs, log } = server();
+    const canvas = new Y.Doc();
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const unmount = registerApplier(pageId, {
+      ...docApplier(canvas),
+      write: (edits, ids, first) => {
+        log.push("canvas");
+        return writeEdits(canvas, edits, ids, {}, first);
+      },
+    });
+    send(block("b"));
+    await end();
+    unmount();
+    expect(texts(docs.get(pageId))).toEqual(["a"]);
+    expect(texts(canvas)).toEqual(["b"]);
+    expect(log).toEqual(["open", "flush", "canvas", "flush", "close"]);
+  });
+
+  it("keeps the edits to apply again when the page cannot be opened", async () => {
+    const pageId = "refused-page";
+    server("Нет доступа к странице");
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await end();
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: нет доступа к странице.",
+    });
+    expect(answer?.proposal?.edits).toHaveLength(1);
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    useAgent.getState().reapply(pageId, answer?.id as string);
+    unmount();
+    expect(texts(canvas)).toEqual(["a"]);
+    expect(lastAnswer(pageId)).toMatchObject({ decision: "applied" });
+    expect(lastAnswer(pageId)?.error).toBeUndefined();
+  });
+
+  it("never writes a viewer's edits", async () => {
+    const pageId = "viewer-page";
+    const { log } = server();
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: false, background });
+    send(block("a"));
+    await end();
+    expect(log).toEqual([]);
+    expect(lastAnswer(pageId)).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: у вас только просмотр.",
+    });
   });
 });
