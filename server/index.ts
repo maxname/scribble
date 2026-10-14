@@ -57,7 +57,9 @@ const collabServer = new Server<CollabContext>({
   stopOnSignals: false, // shutdown below closes both listeners and the pool
   // Messages over the limit are cut off by the WebSocket server itself;
   // beforeHandleMessage refuses those and changes that would make a
-  // document too large (shared/collab-limits.ts).
+  // document too large (shared/collab-limits.ts); afterHandleMessage and,
+  // for changes from other instances, afterLoadDocument bound what waits
+  // for missing changes.
   websocketOptions: COLLAB_WEBSOCKET_OPTIONS,
   extensions: [
     redis,
@@ -76,7 +78,9 @@ const collabServer = new Server<CollabContext>({
   ],
   onAuthenticate: collab.onAuthenticate,
   onTokenSync: collab.onTokenSync,
+  afterLoadDocument: collab.afterLoadDocument,
   beforeHandleMessage: collab.beforeHandleMessage,
+  afterHandleMessage: collab.afterHandleMessage,
 });
 await collabServer.listen();
 // A connection ends with its token: beforeHandleMessage closes those that

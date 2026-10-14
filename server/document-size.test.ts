@@ -1,8 +1,35 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { DocumentSizes } from "./document-size.ts";
+import { DocumentSizes, dropPending, pendingBytes } from "./document-size.ts";
 
 const encoded = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc).byteLength;
+
+// Changes of another client of which a document gets only the later ones:
+// Yjs keeps those aside until the first comes, without an update event.
+function waiting(size: number) {
+  const other = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  other.on("update", (update: Uint8Array) => updates.push(update));
+  other.getMap("nodes").set("first", 1);
+  other.getMap("nodes").set("later", "w".repeat(size));
+  return { first: updates[0] as Uint8Array, later: updates[1] as Uint8Array };
+}
+
+// Deletions in another client's text the document never got (every other
+// character, so each is a range of its own): they wait for that text.
+function unknownDeletions(count: number): Uint8Array {
+  const other = new Y.Doc();
+  const text = other.getText("t");
+  text.insert(0, "d".repeat(count * 2));
+  let update: Uint8Array = new Uint8Array();
+  other.on("update", (u: Uint8Array) => {
+    update = u;
+  });
+  other.transact(() => {
+    for (let i = 0; i < count; i++) text.delete(i, 1);
+  });
+  return update;
+}
 
 function setup() {
   const clock = { now: 0 };
@@ -51,5 +78,60 @@ describe("DocumentSizes", () => {
     nodes.delete("a");
     sizes.set(doc, encoded(doc));
     expect(sizes.estimate(doc)).toBe(encoded(doc));
+  });
+
+  it("counts changes that wait for missing ones, which no update event reports", () => {
+    const { sizes, doc } = setup();
+    const before = sizes.estimate(doc);
+    Y.applyUpdate(doc, waiting(3000).later);
+    expect(pendingBytes(doc)).toBeGreaterThan(3000);
+    expect(sizes.estimate(doc)).toBe(before + pendingBytes(doc));
+    // Measuring again does not lose them either.
+    expect(sizes.settle(doc)).toBe(before + pendingBytes(doc));
+  });
+
+  it("counts deletions that wait for what they delete", () => {
+    const { sizes, doc } = setup();
+    const before = sizes.estimate(doc);
+    Y.applyUpdate(doc, unknownDeletions(2000));
+    expect(doc.store.pendingDs?.byteLength).toBeGreaterThan(2000);
+    expect(sizes.estimate(doc)).toBe(before + pendingBytes(doc));
+  });
+
+  it("counts what waited once when it is applied at last", () => {
+    const { clock, sizes, doc } = setup();
+    const { first, later } = waiting(3000);
+    Y.applyUpdate(doc, later);
+    // Measured while it waits: not counted twice.
+    clock.now += 1000;
+    sizes.settle(doc);
+    expect(sizes.estimate(doc)).toBeLessThan(encoded(doc) + 100);
+
+    Y.applyUpdate(doc, first);
+    expect(pendingBytes(doc)).toBe(0);
+    expect(doc.getMap("nodes").get("later")).toHaveLength(3000);
+    expect(sizes.estimate(doc)).toBeGreaterThanOrEqual(encoded(doc));
+    expect(sizes.estimate(doc)).toBeLessThan(encoded(doc) + 200);
+  });
+
+  it("takes a stored state, which holds what waits, without counting that twice", () => {
+    const { sizes, doc } = setup();
+    Y.applyUpdate(doc, waiting(3000).later);
+    sizes.set(doc, encoded(doc));
+    expect(Math.abs(sizes.estimate(doc) - encoded(doc))).toBeLessThan(20);
+  });
+
+  it("drops what waits, and it is not counted any more", () => {
+    const { sizes, doc } = setup();
+    const before = sizes.estimate(doc);
+    Y.applyUpdate(doc, waiting(3000).later);
+    Y.applyUpdate(doc, unknownDeletions(100));
+    const held = pendingBytes(doc);
+    expect(dropPending(doc)).toBe(held);
+    expect(pendingBytes(doc)).toBe(0);
+    expect(doc.store.pendingStructs).toBeNull();
+    expect(doc.store.pendingDs).toBeNull();
+    expect(sizes.estimate(doc)).toBe(before);
+    expect(encoded(doc)).toBe(before);
   });
 });

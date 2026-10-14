@@ -4,11 +4,12 @@ import {
   DOCUMENT_WARN_BYTES,
   MAX_COLLAB_MESSAGE_BYTES,
   MAX_DOCUMENT_BYTES,
+  MAX_PENDING_BYTES,
   UPDATE_TOO_LARGE,
 } from "../shared/collab-limits.ts";
 import type { AuthUser, VerifiedToken } from "./auth.ts";
 import type { DocumentAccess } from "./db/access.ts";
-import { DocumentSizes } from "./document-size.ts";
+import { DocumentSizes, dropPending, pendingBytes } from "./document-size.ts";
 import { type DocumentRef, parseDocumentName } from "./documents.ts";
 import { canWriteDocument, type Role } from "./permissions.ts";
 
@@ -52,6 +53,7 @@ export interface CollabDeps {
   // Size limits (shared/collab-limits.ts), injectable for tests.
   maxMessageBytes?: number;
   maxDocumentBytes?: number;
+  maxPendingBytes?: number;
   warnDocumentBytes?: number;
   sizes?: DocumentSizes;
 }
@@ -80,7 +82,14 @@ interface MessageData {
   document: Y.Doc;
   // The whole message as received.
   update: Uint8Array;
+  // One per document per client connection, the same object in
+  // beforeHandleMessage and afterHandleMessage.
   connection: { webSocket: CollabSocket; readOnly: boolean };
+}
+
+interface LoadData {
+  documentName: string;
+  document: Y.Doc;
 }
 
 export const ACCESS_CHANGED = { code: 4403, reason: "access changed" } as const;
@@ -154,14 +163,31 @@ export function syncUpdateOf(message: Uint8Array): Uint8Array | null {
   }
 }
 
-// Whether an update adds anything; one that only deletes carries no structs.
-// One that cannot be read counts as adding.
-function addsContent(update: Uint8Array): boolean {
+// Whether an update only deletes what the document has: it carries no
+// structs and deletes nothing past what the document has of each client
+// (that would wait for the rest, pending). One that cannot be read does not.
+function onlyDeletes(document: Y.Doc, update: Uint8Array): boolean {
   try {
-    return Y.decodeUpdate(update).structs.length > 0;
-  } catch {
+    const { structs, ds } = Y.decodeUpdate(update);
+    if (structs.length > 0) return false;
+    for (const [client, deletions] of ds.clients) {
+      const has = Y.getState(document.store, client);
+      if (deletions.some(({ clock, len }) => clock + len > has)) return false;
+    }
     return true;
+  } catch {
+    return false;
   }
+}
+
+// Whether a transaction applied a client's message (Hocuspocus' origin for
+// those); else it came from another instance (Redis) or the server itself.
+function fromConnection(origin: unknown): boolean {
+  return (
+    typeof origin === "object" &&
+    origin !== null &&
+    (origin as { source?: unknown }).source === "connection"
+  );
 }
 
 const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -243,10 +269,18 @@ export function createCollabHooks({
   graceMs = SESSION_GRACE_MS,
   maxMessageBytes = MAX_COLLAB_MESSAGE_BYTES,
   maxDocumentBytes = MAX_DOCUMENT_BYTES,
+  maxPendingBytes = MAX_PENDING_BYTES,
   warnDocumentBytes = DOCUMENT_WARN_BYTES,
   sizes = new DocumentSizes({ now }),
 }: CollabDeps) {
   const warned = new WeakMap<Y.Doc, number>();
+  // Connections closed after a message of theirs was applied: what they sent
+  // after it is still queued in Hocuspocus and is refused unread.
+  const closed = new WeakMap<object, CloseEvent>();
+  // How much the document held without having applied it before a
+  // connection's message (beforeHandleMessage), to tell in
+  // afterHandleMessage whether that message added to it.
+  const waitingBefore = new WeakMap<object, number>();
 
   // Refuses the message: Hocuspocus drops it (and the ones queued after it)
   // and the socket is closed with `close`.
@@ -257,15 +291,46 @@ export function createCollabHooks({
   }
 
   // Whether applying the message could grow the document past its limit:
-  // by the estimate, then measured again (at most every few seconds) in case
-  // deletions made room. Deletions alone always pass, so a full document can
-  // be cleaned up; so does a fresh client's (empty) sync step 2.
-  function outgrows(document: Y.Doc, message: Uint8Array): boolean {
-    const update = syncUpdateOf(message);
+  // what it holds (applied and waiting) by the estimate, then measured again
+  // (at most every few seconds) in case deletions made room. Deletions of
+  // what it has always pass, so a full document can be cleaned up; so does a
+  // fresh client's (empty) sync step 2. What waits for changes the server
+  // does not have may never be applied: when the message fits without it, it
+  // is dropped to make room (dropPending: whoever made it sends it again with
+  // its next sync), so changes nobody can see never keep a page full.
+  function outgrows(data: MessageData): boolean {
+    const update = syncUpdateOf(data.update);
     if (!update) return false;
-    if (sizes.estimate(document) + update.byteLength <= maxDocumentBytes) return false;
-    if (sizes.settle(document) + update.byteLength <= maxDocumentBytes) return false;
-    return addsContent(update);
+    const { document } = data;
+    const fits = (held: number) => held + update.byteLength <= maxDocumentBytes;
+    if (fits(sizes.estimate(document)) || fits(sizes.settle(document))) return false;
+    if (onlyDeletes(document, update)) return false;
+    const waiting = pendingBytes(document);
+    if (waiting === 0 || !fits(sizes.settle(document) - waiting)) return true;
+    dropPending(document);
+    warn(
+      `dropped ${megabytes(waiting)} of changes waiting for missing ones in "${data.documentName}" ` +
+        `to make room for a change (at most ${megabytes(maxDocumentBytes)})`,
+    );
+    return false;
+  }
+
+  // Why the document holds too much without having applied it: more than
+  // that may on its own, or more than the document may with it. Null when
+  // it is within bounds.
+  function overheld(document: Y.Doc): string | null {
+    const waiting = pendingBytes(document);
+    if (waiting === 0) return null;
+    if (waiting > maxPendingBytes) {
+      return `${megabytes(waiting)} of changes waiting for missing ones (at most ${megabytes(maxPendingBytes)})`;
+    }
+    if (sizes.estimate(document) > maxDocumentBytes && sizes.settle(document) > maxDocumentBytes) {
+      return (
+        `${megabytes(waiting)} of changes waiting for missing ones ` +
+        `would make the document hold over ${megabytes(maxDocumentBytes)}`
+      );
+    }
+    return null;
   }
 
   async function authorize(token: string, documentName: string) {
@@ -332,11 +397,17 @@ export function createCollabHooks({
     // - once the token has expired (past the grace period); the provider
     //   reconnects with its current token and is authenticated again;
     // - when it is over the message limit, or when it would grow the
-    //   document past the document limit (shared/collab-limits.ts). Then the
+    //   document past the document limit (shared/collab-limits.ts) — counting
+    //   what the document holds without having applied it. Then the
     //   provider would send the same change again on reconnect (in its sync
     //   step 2) and be refused again: the client recognizes these codes and
-    //   starts over from the server's copy instead (src/collab/refusal.ts).
+    //   starts over from the server's copy instead (src/collab/refusal.ts);
+    // - when afterHandleMessage closed its connection after an earlier one.
     async beforeHandleMessage(data: MessageData): Promise<void> {
+      const shut = closed.get(data.connection);
+      if (shut) {
+        throw new CollabRefusal("connection closed", shut);
+      }
       if (sessionExpired(data.context.session, now(), graceMs)) {
         refuse(data, TOKEN_EXPIRED, "token expired");
       }
@@ -349,9 +420,53 @@ export function createCollabHooks({
         );
       }
       // Read-only connections: Hocuspocus drops their changes anyway.
-      if (!data.connection.readOnly && outgrows(data.document, data.update)) {
+      if (!data.connection.readOnly && outgrows(data)) {
         refuse(data, DOCUMENT_TOO_LARGE, `document would grow past ${megabytes(maxDocumentBytes)}`);
       }
+      waitingBefore.set(data.connection, pendingBytes(data.document));
+    },
+
+    // Runs after every message Hocuspocus applied. What the message did to
+    // what waits for missing changes (Yjs emits no update for that) is only
+    // known now: when the document holds too much of it (overheld), it is
+    // dropped, and a connection whose message added to it is closed like a
+    // refusal (DOCUMENT_TOO_LARGE, so the client starts over instead of
+    // sending it again) — its later messages, already queued, are refused
+    // unread. Changes that wait are dropped whole: they do not say whose they
+    // are, and whoever sent the rest sends it again when it next syncs.
+    async afterHandleMessage(data: MessageData): Promise<void> {
+      const before = waitingBefore.get(data.connection) ?? 0;
+      waitingBefore.delete(data.connection);
+      const why = overheld(data.document);
+      if (!why) return;
+      const dropped = dropPending(data.document);
+      if (dropped <= before) {
+        warn(`dropped changes waiting in "${data.documentName}": ${why}`);
+        return;
+      }
+      closed.set(data.connection, DOCUMENT_TOO_LARGE);
+      warn(`closing collab connection to "${data.documentName}", its changes dropped: ${why}`);
+      data.connection.webSocket.close(DOCUMENT_TOO_LARGE.code, DOCUMENT_TOO_LARGE.reason);
+    },
+
+    // Runs once a document is loaded (with what it was stored with, and
+    // before anyone uses it). Changes that reach it other than in a client's
+    // message — from other instances over Redis, which applies them without
+    // these hooks — are bounded the same way after each transaction; there is
+    // nobody to close, what waits is dropped (the instance that sent it
+    // still has the rest and sends it again with its next sync). A client's
+    // message is left to afterHandleMessage, which closes that connection.
+    async afterLoadDocument({ document, documentName }: LoadData): Promise<void> {
+      const bound = () => {
+        const why = overheld(document);
+        if (!why) return;
+        dropPending(document);
+        warn(`dropped changes waiting in "${documentName}": ${why}`);
+      };
+      bound();
+      document.on("afterTransaction", (transaction: Y.Transaction) => {
+        if (!fromConnection(transaction.origin)) bound();
+      });
     },
 
     // Called with every state stored (index.ts): its size is the document's

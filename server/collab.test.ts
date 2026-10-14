@@ -12,7 +12,7 @@ import {
   TOKEN_EXPIRED,
 } from "./collab.ts";
 import type { DocumentAccess } from "./db/access.ts";
-import { DocumentSizes } from "./document-size.ts";
+import { DocumentSizes, pendingBytes } from "./document-size.ts";
 
 const ID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 const PROJECT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -27,7 +27,7 @@ function hooks(
   verified: VerifiedToken = { user, expiresAt: EXPIRES },
   limits: Pick<
     Parameters<typeof createCollabHooks>[0],
-    "maxMessageBytes" | "maxDocumentBytes" | "warnDocumentBytes" | "sizes"
+    "maxMessageBytes" | "maxDocumentBytes" | "maxPendingBytes" | "warnDocumentBytes" | "sizes"
   > = {},
 ) {
   const getDocumentAccess = vi.fn(async () => access);
@@ -231,6 +231,30 @@ function updateOf(doc: Y.Doc, change: (nodes: Y.Map<unknown>) => void): Uint8Arr
   change(copy.getMap("nodes"));
   return Y.encodeStateAsUpdate(copy, before);
 }
+// Changes of another client of which the document gets only the later one:
+// Yjs keeps it aside (pending) until the first comes, which it never does.
+function waiting(size: number): Uint8Array {
+  const other = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  other.on("update", (update: Uint8Array) => updates.push(update));
+  other.getMap("nodes").set("first", 1);
+  other.getMap("nodes").set("later", "w".repeat(size));
+  return updates[1] as Uint8Array;
+}
+// Deletions in another client's text the document never got: they wait too.
+function unknownDeletions(count: number): Uint8Array {
+  const other = new Y.Doc();
+  const text = other.getText("t");
+  text.insert(0, "d".repeat(count * 2));
+  let update: Uint8Array = new Uint8Array();
+  other.on("update", (u: Uint8Array) => {
+    update = u;
+  });
+  other.transact(() => {
+    for (let i = 0; i < count; i++) text.delete(i, 1);
+  });
+  return update;
+}
 
 describe("beforeHandleMessage", () => {
   const message = (expiresAt = EXPIRES) => ({
@@ -372,6 +396,156 @@ describe("beforeHandleMessage size limits", () => {
     await expect(
       beforeHandleMessage(data(syncMessage(new Uint8Array([9, 9, 9])))),
     ).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+  });
+
+  it("counts changes waiting for missing ones, and drops them when a change fits only without them", async () => {
+    const { beforeHandleMessage, document, data, warn } = setup(3000);
+    const update = updateOf(document, (nodes) => nodes.set("b", "y".repeat(800)));
+    Y.applyUpdate(document, waiting(1500));
+    expect(pendingBytes(document)).toBeGreaterThan(1500);
+
+    await expect(beforeHandleMessage(data(syncMessage(update)))).resolves.toBeUndefined();
+    expect(pendingBytes(document)).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("waiting"));
+  });
+
+  it("refuses a change that does not fit even without what waits", async () => {
+    const { beforeHandleMessage, document, data } = setup(4300);
+    const update = updateOf(document, (nodes) => nodes.set("b", "y".repeat(800)));
+    Y.applyUpdate(document, waiting(500));
+    await expect(beforeHandleMessage(data(syncMessage(update)))).rejects.toMatchObject(
+      DOCUMENT_TOO_LARGE,
+    );
+  });
+
+  it("refuses deletions of what a full document does not have: they would wait for it", async () => {
+    const { beforeHandleMessage, data } = setup(6000);
+    await expect(
+      beforeHandleMessage(data(syncMessage(unknownDeletions(200)))),
+    ).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+  });
+});
+
+describe("afterHandleMessage: changes waiting for missing ones", () => {
+  function setup(limits: { maxDocumentBytes?: number; maxPendingBytes?: number }, content = 0) {
+    const collab = hooks(null, true, undefined, {
+      maxDocumentBytes: 10_000,
+      maxPendingBytes: 2000,
+      ...limits,
+    });
+    const document = new Y.Doc();
+    if (content > 0) document.getMap("nodes").set("old", "x".repeat(content));
+    const connection = { webSocket: socket(), readOnly: false };
+    const data = (update: Uint8Array) => ({
+      documentName: `page:${ID}`,
+      context: {
+        user,
+        role: "editor",
+        projectId: PROJECT,
+        session: { expiresAt: EXPIRES },
+      } as CollabContext,
+      connection,
+      document,
+      update: syncMessage(update),
+    });
+    // A message as Hocuspocus handles it: checked, applied (here: `applied`,
+    // what it did to the document), checked again.
+    const handle = async (update: Uint8Array, applied = update) => {
+      const message = data(update);
+      await collab.beforeHandleMessage(message);
+      Y.applyUpdate(document, applied);
+      await collab.afterHandleMessage(message);
+    };
+    return { ...collab, document, connection, data, handle };
+  }
+  const nothing = Y.encodeStateAsUpdate(new Y.Doc());
+
+  it("closes the connection whose message left more waiting than allowed, and drops it", async () => {
+    const { handle, document, connection, data, beforeHandleMessage, warn } = setup({});
+    await handle(waiting(1000));
+    expect(connection.webSocket.close).not.toHaveBeenCalled();
+    expect(pendingBytes(document)).toBeGreaterThan(1000);
+
+    await handle(waiting(1500));
+    expect(connection.webSocket.close).toHaveBeenCalledWith(
+      DOCUMENT_TOO_LARGE.code,
+      DOCUMENT_TOO_LARGE.reason,
+    );
+    expect(pendingBytes(document)).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("waiting"));
+    // What it sent after that is refused before it is applied.
+    await expect(beforeHandleMessage(data(waiting(10)))).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+  });
+
+  it("closes it when the document would hold more than its limit with what waits", async () => {
+    const { handle, document, connection } = setup(
+      { maxDocumentBytes: 5000, maxPendingBytes: 4000 },
+      3000,
+    );
+    // Its message grew what waits by more than it seemed to.
+    await handle(nothing, waiting(2500));
+    expect(connection.webSocket.close).toHaveBeenCalledWith(
+      DOCUMENT_TOO_LARGE.code,
+      DOCUMENT_TOO_LARGE.reason,
+    );
+    expect(pendingBytes(document)).toBe(0);
+  });
+
+  it("drops what waits past the bounds without closing a connection that did not add to it", async () => {
+    const { handle, document, connection, warn } = setup({});
+    Y.applyUpdate(document, waiting(3000));
+    await handle(nothing);
+    expect(pendingBytes(document)).toBe(0);
+    expect(connection.webSocket.close).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("waiting"));
+  });
+
+  it("leaves what waits within the bounds", async () => {
+    const { handle, document, connection } = setup({});
+    await handle(waiting(1500));
+    expect(pendingBytes(document)).toBeGreaterThan(1500);
+    expect(connection.webSocket.close).not.toHaveBeenCalled();
+  });
+});
+
+describe("afterLoadDocument: changes waiting for missing ones from elsewhere", () => {
+  it("drops what waits past its bound when another instance (Redis) brought it, closing nobody", async () => {
+    const { afterLoadDocument, warn } = hooks(null, true, undefined, { maxPendingBytes: 2000 });
+    const document = new Y.Doc();
+    await afterLoadDocument({ document, documentName: `page:${ID}` });
+    Y.applyUpdate(document, waiting(1000), { source: "redis" });
+    expect(pendingBytes(document)).toBeGreaterThan(1000);
+    Y.applyUpdate(document, waiting(1500), { source: "redis" });
+    expect(pendingBytes(document)).toBe(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("waiting"));
+  });
+
+  it("drops it when the document would hold more than its limit with it", async () => {
+    const { afterLoadDocument } = hooks(null, true, undefined, {
+      maxDocumentBytes: 5000,
+      maxPendingBytes: 4000,
+    });
+    const document = new Y.Doc();
+    document.getMap("nodes").set("old", "x".repeat(3000));
+    await afterLoadDocument({ document, documentName: `page:${ID}` });
+    Y.applyUpdate(document, waiting(2500), { source: "redis" });
+    expect(pendingBytes(document)).toBe(0);
+  });
+
+  it("leaves a client's message to afterHandleMessage, which closes that connection", async () => {
+    const { afterLoadDocument } = hooks(null, true, undefined, { maxPendingBytes: 2000 });
+    const document = new Y.Doc();
+    await afterLoadDocument({ document, documentName: `page:${ID}` });
+    Y.applyUpdate(document, waiting(3000), { source: "connection", connection: {} });
+    expect(pendingBytes(document)).toBeGreaterThan(3000);
+  });
+
+  it("drops what a stored state brought along past its bound when the document is loaded", async () => {
+    const { afterLoadDocument } = hooks(null, true, undefined, { maxPendingBytes: 2000 });
+    const document = new Y.Doc();
+    Y.applyUpdate(document, waiting(3000));
+    await afterLoadDocument({ document, documentName: `page:${ID}` });
+    expect(pendingBytes(document)).toBe(0);
   });
 });
 
