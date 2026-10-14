@@ -1,6 +1,7 @@
-// A drag writes back only geometry (audit C1): while one client drags an
-// element, another changes something else about it, and the drag must not
-// put back what the element was like when the drag began.
+// A drag writes back only what it moves (audits C1, R2-C1): while one client
+// drags an element, another changes something else about it — a setting, its
+// size —, and the drag must not put back what the element was like when the
+// drag began.
 
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
@@ -84,4 +85,91 @@ test("a drag in progress keeps another client's change to the frame it moves", a
   await theirs.page.mouse.click(corner.x + MOVE.x / 2, corner.y + MOVE.y / 2);
   await expect(theirs.layer("Фрейм 1")).toHaveAttribute("aria-pressed", "true");
   await expect(clipSwitch(theirs)).toBeChecked();
+});
+
+// A block of 160 × 96 at (160, 160) (world px, on the grid; the view is the
+// editor's default), the first part of my move, their resize by its
+// bottom-right handle, and my whole move.
+const BLOCK = { x: 160, y: 160, width: 160, height: 96 };
+const GROW = { x: 96, y: 64 };
+
+// The canvas tone (canvasBackground, light): nothing drawn there.
+const blank = ([r, g, b]: [number, number, number]) =>
+  Math.abs(r - 0xf3) + Math.abs(g - 0xee) + Math.abs(b - 0xeb) < 24;
+
+const xy = (point: { x: number; y: number }): [number, number] => [point.x, point.y];
+
+test("a drag in progress keeps the size another client gives the block it moves", async ({
+  page,
+  asUser,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ members: { editor: "editor" } });
+  const mine = await openPage(page, project.id, project.pageId);
+  const theirs = await openPage(await asUser("editor"), project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+
+  await mine.pickTool("r", "Прямоугольник");
+  await mine.dragWorld(
+    { x: BLOCK.x, y: BLOCK.y },
+    { x: BLOCK.x + BLOCK.width, y: BLOCK.y + BLOCK.height },
+  );
+  await mine.writeLabel("Сервис");
+  await expect(theirs.layer("Сервис")).toHaveCount(1);
+  const block = (nodes: StoredNode[]) => nodes.find((node) => node.text === "Сервис");
+  await expect
+    .poll(async () => block(await api.storedNodes(project.id, project.pageId)), {
+      timeout: 20_000,
+    })
+    .toMatchObject(BLOCK);
+
+  // I press inside the block and move it part of the way…
+  const start = await mine.world({ x: BLOCK.x + 40, y: BLOCK.y + 24 });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + PART.x, start.y + PART.y, { steps: 4 });
+  const part = { x: BLOCK.x + PART.x, y: BLOCK.y + PART.y };
+  await expect
+    .poll(async () => block(await api.storedNodes(project.id, project.pageId)), {
+      timeout: 20_000,
+    })
+    .toMatchObject(part);
+
+  // …they pick it where it is now and pull its bottom-right handle…
+  await theirs.page.mouse.click(...xy(await theirs.world({ x: part.x + 40, y: part.y + 24 })));
+  await expect(theirs.layer("Сервис")).toHaveAttribute("aria-pressed", "true");
+  const corner = { x: part.x + BLOCK.width, y: part.y + BLOCK.height };
+  const grown = { x: corner.x + GROW.x, y: corner.y + GROW.y };
+  await theirs.dragWorld(corner, grown);
+  const size = { width: BLOCK.width + GROW.x, height: BLOCK.height + GROW.y };
+  await expect
+    .poll(async () => block(await api.storedNodes(project.id, project.pageId)), {
+      timeout: 20_000,
+    })
+    .toMatchObject({ ...part, ...size });
+  // …and my canvas hears of it mid-drag: the block's new right edge is drawn.
+  const edge = await mine.world({ x: grown.x, y: grown.y - 40 });
+  await expect.poll(async () => blank(await mine.pixel(edge))).toBe(false);
+
+  // Then I move on and drop. Before the fix every move wrote back the size
+  // the block had when the drag began.
+  await page.mouse.move(start.x + MOVE.x, start.y + MOVE.y, { steps: 8 });
+  await page.mouse.up();
+
+  // Their size and my move, on the server and on both canvases.
+  const end = { x: BLOCK.x + MOVE.x, y: BLOCK.y + MOVE.y };
+  await expect
+    .poll(async () => block(await api.storedNodes(project.id, project.pageId)), {
+      timeout: 20_000,
+    })
+    .toMatchObject({ ...end, ...size });
+  for (const canvas of [mine, theirs]) {
+    // The right edge where their size puts it, none where the old one did
+    // (above the label, between the background's dots).
+    const right = await canvas.world({ x: end.x + size.width, y: end.y + 24 });
+    const old = await canvas.world({ x: end.x + BLOCK.width, y: end.y + 24 });
+    await expect.poll(async () => blank(await canvas.pixel(right))).toBe(false);
+    await expect.poll(async () => blank(await canvas.pixel(old))).toBe(true);
+  }
 });

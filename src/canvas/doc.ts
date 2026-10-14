@@ -427,19 +427,37 @@ export function updateNode(doc: Y.Doc, id: string, patch: GeometryPatch): void {
   writeFields(doc, id, patch);
 }
 
-// What a move or a resize writes back: the box, or a line's ends and bends
-// (none for an orthogonal line: its route is computed — connectors.ts).
-// Nothing else, so a drag from a snapshot taken at its start never puts back
-// fields others (or the agent) changed meanwhile.
+// What a scale writes back: the box, or a line's ends and bends (none for an
+// orthogonal line: its route is computed — connectors.ts). Nothing else, so
+// a drag from a snapshot taken at its start never puts back fields others
+// (or the agent) changed meanwhile.
 export function geometryOf(node: CanvasNode & { style?: Partial<NodeStyle> }): GeometryPatch {
   if (node.type !== "line") {
     const { x, y, width, height } = node;
     return { x, y, width, height };
   }
+  return positionOf(node);
+}
+
+// What a move writes back: the position alone — a block's x/y, a line's ends
+// and bends (as `geometryOf`), never a size or a line's bindings —, so a size
+// someone else set while it moved stays. `axes`: only those the move is along
+// (aligning, lanes); the other stays as others have it (a line's bends go
+// whole).
+export function positionOf(
+  node: CanvasNode & { style?: Partial<NodeStyle> },
+  axes: { x?: boolean; y?: boolean } = { x: true, y: true },
+): GeometryPatch {
+  const { x = false, y = false } = axes;
+  if (node.type !== "line") {
+    return { ...(x && { x: node.x }), ...(y && { y: node.y }) };
+  }
   const { x1, y1, x2, y2, points } = node;
-  return points && node.style?.routing !== "orthogonal"
-    ? { x1, y1, x2, y2, points }
-    : { x1, y1, x2, y2 };
+  return {
+    ...(x && { x1, x2 }),
+    ...(y && { y1, y2 }),
+    ...((x || y) && points && node.style?.routing !== "orthogonal" && { points }),
+  };
 }
 
 // Turns a rectangle into a frame (same geometry, style and text — the text

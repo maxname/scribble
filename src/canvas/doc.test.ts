@@ -10,6 +10,7 @@ import {
   NodeReader,
   ORDER,
   observeNodes,
+  positionOf,
   readNodes,
   type StyledNode,
   setOrder,
@@ -335,6 +336,58 @@ describe("canvas document", () => {
     updateNode(doc, "block", { icons: [after] });
     updateNode(doc, "block", geometryOf(translateNode(dragStart, 100, 0)));
     expect(readNodes(doc)[0]).toMatchObject({ icons: [after], x: 100 });
+  });
+
+  it("moves keep a size another client set after the move began", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 100, height: 100 }, "block");
+    const dragStart = readNodes(doc)[0] as StyledNode;
+    // Someone else resizes the block while it is being dragged.
+    updateNode(doc, "block", { width: 320, height: 240 });
+    updateNode(doc, "block", positionOf(translateNode(dragStart, 100, 100)));
+    expect(readNodes(doc)[0]).toMatchObject({ x: 100, y: 100, width: 320, height: 240 });
+  });
+
+  it("moves along one axis leave the other as others have it", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 100, height: 100 }, "block");
+    addNode(doc, { type: "line", x1: 0, y1: 0, x2: 96, y2: 0 }, "line");
+    const [block, line] = readNodes(doc) as StyledNode[];
+    updateNode(doc, "block", { y: 64 });
+    updateNode(doc, "line", { y1: 32, y2: 32 });
+    updateNode(doc, "block", positionOf(translateNode(block as StyledNode, 48, 0), { x: true }));
+    updateNode(doc, "line", positionOf(translateNode(line as StyledNode, 48, 0), { x: true }));
+    expect(readNodes(doc)).toMatchObject([
+      { x: 48, y: 64, width: 100, height: 100 },
+      { x1: 48, y1: 32, x2: 144, y2: 32 },
+    ]);
+    expect(positionOf(block as StyledNode, { y: true })).toEqual({ y: 0 });
+    expect(positionOf(line as StyledNode, { y: true })).toEqual({ y1: 0, y2: 0 });
+  });
+
+  it("moves take a block's position and a line's ends and bends, nothing else", () => {
+    const box = { type: "rect" as const, x: 16, y: 32, width: 160, height: 96 };
+    expect(positionOf({ id: "r", ...box })).toEqual({ x: 16, y: 32 });
+    const line = {
+      id: "l",
+      type: "line" as const,
+      x1: 0,
+      y1: 0,
+      x2: 96,
+      y2: 64,
+      points: [{ x: 96, y: 0 }],
+      startBinding: { nodeId: "a", side: "right" as const },
+      endBinding: { nodeId: "b", side: null },
+      channels: { x: 0.5 },
+    };
+    expect(positionOf(line)).toEqual({ x1: 0, y1: 0, x2: 96, y2: 64, points: [{ x: 96, y: 0 }] });
+    // An orthogonal route is computed, not the user's bends.
+    expect(positionOf({ ...line, style: { ...DEFAULT_STYLE, routing: "orthogonal" } })).toEqual({
+      x1: 0,
+      y1: 0,
+      x2: 96,
+      y2: 64,
+    });
   });
 
   it("takes only the box of shapes and the ends and bends of lines", () => {

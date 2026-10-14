@@ -81,6 +81,7 @@ import {
   type NewNode,
   NodeReader,
   observeNodes,
+  positionOf,
   readNodes,
   type StyledNode,
   setOrder,
@@ -1893,7 +1894,11 @@ export class CanvasEditor {
         const d = deltas[i] as Point;
         if (d.x === 0 && d.y === 0) return;
         for (const node of unit.nodes) {
-          updateNode(this.doc, node.id, geometryOf(translateNode(node, d.x, d.y)));
+          updateNode(
+            this.doc,
+            node.id,
+            positionOf(translateNode(node, d.x, d.y), { x: d.x !== 0, y: d.y !== 0 }),
+          );
         }
       });
     });
@@ -3359,10 +3364,15 @@ export class CanvasEditor {
     const dy = settings.vertical
       ? 0
       : lane.body.y + lane.body.height / 2 - (box.y + box.height / 2);
+    const [x, y] = [snap(dx), snap(dy)];
     this.history?.step();
     this.doc.transact(() => {
       for (const moved of this.withContent([node.id])) {
-        updateNode(this.doc, moved.id, geometryOf(translateNode(moved, snap(dx), snap(dy))));
+        updateNode(
+          this.doc,
+          moved.id,
+          positionOf(translateNode(moved, x, y), { x: x !== 0, y: y !== 0 }),
+        );
       }
     });
   }
@@ -3680,7 +3690,10 @@ export class CanvasEditor {
         updateNode(
           this.doc,
           moved.id,
-          geometryOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+          positionOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift), {
+            x: vertical,
+            y: !vertical,
+          }),
         );
       }
     }
@@ -7495,7 +7508,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               original.id,
-              geometryOf(translateNode(original, delta.x, delta.y)),
+              positionOf(translateNode(original, delta.x, delta.y)),
             );
           }
         });
@@ -7559,7 +7572,10 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               node.id,
-              geometryOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+              positionOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift), {
+                x: vertical,
+                y: !vertical,
+              }),
             );
           }
         });
