@@ -4866,7 +4866,8 @@ export class CanvasEditor {
     this.renderCursors();
 
     // Only what can show on screen (plus a margin) is drawn and kept up to
-    // date; the rest is hidden and catches up when it comes into view.
+    // date; the rest is hidden and catches up when it comes into view. A
+    // view is made the first time its node shows.
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
     const footnotes = this.footnoteLetters();
@@ -4902,15 +4903,15 @@ export class CanvasEditor {
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
+      if (!overlaps(drawExtent(node), onScreen)) {
+        if (view) view.root.visible = false;
+        continue;
+      }
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
       }
-      const visible = overlaps(drawExtent(node), onScreen);
-      view.root.visible = visible;
-      if (!visible) {
-        continue;
-      }
+      view.root.visible = true;
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
@@ -7989,22 +7990,24 @@ function placeViews(
   const frames = new Set<string>();
   for (const node of nodes) {
     const view = views.get(node.id);
-    if (!view) continue;
     const up = tree.parent.get(node.id);
     const container = (up && groups.get(up)?.content) || root;
     if (node.type !== "frame") {
-      place(container, view.root);
+      if (view) place(container, view.root);
       continue;
     }
+    // A frame without a view (not shown yet) still holds and clips its
+    // content, part of which may show.
     frames.add(node.id);
     let frame = groups.get(node.id);
     if (!frame) {
       frame = { group: new Container(), mask: new Graphics(), content: new Container() };
       groups.set(node.id, frame);
     }
-    frame.group.addChildAt(view.root, 0);
-    frame.group.addChildAt(frame.mask, Math.min(1, frame.group.children.length));
-    frame.group.addChildAt(frame.content, Math.min(2, frame.group.children.length));
+    const parts = view ? [view.root, frame.mask, frame.content] : [frame.mask, frame.content];
+    parts.forEach((part, i) => {
+      frame.group.addChildAt(part, Math.min(i, frame.group.children.length));
+    });
     const clip = node.clip !== false;
     frame.mask.clear();
     if (clip) {
