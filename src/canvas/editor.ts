@@ -215,7 +215,7 @@ import {
   referrersOf,
   resolveRefs,
 } from "./refs";
-import { type DrawOptions, LABEL_FONTS, NodeView } from "./render";
+import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import {
@@ -1064,6 +1064,8 @@ export class CanvasEditor {
     if (this.ready) {
       this.app.destroy(true, { children: true });
     }
+    // Shared with other editors: only what none of them draws.
+    freeUnusedGradients();
   }
 
   // --- public controls (toolbar) ---
