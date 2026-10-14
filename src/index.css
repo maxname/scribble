@@ -47,6 +47,9 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
+  /* Soft accent tints with text that reads on them (owner badge, my avatar). */
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-soft-foreground: var(--primary-soft-foreground);
   --color-primary: var(--primary);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
@@ -75,6 +78,8 @@
   --popover-foreground: #28211d;
   --primary: #6d28d9;
   --primary-foreground: #ffffff;
+  --primary-soft: #efe6f7;
+  --primary-soft-foreground: #6d28d9;
   --secondary: #efeae7;
   --secondary-foreground: #3b3430;
   --muted: #f2edea;
@@ -121,6 +126,9 @@
   --popover-foreground: #ece6e3;
   --primary: #7c3aed;
   --primary-foreground: #ffffff;
+  /* --primary on a dark tint is 2.7:1; a light violet on it reads (7.9:1). */
+  --primary-soft: #2f2340;
+  --primary-soft-foreground: #c4b5fd;
   --secondary: #322b27;
   --secondary-foreground: #ece6e3;
   --muted: #2a2420;

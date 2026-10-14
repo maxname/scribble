@@ -33,7 +33,7 @@ function AgentAvatar({ size, ring }: { size: number; ring?: boolean }) {
   return (
     <span
       className={cn(
-        "relative flex shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary",
+        "relative flex shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-soft-foreground",
         ring && "-ml-1.5 border-2 border-card first:ml-0",
       )}
       style={{ width: size, height: size }}
