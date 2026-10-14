@@ -1,3 +1,4 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
@@ -6,6 +7,7 @@ import {
   geometryOf,
   MAX_TEXT_LENGTH,
   NODES,
+  NodeReader,
   ORDER,
   observeNodes,
   readNodes,
@@ -133,6 +135,78 @@ describe("canvas document", () => {
     doc.getMap("meta").set("title", "Page 1");
     doc.transact(() => {});
     expect(listener).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("reads again only the nodes that changed, as readNodes reads them", () => {
+    const doc = new Y.Doc();
+    const reader = new NodeReader(doc);
+    const reads: StyledNode[][] = [];
+    const stop = observeNodes(doc, (transaction) => {
+      reader.forget(transaction.changedParentTypes.keys());
+      reads.push(reader.read());
+    });
+    const other = new Y.Doc();
+    const undo = new Y.UndoManager([doc.getMap(NODES), doc.getArray(ORDER)]);
+    const next = seededRandom(3);
+    const ids = ["a", "b", "c", "d", "e"];
+    const pick = () => ids[Math.floor(next() * ids.length)] as string;
+    let before = reader.read();
+    for (let step = 0; step < 400; step++) {
+      const id = pick();
+      switch (Math.floor(next() * 9)) {
+        case 0:
+          addNode(doc, { ...square, x: step }, id);
+          break;
+        case 1:
+          deleteNode(doc, id);
+          break;
+        case 2:
+          updateNode(doc, id, { x: Math.round(next() * 10) * 16 });
+          break;
+        case 3:
+          updateNodeStyle(doc, id, { strokeWidth: 1 + Math.floor(next() * 4) });
+          break;
+        case 4:
+          updateNodeText(doc, id, `t${step}`);
+          break;
+        case 5:
+          setOrder(
+            doc,
+            [...ids].sort(() => next() - 0.5),
+          );
+          break;
+        case 6:
+          // Read in the middle of a transaction (the editor does so).
+          doc.transact(() => {
+            updateNode(doc, id, { y: step });
+            expect(reader.read()).toEqual(readNodes(doc));
+            updateNodeStyle(doc, pick(), { fillStyle: "hatch" });
+          });
+          break;
+        case 7:
+          // Someone else's edit, and ours sent to them.
+          Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+          updateNode(other, id, { width: 48 + step });
+          Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+          break;
+        default:
+          undo.undo();
+      }
+      const after = reader.read();
+      expect(after).toEqual(readNodes(doc));
+      // Unchanged nodes are the same objects as before.
+      const old = new Map(before.map((node) => [node.id, node]));
+      const fresh = readNodes(doc);
+      after.forEach((node, i) => {
+        const was = old.get(node.id);
+        if (was && JSON.stringify(was) === JSON.stringify(fresh[i])) {
+          expect(node).toBe(was);
+        }
+      });
+      before = after;
+    }
+    expect(reads.length).toBeGreaterThan(100);
     stop();
   });
 

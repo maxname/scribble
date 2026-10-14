@@ -79,6 +79,7 @@ import {
   MAX_ICONS,
   makeFrame,
   type NewNode,
+  NodeReader,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -867,11 +868,14 @@ export class CanvasEditor {
 
   private readonly host: HTMLElement;
   private readonly doc: Y.Doc;
+  // The page's nodes, parsed again only where they changed.
+  private readonly reader: NodeReader;
   private options: EditorOptions;
 
   constructor(host: HTMLElement, doc: Y.Doc, options: EditorOptions) {
     this.host = host;
     this.doc = doc;
+    this.reader = new NodeReader(doc);
     this.options = options;
     if (options.camera) {
       this.camera = { ...options.camera };
@@ -959,7 +963,10 @@ export class CanvasEditor {
     this.resizeObserver.observe(this.host);
     // Both run after each transaction: observed before the history is made,
     // the nodes are fresh when it announces a new step.
-    this.stopObserving = observeNodes(this.doc, this.sync);
+    this.stopObserving = observeNodes(this.doc, (transaction) => {
+      this.reader.forget(transaction.changedParentTypes.keys());
+      this.sync();
+    });
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
       getSelection: () => this.selectedIds,
@@ -4626,7 +4633,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const routed = resolveConnectors(resolveRefs(readNodes(this.doc)));
+    const routed = resolveConnectors(resolveRefs(this.reader.read()));
     this.tree = frameTree(routed);
     // Bundled links take their shared routes.
     this.bundles = bundleRoutes(routed, this.tree);
