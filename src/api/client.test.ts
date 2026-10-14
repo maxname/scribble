@@ -128,6 +128,15 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains busy and oversized project exports", () => {
+    expect(localizeApiError(429, "busy", "too many project exports at once")).toBe(
+      "Сервер сейчас занят другими импортами и экспортами проектов. Попробуйте через минуту.",
+    );
+    expect(localizeApiError(503, "export_too_large", "x")).toBe(
+      "Проект слишком большой, чтобы собрать файл целиком. Экспортируйте его по страницам или без иконок.",
+    );
+  });
+
   it("names what was not found", () => {
     expect(localizeApiError(404, "not_found", "page not found")).toBe("Страница не найдена.");
     expect(localizeApiError(404, "not_found", "route not found")).toBe("Не найдено.");

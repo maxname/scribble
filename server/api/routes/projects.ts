@@ -5,8 +5,9 @@ import { MAX_PROJECT_FILE_BYTES, projectFileName } from "../../../shared/project
 import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
 import { StoreError } from "../../db/errors.ts";
 import { ImportCancelled } from "../../db/import.ts";
-import { buildProjectFile } from "../../export.ts";
+import { claimExportSlot, packProjectFile } from "../../export.ts";
 import { claimImportSlot, unpackProjectFile } from "../../import.ts";
+import { WorkerLimitError } from "../../worker.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { HttpError, notFound } from "../errors.ts";
 import { parseInput } from "../validate.ts";
@@ -130,26 +131,44 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
   });
 
   // The .scribble file. ?page=<id> exports one page; ?icons=0 / ?styles=0
-  // leave the icons / project styles out.
+  // leave the icons / project styles out. The file is built off the main
+  // thread, within bounds (past them a 503); only a couple of exports run at
+  // once per process, the next one gets a 429.
   app.get("/api/projects/:pid/export", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "project:export");
     const page = c.req.query("page");
-    const data = await store.loadExport(projectId, {
-      pageId: page === undefined ? undefined : queryId(page),
-      icons: c.req.query("icons") !== "0",
-      styles: c.req.query("styles") !== "0",
-    });
-    if (!data) {
-      throw notFound(page === undefined ? "project" : "page");
+    const pageId = page === undefined ? undefined : queryId(page);
+    const release = claimExportSlot();
+    if (!release) {
+      throw new HttpError(429, "busy", "too many project exports at once, try again later");
     }
-    const file = buildProjectFile(data);
-    const name = projectFileName(data.name);
-    return c.body(file as Uint8Array<ArrayBuffer>, 200, {
-      "content-type": "application/zip",
-      "content-disposition": `attachment; filename="project.scribble"; filename*=UTF-8''${encodeURIComponent(name)}`,
-      "cache-control": "no-store",
-    });
+    try {
+      const data = await store.loadExport(projectId, {
+        pageId,
+        icons: c.req.query("icons") !== "0",
+        styles: c.req.query("styles") !== "0",
+      });
+      if (!data) {
+        throw notFound(page === undefined ? "project" : "page");
+      }
+      const name = projectFileName(data.name);
+      const file = await packProjectFile(data).catch((error: unknown) => {
+        if (!(error instanceof WorkerLimitError)) throw error;
+        throw new HttpError(
+          503,
+          "export_too_large",
+          `the project file took too much ${error.limit} to build`,
+        );
+      });
+      return c.body(file as Uint8Array<ArrayBuffer>, 200, {
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename="project.scribble"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "cache-control": "no-store",
+      });
+    } finally {
+      release();
+    }
   });
 
   app.delete("/api/projects/:pid", async (c) => {

@@ -57,7 +57,7 @@ import {
   setProjectCover,
 } from "../db/projects.ts";
 import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
-import type { ExportData } from "../export.ts";
+import type { StoredExport } from "../export.ts";
 import type { ProjectFile } from "../import.ts";
 import type { MemberChange, Role } from "../permissions.ts";
 
@@ -75,7 +75,7 @@ export interface ApiStore {
   renameProject(projectId: string, name: string): Promise<boolean>;
   setProjectCover(projectId: string, frameId: string | null): Promise<boolean>;
   getExportSummary(projectId: string): Promise<ExportSummary>;
-  loadExport(projectId: string, options: ExportOptions): Promise<ExportData | null>;
+  loadExport(projectId: string, options: ExportOptions): Promise<StoredExport | null>;
   importProject(
     userId: string,
     file: ProjectFile,

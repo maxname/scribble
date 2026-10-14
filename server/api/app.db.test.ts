@@ -1,8 +1,15 @@
+import { strFromU8, unzipSync } from "fflate";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "../auth.ts";
+import { createAsset } from "../db/assets.ts";
+import { createColor } from "../db/colors.ts";
 import { MAX_PAGES } from "../db/pages.ts";
+import { createPreset } from "../db/presets.ts";
 import { createTestDatabase, type TestDatabase } from "../db/testing.ts";
+import { buildProjectFile } from "../export.ts";
+import { nodesState, stateNodes } from "../page-doc.ts";
+import { createDocumentStore } from "../storage.ts";
 import { createApp } from "./app.ts";
 import { createPgStore } from "./store.ts";
 
@@ -29,8 +36,8 @@ afterAll(async () => {
   await db?.drop();
 });
 
-function api() {
-  const app = createApp({
+function testApp() {
+  return createApp({
     verifyToken: async (token) => {
       const user = users[token.replace(/^token:/, "")];
       if (!user) {
@@ -42,6 +49,10 @@ function api() {
     notifier,
     corsOrigins: ["http://localhost:5173"],
   });
+}
+
+function api() {
+  const app = testApp();
   return async (as: keyof typeof users, method: string, path: string, body?: unknown) => {
     const response = await app.request(path, {
       method,
@@ -155,6 +166,77 @@ describe("REST API with Postgres", () => {
     expect((await call("editor", "DELETE", base)).status).toBe(403);
     expect((await call("owner", "DELETE", base)).status).toBe(204);
     expect((await call("owner", "GET", base)).status).toBe(404);
+  });
+
+  it("exports the stored project with the same content as before", async () => {
+    const call = api();
+    const owner = users.owner as AuthUser;
+    const pid: string = (await call("owner", "POST", "/api/projects", { name: "Q4 roadmap" })).body
+      .id;
+    const [page] = (await call("owner", "GET", `/api/projects/${pid}/pages`)).body;
+    const second = (await call("owner", "POST", `/api/projects/${pid}/pages`, { name: "Empty" }))
+      .body;
+    const nodes = [
+      { id: "f", type: "frame", x: 0, y: 0, width: 400, height: 300, text: "PROD" },
+      { id: "a", type: "rect", x: 16, y: 16, width: 96, height: 48, parent: "f", icons: ["i"] },
+    ];
+    const state = nodesState(nodes);
+    await createDocumentStore(pool).store(`page:${page.id}`, state);
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const asset = await createAsset(pool, pid, "pg.svg", "image/svg+xml", svg, owner.id);
+    const style = {
+      strokeColor: "ink",
+      strokeWidth: 2,
+      strokeStyle: "solid",
+      fillColor: "#e6eefb",
+      fillStyle: "solid",
+      gradientColor: "auto",
+      gradientDirection: "south",
+      radius: 0,
+      shadow: false,
+      startArrow: "none",
+      endArrow: "none",
+      routing: "straight",
+      fontFamily: "sans",
+      fontSize: 14,
+      bold: false,
+      italic: false,
+      underline: false,
+      textColor: "ink",
+      textAlign: "center",
+      verticalAlign: "middle",
+    } as const;
+    await createPreset(pool, pid, "Service", style, owner.id);
+    await createColor(pool, pid, "#1e3a6e", owner.id);
+
+    const response = await testApp().request(`/api/projects/${pid}/export`, {
+      headers: { Authorization: "Bearer token:owner" },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toContain("q4-roadmap.scribble");
+    const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    const before = unzipSync(
+      buildProjectFile({
+        name: "Q4 roadmap",
+        pages: [
+          // As the export decoded stored pages before.
+          { name: page.name, nodes: stateNodes(state) },
+          { name: second.name, nodes: [] },
+        ],
+        assets: [{ id: asset.id, name: "pg.svg", mime: "image/svg+xml", data: svg }],
+        presets: [{ name: "Service", style }],
+        colors: ["#1e3a6e"],
+      }),
+    );
+    const manifest = (bytes?: Uint8Array) => {
+      const { exportedAt, ...rest } = JSON.parse(strFromU8(bytes as Uint8Array));
+      expect(Date.parse(exportedAt)).not.toBeNaN();
+      return rest;
+    };
+    expect(manifest(files["manifest.json"])).toEqual(manifest(before["manifest.json"]));
+    const { "manifest.json": _, ...rest } = files;
+    const { "manifest.json": __, ...restBefore } = before;
+    expect(rest).toEqual(restBefore);
   });
 
   it("turns away a page past the project's limit with page_limit", async () => {
