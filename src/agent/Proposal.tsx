@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { agentWork } from "./activity";
 import { type AgentMessage, canRollBack, useAgent } from "./agent-store";
-import { type AgentEdit, describeProposal, type ProposalRow } from "./edits";
+import { type AgentEdit, describeProposal, type ProposalRow, rollbackNote } from "./edits";
 import type { AgentAsk, AgentWorkText, StepState } from "./work";
 import { stepStates } from "./work";
 
@@ -93,6 +93,8 @@ export function ResultCard({
   const live = message.decision === "applied" || message.decision === "partial";
   const undoable = canEdit && live && canRollBack(message.id);
   const by = me?.name ?? "Вы";
+  // What the last rollback had to leave («… не тронул: его изменили после ответа»).
+  const leftNote = message.lastRollback ? rollbackNote(message.lastRollback) : null;
   const status =
     message.decision === "rolledback"
       ? "Откачено"
@@ -173,8 +175,11 @@ export function ResultCard({
         )}
         {proposal.skipped > 0 && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">
-            Пропущено непонятных правок: {proposal.skipped}
+            Пропущено правок: {proposal.skipped}
           </div>
+        )}
+        {leftNote && (
+          <div className="px-1.5 py-1 text-[12px] text-warning leading-snug">{leftNote}</div>
         )}
         {message.decision === "rolledback" && message.rollback && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">

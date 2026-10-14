@@ -13,7 +13,12 @@ import {
 import "pixi.js/unsafe-eval";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { type EditRecord, rollbackEdits } from "@/agent/edits";
+import {
+  type EditRecord,
+  type RollbackResult,
+  rollbackEdits,
+  type WriteResult,
+} from "@/agent/edits";
 import { type DiagramFormat, detectFormat } from "../diagram/detect";
 import { offsetNodes } from "../diagram/to-nodes";
 import {
@@ -534,7 +539,7 @@ const AGENT_MARK_COLOR = 0x059669;
 
 // Writes the agent's edits into the page; returns what they touched and how
 // to undo each (src/agent/edits.ts).
-export type AgentWriteResult = { touched: string[]; records: EditRecord[] };
+export type AgentWriteResult = WriteResult;
 export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
 type AgentMark = "added" | "changed";
 const SELECTION_WIDTH = 1.5; // screen px
@@ -1065,22 +1070,25 @@ export class CanvasEditor {
     if (newStep) this.history.step();
     const result = write(this.doc);
     for (const record of result.records) {
-      for (const snap of record.before) {
-        if (snap.fields === null) this.marks.set(snap.id, "added");
-        else if (!this.marks.has(snap.id)) this.marks.set(snap.id, "changed");
+      for (const change of record.changes) {
+        if (change.kind === "add") this.marks.set(change.id, "added");
+        else if (!this.marks.has(change.id)) this.marks.set(change.id, "changed");
       }
     }
     this.render();
     return result;
   }
 
-  // Undoes some of the agent's edits (from their records) as a new undo step.
-  rollbackAgentEdits(records: readonly EditRecord[]): void {
-    if (this.options.readOnly || !this.history || records.length === 0) return;
+  // Undoes some of the agent's edits (from their records) as a new undo step;
+  // what others changed since stays (src/agent/edits.ts). Null for viewers.
+  rollbackAgentEdits(records: readonly EditRecord[]): RollbackResult | null {
+    if (this.options.readOnly || !this.history) return null;
+    if (records.length === 0) return { reverted: [], conflicts: [], left: [] };
     this.history.step();
-    rollbackEdits(this.doc, records);
-    for (const record of records) for (const snap of record.before) this.marks.delete(snap.id);
+    const result = rollbackEdits(this.doc, records);
+    for (const record of records) for (const change of record.changes) this.marks.delete(change.id);
     this.render();
+    return result;
   }
 
   // The agent's last edits outlined again and brought into view.
