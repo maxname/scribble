@@ -23,6 +23,8 @@ import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
+import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
+import { LINE_KIND_INFO } from "./line-kinds";
 import {
   arrowHead,
   cutPath,
@@ -37,6 +39,7 @@ import {
   insetPath,
   nodeOutline,
   type Outline,
+  offsetPolyline,
   PATTERN_SPACING,
   roundedPolyline,
 } from "./outline";
@@ -60,6 +63,7 @@ import {
 import {
   canvasBackground,
   colorAlpha,
+  DEFAULT_STYLE,
   FONT_STACKS,
   type GradientDirection,
   luminance,
@@ -105,6 +109,8 @@ export interface DrawOptions {
   // element it is attached to.
   byline?: string;
   tie?: { from: Point; to: Point } | null;
+  // Legends: the rows to show (gathered by the editor from the frame).
+  legend?: { rows: readonly LegendRow[]; narrow: boolean };
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -123,6 +129,8 @@ const SHADOWS: Record<"line" | "sheet", ShadowLook> = {
 const SHADOW_COLOR = 0x000000;
 // The ground under a library shape (the warm ink, at 7%).
 const GROUND_SHADOW = 0x28211d;
+// A legend's frame (the sheet's hairline).
+const LEGEND_BORDER = 0xddd8d5;
 // A sticker's far shadow (the design's drop-shadow 0 7px 9px at 15%).
 const STICKER_SHADOW = { y: 7, blur: 4.5, alpha: 0.15 };
 
@@ -244,6 +252,8 @@ export class NodeView {
   links: { box: Box; href: string }[] = [];
   // Task boxes in a sticker (world), for ticking them with a click.
   tasks: { box: Box; paragraph: number }[] = [];
+  // A legend's size for its rows (world), for the editor to fit its box to.
+  legendSize: { width: number; height: number } | null = null;
   private labelKey = "";
   private iconKey = "";
 
@@ -286,11 +296,21 @@ export class NodeView {
     }
     const surface = options.surface ?? canvasBackground(dark);
     const byline = options.byline ?? "";
-    const labelKey = JSON.stringify([node, dark, textResolution, hideLabel, surface, byline]);
+    const legend = options.legend ?? null;
+    const labelKey = JSON.stringify([
+      node,
+      dark,
+      textResolution,
+      hideLabel,
+      surface,
+      byline,
+      legend,
+    ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
       this.drawLabel(node, dark, textResolution, hideLabel, surface);
       this.drawDecor(node, textResolution, byline);
+      this.drawLegend(node, textResolution, legend);
     }
     this.drawIcons(node, image);
   }
@@ -621,6 +641,27 @@ export class NodeView {
       this.drawSticker(node);
       return;
     }
+    if (node.type === "legend") {
+      for (const graphics of [
+        this.shadow,
+        this.fill,
+        this.pattern,
+        this.patternMask,
+        this.stroke,
+      ]) {
+        graphics.clear();
+      }
+      this.shadow.visible = false;
+      this.pattern.mask = null;
+      this.patternMask.visible = false;
+      this.fill.alpha = 1;
+      this.stroke.alpha = 1;
+      this.fill.rect(node.x, node.y, node.width, node.height).fill(0xffffff);
+      this.stroke
+        .rect(node.x, node.y, node.width, node.height)
+        .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
+      return;
+    }
     const { style } = node;
     const strokeColor = resolveColor(style.strokeColor, dark);
     const fillColor = resolveColor(style.fillColor, dark);
@@ -872,6 +913,105 @@ export class NodeView {
     }
   }
 
+  // A legend's rows: «Условные обозначения», then each section (its name in
+  // small caps, then its rows: a colour sample or a line sample and the
+  // words) — side by side, or stacked when narrow.
+  private drawLegend(
+    node: StyledNode,
+    resolution: number,
+    legend: { rows: readonly LegendRow[]; narrow: boolean } | null,
+  ): void {
+    this.legendSize = null;
+    if (node.type !== "legend" || !legend) return;
+    const ink = resolveColor("#28211d", false);
+    const muted = resolveColor("#706762", false);
+    const text = (words: string, size: number, weight: string, fill: number, spacing = 0) => {
+      const piece = new Text({
+        text: words,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: size,
+          fontWeight: weight as "400",
+          fill,
+          letterSpacing: spacing,
+        }),
+      });
+      piece.resolution = resolution;
+      this.decor.addChild(piece);
+      return piece;
+    };
+    const [padY, padX] = [12, 16];
+    const title = text(LEGEND_TITLE, 12, "600", ink);
+    title.position.set(node.x + padX, node.y + padY);
+    let width = title.width;
+    const top = node.y + padY + title.height + 10;
+    const sections = LEGEND_SECTIONS.map((section) => ({
+      section,
+      rows: legend.rows.filter((row) => row.section === section.id),
+    })).filter((group) => group.rows.length > 0);
+    let x = node.x + padX;
+    let y = top;
+    let bottom = top;
+    const samples = new Graphics();
+    this.decor.addChild(samples);
+    for (const group of sections) {
+      const head = text(group.section.name.toUpperCase(), 10, "700", muted, 0.6);
+      head.position.set(x, y);
+      let rowY = y + head.height + 6;
+      let column = head.width;
+      for (const row of group.rows) {
+        const words = text(row.label, 11.5, "400", ink);
+        const lineHeight = Math.max(15, words.height);
+        const sampleWidth = row.swatch.kind === "line" ? 40 : 18;
+        if (row.swatch.kind === "box") {
+          samples
+            .roundRect(x, rowY + (lineHeight - 12) / 2, 18, 12, row.swatch.radius)
+            .fill(resolveColor(row.swatch.fill, false))
+            .stroke({ width: 1, color: resolveColor(row.swatch.stroke, false), alignment: 1 });
+        } else {
+          const style = {
+            ...DEFAULT_STYLE,
+            ...LINE_KIND_INFO[row.swatch.line].style,
+            radius: 0,
+          };
+          const midY = rowY + lineHeight / 2;
+          drawLine(
+            samples,
+            {
+              points: [
+                { x: x + 4, y: midY },
+                { x: x + 36, y: midY },
+              ],
+              closed: false,
+            },
+            style,
+            resolveColor("#57504b", false),
+            [],
+          );
+        }
+        words.position.set(x + sampleWidth + 8, rowY + (lineHeight - words.height) / 2);
+        column = Math.max(column, sampleWidth + 8 + words.width);
+        rowY += lineHeight + 6;
+      }
+      rowY -= 6;
+      if (legend.narrow) {
+        width = Math.max(width, column);
+        y = rowY + 10;
+        bottom = rowY;
+      } else {
+        x += column + 28;
+        bottom = Math.max(bottom, rowY);
+      }
+    }
+    if (!legend.narrow && sections.length > 0) {
+      width = Math.max(width, x - 28 - (node.x + padX));
+    }
+    this.legendSize = {
+      width: Math.ceil(width + 2 * padX),
+      height: Math.ceil((sections.length > 0 ? bottom : top - 10) - node.y + padY),
+    };
+  }
+
   // What is actually drawn (world): strokes with their width, arrowheads,
   // labels, the shadow with its blur; hidden and empty parts left out.
   contentBounds(): Box | null {
@@ -909,6 +1049,15 @@ export class NodeView {
 function strokeOutline(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
   const width = style.strokeWidth;
   if (style.strokeStyle === "none") {
+    return;
+  }
+  if (style.strokeStyle === "double") {
+    // Two thin rails a little apart (replication).
+    const gap = Math.max(1.6, width * 1.1);
+    for (const side of [1, -1]) {
+      g.poly(flat(offsetPolyline(outline.points, side * gap, outline.closed)), outline.closed);
+    }
+    g.stroke({ width: Math.max(0.9, width * 0.75), color, join: "miter", cap: "butt" });
     return;
   }
   if (style.strokeStyle === "dotted") {

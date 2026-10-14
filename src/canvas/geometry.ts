@@ -2,6 +2,7 @@
 // edits lands on the 16px grid.
 import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
+import type { LegendSettings } from "./legend";
 import type { ShapeKind } from "./shapes";
 import type { StickerNote } from "./sticker";
 
@@ -23,7 +24,7 @@ export interface Box {
 
 // A frame is a rectangle that holds other nodes (see frames.ts).
 // "shape": a block drawn with an outline from the shape library (`kind`).
-export type ShapeType = "rect" | "ellipse" | "triangle" | "shape" | "frame" | "sticker";
+export type ShapeType = "rect" | "ellipse" | "triangle" | "shape" | "frame" | "sticker" | "legend";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -52,6 +53,8 @@ export interface ShapeNode extends Box {
   kind?: ShapeKind;
   // Stickers (type "sticker"): colour, size, author… (sticker.ts).
   note?: StickerNote;
+  // Legends (type "legend"): wide or narrow, hidden rows… (legend.ts).
+  legend?: LegendSettings;
 }
 
 export interface LineNode {
@@ -228,6 +231,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "shape":
     case "frame":
     case "sticker":
+    case "legend":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&

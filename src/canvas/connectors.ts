@@ -366,7 +366,7 @@ export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape>
   const shapes = new Map<string, StyledShape>();
   // Stickers take no lines and are no obstacles for them.
   for (const node of nodes) {
-    if (node.type !== "line" && node.type !== "sticker") {
+    if (node.type !== "line" && node.type !== "sticker" && node.type !== "legend") {
       shapes.set(node.id, node);
     }
   }

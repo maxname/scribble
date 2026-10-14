@@ -22,6 +22,7 @@ import {
   IconLayoutDistributeVertical,
   IconLine,
   IconLineHeight,
+  IconListDetails,
   IconNote,
   IconPlus,
   IconSquare,
@@ -45,6 +46,7 @@ import {
 } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   ContextMenu,
@@ -67,12 +69,15 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { plural } from "@/lib/plural";
 import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
 import { ColorPicker } from "./ColorPicker";
 import { FrameTypeIcon } from "./FrameTypeMenu";
 import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
 import type { CanvasNode } from "./geometry";
+import type { LegendRow, LegendSettings } from "./legend";
+import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
 import type { ShapeId } from "./shapes";
@@ -119,6 +124,7 @@ const STROKE_ITEMS: { value: StrokeStyle; label: string; dash: string | null }[]
   { value: "longdash", label: "Длинный пунктир", dash: "12 5" },
   { value: "dotted", label: "Точки", dash: "0.1 4" },
   { value: "dashdot", label: "Штрих-пунктир", dash: "8 3 0.1 3" },
+  { value: "double", label: "Двойная", dash: "double" },
   { value: "none", label: "Без границы", dash: null },
 ];
 
@@ -218,6 +224,7 @@ const TITLES: Record<StyleTarget, string> = {
   frame: "Фрейм",
   line: "Линия",
   sticker: "Стикер",
+  legend: "Легенда",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -229,6 +236,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   line: IconLine,
   shape: IconCategory,
   sticker: IconNote,
+  legend: IconListDetails,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -281,8 +289,18 @@ export interface StickerPanel {
   onShowTarget(id: string): void;
 }
 
+// A legend's settings (legend.ts): every row its frame offers (to hide),
+// gathering on/off, wide or narrow.
+export interface LegendPanel {
+  settings: LegendSettings;
+  rows: readonly LegendRow[];
+  onChange(patch: { narrow?: boolean; hidden?: string[]; auto?: boolean }): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // A legend is selected: its own sections instead of the style ones.
+  legend?: LegendPanel;
   // A sticker is selected: its own sections instead of the style ones.
   sticker?: StickerPanel;
   // Above the panel's content (the «Свойства | Агент» switch).
@@ -316,6 +334,8 @@ export interface StylePanelProps {
     // `locked`: it is the cover by default (the first frame), so it cannot be
     // switched off — choosing another frame moves the cover.
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
+    // A schema frame without a legend: put one on it.
+    onAddLegend?(): void;
   };
   // Selected rectangles: turn them into frames.
   onConvertToFrame?(): void;
@@ -366,6 +386,7 @@ export function StylePanel({
   form,
   header,
   sticker,
+  legend,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -531,7 +552,8 @@ export function StylePanel({
         </div>
 
         {sticker && <StickerSections sticker={sticker} disabled={disabled} />}
-        {!sticker && (
+        {legend && <LegendSections legend={legend} disabled={disabled} />}
+        {!sticker && !legend && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -651,6 +673,17 @@ export function StylePanel({
                         />
                       </div>
                     )}
+                    {frame.onAddLegend && (
+                      <Button
+                        variant="outline"
+                        className="mt-1 w-full"
+                        disabled={disabled}
+                        onClick={frame.onAddLegend}
+                      >
+                        <Icon icon={IconListDetails} data-icon="inline-start" />
+                        Добавить легенду
+                      </Button>
+                    )}
                   </Section>
                 )}
 
@@ -706,6 +739,15 @@ export function StylePanel({
 
                 {isLine ? (
                   <Section title="Линия">
+                    <ChoiceSelect
+                      label="Тип связи"
+                      showLabel
+                      items={KIND_ITEMS}
+                      value={lineKindOf(style) ?? "custom"}
+                      disabled={disabled}
+                      renderIcon={(kind) => <LineKindSample kind={kind} />}
+                      onChange={(kind) => kind !== "custom" && onChange(LINE_KIND_INFO[kind].style)}
+                    />
                     <div className="flex gap-1.5">
                       <div className="min-w-0 flex-1">
                         <ColorPicker
@@ -1358,7 +1400,83 @@ function FillSample({ fill }: { fill: FillStyle }) {
   );
 }
 
+// «Тип связи»: the meanings (line-kinds.ts) and «Своя» for any other style.
+const KIND_ITEMS: { value: LineKind | "custom"; label: string; short?: string }[] = [
+  ...LINE_KINDS.map((kind) => ({ value: kind, label: LINE_KIND_INFO[kind].name })),
+  { value: "custom", label: "Своя" },
+];
+
+// A kind's sample: its dash, width and heads, as on the sheet.
+export function LineKindSample({
+  kind,
+  width = 26,
+}: {
+  kind: LineKind | "custom";
+  width?: number;
+}) {
+  if (kind === "custom") return <span className="w-6.5 shrink-0" />;
+  const { style } = LINE_KIND_INFO[kind];
+  const dash =
+    style.strokeStyle === "dashed" ? "4 3" : style.strokeStyle === "dotted" ? "0.1 3" : undefined;
+  const y = 5;
+  const head = (x: number, dir: 1 | -1, open: boolean) =>
+    open ? (
+      <path
+        d={`M${x - dir * 4} ${y - 3}L${x} ${y}L${x - dir * 4} ${y + 3}`}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+    ) : (
+      <path
+        d={`M${x} ${y}L${x - dir * 4.5} ${y - 3}L${x - dir * 4.5} ${y + 3}Z`}
+        fill="currentColor"
+      />
+    );
+  return (
+    <svg
+      aria-hidden="true"
+      width={width}
+      height="10"
+      style={{ width, height: 10 }}
+      className="shrink-0"
+    >
+      {style.strokeStyle === "double" ? (
+        <path
+          d={`M2 ${y - 1.5}H${width - 4}M2 ${y + 1.5}H${width - 4}`}
+          stroke="currentColor"
+          strokeWidth="0.9"
+        />
+      ) : (
+        <path
+          d={`M${style.startArrow !== "none" ? 5 : 2} ${y}H${width - 4}`}
+          stroke="currentColor"
+          strokeWidth={style.strokeWidth >= 2.5 ? 2.6 : 1.3}
+          strokeDasharray={dash}
+          strokeLinecap={style.strokeStyle === "dotted" ? "round" : "butt"}
+        />
+      )}
+      {head(width - 1, 1, style.endArrow === "arrow")}
+      {style.startArrow !== "none" && head(1, -1, false)}
+    </svg>
+  );
+}
+
 function StrokeSample({ dash }: { dash: string }) {
+  if (dash === "double") {
+    return (
+      <svg
+        aria-hidden="true"
+        width="22"
+        height="8"
+        style={{ width: 22, height: 8 }}
+        className="shrink-0"
+      >
+        <path d="M2 2.5H20M2 5.5H20" stroke="currentColor" strokeWidth="1.1" />
+      </svg>
+    );
+  }
   return (
     // Explicit size: toggles resize bare svgs to a 16px square.
     <svg
@@ -1384,6 +1502,85 @@ function StrokeSample({ dash }: { dash: string }) {
 
 // A foldable section: a small heading (with an optional note or action on the
 // right) and its controls.
+function LegendSections({ legend, disabled }: { legend: LegendPanel; disabled: boolean }) {
+  const { settings, onChange } = legend;
+  const auto = !settings.rows;
+  const rows = settings.rows ?? legend.rows;
+  const hidden = new Set(settings.hidden ?? []);
+  const shown = rows.filter((row) => !hidden.has(row.key)).length;
+  return (
+    <Section title="Легенда" aside={`${shown} ${plural(shown, ["строка", "строки", "строк"])}`}>
+      <SwitchRow
+        label="Собирать автоматически"
+        hint="из линий и элементов на фрейме"
+        checked={auto}
+        disabled={disabled}
+        onChange={(on) => onChange({ auto: on })}
+      />
+      <div className="-mx-1 flex flex-col">
+        {rows.map((row) => (
+          <label
+            key={row.key}
+            className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-1 text-[13px] hover:bg-accent/60"
+          >
+            <Checkbox
+              checked={!hidden.has(row.key)}
+              disabled={disabled}
+              onCheckedChange={(on) =>
+                onChange({
+                  hidden: on ? [...hidden].filter((key) => key !== row.key) : [...hidden, row.key],
+                })
+              }
+            />
+            {row.swatch.kind === "line" ? (
+              <span className="text-[#57504b]">
+                <LineKindSample kind={row.swatch.line} width={24} />
+              </span>
+            ) : (
+              <span
+                className="h-3 w-4.5 shrink-0 rounded-[2px] border"
+                style={{ background: row.swatch.fill, borderColor: row.swatch.stroke }}
+              />
+            )}
+            <span className="min-w-0 flex-1 truncate">{row.label}</span>
+            <span className="text-muted-foreground text-xs tabular-nums">{row.count}</span>
+          </label>
+        ))}
+        {rows.length === 0 && (
+          <span className="px-1 py-1 text-[12px] text-muted-foreground">
+            На фрейме пока нечего показать
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground text-xs">Вид</span>
+        <Segmented
+          label="Вид легенды"
+          className="min-w-0 flex-1"
+          value={[settings.narrow ? "narrow" : "wide"]}
+          disabled={disabled}
+          onChange={([next]) => next && onChange({ narrow: next === "narrow" })}
+          items={[
+            {
+              value: "wide",
+              label: "Полная — внизу листа",
+              content: <span className="text-xs">Полная</span>,
+            },
+            {
+              value: "narrow",
+              label: "Компактная — сбоку листа",
+              content: <span className="text-xs">Компактная</span>,
+            },
+          ]}
+        />
+      </div>
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Добавили на фрейм новый стиль линии — строка появится в легенде сама.
+      </span>
+    </Section>
+  );
+}
+
 const STICKER_SIZE_ITEMS: { value: StickerSize; label: string; short: string }[] = [
   { value: "s", label: "Маленький · 160 × 120", short: "S" },
   { value: "m", label: "Средний · 206 × 172", short: "M" },

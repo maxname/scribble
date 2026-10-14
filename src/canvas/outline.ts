@@ -112,6 +112,16 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
     case "sticker":
       return { points: stickerOutline(node), closed: true };
+    case "legend":
+      return {
+        points: [
+          { x: node.x, y: node.y },
+          { x: node.x + node.width, y: node.y },
+          { x: node.x + node.width, y: node.y + node.height },
+          { x: node.x, y: node.y + node.height },
+        ],
+        closed: true,
+      };
     case "rect":
     case "frame": {
       const right = node.x + node.width;
@@ -144,6 +154,38 @@ export function dashPattern(style: StrokeStyle, width: number): number[] | null 
     default:
       return null;
   }
+}
+
+// The path moved `distance` to its left (negative: right), corners mitred —
+// one rail of a double line. A closed path stays closed.
+export function offsetPolyline(
+  points: readonly Point[],
+  distance: number,
+  closed: boolean,
+): Point[] {
+  const n = points.length;
+  if (n < 2) return [...points];
+  const normal = (a: Point, b: Point) => {
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: -(b.y - a.y) / len, y: (b.x - a.x) / len };
+  };
+  return points.map((p, i) => {
+    const prev = points[i - 1] ?? (closed ? points[n - 1] : undefined);
+    const next = points[i + 1] ?? (closed ? points[0] : undefined);
+    const a = prev ? normal(prev, p) : null;
+    const b = next ? normal(p, next) : null;
+    if (!a || !b) {
+      const m = (a ?? b) as Point;
+      return { x: p.x + m.x * distance, y: p.y + m.y * distance };
+    }
+    // The mitre: along the bisector, longer by 1 / cos(half the turn).
+    const mx = a.x + b.x;
+    const my = a.y + b.y;
+    const len = Math.hypot(mx, my);
+    if (len < 1e-6) return { x: p.x + a.x * distance, y: p.y + a.y * distance };
+    const scale = Math.min(4, 2 / (len * len)) * distance;
+    return { x: p.x + mx * scale, y: p.y + my * scale };
+  });
 }
 
 export function dotSpacing(width: number): number {

@@ -62,7 +62,16 @@ export const reorderPagesSchema = z.object({
 
 // --- canvas styles (node styles and project style presets) ---
 
-export const STROKE_STYLES = ["solid", "dashed", "dotted", "longdash", "dashdot", "none"] as const;
+// "double": two thin parallel lines (replication).
+export const STROKE_STYLES = [
+  "solid",
+  "dashed",
+  "dotted",
+  "longdash",
+  "dashdot",
+  "double",
+  "none",
+] as const;
 export const FILL_STYLES = ["none", "solid", "gradient", "hatch", "crosshatch", "dots"] as const;
 export const GRADIENT_DIRECTIONS = ["south", "north", "east", "west"] as const;
 export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as const;

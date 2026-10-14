@@ -14,19 +14,14 @@ import type { StyledNode } from "@/canvas/doc";
 import { useMe } from "@/collab/usePresence";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { plural } from "@/lib/plural";
 import { agentWork } from "./activity";
 import { type AgentMessage, canRollBack, useAgent } from "./agent-store";
 import { type AgentEdit, describeProposal, type ProposalRow } from "./edits";
 import type { AgentAsk, AgentWorkText, StepState } from "./work";
 import { stepStates } from "./work";
 
-export function plural(n: number, [one, few, many]: readonly [string, string, string]): string {
-  const tens = n % 100;
-  const units = n % 10;
-  if (units === 1 && tens !== 11) return one;
-  if (units >= 2 && units <= 4 && (tens < 12 || tens > 14)) return few;
-  return many;
-}
+export { plural } from "@/lib/plural";
 
 export const CHANGES = ["правка", "правки", "правок"] as const;
 

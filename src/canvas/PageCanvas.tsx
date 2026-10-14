@@ -31,6 +31,7 @@ import {
   useAgentStatus,
   useMembers,
   usePage,
+  usePresets,
   useProject,
   useSetProjectCover,
   useUploadAssets,
@@ -73,7 +74,7 @@ import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
 import { type ShapeId, shapeInfo } from "./shapes";
 import { noteWhen, type StickerNote } from "./sticker";
-import type { NodeStyle } from "./style";
+import { type NodeStyle, parseStyleObject } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
@@ -128,6 +129,22 @@ export function PageCanvas({
   presence.current = { awareness, cursorUser };
   const pageName = usePage(projectId, pageId).data?.name;
   const members = useMembers(projectId);
+  // The project's named styles: a legend lists the blocks that wear one.
+  const presetData = usePresets(projectId).data;
+  const presets = useMemo(
+    () =>
+      (presetData ?? []).map((preset) => ({
+        id: preset.id,
+        name: preset.name,
+        style: parseStyleObject(preset.style),
+      })),
+    [presetData],
+  );
+  const presetsRef = useRef(presets);
+  presetsRef.current = presets;
+  useEffect(() => {
+    editorRef.current?.setPresets(presets);
+  }, [presets]);
   const project = useProject(projectId).data;
   const setCover = useSetProjectCover(projectId);
   const api = useApi();
@@ -236,6 +253,7 @@ export function PageCanvas({
         onCamera: (camera) => useOutline.getState().setView(pageId, camera),
       });
       editorRef.current = editor;
+      editor.setPresets(presetsRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount();
@@ -817,6 +835,12 @@ export function PageCanvas({
             state.selection?.types.every((type) => type === "frame")
               ? {
                   type: state.selection.frameType ?? "schema",
+                  onAddLegend:
+                    state.selection.canAddLegend && state.selection.ids.length === 1
+                      ? () =>
+                          state.selection &&
+                          editorRef.current?.addLegend(state.selection.ids[0] as string)
+                      : undefined,
                   clip: state.selection.clip,
                   onClip: (clip) => editorRef.current?.setClip(clip),
                   cover: coverControl,
@@ -857,7 +881,19 @@ export function PageCanvas({
               ? selectionCaption(state.selection.kinds)
               : state.selection?.note
                 ? stickerCaption(state.selection.note, me?.id ?? null)
-                : state.selection?.text
+                : state.selection?.legend
+                  ? state.selection.legend.settings.rows
+                    ? "Условные обозначения"
+                    : "Условные обозначения · авто"
+                  : state.selection?.text
+          }
+          legend={
+            state.selection?.legend && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.legend,
+                  onChange: (patch) => editorRef.current?.setLegend(patch),
+                }
+              : undefined
           }
           sticker={
             state.selection?.note && state.selection.types.every((type) => type === "sticker")

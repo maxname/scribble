@@ -130,6 +130,7 @@ import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import { layerName } from "./layers";
+import { gatherLegend, type LegendRow, type LegendSettings, legendRows } from "./legend";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
 import {
   insertBend,
@@ -169,6 +170,7 @@ import {
   type NodeStyle,
   resolveColor,
   resolveTextColor,
+  type StylePreset,
   toCss,
 } from "./style";
 import { parsePath } from "./svg-path";
@@ -231,6 +233,10 @@ export interface Selection {
   hasGroups: boolean;
   // The topmost selected sticker's note, and the element it is attached to.
   note: StickerNote | null;
+  // The topmost selected legend: its settings and every row its frame offers.
+  legend: { settings: LegendSettings; rows: LegendRow[] } | null;
+  // The topmost selected schema frame has no legend yet.
+  canAddLegend: boolean;
   attachedTo: { id: string; name: string } | null;
 }
 
@@ -1773,6 +1779,78 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // --- legends ---
+
+  private presets: readonly StylePreset[] = [];
+
+  // The project's named styles (a legend lists the blocks that wear one).
+  setPresets(presets: readonly StylePreset[]): void {
+    this.presets = presets;
+    this.render();
+    this.emit();
+  }
+
+  private gatherLegend(node: StyledNode): LegendRow[] {
+    return gatherLegend(node, this.nodes, this.tree, this.presets);
+  }
+
+  // A legend's box follows its rows (written once drawn, by editors); its
+  // bottom edge stays put, so one at the foot of a sheet grows upwards.
+  private fitLegend(node: StyledNode & ShapeNode, view: NodeView): void {
+    const size = view.legendSize;
+    if (!size || this.locked) return;
+    if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
+    queueMicrotask(() => {
+      if (this.nodes.some((other) => other.id === node.id)) {
+        updateNode(this.doc, node.id, { ...size, y: node.y + node.height - size.height });
+      }
+    });
+  }
+
+  // «Добавить легенду» for a schema frame: wide, at its bottom left.
+  addLegend(frameId: string): void {
+    const frame = this.nodes.find((node) => node.id === frameId);
+    if (frame?.type !== "frame" || this.locked) return;
+    const height = 112;
+    const id = crypto.randomUUID();
+    this.history?.step();
+    addNode(
+      this.doc,
+      {
+        type: "legend",
+        ...snapPoint({ x: frame.x + 32, y: frame.y + frame.height - height - 32 }),
+        width: 480,
+        height,
+        parent: frame.id,
+        legend: {},
+      },
+      id,
+    );
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
+  }
+
+  // The selected legend's settings changed. «Собирать автоматически» off
+  // freezes the rows it shows now; on again, it follows the frame.
+  setLegend(patch: { narrow?: boolean; hidden?: string[]; auto?: boolean }): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "legend");
+    if (node?.type !== "legend" || this.locked) return;
+    const settings = { ...(node.legend ?? {}) };
+    if (patch.narrow !== undefined) {
+      if (patch.narrow) settings.narrow = true;
+      else delete settings.narrow;
+    }
+    if (patch.hidden !== undefined) {
+      if (patch.hidden.length > 0) settings.hidden = patch.hidden;
+      else delete settings.hidden;
+    }
+    if (patch.auto === false) settings.rows = this.gatherLegend(node);
+    if (patch.auto === true) delete settings.rows;
+    this.history?.step(`legend:${Object.keys(patch).join(",")}`);
+    updateNode(this.doc, node.id, { legend: settings });
+  }
+
   // --- stickers ---
 
   // A new sticker where the sticker tool was pressed: M size, the last
@@ -2348,6 +2426,16 @@ export class CanvasEditor {
                   ? top.type
                   : null,
             note: top.type === "sticker" ? (top.note ?? null) : null,
+            legend:
+              top.type === "legend"
+                ? { settings: top.legend ?? {}, rows: this.gatherLegend(top) }
+                : null,
+            canAddLegend:
+              top.type === "frame" &&
+              frameTypeOf(top) === "schema" &&
+              !this.nodes.some(
+                (node) => node.type === "legend" && this.tree.parent.get(node.id) === top.id,
+              ),
             attachedTo: top.type === "sticker" ? this.stickerTarget(top.id) : null,
             bent:
               top.type === "line" &&
@@ -2452,7 +2540,14 @@ export class CanvasEditor {
         surface:
           node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(false)) : undefined,
         ...(node.type === "sticker" && this.stickerExtras(node)),
+        ...(node.type === "legend" && {
+          legend: {
+            rows: legendRows(node.legend ?? {}, this.gatherLegend(node)),
+            narrow: !!node.legend?.narrow,
+          },
+        }),
       });
+      if (node.type === "legend") this.fitLegend(node, view);
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
@@ -2600,7 +2695,8 @@ export class CanvasEditor {
 
   private startEditing(id: string): void {
     const node = this.nodes.find((candidate) => candidate.id === id);
-    if (!node || this.locked) {
+    // A legend has no words of its own: it lists the frame's.
+    if (!node || this.locked || node.type === "legend") {
       return;
     }
     this.finishEditing();
@@ -3530,7 +3626,12 @@ export class CanvasEditor {
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
       // Stickers take no lines.
-      if (node.type === "line" || node.type === "sticker" || node.id === exclude) {
+      if (
+        node.type === "line" ||
+        node.type === "sticker" ||
+        node.type === "legend" ||
+        node.id === exclude
+      ) {
         continue;
       }
       const box = nodeBounds(node);

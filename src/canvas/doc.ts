@@ -14,6 +14,7 @@ import {
 } from "./geometry";
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { parseIconLooks } from "./icon-look";
+import { parseLegend } from "./legend";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
@@ -204,7 +205,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "triangle" ||
     type === "shape" ||
     type === "frame" ||
-    type === "sticker"
+    type === "sticker" ||
+    type === "legend"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -221,6 +223,19 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     // Stickers sit on top of everything: no frame, no icons.
     if (type === "sticker") {
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
+    }
+    // A legend lies in its frame and draws its own rows.
+    if (type === "legend") {
+      return {
+        id,
+        type,
+        x,
+        y,
+        width,
+        height,
+        legend: parseLegend(get("legend")),
+        ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
+      };
     }
     return {
       id,
