@@ -6,15 +6,15 @@ import { AGENT_WINDOW, type AgentWindow, useOutline } from "@/project/outline-st
 export const WINDOW_BOTTOM = 72;
 const MIN_HEIGHT = 320;
 
-// Keeps a dragged or resized window inside the canvas area.
+// Keeps a dragged or resized window inside the canvas area, narrower than its
+// usual minimum when the canvas is (it widens back as the canvas does).
 export function clampWindow(
   box: Pick<AgentWindow, "width" | "right" | "top">,
   area: { width: number; height: number },
 ) {
-  const width = Math.min(
-    Math.max(box.width, AGENT_WINDOW.min),
-    AGENT_WINDOW.max,
-    Math.max(AGENT_WINDOW.min, area.width - 16),
+  const width = Math.max(
+    0,
+    Math.min(Math.max(box.width, AGENT_WINDOW.min), AGENT_WINDOW.max, area.width - 16),
   );
   const right = Math.min(Math.max(box.right, 0), Math.max(0, area.width - width));
   const top = Math.min(Math.max(box.top, 0), Math.max(0, area.height - WINDOW_BOTTOM - MIN_HEIGHT));

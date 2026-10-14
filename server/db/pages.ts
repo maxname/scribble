@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { MAX_FILE_PAGES } from "../../shared/project-file.ts";
 import { formatDocumentName } from "../documents.ts";
 import { StoreError } from "./errors.ts";
 import { type Db, lockProject, withTransaction } from "./tx.ts";
@@ -50,8 +51,13 @@ export async function getPage(db: Db, projectId: string, pageId: string) {
   return rows[0] ? toPage(rows[0]) : null;
 }
 
-// Appends the page at the end. The project lock serializes concurrent creates
-// so they cannot pick the same position.
+// Pages a project may have: as many as a project file holds, so every
+// project can be exported and imported again.
+export const MAX_PAGES = MAX_FILE_PAGES;
+
+// Appends the page at the end, unless the project has MAX_PAGES already. The
+// project lock serializes concurrent creates so they cannot pick the same
+// position or overshoot the limit.
 export async function createPage(
   pool: Pool,
   projectId: string,
@@ -64,11 +70,15 @@ export async function createPage(
     }
     const { rows } = await client.query<PageRow>(
       `insert into pages (project_id, name, position, created_by)
-       values ($1, $2, (select coalesce(max(position) + 1, 0) from pages where project_id = $1), $3)
+       select $1, $2, (select coalesce(max(position) + 1, 0) from pages where project_id = $1), $3
+       where (select count(*) from pages where project_id = $1) < $4
        returning ${COLUMNS}`,
-      [projectId, name, userId],
+      [projectId, name, userId, MAX_PAGES],
     );
-    return toPage(rows[0] as PageRow);
+    if (!rows[0]) {
+      throw new StoreError("page_limit", `a project can have at most ${MAX_PAGES} pages`);
+    }
+    return toPage(rows[0]);
   });
 }
 

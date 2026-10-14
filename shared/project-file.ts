@@ -4,6 +4,7 @@
 // by the browser to check a file before importing it).
 import { strFromU8 } from "fflate";
 import { z } from "zod";
+import { MAX_DOCUMENT_BYTES } from "./collab-limits.ts";
 import { MAX_ASSET_BYTES } from "./image-size.ts";
 import { unzipEntry, type ZipEntry, ZipError, zipEntries } from "./zip.ts";
 
@@ -12,7 +13,8 @@ export const PROJECT_FILE_VERSION = 1;
 export const PROJECT_FILE_EXTENSION = ".scribble";
 // The biggest file the import takes.
 export const MAX_PROJECT_FILE_BYTES = 50 * 1024 * 1024;
-// Bounds on what one file may hold.
+// Bounds on what one file may hold. A project holds at most as many pages
+// (server/db/pages.ts), so every project can be exported and imported again.
 export const MAX_FILE_PAGES = 200;
 export const MAX_FILE_ASSETS = 500;
 export const MAX_PAGE_NODES = 20_000;
@@ -20,7 +22,8 @@ export const MAX_PAGE_NODES = 20_000;
 // before anything is inflated; an entry that outgrows its declared size is
 // refused as it inflates). Icons over the library's limit are left out.
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
-export const MAX_PAGE_FILE_BYTES = 32 * 1024 * 1024;
+// A page file: as big as a page document may grow (shared/collab-limits.ts).
+export const MAX_PAGE_FILE_BYTES = MAX_DOCUMENT_BYTES;
 export const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
 // Files in the archive at all (the manifest lists ≤ 701; room for folders
 // and the like a re-zipped file picks up).

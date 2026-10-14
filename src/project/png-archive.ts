@@ -21,6 +21,8 @@ interface ArchiveOptions {
   pages: readonly ArchivePage[];
   // Stickers in the pictures too (else only the ones marked for print).
   stickers?: boolean;
+  // Pixels per world px (export-size.ts; 2× by default).
+  scale?: number;
   // Only these frames (by id; pages without frames are drawn whole).
   frames?: ReadonlySet<string>;
   token(): string;
@@ -46,6 +48,7 @@ function uniqueName(used: Set<string>, name: string): string {
 export async function buildPngArchive({
   pages,
   stickers = false,
+  scale,
   frames: only,
   token,
   loadAsset,
@@ -92,7 +95,7 @@ export async function buildPngArchive({
           frame: frames.length > 0 ? frameIndex + 1 : 0,
           frames: frames.length,
         });
-        const blob = await editor.exportPng(target.id ? [target.id] : [], stickers);
+        const blob = await editor.exportPng(target.id ? [target.id] : [], stickers, scale);
         if (blob) {
           const name = uniqueName(used, `${folder}${pngFileName(target.name)}`);
           files[name] = new Uint8Array(await blob.arrayBuffer());

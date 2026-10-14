@@ -24,6 +24,7 @@ describe("loadConfig", () => {
       apiKey: "sk-o",
       model: "gpt-5",
       baseUrl: "https://api.openai.com/v1",
+      limits: { perMinute: 10, maxConcurrent: 2, dailyTokens: 2_000_000 },
     });
     expect(loadConfig({ OPENAI_API_KEY: "sk-o", ANTHROPIC_API_KEY: "sk-a" }).agent).toMatchObject({
       provider: "anthropic",
@@ -40,7 +41,7 @@ describe("loadConfig", () => {
       ANTHROPIC_API_KEY: "sk-a",
       OPENAI_BASE_URL: "https://llm.corp/v1/",
     };
-    expect(loadConfig(env).agent).toEqual({
+    expect(loadConfig(env).agent).toMatchObject({
       provider: "openai",
       apiKey: "sk-o",
       model: "gpt-x",
@@ -49,6 +50,26 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...env, AGENT_PROVIDER: "none" }).agent).toBeNull();
     expect(() => loadConfig({ AGENT_PROVIDER: "anthropic" })).toThrow(/ANTHROPIC_API_KEY/);
     expect(() => loadConfig({ AGENT_PROVIDER: "gemini" })).toThrow(/AGENT_PROVIDER/);
+  });
+
+  it("bounds the agent's cost as the administrator says (0: no limit)", () => {
+    const env = {
+      ANTHROPIC_API_KEY: "sk-a",
+      AGENT_RATE_PER_MINUTE: "30",
+      AGENT_MAX_CONCURRENT: " 1 ",
+      AGENT_DAILY_TOKENS_PER_PROJECT: "0",
+    };
+    expect(loadConfig(env).agent?.limits).toEqual({
+      perMinute: 30,
+      maxConcurrent: 1,
+      dailyTokens: 0,
+    });
+    expect(loadConfig({ ...env, AGENT_RATE_PER_MINUTE: "" }).agent?.limits.perMinute).toBe(10);
+    for (const bad of ["-1", "1.5", "ten"]) {
+      expect(() => loadConfig({ ...env, AGENT_MAX_CONCURRENT: bad })).toThrow(
+        /AGENT_MAX_CONCURRENT/,
+      );
+    }
   });
 
   it("reads the API listener and CORS origins from the environment", () => {

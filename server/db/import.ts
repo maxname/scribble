@@ -1,9 +1,11 @@
 import type { Pool } from "pg";
+import { MAX_DOCUMENT_BYTES } from "../../shared/collab-limits.ts";
 import { buildPagePreview, type RawNode } from "../../shared/preview.ts";
 import { nodeStyleSchema } from "../../shared/schemas.ts";
 import { checkImage } from "../assets.ts";
 import type { ProjectFile } from "../import.ts";
 import { nodesState } from "../page-doc.ts";
+import { StoreError } from "./errors.ts";
 import { withTransaction } from "./tx.ts";
 
 export type ImportEvent =
@@ -27,7 +29,9 @@ export class ImportCancelled extends Error {}
 // becomes its owner; icons are checked like uploads and get new ids (blocks
 // follow them); pages get their documents and thumbnails; project styles
 // that no longer validate are skipped. `cancelled` is polled between steps
-// (the client went away) and rolls everything back.
+// (the client went away) and rolls everything back. A page whose document
+// would be over the limit of a stored document (shared/collab-limits.ts:
+// nothing could be added to it) fails it as "unpacked_too_large".
 export function importProject(
   pool: Pool,
   userId: string,
@@ -35,6 +39,7 @@ export function importProject(
   name: string,
   onEvent: (event: ImportEvent) => void,
   cancelled: () => boolean,
+  { maxDocumentBytes = MAX_DOCUMENT_BYTES } = {},
 ): Promise<ImportResult> {
   const check = () => {
     if (cancelled()) throw new ImportCancelled("import cancelled");
@@ -93,6 +98,14 @@ export function importProject(
             }),
         };
       });
+      const state = nodesState(nodes);
+      if (state.byteLength > maxDocumentBytes) {
+        const megabytes = Math.round(maxDocumentBytes / 1024 / 1024);
+        throw new StoreError(
+          "unpacked_too_large",
+          `page ${index + 1} is larger than ${megabytes} MB as a document`,
+        );
+      }
       const inserted = await client.query<{ id: string }>(
         `insert into pages (project_id, name, position, created_by, preview)
          values ($1, $2, $3, $4, $5::jsonb) returning id`,
@@ -107,7 +120,7 @@ export function importProject(
       const pageId = inserted.rows[0]?.id as string;
       await client.query("insert into documents (name, data) values ($1, $2)", [
         `page:${pageId}`,
-        Buffer.from(nodesState(nodes)),
+        Buffer.from(state),
       ]);
       onEvent({ stage: "pages", done: index + 1, total: file.pages.length });
     }

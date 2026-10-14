@@ -11,6 +11,9 @@ import { API_URL, USERS, type UserName } from "./env.ts";
 
 export type { MemberRecord, PageRecord, ProjectRecord, Role };
 
+// How often a busy export is tried again (50 ms more each time: ~10 s).
+const BUSY_RETRIES = 20;
+
 // A node as the page document stores it: flat fields (src/canvas/doc.ts).
 export interface StoredNode {
   id: string;
@@ -105,13 +108,21 @@ export class ApiClient {
 
   // A page's nodes as the server stored them (the export's page file, in
   // z-order). Storing follows edits after a debounce: poll for what you expect.
+  // The server builds only a couple of exports at once (429 `busy` past
+  // them): parallel tests wait their turn.
   async storedNodes(projectId: string, pageId: string): Promise<StoredNode[]> {
     const path = `/projects/${projectId}/export?page=${pageId}&icons=0&styles=0`;
-    const response = await this.request.get(`${API_URL}${path}`, {
-      headers: { Authorization: `Bearer ${await accessToken(this.user)}` },
-    });
+    let response = await this.exportPage(path);
+    for (let attempt = 1; response.status() === 429 && attempt <= BUSY_RETRIES; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      response = await this.exportPage(path);
+    }
     if (!response.ok()) {
-      throw new ApiError(response.status(), undefined, `GET ${path} as ${this.user}`);
+      throw new ApiError(
+        response.status(),
+        undefined,
+        `GET ${path} as ${this.user}: ${response.status()}`,
+      );
     }
     const files = unzipSync(new Uint8Array(await response.body()));
     const page = files["pages/1.json"];
@@ -119,6 +130,12 @@ export class ApiClient {
       throw new Error(`The export of page ${pageId} has no page file`);
     }
     return (JSON.parse(strFromU8(page)) as { nodes: StoredNode[] }).nodes;
+  }
+
+  private async exportPage(path: string) {
+    return this.request.get(`${API_URL}${path}`, {
+      headers: { Authorization: `Bearer ${await accessToken(this.user)}` },
+    });
   }
 
   listMembers(projectId: string): Promise<MemberRecord[]> {

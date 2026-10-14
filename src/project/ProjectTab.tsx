@@ -1,6 +1,7 @@
 import {
   IconDots,
   IconDownload,
+  IconInfoCircle,
   IconLayoutSidebar,
   IconLayoutSidebarRight,
   IconLock,
@@ -11,7 +12,7 @@ import {
   IconUsers,
   IconX,
 } from "@tabler/icons-react";
-import { useEffect, useMemo, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePanelRef } from "react-resizable-panels";
 import { useNavigate, useParams } from "react-router";
 import { activityOf, useAgent } from "@/agent/agent-store";
@@ -49,6 +50,7 @@ import { type PagesFailed, PagesSidebar } from "./PagesSidebar";
 import { PresenceStack } from "./PresenceStack";
 import { ProjectDialogs } from "./ProjectDialogs";
 import { ShareDialog } from "./ShareDialog";
+import { MIN_WINDOW, togglePanel, workspaceLayout } from "./workspace-layout";
 
 export function ProjectTab() {
   const { projectId = "", pageId } = useParams();
@@ -116,15 +118,30 @@ function ProjectUnavailable({
   );
 }
 
+// An element's width, kept up to date (`initial` before it is laid out).
+function useWidth(ref: RefObject<HTMLElement | null>, initial: number): number {
+  const [width, setWidth] = useState(initial);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => setWidth(element.getBoundingClientRect().width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
+}
+
 function ProjectWorkspace({ project, pageId }: { project: Project; pageId: string | undefined }) {
   const navigate = useNavigate();
   const actions = useTabActions();
   const pages = usePages(project.id);
   const sidebar = usePanelRef();
-  // The sidebar opens as it was left (read once: the panel owns it after).
-  const [saved] = useState(() => useOutline.getState().sidebar);
+  const root = useRef<HTMLDivElement>(null);
+  const width = useWidth(root, window.innerWidth);
+  const saved = useOutline((state) => state.sidebar);
   const setSidebar = useOutline((state) => state.setSidebar);
-  const [collapsed, setCollapsed] = useState(saved.hidden);
   // My agent at work on one of this project's pages («pageId|label»: a
   // string, so the store's other changes do not re-render).
   const agentAt = useAgent((state) => {
@@ -149,6 +166,54 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   const canEdit = project.role !== "viewer";
   // The canvas' properties panel, shown until hidden (remembered).
   const properties = useSection("properties");
+
+  // Which panels the window has room for (workspace-layout.ts has the rule):
+  // the remembered choices, and panels opened by hand where they do not fit
+  // (until the window gets to where they fit, or no longer do).
+  const [forced, setForced] = useState({ sidebar: false, properties: false });
+  const choices = {
+    sidebar: { wanted: !saved.hidden, forced: forced.sidebar },
+    properties: { wanted: properties.open, forced: forced.properties },
+  };
+  const layout = workspaceLayout({
+    width,
+    sidebar: { ...choices.sidebar, width: saved.width },
+    properties: { ...choices.properties, available: canEdit },
+  });
+  const [fitted, setFitted] = useState({
+    sidebar: layout.sidebar.fits,
+    properties: layout.properties.fits,
+  });
+  if (fitted.sidebar !== layout.sidebar.fits || fitted.properties !== layout.properties.fits) {
+    setFitted({ sidebar: layout.sidebar.fits, properties: layout.properties.fits });
+    setForced((current) => ({
+      sidebar: current.sidebar && fitted.sidebar === layout.sidebar.fits,
+      properties: current.properties && fitted.properties === layout.properties.fits,
+    }));
+  }
+  const toggle = (panel: "sidebar" | "properties") => {
+    const next = togglePanel(choices[panel], layout[panel].shown, layout[panel].fits);
+    if (panel === "sidebar") setSidebar({ hidden: !next.wanted });
+    else properties.onOpenChange(next.wanted);
+    setForced((current) => ({ ...current, [panel]: next.forced }));
+  };
+  // The sidebar panel follows the layout (dragged by the user, it reports
+  // back in `onLayoutChanged`).
+  const sidebarShown = layout.sidebar.shown;
+  const sidebarWidth = useRef(layout.sidebar.width);
+  sidebarWidth.current = layout.sidebar.width;
+  useEffect(() => {
+    const panel = sidebar.current;
+    if (!panel) return;
+    if (sidebarShown && panel.isCollapsed()) {
+      // Back to the width it had (not the minimum, when it opened hidden).
+      panel.resize(`${sidebarWidth.current}px`);
+    } else if (!sidebarShown && !panel.isCollapsed()) {
+      panel.collapse();
+    }
+  }, [sidebarShown, sidebar]);
+  // The notice for windows under MIN_WINDOW, until closed.
+  const [noticeClosed, setNoticeClosed] = useState(false);
   const activePage = pages.data?.find((page) => page.id === pageId);
   // The page list failed with nothing to show: an error with «Повторить» in
   // the canvas area and the sidebar instead of an endless wait.
@@ -177,17 +242,8 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
     }
   }, [pages.data, pageId, rememberedPageId, project.id, navigate]);
 
-  const toggleSidebar = () => {
-    if (sidebar.current?.isCollapsed()) {
-      // Back to the width it had (not the minimum, when it opened hidden).
-      sidebar.current.resize(`${useOutline.getState().sidebar.width}px`);
-    } else {
-      sidebar.current?.collapse();
-    }
-  };
-
   return (
-    <div className="flex h-full flex-col">
+    <div ref={root} className="flex h-full flex-col">
       <div className="flex h-11 shrink-0 items-center gap-2.5 border-b bg-card pr-2.5 pl-2">
         <Tooltip>
           <TooltipTrigger
@@ -195,16 +251,16 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label={collapsed ? "Показать боковую панель" : "Скрыть боковую панель"}
-                aria-pressed={!collapsed}
-                onClick={toggleSidebar}
+                aria-label={sidebarShown ? "Скрыть боковую панель" : "Показать боковую панель"}
+                aria-pressed={sidebarShown}
+                onClick={() => toggle("sidebar")}
               />
             }
           >
             <Icon icon={IconLayoutSidebar} />
           </TooltipTrigger>
           <TooltipContent>
-            {collapsed ? "Показать боковую панель" : "Скрыть боковую панель"}
+            {sidebarShown ? "Скрыть боковую панель" : "Показать боковую панель"}
           </TooltipContent>
         </Tooltip>
         <div className="flex min-w-0 items-center gap-1.5 text-sm">
@@ -224,7 +280,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
           <Separator orientation="vertical" className="h-5 data-vertical:self-center" />
           <Button variant="outline" onClick={() => setDialog("share")}>
             <Icon icon={IconUsers} data-icon="inline-start" />
-            Поделиться
+            <span className="max-md:sr-only">Поделиться</span>
           </Button>
           <DropdownMenu>
             <Tooltip>
@@ -286,38 +342,65 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
                     variant="ghost"
                     size="icon"
                     aria-label={
-                      properties.open ? "Скрыть панель свойств" : "Показать панель свойств"
+                      layout.properties.shown ? "Скрыть панель свойств" : "Показать панель свойств"
                     }
-                    aria-pressed={properties.open}
-                    onClick={() => properties.onOpenChange(!properties.open)}
+                    aria-pressed={layout.properties.shown}
+                    onClick={() => toggle("properties")}
                   />
                 }
               >
                 <Icon icon={IconLayoutSidebarRight} />
               </TooltipTrigger>
               <TooltipContent>
-                {properties.open ? "Скрыть панель свойств" : "Показать панель свойств"}
+                {layout.properties.shown ? "Скрыть панель свойств" : "Показать панель свойств"}
               </TooltipContent>
             </Tooltip>
           )}
         </div>
       </div>
 
-      <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+      {layout.narrow && !noticeClosed && (
+        <div
+          role="status"
+          className="flex min-h-8 shrink-0 items-center gap-2 border-b bg-muted px-3 py-1 text-muted-foreground text-xs"
+        >
+          <Icon icon={IconInfoCircle} className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            Редактор рассчитан на ширину от {MIN_WINDOW} px — схему можно смотреть, двигать и
+            масштабировать.
+          </span>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Закрыть подсказку"
+            onClick={() => setNoticeClosed(true)}
+          >
+            <Icon icon={IconX} />
+          </Button>
+        </div>
+      )}
+
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-h-0 flex-1"
+        onLayoutChanged={(_layout, meta) => {
+          const panel = sidebar.current;
+          if (!meta.isUserInteraction || !panel) return;
+          // Dragged by the user: their choice, remembered.
+          const hidden = panel.isCollapsed();
+          if (hidden === sidebarShown) toggle("sidebar");
+          if (!hidden) setSidebar({ width: Math.round(panel.getSize().inPixels) });
+        }}
+      >
         <ResizablePanel
           id="sidebar"
           panelRef={sidebar}
-          defaultSize={saved.hidden ? 0 : saved.width}
+          defaultSize={layout.sidebar.shown ? layout.sidebar.width : 0}
           minSize={SIDEBAR_WIDTH.min}
           maxSize={SIDEBAR_WIDTH.max}
           collapsible
           collapsedSize={0}
-          onResize={(size) => {
-            const hidden = size.inPixels === 0;
-            setCollapsed(hidden);
-            // Remembered for the next time a project opens.
-            setSidebar(hidden ? { hidden } : { hidden, width: Math.round(size.inPixels) });
-          }}
+          groupResizeBehavior="preserve-pixel-size"
           className="bg-sidebar"
         >
           <PagesSidebar
@@ -329,13 +412,14 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
           />
         </ResizablePanel>
         <ResizableHandle />
-        <ResizablePanel id="canvas" minSize={320}>
+        <ResizablePanel id="canvas" minSize={layout.canvasMin}>
           {activePage ? (
             <PageCanvas
               key={activePage.id}
               projectId={project.id}
               pageId={activePage.id}
               canEdit={canEdit}
+              properties={layout.properties.shown ? layout.properties.mode : null}
             />
           ) : pagesFailed ? (
             <LoadError

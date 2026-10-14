@@ -1,9 +1,11 @@
-import type { Db } from "./tx.ts";
+import type { Pool } from "pg";
+import type { ConversationOutcome } from "../../shared/agent-history.ts";
+import { type Db, withTransaction } from "./tx.ts";
 
 // Conversations with the agent: the project's, seen by every member; the
 // author (user_id) started it and alone deletes it.
 
-export type ConversationOutcome = "answer" | "edits" | "rolledback";
+export type { ConversationOutcome };
 
 export interface ConversationSummary {
   id: string;
@@ -19,6 +21,8 @@ export interface ConversationSummary {
 
 export interface ConversationRecord extends ConversationSummary {
   content: unknown[];
+  // Bumped by every save; a save names the one it is based on.
+  revision: number;
 }
 
 // Older conversations beyond this many (per project) are dropped.
@@ -99,63 +103,100 @@ export async function getConversation(
   projectId: string,
   id: string,
 ): Promise<ConversationRecord | null> {
-  const { rows } = await db.query<SummaryRow & { content: unknown[] }>(
-    `select ${SUMMARY}, c.messages as content from ${FROM}
+  const { rows } = await db.query<SummaryRow & { content: unknown[]; revision: number }>(
+    `select ${SUMMARY}, c.messages as content, c.revision from ${FROM}
       where c.id = $1 and c.project_id = $2`,
     [id, projectId],
   );
   const row = rows[0];
-  return row ? { ...toSummary(row), content: row.content } : null;
+  return row ? { ...toSummary(row), content: row.content, revision: row.revision } : null;
 }
 
-// Creates a conversation (its author: `userId`, on `pageId`) or replaces the
-// messages of one in the same project — any member continues it; false when
-// the id belongs to another project. Keeps the newest MAX_CONVERSATIONS.
+// A conversation as stored, for a save to merge into.
+export interface StoredConversation {
+  title: string;
+  messages: unknown[];
+  revision: number;
+}
+
+// What a save stores.
+export interface ConversationChange {
+  title: string;
+  messages: unknown[];
+  outcome: ConversationOutcome;
+  edits: number;
+}
+
+export type SaveConversationResult =
+  | { status: "saved"; revision: number }
+  // Stored meanwhile at `revision` (another member, another tab).
+  | { status: "conflict"; revision: number }
+  // The id belongs to another project.
+  | { status: "missing" };
+
+// Creates a conversation (its author: `userId`, on `pageId`; revision 0
+// expected) or changes one of the same project — any member continues it —
+// when the save is based on its current revision: `change` gets what is
+// stored (null for a new one) and says what to store, all under the row's
+// lock. Keeps the project's newest MAX_CONVERSATIONS.
 export async function saveConversation(
-  db: Db,
-  input: {
-    id: string;
-    projectId: string;
-    pageId: string;
-    userId: string;
-    title: string;
-    messages: unknown[];
-    outcome: ConversationOutcome;
-    edits: number;
-  },
-): Promise<boolean> {
-  const { rowCount } = await db.query(
-    `insert into agent_conversations
-       (id, project_id, page_id, user_id, title, messages, outcome, edit_count)
-     values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
-     on conflict (id) do update
-       set title = excluded.title, messages = excluded.messages, outcome = excluded.outcome,
-           edit_count = excluded.edit_count, updated_at = now()
-       where agent_conversations.project_id = excluded.project_id`,
-    [
-      input.id,
-      input.projectId,
-      input.pageId,
-      input.userId,
-      input.title,
-      JSON.stringify(input.messages),
-      input.outcome,
-      input.edits,
-    ],
-  );
-  if (rowCount !== 1) return false;
-  await db.query(
-    `delete from agent_conversations
-      where project_id = $1
-        and id not in (
-          select id from agent_conversations
-           where project_id = $1
-           order by updated_at desc, id
-           limit $2
-        )`,
-    [input.projectId, MAX_CONVERSATIONS],
-  );
-  return true;
+  pool: Pool,
+  input: { id: string; projectId: string; pageId: string; userId: string; revision: number },
+  change: (stored: StoredConversation | null) => ConversationChange,
+): Promise<SaveConversationResult> {
+  return withTransaction(pool, async (client) => {
+    const { rows } = await client.query<StoredConversation & { project_id: string }>(
+      `select project_id, title, messages, revision from agent_conversations
+        where id = $1 for update`,
+      [input.id],
+    );
+    const stored = rows[0];
+    if (stored && stored.project_id !== input.projectId) return { status: "missing" } as const;
+    const revision = stored?.revision ?? 0;
+    if (input.revision !== revision) return { status: "conflict", revision } as const;
+    const next = change(stored ? { ...stored } : null);
+    const values = [input.id, next.title, JSON.stringify(next.messages), next.outcome, next.edits];
+    if (stored) {
+      await client.query(
+        `update agent_conversations
+            set title = $2, messages = $3::jsonb, outcome = $4, edit_count = $5,
+                revision = revision + 1, updated_at = now()
+          where id = $1`,
+        values,
+      );
+    } else {
+      const { rowCount } = await client.query(
+        `insert into agent_conversations
+           (id, title, messages, outcome, edit_count, project_id, page_id, user_id, revision)
+         values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, 1)
+         on conflict (id) do nothing`,
+        [...values, input.projectId, input.pageId, input.userId],
+      );
+      // Created by another save meanwhile.
+      if (rowCount !== 1) {
+        const { rows: raced } = await client.query<{ project_id: string; revision: number }>(
+          "select project_id, revision from agent_conversations where id = $1",
+          [input.id],
+        );
+        const other = raced[0];
+        return other && other.project_id === input.projectId
+          ? ({ status: "conflict", revision: other.revision } as const)
+          : ({ status: "missing" } as const);
+      }
+    }
+    await client.query(
+      `delete from agent_conversations
+        where project_id = $1
+          and id not in (
+            select id from agent_conversations
+             where project_id = $1
+             order by updated_at desc, id
+             limit $2
+          )`,
+      [input.projectId, MAX_CONVERSATIONS],
+    );
+    return { status: "saved", revision: revision + 1 } as const;
+  });
 }
 
 // Only its author deletes a conversation.

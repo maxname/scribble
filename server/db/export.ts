@@ -1,5 +1,4 @@
-import type { ExportData } from "../export.ts";
-import { stateNodes } from "../page-doc.ts";
+import type { StoredExport } from "../export.ts";
 import type { Db } from "./tx.ts";
 
 export interface ExportOptions {
@@ -87,13 +86,14 @@ export async function getExportSummary(db: Db, projectId: string): Promise<Expor
   };
 }
 
-// Everything the .scribble file holds; null when the page asked for is not
-// in the project.
+// Everything the .scribble file holds, pages as their stored documents
+// (decoded with the file off the main thread: export.ts); null when the page
+// asked for is not in the project.
 export async function loadExport(
   db: Db,
   projectId: string,
   { pageId, icons, styles }: ExportOptions,
-): Promise<ExportData | null> {
+): Promise<StoredExport | null> {
   const project = await db.query<{ name: string }>("select name from projects where id = $1", [
     projectId,
   ]);
@@ -135,10 +135,7 @@ export async function loadExport(
     : { rows: [] };
   return {
     name,
-    pages: pages.rows.map((page) => ({
-      name: page.name,
-      nodes: page.data ? stateNodes(page.data) : [],
-    })),
+    pages: pages.rows.map((page) => ({ name: page.name, state: page.data })),
     assets: assets.rows.map((asset) => ({ ...asset, data: new Uint8Array(asset.data) })),
     presets: presets.rows,
     colors: colors.rows.map((row) => row.color),

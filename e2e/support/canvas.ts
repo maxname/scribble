@@ -97,9 +97,35 @@ export class CanvasPage {
     await this.page.mouse.up();
   }
 
+  // A drag from a canvas point by screen px (world px at 100%).
+  async dragBy(from: CanvasPoint, by: { x: number; y: number }): Promise<void> {
+    const start = await this.at(from);
+    await this.page.mouse.move(start.x, start.y);
+    await this.page.mouse.down();
+    await this.page.mouse.move(start.x + by.x, start.y + by.y, { steps: 8 });
+    await this.page.mouse.up();
+  }
+
   // R, then a drag from one corner to the other.
   async drawRect(from: CanvasPoint = { x: 0.4, y: 0.35 }, to: CanvasPoint = { x: 0.55, y: 0.5 }) {
     await this.pickTool("r", "Прямоугольник");
+    await this.drag(from, to);
+  }
+
+  // The selected block's words: Enter starts editing, Escape ends it.
+  async writeLabel(text: string): Promise<void> {
+    await this.page.keyboard.press("Enter");
+    await this.page.keyboard.type(text);
+    await this.page.keyboard.press("Escape");
+    await expect(this.layer(text.split("\n")[0] ?? text)).toBeVisible();
+  }
+
+  // The line tool (its button: the keyboard may be in a text field), then a
+  // drag from one end to the other (an end dropped on a block is attached
+  // to it).
+  async drawLine(from: CanvasPoint, to: CanvasPoint): Promise<void> {
+    await this.tool("Линия").click();
+    await expect(this.tool("Линия")).toHaveAttribute("aria-pressed", "true");
     await this.drag(from, to);
   }
 
@@ -136,6 +162,17 @@ export class CanvasPage {
       },
       { key, code, ...modifiers },
     );
+  }
+
+  // Opens the sidebar (with «Структура страницы») where the window folded it
+  // to leave the canvas its room (768 px for editors, workspace-layout.ts);
+  // the properties panel then floats over the canvas.
+  async showSidebar(): Promise<void> {
+    const show = this.page.getByRole("button", { name: "Показать боковую панель" });
+    if (await show.isVisible()) {
+      await show.click();
+      await expect(this.layers).toBeVisible();
+    }
   }
 
   // A row of «Структура страницы» by its name (a node's label, else its type).
