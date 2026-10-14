@@ -26,7 +26,9 @@ const INITIAL: CollabState = {
 // presence-only `project:<id>`) on the
 // Hocuspocus server, authenticating with the current OIDC access token. The
 // server re-authorizes on reconnect (it drops connections after permission
-// changes) and on token sync, which is sent whenever the token is renewed.
+// changes and once their token has expired) and on token sync, which is sent
+// whenever the token is renewed (react-oidc renews it silently a minute
+// before it expires).
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -39,6 +41,9 @@ export function useCollabDoc(name: string, url: string): CollabState {
   }, [accessToken]);
 
   const providerRef = useRef<HocuspocusProvider | null>(null);
+  // Turned away, e.g. after reconnecting with a token that had just expired
+  // (waking from sleep before the renewal came back).
+  const deniedRef = useRef(false);
   const [state, setState] = useState<CollabState>(INITIAL);
 
   useEffect(() => {
@@ -56,9 +61,15 @@ export function useCollabDoc(name: string, url: string): CollabState {
       name,
       document: doc,
       token: () => tokenRef.current ?? "",
-      onAuthenticated: ({ scope }) => update({ readOnly: scope === "readonly" }),
+      onAuthenticated: ({ scope }) => {
+        deniedRef.current = false;
+        update({ readOnly: scope === "readonly" });
+      },
       onSynced: () => update({ status: "synced" }),
-      onAuthenticationFailed: () => update({ status: "unauthorized" }),
+      onAuthenticationFailed: () => {
+        deniedRef.current = true;
+        update({ status: "unauthorized" });
+      },
       onDisconnect: () => update({ status: "disconnected" }),
       onStatus: ({ status }) => {
         if (status === "connecting") {
@@ -67,6 +78,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
       },
     });
     providerRef.current = provider;
+    deniedRef.current = false;
     update({ awareness: provider.awareness });
 
     return () => {
@@ -77,7 +89,10 @@ export function useCollabDoc(name: string, url: string): CollabState {
     };
   }, [signedIn, name, url]);
 
-  // Send renewed tokens to the server so it re-checks access (onTokenSync).
+  // Send renewed tokens to the server so it re-checks access and keeps the
+  // connection open until the new token expires (onTokenSync). A document
+  // that was turned away is authenticated again with the renewed token on the
+  // same socket, and synced.
   const lastSentToken = useRef(accessToken);
   useEffect(() => {
     if (!accessToken || accessToken === lastSentToken.current) {
@@ -87,6 +102,12 @@ export function useCollabDoc(name: string, url: string): CollabState {
     const provider = providerRef.current;
     if (provider?.isAuthenticated) {
       provider.sendToken().catch(() => {});
+    } else if (provider && deniedRef.current) {
+      deniedRef.current = false;
+      provider
+        .sendToken()
+        .then(() => provider.startSync())
+        .catch(() => {});
     }
   }, [accessToken]);
 
