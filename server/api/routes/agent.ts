@@ -11,7 +11,8 @@ import {
   MAX_SAVED_AGENT_ATTACHED,
 } from "../../../shared/schemas.ts";
 import { attachedText, mergeMessages } from "../../agent/history.ts";
-import { type ChatStream, LlmError } from "../../agent/llm.ts";
+import type { AgentLimiter, LimitCode } from "../../agent/limits.ts";
+import { type ChatMessage, type ChatStream, type ChatUsage, LlmError } from "../../agent/llm.ts";
 import { describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
@@ -28,10 +29,31 @@ export interface AgentDeps {
   chat: ChatStream;
   // The page's nodes as they are now (the live document when it is open).
   readPage(pageId: string): Promise<RawNode[]>;
+  // What the agent may cost: requests per user, tokens per project.
+  limiter: AgentLimiter;
+  // The longest an answer may stream (MAX_STREAM_MS).
+  maxStreamMs?: number;
 }
 
 // Attached files make requests and saved conversations large.
 export const AGENT_BODY_LIMIT = 16 * 1024 * 1024;
+
+// An answer still streaming after this is stopped (its slot's lease,
+// DEFAULT_LEASE_MS in agent/limits.ts, is longer).
+export const MAX_STREAM_MS = 5 * 60_000;
+
+const LIMIT_MESSAGES: Record<LimitCode, string> = {
+  agent_rate_limited: "too many questions to the agent in a minute",
+  agent_busy: "the agent is already answering you as many times at once as it may",
+  agent_budget_exhausted: "the project has used up the agent's tokens for today",
+};
+
+// Usage the vendor did not report, roughly: ~3 characters a token (Russian
+// takes more tokens than English), a picture ~1600 tokens.
+const estimateTokens = (characters: number) => Math.ceil(characters / 3);
+const estimateInput = (system: string, messages: readonly ChatMessage[]) =>
+  estimateTokens(system.length + messages.reduce((sum, message) => sum + message.text.length, 0)) +
+  1600 * messages.reduce((sum, message) => sum + (message.images?.length ?? 0), 0);
 
 const limit = (maxSize: number) =>
   bodyLimit({
@@ -66,40 +88,73 @@ export function registerAgentRoutes(
     if (!page) {
       throw notFound("page");
     }
-    // Editors get proposals (applied in the browser, through their own
-    // connection, so the collab permissions still hold).
-    const system = agentSystem(
-      describePage(page.name, await agent.readPage(pageId), selection),
-      can(role, "page:edit"),
+    // Within the user's and the project's limits (viewers ask too).
+    const user = c.get("user");
+    const slot = await agent.limiter.acquire(user.id, projectId);
+    if (!slot.ok) {
+      c.header("Retry-After", String(slot.retryAfter));
+      throw new HttpError(429, slot.code, LIMIT_MESSAGES[slot.code], {
+        retryAfter: slot.retryAfter,
+        limit: slot.limit,
+      });
+    }
+    let system: string;
+    try {
+      // Editors get proposals (applied in the browser, through their own
+      // connection, so the collab permissions still hold).
+      system = agentSystem(
+        describePage(page.name, await agent.readPage(pageId), selection),
+        can(role, "page:edit"),
+      );
+    } catch (error) {
+      await slot.release().catch(() => {});
+      throw error;
+    }
+    const sent = messages.map(({ role, text, attachments = [] }) => {
+      const images = attachments.filter(isImageAttachment);
+      const files = attachments.filter(
+        (file): file is AgentTextAttachment => !isImageAttachment(file),
+      );
+      return {
+        role,
+        text: withAttachments(
+          text,
+          files,
+          images.map((image) => image.name),
+        ),
+        ...(images.length > 0 && { images: images.map((image) => image.image) }),
+      };
+    });
+    // The vendor's request ends with the client's, or when it runs too long.
+    const closed = c.req.raw.signal;
+    const timer = new AbortController();
+    const timeout = setTimeout(
+      () => timer.abort(new Error("the answer took too long")),
+      agent.maxStreamMs ?? MAX_STREAM_MS,
     );
-    const signal = c.req.raw.signal;
+    const signal = AbortSignal.any([closed, timer.signal]);
     c.header("content-type", "application/x-ndjson; charset=utf-8");
     c.header("cache-control", "no-store");
     return stream(c, async (out) => {
       const send = (line: unknown) => out.write(`${JSON.stringify(line)}\n`);
+      let usage: ChatUsage = {};
+      let answered = 0;
       try {
-        const sent = messages.map(({ role, text, attachments = [] }) => {
-          const images = attachments.filter(isImageAttachment);
-          const files = attachments.filter(
-            (file): file is AgentTextAttachment => !isImageAttachment(file),
-          );
-          return {
-            role,
-            text: withAttachments(
-              text,
-              files,
-              images.map((image) => image.name),
-            ),
-            ...(images.length > 0 && { images: images.map((image) => image.image) }),
-          };
-        });
-        for await (const delta of agent.chat({ system, messages: sent, signal })) {
+        const onUsage = (reported: ChatUsage) => {
+          usage = reported;
+        };
+        for await (const delta of agent.chat({ system, messages: sent, signal, onUsage })) {
+          answered += delta.length;
           if (out.aborted) return;
           await send({ delta });
         }
         await send({ done: true });
       } catch (error) {
-        if (signal.aborted || out.aborted) return;
+        if (closed.aborted || out.aborted) return;
+        if (timer.signal.aborted) {
+          await send({ error: { code: "agent_timeout", message: "the answer took too long" } });
+          return;
+        }
         console.error("agent request failed", error);
         await send({
           error:
@@ -107,6 +162,19 @@ export function registerAgentRoutes(
               ? { code: "agent_upstream", message: error.message, status: error.status }
               : { code: "agent_failed", message: "the agent did not answer" },
         });
+      } finally {
+        clearTimeout(timeout);
+        // What the vendor did not report (a stream cut short) is estimated.
+        const input = usage.input ?? estimateInput(system, sent);
+        const output = usage.output ?? estimateTokens(answered);
+        const estimated = usage.input === undefined || usage.output === undefined;
+        await agent.limiter
+          .spend(projectId, input + output)
+          .catch((error: unknown) => console.warn("agent usage not counted", error));
+        await slot.release().catch(() => {});
+        console.info(
+          `agent request: project=${projectId} user=${user.id} provider=${agent.provider} model=${agent.model} input=${input} output=${output}${estimated ? " (estimated)" : ""}`,
+        );
       }
     });
   });

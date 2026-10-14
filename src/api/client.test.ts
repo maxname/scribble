@@ -134,4 +134,44 @@ describe("localizeApiError", () => {
     expect(localizeApiError(400, "bad_request", "odd")).toBe("odd");
     expect(new ApiError(409, "last_page", "raw").serverMessage).toBe("raw");
   });
+
+  it("says which of the agent's limits was hit and when to ask again", () => {
+    expect(localizeApiError(429, "agent_rate_limited", "x", { retryAfter: 42, limit: 10 })).toBe(
+      "Слишком много вопросов агенту: не больше 10 в минуту. Спросите снова через 42 с.",
+    );
+    expect(localizeApiError(429, "agent_busy", "x", { retryAfter: 5, limit: 2 })).toBe(
+      "Агент уже отвечает вам: не больше 2 ответов сразу. Дождитесь ответа или остановите его.",
+    );
+    expect(localizeApiError(429, "agent_busy", "x", { limit: 1 })).toBe(
+      "Агент уже отвечает вам: не больше 1 ответа сразу. Дождитесь ответа или остановите его.",
+    );
+    expect(
+      localizeApiError(429, "agent_budget_exhausted", "x", { retryAfter: 5 * 3600 + 60 }),
+    ).toBe("Агент израсходовал дневной лимит этого проекта. Он обновится через 6 ч.");
+    expect(localizeApiError(429, "agent_budget_exhausted", "x", { retryAfter: 600 })).toBe(
+      "Агент израсходовал дневной лимит этого проекта. Он обновится через 10 мин.",
+    );
+    // Without details: no numbers.
+    expect(localizeApiError(429, "agent_rate_limited", "x")).toBe(
+      "Слишком много вопросов агенту. Спросите снова через минуту.",
+    );
+  });
+
+  it("reads the error's details from the response", async () => {
+    const { api } = setup([
+      respond(429, {
+        error: {
+          code: "agent_rate_limited",
+          message: "too many",
+          details: { retryAfter: 42, limit: 10 },
+        },
+      }),
+    ]);
+    await expect(api.post("/projects/p/pages/x/agent", {})).rejects.toMatchObject({
+      status: 429,
+      code: "agent_rate_limited",
+      details: { retryAfter: 42, limit: 10 },
+      message: "Слишком много вопросов агенту: не больше 10 в минуту. Спросите снова через 42 с.",
+    });
+  });
 });

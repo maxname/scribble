@@ -787,7 +787,9 @@ export const useAgent = create<AgentState>()((set, get) => {
               failed =
                 event.error.code === "agent_upstream"
                   ? upstreamMessage(event.error.status, event.error.message ?? "")
-                  : "Агент не ответил. Попробуйте ещё раз.";
+                  : event.error.code === "agent_timeout"
+                    ? "Агент отвечал дольше 5 минут, ответ остановлен. Попробуйте разбить вопрос на части."
+                    : "Агент не ответил. Попробуйте ещё раз.";
             }
           },
           controller.signal,

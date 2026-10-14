@@ -107,6 +107,50 @@ describe("proposals", () => {
   });
 });
 
+describe("an answer that does not come", () => {
+  const ask = (api: ApiClient, pageId: string) =>
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: false });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("says which limit the server hit and when to ask again", async () => {
+    const api = {
+      postLines: async () => {
+        throw new ApiError(429, "agent_rate_limited", "too many", undefined, {
+          retryAfter: 30,
+          limit: 10,
+        });
+      },
+      put: async () => ({ revision: 1 }),
+    } as unknown as ApiClient;
+    ask(api, "limited-page");
+    await settle();
+    expect(lastAnswer("limited-page")).toMatchObject({
+      streaming: false,
+      error: "Слишком много вопросов агенту: не больше 10 в минуту. Спросите снова через 30 с.",
+    });
+  });
+
+  it("says when the server stopped an answer that took too long", async () => {
+    let onLine: (line: unknown) => void = () => {};
+    const api = {
+      postLines: async (_path: string, _body: unknown, callback: (line: unknown) => void) => {
+        onLine = callback;
+        onLine({ delta: "Сначала" });
+        onLine({ error: { code: "agent_timeout", message: "the answer took too long" } });
+      },
+      put: async () => ({ revision: 1 }),
+    } as unknown as ApiClient;
+    ask(api, "timeout-page");
+    await settle();
+    expect(lastAnswer("timeout-page")).toMatchObject({
+      text: "Сначала",
+      error: "Агент отвечал дольше 5 минут, ответ остановлен. Попробуйте разбить вопрос на части.",
+    });
+  });
+});
+
 describe("upstreamMessage", () => {
   it("explains the common refusals", () => {
     expect(upstreamMessage(400, "Your credit balance is too low")).toMatch(/средства/);

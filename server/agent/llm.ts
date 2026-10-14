@@ -42,10 +42,33 @@ export function openaiContent({ text, images = [] }: ChatMessage) {
       ];
 }
 
+// The tokens a request used, as far as the vendor has said (input counts
+// the cached system prompt too).
+export interface ChatUsage {
+  input?: number;
+  output?: number;
+}
+
 export interface ChatRequest {
   system: string;
   messages: readonly ChatMessage[];
   signal?: AbortSignal;
+  // Hears the usage so far each time the vendor reports some.
+  onUsage?(usage: ChatUsage): void;
+}
+
+const tokens = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+// Keeps the usage reported so far and passes it on.
+function usageReport(onUsage: ChatRequest["onUsage"]) {
+  const usage: ChatUsage = {};
+  return (input: number | undefined, output: number | undefined) => {
+    if (input === undefined && output === undefined) return;
+    if (input !== undefined) usage.input = input;
+    if (output !== undefined) usage.output = output;
+    onUsage?.({ ...usage });
+  };
 }
 
 export type ChatStream = (request: ChatRequest) => AsyncIterable<string>;
@@ -98,8 +121,28 @@ async function failure(response: Response): Promise<LlmError> {
   return new LlmError(response.status, message);
 }
 
+interface AnthropicUsage {
+  input_tokens?: unknown;
+  cache_creation_input_tokens?: unknown;
+  cache_read_input_tokens?: unknown;
+  output_tokens?: unknown;
+}
+
+// Input = new + cache writes + cache reads (all of it went through the model).
+const anthropicInput = (usage: AnthropicUsage | undefined) => {
+  const parts = [
+    usage?.input_tokens,
+    usage?.cache_creation_input_tokens,
+    usage?.cache_read_input_tokens,
+  ].map(tokens);
+  return parts.some((part) => part !== undefined)
+    ? parts.reduce<number>((sum, part) => sum + (part ?? 0), 0)
+    : undefined;
+};
+
 function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
-  return async function* ({ system, messages, signal }) {
+  return async function* ({ system, messages, signal, onUsage }) {
+    const report = usageReport(onUsage);
     const response = await fetchImpl(`${config.baseUrl}/v1/messages`, {
       method: "POST",
       headers: {
@@ -125,10 +168,18 @@ function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
       const event = JSON.parse(data) as {
         type?: string;
         delta?: { type?: string; text?: string };
+        message?: { usage?: AnthropicUsage };
+        usage?: AnthropicUsage;
         error?: { message?: string };
       };
       if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
         if (event.delta.text) yield event.delta.text;
+      } else if (event.type === "message_start") {
+        const usage = event.message?.usage;
+        report(anthropicInput(usage), tokens(usage?.output_tokens));
+      } else if (event.type === "message_delta") {
+        // Cumulative output so far (newer API versions repeat the input).
+        report(anthropicInput(event.usage), tokens(event.usage?.output_tokens));
       } else if (event.type === "error") {
         throw new LlmError(502, event.error?.message ?? "stream error");
       } else if (event.type === "message_stop") {
@@ -139,7 +190,8 @@ function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
 }
 
 function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
-  return async function* ({ system, messages, signal }) {
+  return async function* ({ system, messages, signal, onUsage }) {
+    const report = usageReport(onUsage);
     const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -148,11 +200,16 @@ function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
       },
       body: JSON.stringify({
         model: config.model,
+        // Chat Completions' cap on the answer (reasoning included);
+        // `max_tokens` is deprecated and refused by reasoning models.
+        max_completion_tokens: MAX_TOKENS,
         messages: [
           { role: "system", content: system },
           ...messages.map((message) => ({ role: message.role, content: openaiContent(message) })),
         ],
         stream: true,
+        // The usage comes in a last chunk without choices.
+        stream_options: { include_usage: true },
       }),
       signal,
     });
@@ -161,9 +218,13 @@ function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
       if (data.trim() === "[DONE]") return;
       const chunk = JSON.parse(data) as {
         choices?: { delta?: { content?: string | null } }[];
+        usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } | null;
         error?: { message?: string };
       };
       if (chunk.error) throw new LlmError(502, chunk.error.message ?? "stream error");
+      if (chunk.usage) {
+        report(tokens(chunk.usage.prompt_tokens), tokens(chunk.usage.completion_tokens));
+      }
       const text = chunk.choices?.[0]?.delta?.content;
       if (text) yield text;
     }

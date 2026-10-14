@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { memoryLimiter } from "../agent/limits.ts";
 import type { ChatRequest } from "../agent/llm.ts";
 import { LlmError } from "../agent/llm.ts";
 import type { Role } from "../permissions.ts";
@@ -77,7 +78,12 @@ function setup(role: Role | null, agent?: AgentDeps, user = ME) {
     });
 }
 
-function fakeAgent(chat: (request: ChatRequest) => AsyncIterable<string>): AgentDeps {
+const UNLIMITED = { perMinute: 0, maxConcurrent: 0, dailyTokens: 0 };
+
+function fakeAgent(
+  chat: (request: ChatRequest) => AsyncIterable<string>,
+  more: Partial<AgentDeps> = {},
+): AgentDeps {
   return {
     provider: "anthropic",
     model: "m",
@@ -85,6 +91,8 @@ function fakeAgent(chat: (request: ChatRequest) => AsyncIterable<string>): Agent
     readPage: async () => [
       { id: "n1", type: "rect", x: 0, y: 0, width: 10, height: 10, text: "API" },
     ],
+    limiter: memoryLimiter(UNLIMITED),
+    ...more,
   };
 }
 
@@ -97,6 +105,14 @@ const lines = async (response: Response) =>
 const ask = { messages: [{ role: "user", text: "Что тут?" }], selection: ["n1"] };
 
 describe("agent routes", () => {
+  // Each answer logs a line with its usage.
+  beforeEach(() => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("reports whether the agent is configured", async () => {
     expect(await (await setup("viewer")("GET", "/api/agent")).json()).toEqual({ enabled: false });
     const on = setup(
@@ -407,5 +423,120 @@ describe("agent routes", () => {
     expect((await setup("owner", agent)("POST", other, ask)).status).toBe(404);
     const lastIsAnswer = { messages: [{ role: "assistant", text: "x" }] };
     expect((await setup("owner", agent)("POST", PATH, lastIsAnswer)).status).toBe(400);
+  });
+
+  describe("cost", () => {
+    const refusal = async (response: Response) => ({
+      status: response.status,
+      retryAfter: response.headers.get("retry-after"),
+      error: ((await response.json()) as { error: unknown }).error,
+    });
+    const answered = async function* () {
+      yield "Да.";
+    };
+
+    it("turns a user away after N questions a minute, viewers too", async () => {
+      const request = setup(
+        "viewer",
+        fakeAgent(answered, { limiter: memoryLimiter({ ...UNLIMITED, perMinute: 2 }) }),
+      );
+      for (let i = 0; i < 2; i++) await (await request("POST", PATH, ask)).text();
+      expect(await refusal(await request("POST", PATH, ask))).toEqual({
+        status: 429,
+        retryAfter: "60",
+        error: {
+          code: "agent_rate_limited",
+          message: expect.any(String),
+          details: { retryAfter: 60, limit: 2 },
+        },
+      });
+    });
+
+    it("lets a user have N answers streaming at once", async () => {
+      let finish: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const request = setup(
+        "viewer",
+        fakeAgent(
+          async function* () {
+            await held;
+            yield "Да.";
+          },
+          { limiter: memoryLimiter({ ...UNLIMITED, maxConcurrent: 1 }) },
+        ),
+      );
+      const first = await request("POST", PATH, ask);
+      expect(await refusal(await request("POST", PATH, ask))).toMatchObject({
+        status: 429,
+        error: { code: "agent_busy", details: { limit: 1 } },
+      });
+      finish();
+      expect(await lines(first)).toEqual([{ delta: "Да." }, { done: true }]);
+      expect((await request("POST", PATH, ask)).status).toBe(200);
+    });
+
+    it("counts the tokens against the project's day and logs each request", async () => {
+      const info = vi.mocked(console.info);
+      const request = setup(
+        "viewer",
+        fakeAgent(
+          async function* ({ onUsage }) {
+            onUsage?.({ input: 80 });
+            yield "Да.";
+            onUsage?.({ input: 80, output: 30 });
+          },
+          { limiter: memoryLimiter({ ...UNLIMITED, dailyTokens: 100 }) },
+        ),
+      );
+      await (await request("POST", PATH, ask)).text();
+      expect(info).toHaveBeenCalledWith(
+        `agent request: project=${PID} user=u provider=anthropic model=m input=80 output=30`,
+      );
+      expect(await refusal(await request("POST", PATH, ask))).toMatchObject({
+        status: 429,
+        error: { code: "agent_budget_exhausted", details: { limit: 100 } },
+      });
+    });
+
+    it("estimates what the vendor did not report", async () => {
+      const info = vi.mocked(console.info);
+      const request = setup(
+        "viewer",
+        fakeAgent(async function* ({ onUsage }) {
+          onUsage?.({ input: 500 });
+          yield "x".repeat(300);
+        }),
+      );
+      await (await request("POST", PATH, ask)).text();
+      expect(info).toHaveBeenCalledWith(
+        expect.stringMatching(/input=500 output=100 \(estimated\)$/),
+      );
+    });
+
+    it("stops an answer that takes too long", async () => {
+      let aborted = false;
+      const request = setup(
+        "viewer",
+        fakeAgent(
+          async function* ({ signal }) {
+            yield "Нач";
+            await new Promise((_, reject) =>
+              signal?.addEventListener("abort", () => {
+                aborted = true;
+                reject(signal.reason);
+              }),
+            );
+          },
+          { maxStreamMs: 20 },
+        ),
+      );
+      expect(await lines(await request("POST", PATH, ask))).toEqual([
+        { delta: "Нач" },
+        { error: { code: "agent_timeout", message: expect.any(String) } },
+      ]);
+      expect(aborted).toBe(true);
+    });
   });
 });

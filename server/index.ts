@@ -3,6 +3,7 @@ import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
 import { serve } from "@hono/node-server";
 import pg from "pg";
+import { redisLimiter } from "./agent/limits.ts";
 import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
 import { createPgStore } from "./api/store.ts";
@@ -78,11 +79,13 @@ const notifier = createCollabNotifier({
 });
 
 // The agent reads a page from the open document when someone has it open
-// (fresher than what was last stored), else from the database.
+// (fresher than what was last stored), else from the database. Its limits
+// are kept in Redis, shared by every instance.
 const agent = config.agent && {
   provider: config.agent.provider,
   model: config.agent.model,
   chat: createChatStream(config.agent),
+  limiter: redisLimiter(redis.pub, config.agent.limits),
   readPage: async (pageId: string) => {
     const name = `page:${pageId}`;
     const open = collabServer.hocuspocus.documents.get(name);
@@ -92,7 +95,11 @@ const agent = config.agent && {
   },
 };
 if (config.agent) {
-  console.log(`agent: ${config.agent.provider} · ${config.agent.model}`);
+  const { perMinute, maxConcurrent, dailyTokens } = config.agent.limits;
+  const or = (limit: number) => (limit > 0 ? limit : "no limit");
+  console.log(
+    `agent: ${config.agent.provider} · ${config.agent.model} · ${or(perMinute)} per minute and ${or(maxConcurrent)} at once per user, ${or(dailyTokens)} tokens a day per project`,
+  );
 }
 
 const app = createApp({

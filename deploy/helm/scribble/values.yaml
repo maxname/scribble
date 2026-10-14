@@ -52,6 +52,15 @@ agent:
   apiKey: ""
   existingSecret: ""
   existingSecretKey: api-key
+  # What it may cost (every member asks it, viewers too; 0 = no limit),
+  # counted in Redis across the server's replicas.
+  limits:
+    # Questions per user in any minute.
+    ratePerMinute: 10
+    # Answers streaming at once per user.
+    maxConcurrent: 2
+    # Input + output tokens per project a day (UTC).
+    dailyTokensPerProject: 2000000
 
 web:
   replicaCount: 1
