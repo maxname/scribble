@@ -11,20 +11,8 @@
     <title>scribble</title>
     <!-- Runtime settings (server and sign-in addresses); written by the web image at start. -->
     <script src="/config.js"></script>
-    <script>
-      // Apply the saved theme before the app loads, so dark mode never flashes light.
-      // next-themes (storageKey "scribble-theme") takes over once React runs.
-      try {
-        const theme = localStorage.getItem("scribble-theme") || "system";
-        const dark =
-          theme === "dark" ||
-          (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-        document.documentElement.classList.add(dark ? "dark" : "light");
-        document.documentElement.style.colorScheme = dark ? "dark" : "light";
-      } catch {
-        // Storage unavailable (private mode etc.): next-themes falls back to the system theme.
-      }
-    </script>
+    <!-- Before the app loads: the saved theme (no flash of the light theme), Zod's settings. -->
+    <script src="/boot.js"></script>
   </head>
   <body>
     <div id="root"></div>

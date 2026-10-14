@@ -34,14 +34,17 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - { name: http, containerPort: 8080 }
-          # Written into /config.js at start (docker/web-config.sh): the API
-          # and collab server are on this origin behind the ingress.
+          # Written into /config.js and the CSP at start (docker/web-config.sh):
+          # the API and collab server are on this origin behind the ingress.
           env:
             - { name: SCRIBBLE_API_URL, value: "" }
             - { name: SCRIBBLE_COLLAB_URL, value: /collab }
             - { name: SCRIBBLE_OIDC_AUTHORITY, value: {{ include "scribble.oidcAuthority" . | quote }} }
             - { name: SCRIBBLE_OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }} }
             - { name: SCRIBBLE_ICONIFY_URL, value: {{ .Values.web.iconifyUrl | quote }} }
+            {{- with .Values.web.hsts }}
+            - { name: SCRIBBLE_HSTS, value: {{ . | quote }} }
+            {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
