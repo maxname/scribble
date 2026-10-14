@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { lineLabelPatch } from "./label-layout";
+import {
+  FRAME_ICON,
+  FRAME_ICON_GAP,
+  FRAME_ICON_ROOM,
+  FRAME_LABEL_GAP,
+  frameIconRoom,
+  frameLabelPlace,
+  lineLabelPatch,
+} from "./label-layout";
 import { LINE_LABEL_PADDING } from "./text";
 
 describe("lineLabelPatch", () => {
@@ -24,5 +32,26 @@ describe("lineLabelPatch", () => {
     const patch = lineLabelPatch({ x: 10, y: 0 }, 0, 17.5, 14, 1.25);
     expect(patch.width).toBe(2 * LINE_LABEL_PADDING);
     expect(patch.height).toBeGreaterThan(0);
+  });
+});
+
+describe("frameLabelPlace", () => {
+  it("puts the words after the type icon when the frame is wide enough", () => {
+    const place = frameLabelPlace({ x: 100, y: 200 }, 320, 14.35);
+    expect(place.iconRoom).toBe(FRAME_ICON + FRAME_ICON_GAP);
+    expect(place.x).toBe(100 + FRAME_ICON + FRAME_ICON_GAP);
+    expect(place.y).toBeCloseTo(200 - 14.35 - FRAME_LABEL_GAP);
+    expect(place.room).toBe(320 - FRAME_ICON - FRAME_ICON_GAP);
+    // The icon is centred on the words' line, at the frame's edge.
+    expect(place.icon.x).toBe(100);
+    expect(place.icon.y + FRAME_ICON / 2).toBeCloseTo(place.y + 14.35 / 2);
+  });
+
+  it("leaves the icon out on a narrow frame", () => {
+    expect(frameIconRoom(FRAME_ICON_ROOM - 1)).toBe(0);
+    expect(frameIconRoom(FRAME_ICON_ROOM)).toBe(FRAME_ICON + FRAME_ICON_GAP);
+    const place = frameLabelPlace({ x: 100, y: 200 }, 40, 14);
+    expect(place.x).toBe(100);
+    expect(place.room).toBe(40);
   });
 });

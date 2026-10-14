@@ -175,6 +175,13 @@ import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import {
+  FRAME_ICON,
+  FRAME_LABEL_GAP,
+  FRAME_LABEL_SIZE,
+  frameIconRoom,
+  frameLabelPlace,
+} from "./label-layout";
+import {
   LANE_SIZE,
   type LanesSettings,
   laneBoxes,
@@ -308,7 +315,6 @@ import { parsePath } from "./svg-path";
 import {
   blockOrigin,
   ellipsize,
-  LINE_HEIGHT,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -613,13 +619,13 @@ function parseAgent(value: unknown): AgentPresence | null {
   };
 }
 
-// Frame names: muted, in the ring colour when selected.
+// Frame names: muted, semibold in the ring colour when selected (placed by
+// label-layout.ts `frameLabelPlace`; the field renaming one takes this too).
 const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
-// Frame names above frames (screen px).
-const FRAME_LABEL_SIZE = 12;
-const FRAME_LABEL_GAP = 4;
-// The type icon before a frame's name (screen px), shown when the frame is
-// at least this wide on screen.
+const frameLabelStyle = (fontWeight: "500" | "600", fill: number) =>
+  new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: FRAME_LABEL_SIZE, fontWeight, fill });
+// Room for the caret after a frame's name being renamed (screen px).
+const FRAME_NAME_CARET = 4;
 // How close (screen px) a dragged block's edge or centre must come to a
 // neighbour's to line up with it.
 const GUIDE_REACH = 6;
@@ -634,9 +640,6 @@ const PLUS_OFFSET = 15;
 const PLUS_GAP = 64;
 // The dashed ghost of where dragged blocks started.
 const GHOST_COLOR = 0xa39a94;
-const FRAME_ICON = 12;
-const FRAME_ICON_GAP = 6;
-const FRAME_ICON_ROOM = 64;
 
 // Stickers resize from their corners only.
 const CORNER_HANDLES: readonly BoxHandle[] = ["nw", "ne", "se", "sw"];
@@ -5503,24 +5506,7 @@ export class CanvasEditor {
       return;
     }
     if (node.type === "frame") {
-      // A frame's name: over its label above the frame, screen-sized.
-      const corner = worldToScreen(this.camera, { x: node.x, y: node.y });
-      const height = FRAME_LABEL_SIZE * LINE_HEIGHT;
-      Object.assign(textarea.style, {
-        left: `${corner.x}px`,
-        top: `${corner.y - height - FRAME_LABEL_GAP}px`,
-        width: `${Math.max(120, node.width * this.camera.zoom)}px`,
-        height: `${height}px`,
-        fontFamily: FONT_STACKS.sans,
-        fontSize: `${FRAME_LABEL_SIZE}px`,
-        lineHeight: String(LINE_HEIGHT),
-        fontWeight: "600",
-        fontStyle: "normal",
-        textDecoration: "none",
-        textAlign: "left",
-        color: toCss(this.ring),
-        background: toCss(canvasBackground(this.options.dark)),
-      });
+      this.positionFrameName(textarea, node);
       return;
     }
     const { style } = node;
@@ -5564,6 +5550,34 @@ export class CanvasEditor {
     // On the label's baseline (the browser centres glyphs by other metrics).
     const top = worldToScreen(this.camera, origin).y + baselineShift(laid.style, zoom);
     textarea.style.top = `${top}px`;
+  }
+
+  // A frame's name being renamed: where its label is drawn (renderFrameLabels
+  // — after the type icon, which stays), in its font, as tall as it and as
+  // wide as the words with room for the caret; the field paints nothing.
+  private positionFrameName(field: HTMLElement, frame: StyledNode & ShapeNode): void {
+    const label = this.frameLabelTexts.get(frame.id);
+    const style = label?.style ?? frameLabelStyle("600", this.ring);
+    const height = label?.height ?? CanvasTextMetrics.measureText("Фрейм", style).height;
+    const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
+    const place = frameLabelPlace(corner, frame.width * this.camera.zoom, height);
+    const words = field instanceof HTMLTextAreaElement ? field.value : (field.textContent ?? "");
+    const width = CanvasTextMetrics.measureText(words, style).width;
+    Object.assign(field.style, {
+      left: `${place.x}px`,
+      top: `${place.y + baselineShift(style, 1)}px`,
+      width: `${Math.ceil(width) + FRAME_NAME_CARET}px`,
+      height: `${height}px`,
+      fontFamily: FONT_STACKS.sans,
+      fontSize: `${FRAME_LABEL_SIZE}px`,
+      lineHeight: `${height}px`,
+      fontWeight: String(style.fontWeight),
+      fontStyle: "normal",
+      textDecoration: "none",
+      textAlign: "left",
+      color: toCss(this.ring),
+      background: "transparent",
+    });
   }
 
   private renderPreview(): void {
@@ -5626,31 +5640,27 @@ export class CanvasEditor {
             : FRAME_LABEL_COLOR.light;
       const fontWeight = selected || dropping ? "600" : "500";
       if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
-        text.style = new TextStyle({
-          fontFamily: FONT_STACKS.sans,
-          fontSize: FRAME_LABEL_SIZE,
-          fontWeight,
-          fill,
-        });
+        text.style = frameLabelStyle(fontWeight, fill);
       }
       // No wider than the frame on screen, so neighbours' names never overlap
       // (the type icon goes first when there is room for it).
-      const room = frame.width * this.camera.zoom;
-      const iconRoom = room >= FRAME_ICON_ROOM ? FRAME_ICON + FRAME_ICON_GAP : 0;
+      const width = frame.width * this.camera.zoom;
       const name = this.fitFrameLabel(
         frame.text.trim().split("\n")[0] || "Фрейм",
-        room - iconRoom,
+        width - frameIconRoom(width),
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
-      text.position.set(corner.x + iconRoom, corner.y - text.height - FRAME_LABEL_GAP);
-      text.visible = frame.id !== this.editingId && name !== "";
-      this.drawFrameIcon(frame, fill, iconRoom > 0 && text.visible, {
-        x: corner.x,
-        y: text.y + (text.height - FRAME_ICON) / 2,
-      });
+      const place = frameLabelPlace(corner, width, text.height);
+      const { iconRoom } = place;
+      text.position.set(place.x, place.y);
+      // While renamed the field takes the words' place (positionTextarea);
+      // the icon stays.
+      const renaming = frame.id === this.editingId;
+      text.visible = !renaming && name !== "";
+      this.drawFrameIcon(frame, fill, iconRoom > 0 && (text.visible || renaming), place.icon);
       if (dropping && text.visible) {
         this.frameLabelChip
           .roundRect(
