@@ -15,6 +15,7 @@ import {
   searchShapes,
   shapeInfo,
 } from "./shapes";
+import { shortcutKey } from "./shortcuts";
 
 // The toolbar's shapes button: a cylinder and a square, a corner mark for
 // the popover.
@@ -125,7 +126,7 @@ export function ShapeLibraryButton({
         className="w-98 gap-2 rounded-xl p-3 text-[13px]"
         initialFocus={search}
         onKeyDown={(event) => {
-          if (event.key === "/" && document.activeElement !== search.current) {
+          if (shortcutKey(event) === "/" && document.activeElement !== search.current) {
             event.preventDefault();
             search.current?.focus();
           }

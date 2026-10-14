@@ -258,6 +258,7 @@ import {
 } from "./sequence-text";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
+import { shortcutKey } from "./shortcuts";
 import {
   parseStamp,
   projectSheets,
@@ -7699,11 +7700,13 @@ export class CanvasEditor {
     }
     if (!["Meta", "Control", "Shift", "Alt"].includes(event.key)) this.clearAgentMarks();
     if (!event.metaKey && !event.ctrlKey && this.mindKey(event)) return;
+    // Letters whatever the keyboard layout (R is R on a Russian one too).
+    const letter = shortcutKey(event);
     // ⌘/Ctrl+D duplicates (and keeps the browser from bookmarking the page).
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
-      event.key.toLowerCase() === "d" &&
+      letter === "d" &&
       this.selectedIds.length > 0
     ) {
       event.preventDefault();
@@ -7713,12 +7716,12 @@ export class CanvasEditor {
     // ⌘Z undo, ⇧⌘Z / Ctrl+Y redo (inside text fields the native undo applies).
     const mod = event.metaKey || event.ctrlKey;
     // ⇧⌘E saves a PNG (viewers too).
-    if (mod && event.shiftKey && !event.altKey && event.code === "KeyE") {
+    if (mod && event.shiftKey && !event.altKey && letter === "e") {
       event.preventDefault();
       this.options.onExport?.();
       return;
     }
-    if (mod && !event.altKey && event.key.toLowerCase() === "z") {
+    if (mod && !event.altKey && letter === "z") {
       event.preventDefault();
       if (event.shiftKey) {
         this.redo();
@@ -7727,7 +7730,7 @@ export class CanvasEditor {
       }
       return;
     }
-    if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "y") {
+    if (event.ctrlKey && !event.metaKey && letter === "y") {
       event.preventDefault();
       this.redo();
       return;
@@ -7744,7 +7747,7 @@ export class CanvasEditor {
       return;
     }
     // ⌘G groups, ⇧⌘G ungroups (and keeps the browser's find-next away).
-    if (mod && !event.altKey && event.code === "KeyG") {
+    if (mod && !event.altKey && letter === "g") {
       event.preventDefault();
       if (event.shiftKey) {
         this.ungroupSelection();
@@ -7754,18 +7757,12 @@ export class CanvasEditor {
       return;
     }
     // ⌘K: ask the agent about the selection (viewers too).
-    if (
-      mod &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.code === "KeyK" &&
-      this.options.onCommand
-    ) {
+    if (mod && !event.altKey && !event.shiftKey && letter === "k" && this.options.onCommand) {
       event.preventDefault();
       this.options.onCommand();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && letter === "a") {
       event.preventDefault();
       this.selectAll();
       return;
@@ -7774,12 +7771,12 @@ export class CanvasEditor {
       return;
     }
     // Shift+A: the shape library; «/»: quick insert under the pointer.
-    if (!this.locked && event.shiftKey && event.code === "KeyA") {
+    if (!this.locked && event.shiftKey && letter === "a") {
       event.preventDefault();
       this.options.onShapeLibrary?.();
       return;
     }
-    if (!this.locked && event.key === "/") {
+    if (!this.locked && letter === "/") {
       event.preventDefault();
       this.options.onQuickInsert?.(this.pointerOrCenter());
       return;
@@ -7826,7 +7823,7 @@ export class CanvasEditor {
       this.startEditing(single.id);
       return;
     }
-    const letter = event.key.toLowerCase();
+    if (!letter) return;
     // On a flowchart P is a step and D a decision.
     const flowKey =
       this.sheetType() === "flow" && !event.repeat
