@@ -32,7 +32,7 @@ import {
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
-import { type BundleResult, type BundleSettings, bundleRoutes } from "./bundle";
+import type { BundleResult, BundleSettings } from "./bundle";
 import {
   CALLOUT_FONT,
   type CalloutKind,
@@ -116,11 +116,9 @@ import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./fr
 import {
   ancestors,
   descendants,
-  drawOrder,
   dropGroup,
   type FrameTree,
   frameAt,
-  frameTree,
   outermost,
   toFront,
   visibleAt,
@@ -218,17 +216,11 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
-import {
-  canRefer,
-  localCopy,
-  type Referrer,
-  referrerLabel,
-  referrersOf,
-  resolveRefs,
-} from "./refs";
+import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
 import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
+import { deriveScene } from "./scene";
 import {
   groupDelta,
   marqueeBox,
@@ -4633,23 +4625,11 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const routed = resolveConnectors(resolveRefs(this.reader.read()));
-    this.tree = frameTree(routed);
-    // Bundled links take their shared routes.
-    this.bundles = bundleRoutes(routed, this.tree);
-    const resolved = routed.map((node) => {
-      const bundled = node.type === "line" ? this.bundles.lines.get(node.id) : undefined;
-      return bundled && node.type === "line" ? { ...node, ...bundled } : node;
-    });
-    // Drawing order: each frame's content right after it (hit tests go
-    // backwards through it).
-    // Stickers lie on top of the diagram (and are hit first).
-    const ordered = drawOrder(resolved, this.tree);
-    this.nodes = [
-      ...ordered.filter((node) => node.type !== "sticker"),
-      ...ordered.filter((node) => node.type === "sticker"),
-    ];
-    this.gaps = lineGaps(this.nodes);
+    const scene = deriveScene(this.reader.read());
+    this.nodes = scene.nodes;
+    this.tree = scene.tree;
+    this.bundles = scene.bundles;
+    this.gaps = scene.gaps;
     this.updateAgentLocks();
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
