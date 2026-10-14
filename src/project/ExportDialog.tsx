@@ -32,6 +32,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { plural } from "@/lib/plural";
+import { progressLabel, progressShare } from "./archive-pages";
 import { type ArchiveProgress, buildPngArchive } from "./png-archive";
 
 type Kind = "file" | "png";
@@ -74,7 +75,9 @@ export function ExportDialog({
   // The pictures' scale, remembered in this browser (the canvas' «PNG» too).
   const scale = useExportPrefs((prefs) => prefs.scale);
   const setScale = useExportPrefs((prefs) => prefs.setScale);
-  const [busy, setBusy] = useState(false);
+  // What is being exported right now.
+  const [running, setRunning] = useState<Kind | null>(null);
+  const busy = running !== null;
   const [progress, setProgress] = useState<ArchiveProgress | null>(null);
   const abort = useRef<AbortController | null>(null);
 
@@ -137,8 +140,12 @@ export function ExportDialog({
     onOpenChange(next);
   };
 
+  // «Остановить»: the pictures stop at once (buildPngArchive rejects), the
+  // dialog is as before, nothing is downloaded.
+  const stop = () => abort.current?.abort();
+
   const run = async () => {
-    setBusy(true);
+    setRunning(kind);
     const controller = new AbortController();
     abort.current = controller;
     try {
@@ -164,7 +171,9 @@ export function ExportDialog({
           ),
           token: () => tokenRef.current,
           loadAsset: (id) => api.getBlob(`/projects/${project.id}/assets/${id}`),
-          onProgress: setProgress,
+          onProgress: (next) => {
+            if (!controller.signal.aborted) setProgress(next);
+          },
           signal: controller.signal,
         });
         download(blob, fileName);
@@ -176,22 +185,31 @@ export function ExportDialog({
         toastError(error, "Не удалось экспортировать проект");
       }
     } finally {
-      setBusy(false);
-      setProgress(null);
-      abort.current = null;
+      if (abort.current === controller) {
+        setRunning(null);
+        setProgress(null);
+        abort.current = null;
+      }
     }
   };
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="grid-cols-[minmax(0,1fr)] gap-0 p-0 sm:max-w-[520px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-[520px]">
         <DialogHeader className="gap-1 px-5 pt-5 pr-12">
           <DialogTitle className="font-semibold text-[17px]">Экспорт «{project.name}»</DialogTitle>
           <DialogDescription className="text-[13px]">
             Файл проекта можно импортировать в scribble у себя или у коллеги
           </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-4 px-5 pt-4">
+        {/* Scrolls when there are many frames; left alone while exporting. */}
+        <div
+          inert={busy}
+          className={cn(
+            "flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pt-4",
+            busy && "opacity-60",
+          )}
+        >
           <fieldset aria-label="Что экспортировать" className="m-0 flex gap-2.5 border-0 p-0">
             <KindCard
               selected={kind === "file"}
@@ -307,10 +325,17 @@ export function ExportDialog({
         <DialogFooter className="mx-0 mt-4 mb-0 flex-row items-center gap-2 bg-transparent px-5 py-3 sm:justify-start">
           <span className="flex min-w-0 flex-1 gap-1 whitespace-nowrap font-mono text-muted-foreground text-xs">
             {progress ? (
-              <span className="truncate">
-                {progress.frames > 0
-                  ? `Страница ${progress.page} из ${progress.pages} · фрейм ${progress.frame} из ${progress.frames}`
-                  : `Страница ${progress.page} из ${progress.pages}`}
+              <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                {/* Sans: the whole «Страница 2 из 5 · фрейм 3 из 8» fits. */}
+                <span className="truncate font-sans tabular-nums" aria-live="polite">
+                  {progressLabel(progress)}
+                </span>
+                <progress
+                  aria-label="Готовность архива"
+                  max={1}
+                  value={progressShare(progress)}
+                  className="h-1 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary [&::-webkit-progress-value]:transition-[width]"
+                />
               </span>
             ) : (
               <>
@@ -322,9 +347,15 @@ export function ExportDialog({
               </>
             )}
           </span>
-          <Button variant="outline" onClick={() => close(false)}>
-            Отмена
-          </Button>
+          {running === "png" ? (
+            <Button variant="outline" onClick={stop}>
+              Остановить
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={() => close(false)}>
+              Отмена
+            </Button>
+          )}
           <Button
             disabled={busy || summary.isPending || (kind === "png" && frames === 0)}
             onClick={() => void run()}
