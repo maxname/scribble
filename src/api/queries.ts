@@ -1,3 +1,4 @@
+import { decodeProblem } from "@shared/image-size";
 import type { CreatePreset } from "@shared/schemas";
 import { type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -328,7 +329,14 @@ export function useAssetUrl(projectId: string, assetId: string): string | undefi
   const api = useApi();
   const file = useQuery({
     queryKey: keys.assetFile(projectId, assetId),
-    queryFn: () => api.getBlob(`/projects/${projectId}/assets/${assetId}`),
+    // A picture too big to decode safely (shared/image-size.ts) gets no URL:
+    // the <img> showing it would decode it whole.
+    queryFn: async () => {
+      const blob = await api.getBlob(`/projects/${projectId}/assets/${assetId}`);
+      const problem = decodeProblem(new Uint8Array(await blob.arrayBuffer()));
+      if (problem) throw new Error(problem);
+      return blob;
+    },
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
   });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { pngHeader } from "../../shared/testing.ts";
 import type { AuthUser } from "../auth.ts";
 import { StoreError } from "../db/errors.ts";
 import type { Role } from "../permissions.ts";
@@ -341,7 +342,7 @@ describe("style presets", () => {
 });
 
 describe("image library (assets)", () => {
-  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const PNG = pngHeader(64, 64, 100);
   const upload = (app: ReturnType<typeof setup>["app"], body: BodyInit, query = "?name=db.png") =>
     app.request(`/api/projects/${PID}/assets${query}`, {
       method: "POST",
