@@ -72,10 +72,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { plural } from "@/lib/plural";
 import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
+import {
+  type BlockBadges,
+  badgeCount,
+  MAX_BADGES,
+  MAX_REPLICAS,
+  type Replicas,
+} from "./block-meta";
+import type { BlockPort } from "./block-ports";
 import { ColorPicker } from "./ColorPicker";
 import { FrameTypeIcon } from "./FrameTypeMenu";
 import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
-import type { CanvasNode } from "./geometry";
+import type { CanvasNode, Side } from "./geometry";
 import type { LegendRow, LegendSettings } from "./legend";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { ShapeFormField } from "./ShapeFormField";
@@ -297,8 +305,27 @@ export interface LegendPanel {
   onChange(patch: { narrow?: boolean; hidden?: string[]; auto?: boolean }): void;
 }
 
+// A block's port picked on the canvas (block-ports.ts).
+export interface PortPanel {
+  port: BlockPort & { lines: string[] };
+  onChange(patch: Partial<Omit<BlockPort, "id">>): void;
+  onDelete(): void;
+}
+
+// A block's replicas and badges (block-meta.ts), owners from the project.
+export interface MetaPanel {
+  replicas: Replicas | null;
+  badges: BlockBadges | null;
+  members: readonly { id: string; name: string }[];
+  onChange(patch: { replicas?: Replicas | null; badges?: BlockBadges | null }): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // Blocks: their replicas and badges.
+  meta?: MetaPanel;
+  // A port is picked: its section instead of the block's.
+  port?: PortPanel;
   // A legend is selected: its own sections instead of the style ones.
   legend?: LegendPanel;
   // A sticker is selected: its own sections instead of the style ones.
@@ -387,6 +414,8 @@ export function StylePanel({
   header,
   sticker,
   legend,
+  port,
+  meta,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -553,7 +582,8 @@ export function StylePanel({
 
         {sticker && <StickerSections sticker={sticker} disabled={disabled} />}
         {legend && <LegendSections legend={legend} disabled={disabled} />}
-        {!sticker && !legend && (
+        {port && <PortSection port={port} disabled={disabled} />}
+        {!sticker && !legend && !port && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -1078,6 +1108,7 @@ export function StylePanel({
                     </div>
                   </Section>
                 )}
+                {isBlock && !many && meta && <MetaSection meta={meta} disabled={disabled} />}
 
                 {!hasRouting && !many && (
                   <Section
@@ -1502,6 +1533,226 @@ function StrokeSample({ dash }: { dash: string }) {
 
 // A foldable section: a small heading (with an optional note or action on the
 // right) and its controls.
+function MetaSection({ meta, disabled }: { meta: MetaPanel; disabled: boolean }) {
+  const { replicas, badges, members, onChange } = meta;
+  const count = replicas?.count ?? 1;
+  const used = badgeCount(badges);
+  const full = used >= MAX_BADGES;
+  const setBadges = (patch: BlockBadges) => {
+    const next = { ...badges, ...patch };
+    for (const key of Object.keys(next) as (keyof BlockBadges)[]) {
+      if (!next[key]) delete next[key];
+    }
+    onChange({ badges: badgeCount(next) > 0 ? next : null });
+  };
+  return (
+    <Section title="Экземпляры и метки" aside={`${used} из ${MAX_BADGES} меток`}>
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Реплики</span>
+        <Stepper
+          label="Сколько реплик"
+          className="w-24"
+          value={count}
+          min={1}
+          max={MAX_REPLICAS}
+          disabled={disabled}
+          onChange={(next) =>
+            onChange({
+              replicas:
+                next < 2
+                  ? null
+                  : {
+                      count: next,
+                      ...(replicas?.max && replicas.max > next && { max: replicas.max }),
+                    },
+            })
+          }
+        />
+        {replicas?.max && (
+          <>
+            <span className="text-muted-foreground text-xs">до</span>
+            <Stepper
+              label="Сколько реплик самое большее"
+              className="w-20"
+              value={replicas.max}
+              min={count + 1}
+              max={MAX_REPLICAS}
+              disabled={disabled}
+              onChange={(max) => onChange({ replicas: { count, max } })}
+            />
+          </>
+        )}
+      </div>
+      {replicas && (
+        <SwitchRow
+          label="Автомасштаб"
+          checked={!!replicas.max}
+          disabled={disabled}
+          onChange={(on) =>
+            onChange({ replicas: on ? { count, max: Math.max(count + 1, count * 5) } : { count } })
+          }
+        />
+      )}
+      <CommitInput
+        label="Версия"
+        value={badges?.version ?? ""}
+        placeholder="v15"
+        disabled={disabled || (full && !badges?.version)}
+        onCommit={(version) => setBadges({ version })}
+      />
+      <CommitInput
+        label="Окружение"
+        value={badges?.env ?? ""}
+        placeholder="PROD"
+        disabled={disabled || (full && !badges?.env)}
+        onCommit={(env) => setBadges({ env })}
+      />
+      <SwitchRow
+        label="Критичный"
+        checked={!!badges?.critical}
+        disabled={disabled || (full && !badges?.critical)}
+        onChange={(on) => setBadges({ critical: on ? true : undefined })}
+      />
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Владелец</span>
+        <ChoiceSelect
+          label="Владелец"
+          className="min-w-0 flex-1"
+          items={[
+            { value: "none", label: "Нет" },
+            ...members.map((member) => ({ value: member.id, label: member.name })),
+          ]}
+          value={badges?.owner?.id ?? "none"}
+          disabled={disabled || (full && !badges?.owner)}
+          onChange={(id) => {
+            const member = members.find((candidate) => candidate.id === id);
+            setBadges({ owner: member ? { id: member.id, name: member.name } : undefined });
+          }}
+        />
+      </div>
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Реплики — стопка и счётчик на блоке; метки — на верхнем крае, не больше трёх.
+      </span>
+    </Section>
+  );
+}
+
+const SIDE_ITEMS: { value: Side; label: string; content: string }[] = [
+  { value: "top", label: "Сверху", content: "↑" },
+  { value: "right", label: "Справа", content: "→" },
+  { value: "bottom", label: "Снизу", content: "↓" },
+  { value: "left", label: "Слева", content: "←" },
+];
+
+// A text field that writes when left or on Enter (Esc puts it back).
+function CommitInput({
+  label,
+  value,
+  prefix,
+  placeholder,
+  disabled,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  prefix?: string;
+  placeholder?: string;
+  disabled: boolean;
+  onCommit(value: string): void;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => draft.trim() !== value && onCommit(draft.trim());
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor={id} className="w-18 shrink-0 text-muted-foreground text-xs">
+        {label}
+      </label>
+      <div className="relative min-w-0 flex-1">
+        {prefix && (
+          <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-[12.5px] text-muted-foreground">
+            {prefix}
+          </span>
+        )}
+        <Input
+          id={id}
+          value={draft}
+          maxLength={24}
+          placeholder={placeholder}
+          disabled={disabled}
+          className={cn("font-mono text-[12.5px]", prefix && "pl-5")}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit();
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              setDraft(value);
+              event.currentTarget.blur();
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function PortSection({ port: panel, disabled }: { port: PortPanel; disabled: boolean }) {
+  const { port, onChange } = panel;
+  return (
+    <Section title="Порт" aside={port.number ? `:${port.number}` : undefined}>
+      <CommitInput
+        label="Номер"
+        value={port.number ?? ""}
+        prefix=":"
+        placeholder="5432"
+        disabled={disabled}
+        onCommit={(number) => onChange({ number: number.replace(/^:/, "") || undefined })}
+      />
+      <CommitInput
+        label="Протокол"
+        value={port.protocol ?? ""}
+        placeholder="PostgreSQL"
+        disabled={disabled}
+        onCommit={(protocol) => onChange({ protocol: protocol || undefined })}
+      />
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Сторона</span>
+        <Segmented
+          label="Сторона порта"
+          className="min-w-0 flex-1"
+          value={[port.side]}
+          disabled={disabled}
+          onChange={([next]) => next && onChange({ side: next as Side })}
+          items={SIDE_ITEMS}
+        />
+      </div>
+      <div className="mt-1 flex flex-col gap-1">
+        <span className="text-[11px] text-muted-foreground">Связи · {port.lines.length}</span>
+        {port.lines.map((line) => (
+          <span key={line} className="truncate text-[12.5px]">
+            {line}
+          </span>
+        ))}
+      </div>
+      <Button
+        variant="outline"
+        className="mt-1 w-full"
+        disabled={disabled}
+        onClick={panel.onDelete}
+      >
+        Удалить порт
+      </Button>
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Свободный порт — белый кружок. Связь липнет к порту, протокол становится её подписью.
+      </span>
+    </Section>
+  );
+}
+
 function LegendSections({ legend, disabled }: { legend: LegendPanel; disabled: boolean }) {
   const { settings, onChange } = legend;
   const auto = !settings.rows;
@@ -1535,7 +1786,11 @@ function LegendSections({ legend, disabled }: { legend: LegendPanel; disabled: b
                 })
               }
             />
-            {row.swatch.kind === "line" ? (
+            {row.swatch.kind === "port" ? (
+              <span className="flex w-4.5 shrink-0 justify-center">
+                <span className="size-2.5 rounded-full bg-[#57504b]" />
+              </span>
+            ) : row.swatch.kind === "line" ? (
               <span className="text-[#57504b]">
                 <LineKindSample kind={row.swatch.line} width={24} />
               </span>

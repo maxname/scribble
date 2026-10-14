@@ -21,6 +21,8 @@ import {
   scaleNodes,
 } from "./align";
 import { type ArrangeOp, arrange } from "./arrange";
+import type { BlockBadges, Replicas } from "./block-meta";
+import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
 import {
   assignCopyIds,
   CLIPBOARD_TYPE,
@@ -237,6 +239,10 @@ export interface Selection {
   legend: { settings: LegendSettings; rows: LegendRow[] } | null;
   // The topmost selected schema frame has no legend yet.
   canAddLegend: boolean;
+  // A port of the selected block, picked on the canvas, and its lines.
+  port: (BlockPort & { lines: string[] }) | null;
+  // The topmost selected block's replicas and badges.
+  meta: { replicas: Replicas | null; badges: BlockBadges | null } | null;
   attachedTo: { id: string; name: string } | null;
 }
 
@@ -394,6 +400,8 @@ const GUIDE_REACH = 6;
 // The «+» round a hovered block: their radius, how far out they sit (screen
 // px), and the gap to the block a click adds (world px).
 const PLUS_RADIUS = 10;
+// How near (screen px) the selected block's edge offers «Добавить порт».
+const ADD_PORT_REACH = 5;
 // The pointer id of a line drawn without a press («Связь»).
 const RUBBER_BAND = -1;
 const PLUS_OFFSET = 15;
@@ -511,6 +519,8 @@ export class CanvasEditor {
   private readonly guideChips = new Container();
   // «Клик — такой же блок рядом · тяните — связь» by a hovered «+».
   private readonly plusHint = new Container();
+  // «Добавить порт» by the selected block's edge.
+  private readonly addPortHint = new Container();
   private readonly sizeChip = new Container();
   private readonly sizeChipBg = new Graphics();
   private readonly sizeChipText = new Text({
@@ -643,12 +653,24 @@ export class CanvasEditor {
       this.plusHint.addChild(bg, text);
       this.plusHint.visible = false;
     }
+    {
+      const text = new Text({
+        text: "Добавить порт",
+        style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 11.5, fill: 0xfdfaf8 }),
+      });
+      text.resolution = window.devicePixelRatio || 1;
+      text.position.set(8, (24 - text.height) / 2);
+      const bg = new Graphics().roundRect(0, 0, text.width + 16, 24, 6).fill({ color: 0x28211d });
+      this.addPortHint.addChild(bg, text);
+      this.addPortHint.visible = false;
+    }
     this.app.stage.addChild(
       this.world,
       this.frameLabels,
       this.overlay,
       this.guideChips,
       this.plusHint,
+      this.addPortHint,
       this.sizeChip,
       this.groupChip,
       this.cursorLayer,
@@ -2430,6 +2452,14 @@ export class CanvasEditor {
               top.type === "legend"
                 ? { settings: top.legend ?? {}, rows: this.gatherLegend(top) }
                 : null,
+            port: this.selectedPortInfo(),
+            meta:
+              top.type === "rect" ||
+              top.type === "ellipse" ||
+              top.type === "triangle" ||
+              top.type === "shape"
+                ? { replicas: top.replicas ?? null, badges: top.badges ?? null }
+                : null,
             canAddLegend:
               top.type === "frame" &&
               frameTypeOf(top) === "schema" &&
@@ -2520,6 +2550,16 @@ export class CanvasEditor {
     // date; the rest is hidden and catches up when it comes into view.
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
+    // Ports with a line on them (drawn filled).
+    const usedPorts = new Map<string, string[]>();
+    for (const node of this.nodes) {
+      if (node.type !== "line") continue;
+      for (const binding of [node.startBinding, node.endBinding]) {
+        if (binding?.port) {
+          usedPorts.set(binding.nodeId, [...(usedPorts.get(binding.nodeId) ?? []), binding.port]);
+        }
+      }
+    }
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
@@ -2540,6 +2580,13 @@ export class CanvasEditor {
         surface:
           node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(false)) : undefined,
         ...(node.type === "sticker" && this.stickerExtras(node)),
+        ...(node.type !== "line" &&
+          node.ports?.length && {
+            ports: {
+              used: usedPorts.get(node.id) ?? [],
+              selected: this.selectedPort?.nodeId === node.id ? this.selectedPort.portId : null,
+            },
+          }),
         ...(node.type === "legend" && {
           legend: {
             rows: legendRows(node.legend ?? {}, this.gatherLegend(node)),
@@ -3151,6 +3198,177 @@ export class CanvasEditor {
     return fitted;
   }
 
+  // The selected blocks' replicas or badges changed (null: none).
+  setBlockMeta(patch: { replicas?: Replicas | null; badges?: BlockBadges | null }): void {
+    const blocks = this.selectedNodes().filter((node) => this.plusBlock(node.id));
+    if (blocks.length === 0 || this.locked) return;
+    this.history?.step(`meta:${Object.keys(patch).join(",")}`);
+    // A null field reads as none (doc.ts parses it away).
+    this.doc.transact(() => {
+      for (const node of blocks) updateNode(this.doc, node.id, patch as GeometryPatch);
+    });
+  }
+
+  // --- block ports (sheet 11) ---
+
+  private selectedPort: { nodeId: string; portId: string } | null = null;
+  // «Добавить порт»: where a click on the selected block's edge would add one.
+  private addPortSpot: { nodeId: string; side: Side; t: number } | null = null;
+
+  private selectedPortInfo(): (BlockPort & { lines: string[] }) | null {
+    const selected = this.selectedPort;
+    if (!selected || this.selectedIds.length !== 1 || this.selectedIds[0] !== selected.nodeId) {
+      return null;
+    }
+    const port = this.portOf(selected.nodeId, selected.portId);
+    return port ? { ...port, lines: this.portLines(selected.nodeId, selected.portId) } : null;
+  }
+
+  private portOf(nodeId: string, portId: string): BlockPort | null {
+    const node = this.nodes.find((candidate) => candidate.id === nodeId);
+    return (node?.type !== "line" && node?.ports?.find((port) => port.id === portId)) || null;
+  }
+
+  // The port under a world point (topmost block first).
+  private portAt(world: Point): { nodeId: string; portId: string } | null {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (node.type === "line" || !node.ports?.length || this.agentLocked(node.id)) continue;
+      const hit = this.shapes
+        .get(node.id)
+        ?.portBoxes.find(
+          ({ box }) =>
+            world.x >= box.x &&
+            world.x <= box.x + box.width &&
+            world.y >= box.y &&
+            world.y <= box.y + box.height,
+        );
+      if (hit) return { nodeId: node.id, portId: hit.id };
+    }
+    return null;
+  }
+
+  // A spot on the single selected block's edge for a new port (not on a
+  // handle, not on a port).
+  private addPortAt(screen: Point): { nodeId: string; side: Side; t: number } | null {
+    const node = this.plusBlock(this.selectedIds.length === 1 ? this.selectedIds[0] : undefined);
+    if (!node || this.editingId || this.handleAt(screen)) return null;
+    const world = screenToWorld(this.camera, screen);
+    const spot = nearestSide(nodeBounds(node), world);
+    if (spot.distance * this.camera.zoom > ADD_PORT_REACH) return null;
+    if (this.portAt(world)) return null;
+    return { nodeId: node.id, side: spot.side, t: spot.t };
+  }
+
+  private updateAddPort(screen: Point): void {
+    const next = this.locked || this.tool !== "select" ? null : this.addPortAt(screen);
+    if (JSON.stringify(next) !== JSON.stringify(this.addPortSpot)) {
+      this.addPortSpot = next;
+      this.render();
+    }
+  }
+
+  private renderAddPort(): void {
+    this.addPortHint.visible = false;
+    const spot = this.addPortSpot;
+    const node = spot && this.plusBlock(spot.nodeId);
+    if (!spot || !node || this.interaction.kind !== "idle") return;
+    const p = worldToScreen(this.camera, sidePoint(node, spot.side, spot.t));
+    this.overlay.circle(p.x, p.y, 9).fill({ color: this.ring, alpha: 0.18 });
+    this.overlay.circle(p.x, p.y, 5).fill({ color: this.ring });
+    this.addPortHint.visible = true;
+    this.addPortHint.position.set(Math.round(p.x + 15), Math.round(p.y - 12));
+  }
+
+  // A new port on a block's side (selected straight away).
+  addPort(nodeId: string, side: Side, t: number): void {
+    const node = this.plusBlock(nodeId);
+    if (!node || this.locked || (node.ports?.length ?? 0) >= MAX_PORTS) return;
+    const port: BlockPort = { id: crypto.randomUUID(), side, t: Math.round(t * 20) / 20 };
+    this.history?.step();
+    updateNode(this.doc, nodeId, { ports: [...(node.ports ?? []), port] });
+    this.selectedIds = [nodeId];
+    this.selectedPort = { nodeId, portId: port.id };
+    this.addPortSpot = null;
+    this.render();
+    this.emit();
+  }
+
+  // The selected port's number, protocol or side changed.
+  setPort(patch: Partial<Omit<BlockPort, "id">>): void {
+    const selected = this.selectedPort;
+    const node = selected && this.plusBlock(selected.nodeId);
+    if (!selected || !node || this.locked) return;
+    this.history?.step(`port:${Object.keys(patch).join(",")}`);
+    const ports = (node.ports ?? []).map((port) => {
+      if (port.id !== selected.portId) return port;
+      const next = { ...port, ...patch };
+      for (const key of ["number", "protocol"] as const) {
+        if (!next[key]) delete next[key];
+      }
+      return next;
+    });
+    this.doc.transact(() => {
+      updateNode(this.doc, node.id, { ports });
+      // Lines on the port follow it to its new side.
+      if (patch.side) {
+        for (const line of this.nodes) {
+          if (line.type !== "line") continue;
+          for (const key of ["startBinding", "endBinding"] as const) {
+            const binding = line[key];
+            if (binding?.nodeId === node.id && binding.port === selected.portId) {
+              updateNode(this.doc, line.id, { [key]: { ...binding, side: patch.side } });
+            }
+          }
+        }
+      }
+    });
+  }
+
+  // Removes the selected port; lines on it stay attached to the block.
+  deletePort(): void {
+    const selected = this.selectedPort;
+    const node = selected && this.plusBlock(selected.nodeId);
+    if (!selected || !node || this.locked) return;
+    this.history?.step();
+    this.doc.transact(() => {
+      updateNode(this.doc, node.id, {
+        ports: (node.ports ?? []).filter((port) => port.id !== selected.portId),
+      });
+      for (const line of this.nodes) {
+        if (line.type !== "line") continue;
+        for (const key of ["startBinding", "endBinding"] as const) {
+          const binding = line[key];
+          if (binding?.nodeId === node.id && binding.port === selected.portId) {
+            const { port: _port, ...rest } = binding;
+            updateNode(this.doc, line.id, { [key]: rest });
+          }
+        }
+      }
+    });
+    this.selectedPort = null;
+    this.render();
+    this.emit();
+  }
+
+  // The lines on a port, as «Airflow → Postgres · SQL».
+  private portLines(nodeId: string, portId: string): string[] {
+    const name = (id: string | undefined) => {
+      const node = id ? this.nodes.find((candidate) => candidate.id === id) : undefined;
+      return node ? layerName(node) : "точка";
+    };
+    return this.nodes.flatMap((line) =>
+      line.type === "line" &&
+      [line.startBinding, line.endBinding].some(
+        (binding) => binding?.nodeId === nodeId && binding.port === portId,
+      )
+        ? [
+            `${name(line.startBinding?.nodeId)} → ${name(line.endBinding?.nodeId)}${line.text.trim() ? ` · ${line.text.trim().split("\n")[0]}` : ""}`,
+          ]
+        : [],
+    );
+  }
+
   // «Связь» on the block's mini bar: a line from the block follows the
   // pointer; the next click ends it (on a block: attached to it).
   connectFrom(id: string): void {
@@ -3430,6 +3648,7 @@ export class CanvasEditor {
     this.overlay.clear();
     this.renderGuides();
     this.renderPlus();
+    this.renderAddPort();
     // While moving: the frame the nodes would be dropped into.
     const moving = this.interaction;
     if (moving.kind === "move" && moving.target) {
@@ -3643,6 +3862,17 @@ export class CanvasEditor {
       ) {
         continue;
       }
+      // On one of its ports: attach to the port.
+      const port = node.ports?.find(
+        (candidate) =>
+          Math.hypot(
+            sidePoint(node, candidate.side, candidate.t).x - world.x,
+            sidePoint(node, candidate.side, candidate.t).y - world.y,
+          ) <= reach,
+      );
+      if (port) {
+        return { nodeId: node.id, side: port.side, port: port.id };
+      }
       // Near a side (anywhere along it): attach to that side, at `t`.
       let best: { side: Side; t: number; distance: number } | null = null;
       for (const side of SIDES) {
@@ -3706,7 +3936,11 @@ export class CanvasEditor {
     if (!target) {
       return null;
     }
-    const binding: Binding = { nodeId: target.nodeId, side: target.side };
+    const binding: Binding = {
+      nodeId: target.nodeId,
+      side: target.side,
+      ...(target.port && { port: target.port }),
+    };
     return target.slot !== undefined ? { ...binding, order: target.slot } : binding;
   }
 
@@ -3715,6 +3949,10 @@ export class CanvasEditor {
     const shape = binding && this.shapeById(binding.nodeId);
     if (!shape || !binding?.side) {
       return fallback;
+    }
+    const port = binding.port && shape.ports?.find((candidate) => candidate.id === binding.port);
+    if (port) {
+      return sidePoint(shape, port.side, port.t);
     }
     return binding.slot !== undefined && binding.count
       ? sidePoint(shape, binding.side, portFraction(binding.slot, binding.count))
@@ -4249,6 +4487,7 @@ export class CanvasEditor {
     this.shiftDown = event.shiftKey;
     this.app.canvas.setPointerCapture(event.pointerId);
     this.clearAgentMarks();
+    this.selectedPort = null;
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -4262,6 +4501,20 @@ export class CanvasEditor {
       // ⌘/Ctrl+click on a link in a block's text opens it (viewers too).
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
+      return;
+    } else if (!this.locked && this.tool === "select" && this.portAt(world)) {
+      // A press on a block's port selects it (the panel shows «Порт»).
+      const hit = this.portAt(world) as { nodeId: string; portId: string };
+      this.selectedIds = [hit.nodeId];
+      this.selectedPort = hit;
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      this.render();
+      this.emit();
+      return;
+    } else if (!this.locked && this.tool === "select" && this.addPortAt(screen)) {
+      const spot = this.addPortAt(screen) as { nodeId: string; side: Side; t: number };
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      this.addPort(spot.nodeId, spot.side, spot.t);
       return;
     } else if (!this.locked && this.tool === "select" && this.plusAt(screen)) {
       const plus = this.plusAt(screen) as { id: string; side: Side };
@@ -4444,6 +4697,7 @@ export class CanvasEditor {
       case "idle": {
         this.updateCursor(screen);
         this.updatePlus(screen);
+        this.updateAddPort(screen);
         const found = this.tool === "line" ? this.connectionAt(screen) : null;
         const target = found && this.placeOnSide(found, null, "start").target;
         if (JSON.stringify(target) !== JSON.stringify(this.connectTarget)) {
@@ -4659,6 +4913,13 @@ export class CanvasEditor {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));
       this.shiftDown = event.shiftKey;
       const { id: _draft, ...drafted } = this.draftNode(interaction);
+      // A line attached to a port takes its protocol as its label.
+      if (drafted.type === "line" && !drafted.text) {
+        const protocol = [interaction.endBinding, interaction.startBinding]
+          .map((target) => target?.port && this.portOf(target.nodeId, target.port)?.protocol)
+          .find(Boolean);
+        if (protocol) drafted.text = protocol;
+      }
       // A shape or frame drawn inside a frame goes into it.
       const into =
         drafted.type === "line" || drafted.type === "sticker"
@@ -4895,7 +5156,8 @@ export class CanvasEditor {
     }
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
-      this.deleteSelection();
+      if (this.selectedPort) this.deletePort();
+      else this.deleteSelection();
       return;
     }
     const single = this.selectedNode();

@@ -1,5 +1,7 @@
 import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
+import { parseBadges, parseReplicas } from "./block-meta";
+import { parsePorts } from "./block-ports";
 import { isFrameType } from "./frame-types";
 import {
   type Binding,
@@ -107,7 +109,12 @@ function parseBinding(value: unknown): Binding | null {
     return null;
   }
   const binding: Binding = { nodeId, side: SIDES.includes(side as Side) ? (side as Side) : null };
-  return finite(order) ? { ...binding, order } : binding;
+  const port = (value as { port?: unknown }).port;
+  return {
+    ...binding,
+    ...(finite(order) && { order }),
+    ...(typeof port === "string" && port.length > 0 && port.length <= 100 && { port }),
+  };
 }
 
 // At most this many icons per shape.
@@ -213,6 +220,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       return null;
     }
     const icons = parseIcons(get("icons"));
+    const ports = type === "frame" ? [] : parsePorts(get("ports"));
+    const replicas = type === "frame" ? null : parseReplicas(get("replicas"));
+    const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
     const clip = get("clip");
@@ -246,6 +256,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       width,
       height,
       ...(icons.length > 0 && type !== "frame" && { icons }),
+      ...(ports.length > 0 && { ports }),
+      ...(replicas && { replicas }),
+      ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&
         parent.length > 0 &&

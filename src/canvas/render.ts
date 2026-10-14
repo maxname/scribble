@@ -19,6 +19,16 @@ import {
   TextStyle,
   type Texture,
 } from "pixi.js";
+import {
+  type BadgeTone,
+  CRITICAL_TONE,
+  envTone,
+  replicaLabel,
+  stackDepth,
+  VERSION_TONE,
+} from "./block-meta";
+import { portLabel } from "./block-ports";
+import { sidePoint } from "./connectors";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
@@ -111,6 +121,9 @@ export interface DrawOptions {
   tie?: { from: Point; to: Point } | null;
   // Legends: the rows to show (gathered by the editor from the frame).
   legend?: { rows: readonly LegendRow[]; narrow: boolean };
+  // Blocks with ports: the ones a line uses (drawn filled), and the one
+  // selected.
+  ports?: { used: readonly string[]; selected: string | null };
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -129,8 +142,13 @@ const SHADOWS: Record<"line" | "sheet", ShadowLook> = {
 const SHADOW_COLOR = 0x000000;
 // The ground under a library shape (the warm ink, at 7%).
 const GROUND_SHADOW = 0x28211d;
-// A legend's frame (the sheet's hairline).
+// A legend's frame (the sheet's hairline), also round port chips.
 const LEGEND_BORDER = 0xddd8d5;
+// Replicas: how far each copy behind a block steps down and right.
+const STACK_STEP = 6;
+// A port's dot, and its colour when selected (the selection violet).
+const PORT_RADIUS = 5;
+const PORT_SELECTED = 0x6d28d9;
 // A sticker's far shadow (the design's drop-shadow 0 7px 9px at 15%).
 const STICKER_SHADOW = { y: 7, blur: 4.5, alpha: 0.15 };
 
@@ -254,6 +272,8 @@ export class NodeView {
   tasks: { box: Box; paragraph: number }[] = [];
   // A legend's size for its rows (world), for the editor to fit its box to.
   legendSize: { width: number; height: number } | null = null;
+  // Where the block's ports are (world), for picking one.
+  portBoxes: { id: string; box: Box }[] = [];
   private labelKey = "";
   private iconKey = "";
 
@@ -297,6 +317,7 @@ export class NodeView {
     const surface = options.surface ?? canvasBackground(dark);
     const byline = options.byline ?? "";
     const legend = options.legend ?? null;
+    const ports = options.ports ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -305,12 +326,15 @@ export class NodeView {
       surface,
       byline,
       legend,
+      ports,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
       this.drawLabel(node, dark, textResolution, hideLabel, surface);
       this.drawDecor(node, textResolution, byline);
       this.drawLegend(node, textResolution, legend);
+      this.drawPorts(node, textResolution, ports);
+      this.drawMeta(node, textResolution);
     }
     this.drawIcons(node, image);
   }
@@ -671,6 +695,17 @@ export class NodeView {
 
     const outline = nodeOutline(node, style.radius);
     const isLine = node.type === "line";
+    // Replicas: copies of the outline behind, down and to the right.
+    if (node.type !== "line" && node.replicas) {
+      for (let k = stackDepth(node.replicas); k >= 1; k--) {
+        const copy = outline.points.map((p) => ({
+          x: p.x + STACK_STEP * k,
+          y: p.y + STACK_STEP * k,
+        }));
+        this.fill.poly(flat(copy)).fill(style.fillStyle === "none" ? 0xffffff : fillColor);
+        strokeOutline(this.fill, { points: copy, closed: true }, style, strokeColor);
+      }
+    }
     const patterned = !isLine && ["hatch", "crosshatch", "dots"].includes(style.fillStyle);
     if (isLine) {
       drawLine(this.stroke, outline, style, strokeColor, gaps);
@@ -913,6 +948,168 @@ export class NodeView {
     }
   }
 
+  // A block's replica counter (a dark pill at its top-right corner) and its
+  // badges along the top edge, right-aligned (left of the counter).
+  private drawMeta(node: StyledNode, resolution: number): void {
+    if (node.type === "line" || (!node.replicas && !node.badges)) return;
+    const chip = (
+      words: string,
+      tone: BadgeTone,
+      at: { right: number; y: number },
+      options: { mono?: boolean; pill?: boolean; dot?: string } = {},
+    ) => {
+      const text = new Text({
+        text: words,
+        style: new TextStyle({
+          fontFamily: options.mono ? FONT_STACKS.mono : FONT_STACKS.sans,
+          fontSize: options.mono ? 10.5 : 10,
+          fontWeight: options.mono ? "700" : "600",
+          fill: resolveColor(tone.text, false),
+        }),
+      });
+      text.resolution = resolution;
+      const dot = options.dot ? 10 : 0;
+      const width = text.width + 12 + dot;
+      const height = 18;
+      const x = at.right - width;
+      const g = new Graphics();
+      if (tone.ring) {
+        g.roundRect(x - 2.5, at.y - 2.5, width + 5, height + 5, options.pill ? 11.5 : 6.5).fill(
+          resolveColor(tone.ring, false),
+        );
+      }
+      g.roundRect(x - 1.5, at.y - 1.5, width + 3, height + 3, options.pill ? 10.5 : 5.5).fill(
+        0xffffff,
+      );
+      g.roundRect(x, at.y, width, height, options.pill ? 9 : 4).fill(
+        resolveColor(tone.fill, false),
+      );
+      if (options.dot) g.circle(x + 9, at.y + height / 2, 3).fill(resolveColor(options.dot, false));
+      text.position.set(x + 6 + dot, at.y + (height - text.height) / 2);
+      this.decor.addChild(g, text);
+      return x;
+    };
+    let right = node.x + node.width + 6;
+    if (node.replicas) {
+      // The counter sits over the top-right corner, its right end 8px out.
+      const left = chip(
+        replicaLabel(node.replicas),
+        VERSION_TONE,
+        { right: node.x + node.width + 8, y: node.y - 9 },
+        {
+          mono: true,
+          pill: true,
+        },
+      );
+      right = left - 4;
+    }
+    const badges = node.badges;
+    if (!badges) return;
+    const y = node.y - 10;
+    if (badges.owner) {
+      const initials = badges.owner.name
+        .split(/\s+/)
+        .map((word) => word[0] ?? "")
+        .join("")
+        .slice(0, 2)
+        .toUpperCase();
+      const r = 11;
+      const cx = right - r;
+      const g = new Graphics()
+        .circle(cx, y + 9, r + 2.5)
+        .fill(resolveColor("#7fa0da", false))
+        .circle(cx, y + 9, r + 1.5)
+        .fill(0xffffff)
+        .circle(cx, y + 9, r)
+        .fill(resolveColor("#e6eefb", false));
+      const text = new Text({
+        text: initials,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: 10,
+          fontWeight: "700",
+          fill: resolveColor("#1e3a6e", false),
+        }),
+      });
+      text.resolution = resolution;
+      text.anchor.set(0.5);
+      text.position.set(cx, y + 9);
+      this.decor.addChild(g, text);
+      right = cx - r - 5;
+    }
+    if (badges.critical) {
+      right = chip("Критичный", CRITICAL_TONE, { right, y }, { dot: "#c2410c" }) - 3;
+    }
+    if (badges.env) right = chip(badges.env, envTone(badges.env), { right, y }) - 3;
+    if (badges.version) chip(badges.version, VERSION_TONE, { right, y });
+  }
+
+  // A block's ports: a dot on its outline (filled when a line uses it, ring
+  // coloured when selected) and a mono chip just outside («:5432 SQL»).
+  private drawPorts(
+    node: StyledNode,
+    resolution: number,
+    state: { used: readonly string[]; selected: string | null } | null,
+  ): void {
+    this.portBoxes = [];
+    if (node.type === "line" || !node.ports?.length) return;
+    const used = new Set(state?.used ?? []);
+    const ink = resolveColor("#57504b", false);
+    const dots = new Graphics();
+    const chips = new Graphics();
+    this.decor.addChild(chips, dots);
+    for (const port of node.ports) {
+      const at = sidePoint(node, port.side, port.t);
+      const selected = state?.selected === port.id;
+      const color = selected ? PORT_SELECTED : ink;
+      if (selected) dots.circle(at.x, at.y, 9).fill({ color: PORT_SELECTED, alpha: 0.18 });
+      dots
+        .circle(at.x, at.y, PORT_RADIUS)
+        .fill(used.has(port.id) || selected ? color : 0xffffff)
+        .stroke({ width: 1.5, color, alignment: 0.5 });
+      this.portBoxes.push({
+        id: port.id,
+        box: { x: at.x - 7, y: at.y - 7, width: 14, height: 14 },
+      });
+      const words = portLabel(port, used.has(port.id));
+      if (!words) continue;
+      const text = new Text({
+        text: words,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.mono,
+          fontSize: 10.5,
+          fontWeight: "500",
+          fill: resolveColor("#28211d", false),
+        }),
+      });
+      text.resolution = resolution;
+      const width = text.width + 10;
+      const height = 18;
+      const gap = PORT_RADIUS + 4;
+      // Outside the block; a used port's chip steps aside (above a side
+      // port, right of a top/bottom one) to keep clear of its line.
+      const across = used.has(port.id);
+      const box =
+        port.side === "left" || port.side === "right"
+          ? across
+            ? { x: at.x - width / 2, y: at.y - gap - height }
+            : port.side === "left"
+              ? { x: at.x - gap - width, y: at.y - height / 2 }
+              : { x: at.x + gap, y: at.y - height / 2 }
+          : across
+            ? { x: at.x + gap, y: at.y - height / 2 }
+            : port.side === "top"
+              ? { x: at.x - width / 2, y: at.y - gap - height }
+              : { x: at.x - width / 2, y: at.y + gap };
+      chips
+        .roundRect(box.x, box.y, width, height, 4)
+        .fill(0xffffff)
+        .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
+      text.position.set(box.x + 5, box.y + (height - text.height) / 2);
+      this.decor.addChild(text);
+    }
+  }
+
   // A legend's rows: «Условные обозначения», then each section (its name in
   // small caps, then its rows: a colour sample or a line sample and the
   // words) — side by side, or stacked when narrow.
@@ -963,7 +1160,11 @@ export class NodeView {
         const words = text(row.label, 11.5, "400", ink);
         const lineHeight = Math.max(15, words.height);
         const sampleWidth = row.swatch.kind === "line" ? 40 : 18;
-        if (row.swatch.kind === "box") {
+        if (row.swatch.kind === "port") {
+          samples
+            .circle(x + 9, rowY + lineHeight / 2, PORT_RADIUS)
+            .fill(resolveColor("#57504b", false));
+        } else if (row.swatch.kind === "box") {
           samples
             .roundRect(x, rowY + (lineHeight - 12) / 2, 18, 12, row.swatch.radius)
             .fill(resolveColor(row.swatch.fill, false))

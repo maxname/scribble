@@ -1,5 +1,7 @@
 // Pure canvas geometry in world coordinates. Everything a user creates or
 // edits lands on the 16px grid.
+import type { BlockBadges, Replicas } from "./block-meta";
+import type { BlockPort } from "./block-ports";
 import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import type { LegendSettings } from "./legend";
@@ -55,6 +57,11 @@ export interface ShapeNode extends Box {
   note?: StickerNote;
   // Legends (type "legend"): wide or narrow, hidden rows… (legend.ts).
   legend?: LegendSettings;
+  // Blocks: ports on their edges (block-ports.ts).
+  ports?: BlockPort[];
+  // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).
+  replicas?: Replicas;
+  badges?: BlockBadges;
 }
 
 export interface LineNode {
@@ -100,6 +107,8 @@ export interface Binding {
   // Position among the line ends on the same side, once set by hand (lower
   // first); without it ends are ordered automatically (see connectors.ts).
   order?: number;
+  // A port of the block (block-ports.ts): the end sits on it.
+  port?: string;
 }
 
 // All vertices of a line: start, bends, end.

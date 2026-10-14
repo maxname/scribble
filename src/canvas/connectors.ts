@@ -9,6 +9,8 @@
 // in the middle, two at 1/3 and 2/3, and so on. They are ordered by where
 // their other ends are (so they do not cross) until someone orders them by
 // hand (Binding.order).
+
+import type { BlockPort } from "./block-ports";
 import type { StyledNode } from "./doc";
 import {
   type Binding,
@@ -328,12 +330,34 @@ function boundShape(
 // The sides an orthogonal route leaves/enters by. A binding whose shape is
 // gone keeps its side (set when the shape was deleted), so the route keeps
 // its shape around the frozen end.
+// The block port a line end sits on (null: none, or it is gone).
+export function boundPort(
+  binding: Binding | null | undefined,
+  shapes: ReadonlyMap<string, StyledShape>,
+): BlockPort | null {
+  if (!binding?.port) return null;
+  return boundShape(binding, shapes)?.ports?.find((port) => port.id === binding.port) ?? null;
+}
+
 export function lineSides(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
 ): { start: Side | null; end: Side | null } {
   const startShape = boundShape(line.startBinding, shapes);
   const endShape = boundShape(line.endBinding, shapes);
+  const startPort = boundPort(line.startBinding, shapes);
+  const endPort = boundPort(line.endBinding, shapes);
+  if (startPort || endPort) {
+    const plain = lineSides(
+      {
+        ...line,
+        startBinding: line.startBinding && { ...line.startBinding, port: undefined },
+        endBinding: line.endBinding && { ...line.endBinding, port: undefined },
+      },
+      shapes,
+    );
+    return { start: startPort?.side ?? plain.start, end: endPort?.side ?? plain.end };
+  }
   const startRef = startShape ? boxCenter(nodeBounds(startShape)) : { x: line.x1, y: line.y1 };
   const endRef = endShape ? boxCenter(nodeBounds(endShape)) : { x: line.x2, y: line.y2 };
   return {
@@ -392,7 +416,8 @@ export function portGroups(
     for (const [end, binding, other] of ends) {
       const shape = boundShape(binding, shapes);
       const side = sides ? sides[end] : (binding?.side ?? null);
-      if (!binding || !shape || !side) {
+      // An end on a block port keeps the port's place (placeOnBlockPorts).
+      if (!binding || !shape || !side || boundPort(binding, shapes)) {
         continue;
       }
       const otherShape = boundShape(
@@ -507,6 +532,31 @@ export interface PortPlacement {
 }
 
 // Where each port sits on its side: evenly spread in group order.
+// Ends on a block's port sit on it, whatever the other ends on that side do.
+function placeOnBlockPorts(
+  nodes: readonly StyledNode[],
+  shapes: ReadonlyMap<string, StyledShape>,
+  points: Map<string, PortPlacement>,
+): void {
+  for (const line of nodes) {
+    if (line.type !== "line") continue;
+    for (const [end, binding] of [
+      ["start", line.startBinding],
+      ["end", line.endBinding],
+    ] as const) {
+      const shape = boundShape(binding, shapes);
+      const port = boundPort(binding, shapes);
+      if (shape && port) {
+        points.set(portPointKey(line.id, end), {
+          point: sidePoint(shape, port.side, port.t),
+          index: 0,
+          count: 1,
+        });
+      }
+    }
+  }
+}
+
 export function portPoints(
   groups: ReadonlyMap<string, Port[]>,
   shapes: ReadonlyMap<string, StyledShape>,
@@ -866,6 +916,7 @@ export function resolveConnectors(nodes: readonly StyledNode[]): StyledNode[] {
   const shapes = shapeMap(nodes);
   const groups = portGroups(nodes, shapes);
   const ports = portPoints(groups, shapes);
+  placeOnBlockPorts(nodes, shapes, ports);
   alignFacingPorts(nodes, groups, shapes, ports);
   // In z-order: each orthogonal route knows the ones routed before it and
   // avoids crossing them where a short detour does. (Routing everything once

@@ -887,6 +887,27 @@ export function PageCanvas({
                     : "Условные обозначения · авто"
                   : state.selection?.text
           }
+          meta={
+            state.selection?.meta
+              ? {
+                  ...state.selection.meta,
+                  members: (members.data ?? []).map((member) => ({
+                    id: member.userId,
+                    name: member.name,
+                  })),
+                  onChange: (patch) => editorRef.current?.setBlockMeta(patch),
+                }
+              : undefined
+          }
+          port={
+            state.selection?.port
+              ? {
+                  port: state.selection.port,
+                  onChange: (patch) => editorRef.current?.setPort(patch),
+                  onDelete: () => editorRef.current?.deletePort(),
+                }
+              : undefined
+          }
           legend={
             state.selection?.legend && state.selection.ids.length === 1
               ? {

@@ -20,7 +20,8 @@ export const LEGEND_SECTIONS: { id: LegendSection; name: string }[] = [
 
 export type LegendSwatch =
   | { kind: "box"; fill: string; stroke: string; radius: number }
-  | { kind: "line"; line: LineKind };
+  | { kind: "line"; line: LineKind }
+  | { kind: "port" };
 
 export interface LegendRow {
   // Stable within the frame (hidden rows are kept by it).
@@ -125,6 +126,21 @@ export function gatherLegend(
       count,
     });
   }
+  // Ports with a number on them.
+  const ports = content.reduce(
+    (sum, node) =>
+      sum + (node.type === "line" ? 0 : (node.ports?.filter((port) => port.number).length ?? 0)),
+    0,
+  );
+  if (ports > 0) {
+    rows.push({
+      key: "port",
+      section: "elements",
+      label: "Порт с номером",
+      swatch: { kind: "port" },
+      count: ports,
+    });
+  }
   return rows;
 }
 
@@ -146,18 +162,20 @@ function parseRow(value: unknown): LegendRow | null {
     return null;
   }
   const parsed =
-    swatch?.kind === "line" && (LINE_KINDS as readonly unknown[]).includes(swatch.line)
-      ? { kind: "line" as const, line: swatch.line as LineKind }
-      : swatch?.kind === "box" &&
-          typeof swatch.fill === "string" &&
-          typeof swatch.stroke === "string"
-        ? {
-            kind: "box" as const,
-            fill: swatch.fill,
-            stroke: swatch.stroke,
-            radius: typeof swatch.radius === "number" ? swatch.radius : 2,
-          }
-        : null;
+    swatch?.kind === "port"
+      ? { kind: "port" as const }
+      : swatch?.kind === "line" && (LINE_KINDS as readonly unknown[]).includes(swatch.line)
+        ? { kind: "line" as const, line: swatch.line as LineKind }
+        : swatch?.kind === "box" &&
+            typeof swatch.fill === "string" &&
+            typeof swatch.stroke === "string"
+          ? {
+              kind: "box" as const,
+              fill: swatch.fill,
+              stroke: swatch.stroke,
+              radius: typeof swatch.radius === "number" ? swatch.radius : 2,
+            }
+          : null;
   return parsed
     ? {
         key: raw.key.slice(0, 200),
