@@ -4425,13 +4425,18 @@ export class CanvasEditor {
   // Imported nodes (a diagram, `width` × `height` from their top-left
   // corner) put on this page: to the right of what is there (or in the
   // middle of the view on an empty page), selected and brought into view.
+  // False when the page takes no edits now (not mounted yet, read-only, not
+  // synced): nothing was put on it.
   insertImported(
     items: readonly { id: string; node: NewNode }[],
     width: number,
     height: number,
-  ): void {
-    if (!this.ready || this.locked || items.length === 0) {
-      return;
+  ): boolean {
+    if (!this.ready || this.locked) {
+      return false;
+    }
+    if (items.length === 0) {
+      return true;
     }
     const tops = this.nodes.filter(
       (node) => !this.tree.parent.has(node.id) && node.type !== "line",
@@ -4462,6 +4467,7 @@ export class CanvasEditor {
     this.reveal(this.selectedIds, true);
     this.render();
     this.emit();
+    return true;
   }
 
   // Text put on the page as a borderless block in the middle of the view

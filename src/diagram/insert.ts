@@ -5,8 +5,9 @@ import { useNavigate } from "react-router";
 import { useApi } from "@/api/ApiProvider";
 import { keys, useCreatePage, useUploadAssets } from "@/api/queries";
 import type { AssetRecord } from "@/api/types";
-import { useActivePage } from "@/canvas/active-page";
+import { type PageAccess, useActivePage } from "@/canvas/active-page";
 import { addNode, type NewNode } from "@/canvas/doc";
+import type { CanvasEditor } from "@/canvas/editor";
 import { openPageDoc } from "@/collab/open-page";
 import type { Diagram } from "./model";
 
@@ -47,6 +48,26 @@ export interface Prepared {
   nodes: { id: string; node: NewNode }[];
   width: number;
   height: number;
+}
+
+// The nodes put on the open page; throws when it did not take them (the
+// connection dropped, read-only), so the caller does not report success.
+export function insertOnPage(
+  editor: Pick<CanvasEditor, "insertImported"> | null,
+  prepared: Prepared,
+): void {
+  if (!editor) throw new Error("Откройте страницу, чтобы вставить диаграмму");
+  if (!editor.insertImported(prepared.nodes, prepared.width, prepared.height)) {
+    throw new Error("Холст сейчас недоступен — нет связи. Попробуйте ещё раз.");
+  }
+}
+
+// Why the open page cannot take a diagram now (null: it can).
+export function onPageUnavailable(page: { editor: unknown; access: PageAccess }): string | null {
+  if (!page.editor) return "Откройте страницу, чтобы вставить на неё";
+  if (page.access === "view") return "Только просмотр — на эту страницу вставить нельзя";
+  if (page.access === "offline") return "Нет связи с холстом — на эту страницу пока не вставить";
+  return null;
 }
 
 // Putting imported diagrams into the project: on the open page (to the right
@@ -119,11 +140,7 @@ export function useDiagramInsert(projectId: string) {
     return { ids, skipped };
   };
 
-  const onPage = (prepared: Prepared) => {
-    const editor = useActivePage.getState().editor;
-    if (!editor) throw new Error("Откройте страницу, чтобы вставить диаграмму");
-    editor.insertImported(prepared.nodes, prepared.width, prepared.height);
-  };
+  const onPage = (prepared: Prepared) => insertOnPage(useActivePage.getState().editor, prepared);
 
   // A new page with the nodes on it; returns its id.
   const newPage = async (name: string, prepared: Prepared): Promise<string> => {

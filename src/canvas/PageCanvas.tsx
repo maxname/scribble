@@ -494,6 +494,13 @@ export function PageCanvas({
     editorRef.current?.setReadOnly(locked);
   }, [locked]);
 
+  // Whether this page takes edits now, for imports onto it.
+  useEffect(() => {
+    if (activeEditor && activeEditor === editorRef.current) {
+      useActivePage.getState().set({ access: readOnly ? "view" : locked ? "offline" : "edit" });
+    }
+  }, [activeEditor, locked, readOnly]);
+
   useEffect(() => {
     editorRef.current?.setDark(dark);
   }, [dark]);
