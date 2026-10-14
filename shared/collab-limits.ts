@@ -19,6 +19,18 @@ export const MAX_COLLAB_MESSAGE_BYTES = 16 * 1024 * 1024;
 // up. The same bound as a page in a project file (MAX_PAGE_FILE_BYTES).
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 
+// Changes a document holds without having applied them: Yjs keeps an update
+// whose causal dependencies it does not have yet aside (pending) until they
+// come. They count towards MAX_DOCUMENT_BYTES and, on their own, may not pass
+// this. A client sends its changes in order, so on the server something only
+// waits when a change overtakes the one it builds on in a race (a reconnect
+// after a server lost its last changes) — one change, at most a couple of MB
+// as measured above. More is a client sending changes that will never apply:
+// the server drops what waits and closes that connection (DOCUMENT_TOO_LARGE).
+// What waits is also merged anew with every change that joins it, so this
+// keeps that work small too.
+export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+
 // Stored documents above this are logged as a warning.
 export const DOCUMENT_WARN_BYTES = 16 * 1024 * 1024;
 

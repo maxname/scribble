@@ -4,19 +4,62 @@ import * as Y from "yjs";
 // (measuring encodes the whole document, as storing it does).
 export const REMEASURE_MS = 10_000;
 
+// The bytes of changes a document holds without having applied them: Yjs
+// keeps an update whose causal dependencies are missing (structs after a gap
+// in some client's clock, deletions of what it does not have) aside until
+// they come, and emits no update event for it. Stored and sent along with the
+// document (Y.encodeStateAsUpdate includes it).
+export function pendingBytes(doc: Y.Doc): number {
+  const { pendingStructs, pendingDs } = doc.store;
+  return (pendingStructs?.update.byteLength ?? 0) + (pendingDs?.byteLength ?? 0);
+}
+
+// Forgets what the document holds without having applied it; returns how
+// many bytes that was. It is not part of the document yet (nobody sees it,
+// no update was sent out for it) and the document's state vector never
+// included it, so whoever made it sends it again with its next sync: a
+// client when it reconnects, another instance when it answers this one's
+// next sync step over Redis. Until then — for good, if that never comes —
+// it is gone from here. On a server it only waits legitimately in a race (a
+// change overtaking the one it builds on), briefly; held long or in bulk,
+// it is a client's changes that will never apply.
+export function dropPending(doc: Y.Doc): number {
+  const bytes = pendingBytes(doc);
+  doc.store.pendingStructs = null;
+  doc.store.pendingDs = null;
+  return bytes;
+}
+
+// The encoded size of what the document has applied, leaving out what waits
+// (which pendingBytes counts as it is now, not as it was when measured).
+function appliedBytes(doc: Y.Doc): number {
+  const { pendingStructs, pendingDs } = doc.store;
+  if (!pendingStructs && !pendingDs) return Y.encodeStateAsUpdate(doc).byteLength;
+  doc.store.pendingStructs = null;
+  doc.store.pendingDs = null;
+  try {
+    return Y.encodeStateAsUpdate(doc).byteLength;
+  } finally {
+    doc.store.pendingStructs = pendingStructs;
+    doc.store.pendingDs = pendingDs;
+  }
+}
+
 interface Size {
+  // What the document has applied.
   bytes: number;
   // Measured (or stored) since the last update applied to it.
   exact: boolean;
   measuredAt: number;
 }
 
-// How big shared documents are encoded (what is stored), without encoding
-// them on every message: measured when first asked, then grown by every
-// update applied to them — from this instance's clients and from other
-// instances (Redis) alike — and set to the exact size whenever they are
-// stored. Deletions shrink a document only when it is measured again, so in
-// between this is an overestimate.
+// How much shared documents hold (encoded, as they are stored), without
+// encoding them on every message: what they have applied — measured when
+// first asked, then grown by every update applied to them, from this
+// instance's clients and from other instances (Redis) alike, and set to the
+// exact size whenever they are stored — plus what they hold without having
+// applied it (pendingBytes), read as it is. Deletions shrink a document only
+// when it is measured again, so in between this is an overestimate.
 export class DocumentSizes {
   readonly #sizes = new WeakMap<Y.Doc, Size>();
   readonly #now: () => number;
@@ -30,6 +73,8 @@ export class DocumentSizes {
   #follow(doc: Y.Doc, bytes: number): Size {
     const size = { bytes, exact: true, measuredAt: this.#now() };
     this.#sizes.set(doc, size);
+    // Also when what waited is applied at last: it is counted here from then
+    // on, and pendingBytes no longer counts it.
     doc.on("update", (update: Uint8Array) => {
       size.bytes += update.byteLength;
       size.exact = false;
@@ -38,7 +83,7 @@ export class DocumentSizes {
   }
 
   #measure(doc: Y.Doc, size?: Size): Size {
-    const bytes = Y.encodeStateAsUpdate(doc).byteLength;
+    const bytes = appliedBytes(doc);
     if (!size) return this.#follow(doc, bytes);
     size.bytes = bytes;
     size.exact = true;
@@ -46,30 +91,31 @@ export class DocumentSizes {
     return size;
   }
 
-  // The size as far as known (measured the first time).
+  // What the document holds as far as known (measured the first time).
   estimate(doc: Y.Doc): number {
-    return (this.#sizes.get(doc) ?? this.#measure(doc)).bytes;
+    return (this.#sizes.get(doc) ?? this.#measure(doc)).bytes + pendingBytes(doc);
   }
 
-  // The size measured again when updates came since the last measurement and
-  // that is long enough ago; else the estimate.
+  // The same, measured again when updates came since the last measurement
+  // and that is long enough ago.
   settle(doc: Y.Doc): number {
     const size = this.#sizes.get(doc);
-    if (!size) return this.#measure(doc).bytes;
+    if (!size) return this.#measure(doc).bytes + pendingBytes(doc);
     if (!size.exact && this.#now() - size.measuredAt >= this.#remeasureMs) {
       this.#measure(doc, size);
     }
-    return size.bytes;
+    return size.bytes + pendingBytes(doc);
   }
 
-  // The exact size, e.g. of the state just stored.
+  // The exact size of the state just stored, which includes what waits.
   set(doc: Y.Doc, bytes: number): void {
+    const applied = Math.max(0, bytes - pendingBytes(doc));
     const size = this.#sizes.get(doc);
     if (!size) {
-      this.#follow(doc, bytes);
+      this.#follow(doc, applied);
       return;
     }
-    size.bytes = bytes;
+    size.bytes = applied;
     size.exact = true;
     size.measuredAt = this.#now();
   }
