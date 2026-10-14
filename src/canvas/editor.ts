@@ -285,7 +285,6 @@ import {
   stickerTie,
 } from "./sticker";
 import {
-  canvasBackground,
   DEFAULT_STYLE,
   FONT_STACKS,
   FRAME_STYLE,
@@ -295,6 +294,7 @@ import {
   type StylePreset,
   toCss,
 } from "./style";
+import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
 import {
   ellipsize,
@@ -530,8 +530,6 @@ const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 const ANCHOR_REACH = 12; // screen px
 // A label dropped this close to its line snaps back onto it.
 const LABEL_SNAP = 6; // screen px
-// Selection and handles: the theme's ring (violet), on screen only.
-const RING = { light: 0x6d28d9, dark: 0x8b5cf6 };
 // The agent's edits on the canvas, outlined until the next action.
 const AGENT_MARK_COLOR = 0x059669;
 
@@ -605,8 +603,6 @@ function parseAgent(value: unknown): AgentPresence | null {
   };
 }
 
-// Frame names: muted, in the ring colour when selected.
-const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
 // Frame names above frames (screen px).
 const FRAME_LABEL_SIZE = 12;
 const FRAME_LABEL_GAP = 4;
@@ -1213,9 +1209,16 @@ export class CanvasEditor {
     return this.options.readOnly;
   }
 
+  // The UI theme: the canvas stays light paper in both (surface.ts), a little
+  // dimmer in the dark one; what is drawn on it follows the paper, not the
+  // chrome.
   setDark(dark: boolean): void {
     this.options = { ...this.options, dark };
     this.render();
+  }
+
+  private get surface(): DocumentSurface {
+    return documentSurface(this.options.dark);
   }
 
   // A frame's selection outline (1px outside it) follows its rounding.
@@ -1223,24 +1226,24 @@ export class CanvasEditor {
     return FRAME_RADIUS * this.camera.zoom + 1;
   }
 
+  // Selection and handles: violet that reads on the paper, on screen only.
   private get ring(): number {
-    return this.options.dark ? RING.dark : RING.light;
+    return this.surface.ring;
   }
 
   // The canvas tone and a dot grid that pans and zooms with the camera (every
   // 32 world px, coarser when zoomed out so dots stay 16+ screen px apart).
   // CSS behind the transparent canvas: never part of an export.
   private paintBackground(): void {
-    const { dark } = this.options;
+    const { canvas, dot } = this.surface;
     let spacing = GRID * 2 * this.camera.zoom;
     while (spacing < 16) {
       spacing *= 2;
     }
     const x = (((this.camera.x % spacing) + spacing) % spacing) - spacing / 2;
     const y = (((this.camera.y % spacing) + spacing) % spacing) - spacing / 2;
-    const dot = dark ? "rgb(236 230 227 / 0.13)" : "rgb(40 33 29 / 0.13)";
     const css = [
-      toCss(canvasBackground(dark)),
+      toCss(canvas),
       `radial-gradient(${dot} 1px, transparent 1.2px)`,
       `${spacing}px ${spacing}px`,
       `${x}px ${y}px`,
@@ -1250,7 +1253,7 @@ export class CanvasEditor {
     }
     this.backgroundCss = css;
     Object.assign(this.host.style, {
-      backgroundColor: toCss(canvasBackground(dark)),
+      backgroundColor: toCss(canvas),
       backgroundImage: `radial-gradient(${dot} 1px, transparent 1.2px)`,
       backgroundSize: `${spacing}px ${spacing}px`,
       backgroundPosition: `${x}px ${y}px`,
@@ -4935,8 +4938,8 @@ export class CanvasEditor {
     if (!this.ready) {
       return;
     }
-    // The diagram keeps its print colours in the dark theme (no inversion);
-    // only the canvas, frame names and selection follow the theme.
+    // The diagram keeps its print colours in the dark theme (no inversion), on
+    // a canvas that stays light paper (surface.ts).
     const dark = false;
     const resolution = this.settledTextResolution();
     this.world.position.set(this.camera.x, this.camera.y);
@@ -4997,8 +5000,7 @@ export class CanvasEditor {
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
         image: this.image,
-        surface:
-          node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(false)) : undefined,
+        surface: node.type === "line" ? this.surfaceOf(node, dark, this.surface.canvas) : undefined,
         ...(node.type === "sticker" && this.stickerExtras(node)),
         ...(node.type !== "line" &&
           node.ports?.length && {
@@ -5505,7 +5507,7 @@ export class CanvasEditor {
         textDecoration: "none",
         textAlign: "left",
         color: toCss(this.ring),
-        background: toCss(canvasBackground(this.options.dark)),
+        background: toCss(this.surface.canvas),
       });
       return;
     }
@@ -5530,9 +5532,7 @@ export class CanvasEditor {
       textAlign: isLine ? "center" : style.textAlign,
       color: toCss(isLine ? resolveColor(style.textColor, false) : resolveTextColor(style, false)),
       // A line's label edits on a patch of canvas colour, like it renders.
-      background: isLine
-        ? toCss(this.surfaceOf(node, false, canvasBackground(false)))
-        : "transparent",
+      background: isLine ? toCss(this.surfaceOf(node, false, this.surface.canvas)) : "transparent",
       borderRadius: isLine ? `${4 * zoom}px` : "0",
       height: "auto",
     });
@@ -5574,7 +5574,6 @@ export class CanvasEditor {
   // Names above top-level frames: screen-sized text at the frame's top-left
   // corner (blue when the frame is selected), hidden while being renamed.
   private renderFrameLabels(): void {
-    const { dark } = this.options;
     const frames = this.nodes.filter(
       (node): node is StyledShape => node.type === "frame" && !this.tree.parent.has(node.id),
     );
@@ -5606,13 +5605,8 @@ export class CanvasEditor {
       }
       const selected = this.selectedIds.includes(frame.id);
       const dropping = frame.id === dropTarget;
-      const fill = dropping
-        ? 0xffffff
-        : selected
-          ? this.ring
-          : dark
-            ? FRAME_LABEL_COLOR.dark
-            : FRAME_LABEL_COLOR.light;
+      // Muted, in the ring colour when selected.
+      const fill = dropping ? 0xffffff : selected ? this.ring : this.surface.frameLabel;
       const fontWeight = selected || dropping ? "600" : "500";
       if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
         text.style = new TextStyle({
