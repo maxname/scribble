@@ -32,7 +32,7 @@ import {
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
-import { type BundleResult, type BundleSettings, bundleRoutes } from "./bundle";
+import type { BundleResult, BundleSettings } from "./bundle";
 import {
   CALLOUT_FONT,
   type CalloutKind,
@@ -79,6 +79,7 @@ import {
   MAX_ICONS,
   makeFrame,
   type NewNode,
+  NodeReader,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -116,11 +117,9 @@ import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./fr
 import {
   ancestors,
   descendants,
-  drawOrder,
   dropGroup,
   type FrameTree,
   frameAt,
-  frameTree,
   outermost,
   toFront,
   visibleAt,
@@ -218,17 +217,11 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
-import {
-  canRefer,
-  localCopy,
-  type Referrer,
-  referrerLabel,
-  referrersOf,
-  resolveRefs,
-} from "./refs";
+import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
 import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
+import { deriveScene } from "./scene";
 import {
   groupDelta,
   marqueeBox,
@@ -863,11 +856,14 @@ export class CanvasEditor {
 
   private readonly host: HTMLElement;
   private readonly doc: Y.Doc;
+  // The page's nodes, parsed again only where they changed.
+  private readonly reader: NodeReader;
   private options: EditorOptions;
 
   constructor(host: HTMLElement, doc: Y.Doc, options: EditorOptions) {
     this.host = host;
     this.doc = doc;
+    this.reader = new NodeReader(doc);
     this.options = options;
     if (options.camera) {
       this.camera = { ...options.camera };
@@ -955,7 +951,10 @@ export class CanvasEditor {
     this.resizeObserver.observe(this.host);
     // Both run after each transaction: observed before the history is made,
     // the nodes are fresh when it announces a new step.
-    this.stopObserving = observeNodes(this.doc, this.sync);
+    this.stopObserving = observeNodes(this.doc, (transaction) => {
+      this.reader.forget(transaction);
+      this.sync();
+    });
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
       getSelection: () => this.selectedIds,
@@ -4642,23 +4641,11 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const routed = resolveConnectors(resolveRefs(readNodes(this.doc)));
-    this.tree = frameTree(routed);
-    // Bundled links take their shared routes.
-    this.bundles = bundleRoutes(routed, this.tree);
-    const resolved = routed.map((node) => {
-      const bundled = node.type === "line" ? this.bundles.lines.get(node.id) : undefined;
-      return bundled && node.type === "line" ? { ...node, ...bundled } : node;
-    });
-    // Drawing order: each frame's content right after it (hit tests go
-    // backwards through it).
-    // Stickers lie on top of the diagram (and are hit first).
-    const ordered = drawOrder(resolved, this.tree);
-    this.nodes = [
-      ...ordered.filter((node) => node.type !== "sticker"),
-      ...ordered.filter((node) => node.type === "sticker"),
-    ];
-    this.gaps = lineGaps(this.nodes);
+    const scene = deriveScene(this.reader.read());
+    this.nodes = scene.nodes;
+    this.tree = scene.tree;
+    this.bundles = scene.bundles;
+    this.gaps = scene.gaps;
     this.updateAgentLocks();
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
@@ -5517,8 +5504,10 @@ export class CanvasEditor {
     const interaction = this.interaction;
     this.preview.root.visible = interaction.kind === "draw";
     if (interaction.kind === "draw") {
-      // Resolved like a real node, so attached ends and routes show while drawing.
-      const draft = resolveConnectors([...this.nodes, this.draftNode(interaction)]).at(-1);
+      // Resolved like a real node, so attached ends and routes show while
+      // drawing (only lines change by it).
+      const node = this.draftNode(interaction);
+      const draft = node.type === "line" ? resolveConnectors([...this.nodes, node]).at(-1) : node;
       if (draft) {
         this.preview.draw(draft, false, { alpha: 0.6 });
       }

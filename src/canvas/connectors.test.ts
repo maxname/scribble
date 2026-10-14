@@ -1,3 +1,4 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
 import {
   anchorPoint,
@@ -15,7 +16,8 @@ import {
   shapeMap,
 } from "./connectors";
 import type { StyledNode } from "./doc";
-import { countCrossings } from "./routing";
+import type { Point } from "./geometry";
+import { countCrossings, RoutedSegments } from "./routing";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -309,6 +311,71 @@ describe("orthogonalRoute", () => {
     const end = { x: 200, y: 100 };
     const points = orthogonalRoute(start, null, end, null);
     expect(axisAligned([start, ...points, end])).toBe(true);
+  });
+
+  it("routes with the lines routed before looked up by place as with all of them", () => {
+    const next = seededRandom(13);
+    const coord = () => Math.round(next() * 60) * 16;
+    const sides = [null, "top", "right", "bottom", "left"] as const;
+    const routed = new RoutedSegments();
+    const all: [Point, Point][] = [];
+    for (let i = 0; i < 300; i++) {
+      const start = { x: coord(), y: coord() };
+      const end = { x: coord(), y: coord() };
+      const startSide = sides[Math.floor(next() * sides.length)] ?? null;
+      const endSide = sides[Math.floor(next() * sides.length)] ?? null;
+      const obstacles = Array.from({ length: Math.floor(next() * 3) }, () => ({
+        x: coord(),
+        y: coord(),
+        width: 64,
+        height: 48,
+      }));
+      const preferred = next() < 0.2 ? { y: coord() } : {};
+      const points = orthogonalRoute(
+        start,
+        startSide,
+        end,
+        endSide,
+        obstacles,
+        undefined,
+        routed,
+        preferred,
+      );
+      expect(points).toEqual(
+        orthogonalRoute(start, startSide, end, endSide, obstacles, undefined, all, preferred),
+      );
+      // The shapes gathered as far as the route needs them: those within
+      // the clearance of one of its segments.
+      const near = (path: readonly Point[]) =>
+        obstacles.filter((box) =>
+          path.slice(1).some((q, k) => {
+            const p = path[k] as Point;
+            return (
+              Math.max(p.x, q.x) >= box.x - 16 &&
+              Math.min(p.x, q.x) <= box.x + box.width + 16 &&
+              Math.max(p.y, q.y) >= box.y - 16 &&
+              Math.min(p.y, q.y) <= box.y + box.height + 16
+            );
+          }),
+        );
+      expect(
+        orthogonalRoute(
+          start,
+          startSide,
+          end,
+          endSide,
+          { near, all: () => obstacles },
+          undefined,
+          routed,
+          preferred,
+        ),
+      ).toEqual(points);
+      const path = [start, ...points, end];
+      for (let k = 1; k < path.length; k++) {
+        routed.add(path[k - 1] as Point, path[k] as Point);
+        all.push([path[k - 1] as Point, path[k] as Point]);
+      }
+    }
   });
 });
 

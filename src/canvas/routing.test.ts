@@ -1,5 +1,13 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
-import { countCrossings, findRoute, pathCrosses, type Segment, segmentCrosses } from "./routing";
+import {
+  countCrossings,
+  findRoute,
+  pathCrosses,
+  RoutedSegments,
+  type Segment,
+  segmentCrosses,
+} from "./routing";
 
 const box = { x: 100, y: -50, width: 100, height: 100 }; // straddles y = 0
 
@@ -85,5 +93,42 @@ describe("crossings with other lines", () => {
       { x: 150, y: 0 },
       { x: 300, y: 0 },
     ]);
+  });
+});
+
+describe("RoutedSegments", () => {
+  it("finds the segments meeting a box, in the order they were added", () => {
+    const next = seededRandom(9);
+    const coord = () => Math.round(next() * 200) * 16;
+    const routed = new RoutedSegments();
+    const all: Segment[] = [];
+    for (let i = 0; i < 500; i++) {
+      const a = { x: coord(), y: coord() };
+      const b = next() < 0.5 ? { x: a.x, y: coord() } : { x: coord(), y: a.y };
+      routed.add(a, b);
+      all.push([a, b]);
+    }
+    expect(routed.size).toBe(500);
+    for (let k = 0; k < 200; k++) {
+      const x1 = coord() - 400;
+      const y1 = coord() - 400;
+      const x2 = x1 + coord() / 4;
+      const y2 = y1 + coord() / 4;
+      expect(routed.near(x1, y1, x2, y2)).toEqual(
+        all.filter(
+          ([a, b]) =>
+            Math.max(a.x, b.x) >= x1 &&
+            Math.min(a.x, b.x) <= x2 &&
+            Math.max(a.y, b.y) >= y1 &&
+            Math.min(a.y, b.y) <= y2,
+        ),
+      );
+      const path = [
+        { x: x1, y: y1 },
+        { x: x2, y: y1 },
+        { x: x2, y: y2 },
+      ];
+      expect(countCrossings(path, routed.nearPath(path))).toBe(countCrossings(path, all));
+    }
   });
 });

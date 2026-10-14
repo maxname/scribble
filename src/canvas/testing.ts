@@ -1,0 +1,88 @@
+// Fixtures for tests (not used by the app): random pages with what lines
+// meet on them — blocks of every form, frames, ports, zones, straight and
+// right-angled lines bound to sides, ports and nothing, hand order, bends
+// and placed runs — on the grid, so routes share tracks and cross exactly.
+import type { StyledShape } from "./connectors";
+import type { StyledNode } from "./doc";
+import { GRID, SIDES, type Side } from "./geometry";
+import type { ShapeKind } from "./shapes";
+import { DEFAULT_STYLE } from "./style";
+
+const KINDS: ShapeKind[] = ["database", "server", "process", "decision", "user", "cloud"];
+
+// `next` gives numbers in [0, 1) (seededRandom).
+export function randomScene(
+  next: () => number,
+  { shapes = 40, lines = 60, span = 1600 } = {},
+): StyledNode[] {
+  const at = (range: number) => Math.round((next() * range) / GRID) * GRID;
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)] as T;
+  const blocks: StyledShape[] = [];
+  for (let i = 0; i < shapes; i++) {
+    const roll = next();
+    const type =
+      roll < 0.05 ? "frame" : roll < 0.08 ? "zone" : pick(["rect", "ellipse", "triangle", "shape"]);
+    const big = type === "frame" || type === "zone";
+    blocks.push({
+      id: `s${i}`,
+      type,
+      x: at(span),
+      y: at(span),
+      width: big ? 320 + at(480) : 64 + at(128),
+      height: big ? 240 + at(320) : 48 + at(96),
+      style: { ...DEFAULT_STYLE, radius: pick([0, 0, 8]), strokeWidth: pick([1, 2, 3]) },
+      text: "",
+      ...(type === "shape" && { kind: pick(KINDS) }),
+      ...(type === "zone" && { zone: { kind: "dmz" } }),
+      ...(next() < 0.15 && {
+        ports: [
+          { id: "p1", side: pick(SIDES), t: 0.25 },
+          { id: "p2", side: pick(SIDES), t: 0.75 },
+        ],
+      }),
+    } as StyledShape);
+  }
+  const ends = () => {
+    if (next() < 0.1) return null;
+    const shape = pick(blocks);
+    const port = shape.ports && next() < 0.5 ? pick(shape.ports).id : undefined;
+    return {
+      nodeId: shape.id,
+      side: next() < 0.6 ? null : (pick(SIDES) as Side),
+      ...(next() < 0.1 && { order: Math.floor(next() * 3) }),
+      ...(port && { port }),
+    };
+  };
+  const out: StyledNode[] = [...blocks];
+  for (let i = 0; i < lines; i++) {
+    const orthogonal = next() < 0.7;
+    const x1 = at(span);
+    const y1 = at(span);
+    const x2 = at(span);
+    const y2 = at(span);
+    const placed = orthogonal && next() < 0.1;
+    const bent = !orthogonal && next() < 0.2;
+    const line: StyledNode = {
+      id: `l${i}`,
+      type: "line",
+      x1,
+      y1,
+      x2,
+      y2,
+      startBinding: ends(),
+      endBinding: ends(),
+      style: {
+        ...DEFAULT_STYLE,
+        routing: orthogonal ? "orthogonal" : "straight",
+        strokeWidth: pick([1, 2, 2, 3]),
+        strokeStyle: pick(["solid", "solid", "dashed"]),
+      },
+      text: "",
+      ...(placed && { channels: next() < 0.5 ? { x: next() } : { y: next() } }),
+      ...(bent && { points: [{ x: at(span), y: at(span) }] }),
+    };
+    // Lines among the blocks in z-order, not only on top.
+    out.splice(Math.floor(next() * (out.length + 1)), 0, line);
+  }
+  return out;
+}
