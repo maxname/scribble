@@ -1508,6 +1508,7 @@ function LegendSections({ legend, disabled }: { legend: LegendPanel; disabled: b
   const rows = settings.rows ?? legend.rows;
   const hidden = new Set(settings.hidden ?? []);
   const shown = rows.filter((row) => !hidden.has(row.key)).length;
+  const base = useId();
   return (
     <Section title="Легенда" aside={`${shown} ${plural(shown, ["строка", "строки", "строк"])}`}>
       <SwitchRow
@@ -1518,12 +1519,14 @@ function LegendSections({ legend, disabled }: { legend: LegendPanel; disabled: b
         onChange={(on) => onChange({ auto: on })}
       />
       <div className="-mx-1 flex flex-col">
-        {rows.map((row) => (
+        {rows.map((row, index) => (
           <label
             key={row.key}
+            htmlFor={`${base}-${index}`}
             className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-1 text-[13px] hover:bg-accent/60"
           >
             <Checkbox
+              id={`${base}-${index}`}
               checked={!hidden.has(row.key)}
               disabled={disabled}
               onCheckedChange={(on) =>
