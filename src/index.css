@@ -59,6 +59,11 @@
   --color-background: var(--background);
   /* The canvas: half a tone darker than the chrome. */
   --color-canvas: color-mix(in oklab, var(--background), var(--foreground) 4.5%);
+  /* The page canvas as the diagram's paper: light in both themes, with ink
+     that reads on it (src/canvas/surface.ts). */
+  --color-document: var(--document);
+  --color-document-foreground: var(--document-foreground);
+  --color-document-muted-foreground: var(--document-muted-foreground);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -114,6 +119,13 @@
   --float-shadow: 0 16px 40px -16px rgb(40 33 29 / 0.3);
   /* The floating canvas toolbar: a softer drop than popovers. */
   --toolbar-shadow: 0 8px 24px -12px rgb(40 33 29 / 0.18);
+  /* The page canvas (src/canvas/surface.ts): diagrams keep their print
+     colours, so the canvas is paper in both themes. */
+  --document: #f3eeeb;
+  --document-foreground: #28211d;
+  /* Frame names and other quiet words on it. */
+  --document-muted-foreground: #706762;
+  --document-ring: #6d28d9;
 }
 
 .dark {
@@ -162,6 +174,21 @@
   --field-inset: inset 0 1px 2px rgb(0 0 0 / 0.22), inset 0 -2px 3px rgb(255 255 255 / 0.028);
   --float-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.6);
   --toolbar-shadow: 0 8px 24px -12px rgb(0 0 0 / 0.5);
+  /* The same paper dimmed a little inside the dark chrome; ink and the
+     selection stay as on the light one. */
+  --document: #e6e1de;
+  --document-foreground: #28211d;
+  --document-muted-foreground: #655c57;
+  --document-ring: #6d28d9;
+}
+
+/* DOM pieces drawn on the page canvas (the editor's text overlays, the
+   paragraph gaps): on paper in both themes, so light form controls and the
+   selection violet that reads on it. Chrome over the canvas (toolbar,
+   popovers, panels) stays outside this scope and follows the theme. */
+.document-surface {
+  color-scheme: light;
+  --ring: var(--document-ring);
 }
 
 @utility shadow-float {

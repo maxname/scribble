@@ -508,7 +508,8 @@ export function PageCanvas({
                 ref={hostRef}
                 role="application"
                 aria-label="Холст страницы"
-                className="absolute inset-0"
+                // The canvas is the diagram's paper in both themes (surface.ts).
+                className="document-surface absolute inset-0"
                 // Images dragged from the library (sidebar) onto a shape.
                 onDragOver={(event) => {
                   const types = event.dataTransfer.types;
