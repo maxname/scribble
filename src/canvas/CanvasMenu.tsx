@@ -1,6 +1,7 @@
 import {
   IconCopy,
   IconLayoutRows,
+  IconLink,
   IconShield,
   IconStackBackward,
   IconStackForward,
@@ -28,6 +29,7 @@ export function CanvasMenu({
   onDelete,
   onAddZone,
   onAddLanes,
+  onDuplicateAsRef,
 }: {
   selection: Selection | null;
   onGroup(): void;
@@ -37,6 +39,7 @@ export function CanvasMenu({
   onDelete(): void;
   onAddZone(): void;
   onAddLanes(): void;
+  onDuplicateAsRef(): void;
 }) {
   const none = !selection;
   return (
@@ -56,6 +59,10 @@ export function CanvasMenu({
         <Icon icon={IconCopy} />
         Дублировать
         <ContextMenuShortcut>⌘D</ContextMenuShortcut>
+      </ContextMenuItem>
+      <ContextMenuItem disabled={!selection?.canRefer} onClick={onDuplicateAsRef}>
+        <Icon icon={IconLink} />
+        Дублировать как ссылку
       </ContextMenuItem>
       <ContextMenuItem disabled={none} onClick={() => onArrange("front")}>
         <Icon icon={IconStackForward} />

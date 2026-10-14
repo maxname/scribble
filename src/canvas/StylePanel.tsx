@@ -23,6 +23,7 @@ import {
   IconLayoutRows,
   IconLine,
   IconLineHeight,
+  IconLink,
   IconListDetails,
   IconListNumbers,
   IconMessage2,
@@ -38,6 +39,7 @@ import {
   IconTable,
   IconTrash,
   IconTriangle,
+  IconUnlink,
   IconWand,
   IconX,
 } from "@tabler/icons-react";
@@ -376,6 +378,13 @@ export interface CalloutPanel {
   onShowTarget(id: string): void;
 }
 
+// A block standing for another (refs.ts): that block, or null when gone.
+export interface RefPanel {
+  block: { id: string; name: string } | null;
+  onShow(id: string): void;
+  onUnlink(): void;
+}
+
 // Swimlanes (lanes.ts).
 export interface LanesPanel {
   settings: LanesSettings;
@@ -417,6 +426,8 @@ export interface StylePanelProps {
   zone?: ZonePanel;
   // Swimlanes are selected: their section instead of the style ones.
   lanes?: LanesPanel;
+  // A reference to a block: which, and «Отвязать».
+  refBlock?: RefPanel;
   // A line or a block: its step number.
   stepField?: StepPanel;
   // A step list is selected: its words instead of the style sections.
@@ -531,6 +542,7 @@ export function StylePanel({
   callout,
   zone,
   lanes,
+  refBlock,
   sheetLink,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
@@ -711,6 +723,7 @@ export function StylePanel({
                 <ShapeFormField value={form.value} disabled={disabled} onChange={form.onChange} />
               </div>
             )}
+            {refBlock && <RefSection field={refBlock} disabled={disabled} />}
             {/* Group / several units: their actions right under the heading. */}
             {group && (
               <GroupFooter
@@ -1793,6 +1806,50 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
         </Section>
       )}
     </>
+  );
+}
+
+function RefSection({ field, disabled }: { field: RefPanel; disabled: boolean }) {
+  const { block } = field;
+  return (
+    <Section title="Ссылка на блок">
+      <div className="flex h-8 items-center gap-2 rounded-lg border bg-card px-2">
+        <Icon icon={IconLink} className="size-3.5 shrink-0 text-muted-foreground" />
+        {block ? (
+          <button
+            type="button"
+            className="min-w-0 flex-1 truncate text-left text-[13px] hover:underline"
+            onClick={() => field.onShow(block.id)}
+          >
+            {block.name}
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
+            Блок удалён
+          </span>
+        )}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Отвязать от блока"
+                disabled={disabled}
+                onClick={field.onUnlink}
+              />
+            }
+          >
+            <Icon icon={IconUnlink} />
+          </TooltipTrigger>
+          <TooltipContent>Отвязать: оставить имя и иконки своими</TooltipContent>
+        </Tooltip>
+      </div>
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Имя, форма и иконки берутся из блока и меняются вместе с ним. Двойной щелчок правит исходный
+        блок.
+      </span>
+    </Section>
   );
 }
 

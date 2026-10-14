@@ -63,6 +63,7 @@ import { useOutline, useSection } from "@/project/outline-store";
 import { useActivePage } from "./active-page";
 import { BlockMiniBar } from "./BlockMiniBar";
 import { CanvasMenu } from "./CanvasMenu";
+import { DeleteUsedDialog } from "./DeleteUsedDialog";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
@@ -237,6 +238,7 @@ export function PageCanvas({
     frameType: "schema",
     sheetType: "schema",
     sheetHover: null,
+    deleteUsed: null,
     selection: null,
     zoom: 1,
     editing: null,
@@ -562,8 +564,17 @@ export function PageCanvas({
             onDelete={() => editorRef.current?.deleteSelection()}
             onAddZone={() => editorRef.current?.addZone()}
             onAddLanes={() => editorRef.current?.addLanes()}
+            onDuplicateAsRef={() => editorRef.current?.duplicateAsRef()}
           />
         </ContextMenu>
+
+        {state.deleteUsed && (
+          <DeleteUsedDialog
+            ask={state.deleteUsed}
+            onDelete={(mode) => editorRef.current?.deleteSelection(mode)}
+            onCancel={() => editorRef.current?.cancelDelete()}
+          />
+        )}
 
         {pasted && !locked && (
           <DiagramPasteBar
@@ -958,6 +969,18 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addCallout(state.selection.ids[0] as string)
                       : undefined,
+                }
+              : undefined
+          }
+          refBlock={
+            state.selection?.isRef && state.selection.ids.length === 1
+              ? {
+                  block: state.selection.ref,
+                  onShow: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
+                  onUnlink: () => editorRef.current?.unlinkRef(),
                 }
               : undefined
           }

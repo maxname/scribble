@@ -89,6 +89,8 @@ export interface ShapeNode extends Box {
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).
   link?: SheetLink;
+  // Blocks: the block they stand for — its name, form and icons (refs.ts).
+  ref?: string;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
   // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).

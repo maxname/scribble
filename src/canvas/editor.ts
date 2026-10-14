@@ -163,6 +163,14 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
+import {
+  canRefer,
+  localCopy,
+  type Referrer,
+  referrerLabel,
+  referrersOf,
+  resolveRefs,
+} from "./refs";
 import { type DrawOptions, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
@@ -312,6 +320,12 @@ export interface Selection {
   // The topmost selected block's replicas and badges.
   meta: { replicas: Replicas | null; badges: BlockBadges | null } | null;
   attachedTo: { id: string; name: string } | null;
+  // The topmost selected block stands for another one (refs.ts): that block,
+  // or null when it is gone.
+  ref: { id: string; name: string } | null;
+  isRef: boolean;
+  // The selection has blocks that can be duplicated as references.
+  canRefer: boolean;
 }
 
 export interface EditorState {
@@ -334,6 +348,9 @@ export interface EditorState {
   editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
   canUndo: boolean;
   canRedo: boolean;
+  // Deleting blocks or sheets other frames refer to: what refers to them,
+  // waiting for «только со схемы» / «везде» / cancel.
+  deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
 }
 
 export interface EditorOptions {
@@ -1552,14 +1569,40 @@ export class CanvasEditor {
     this.emit();
   }
 
-  deleteSelection(): void {
+  // Deleting what other frames refer to asks first (`deleteUsed`):
+  // «local» makes the references local copies and leaves links to deleted
+  // sheets broken, «everywhere» deletes the references too and drops the
+  // links.
+  deleteSelection(mode?: "local" | "everywhere"): void {
     if (this.selectedIds.length === 0 || this.locked) {
       return;
     }
-    this.history?.step();
     // A frame goes with everything in it.
     const deleted = new Set(this.withContent(this.selectedIds, true).map((node) => node.id));
+    const referrers = referrersOf(this.nodes, this.tree, deleted, this.pageId || null);
+    if (referrers.length > 0 && !mode) {
+      this.deleteUsed = {
+        names: outermost(this.tree, this.selectedIds).flatMap((id) => {
+          const node = this.nodes.find((candidate) => candidate.id === id);
+          return node ? [layerName(node)] : [];
+        }),
+        referrers,
+      };
+      this.emit();
+      return;
+    }
+    this.deleteUsed = null;
+    this.history?.step();
     this.doc.transact(() => {
+      for (const referrer of referrers) {
+        const target = this.nodes.find((node) => node.id === referrer.target);
+        if (referrer.kind === "ref") {
+          if (mode === "everywhere") deleted.add(referrer.id);
+          else if (target) writeNodeFields(this.doc, referrer.id, localCopy(target));
+        } else if (mode === "everywhere") {
+          writeNodeFields(this.doc, referrer.id, { link: null });
+        }
+      }
       // Lines attached to a deleted shape go with it.
       for (const line of linesBoundTo(this.nodes, deleted)) {
         deleted.add(line.id);
@@ -2088,6 +2131,51 @@ export class CanvasEditor {
     if (patch.target === null) delete next.target;
     this.history?.step(`callout:${Object.keys(patch).join(",")}`);
     updateNode(this.doc, node.id, { callout: next });
+  }
+
+  // --- references ---
+
+  private deleteUsed: { names: string[]; referrers: Referrer[] } | null = null;
+
+  cancelDelete(): void {
+    this.deleteUsed = null;
+    this.emit();
+  }
+
+  // «Дублировать как ссылку»: beside each selected block, a block that
+  // shows its name, form and icons (and follows them).
+  duplicateAsRef(): void {
+    if (this.locked) return;
+    const blocks = this.selectedNodes().filter(
+      (node): node is StyledNode & ShapeNode => node.type !== "line" && canRefer(node) && !node.ref,
+    );
+    if (blocks.length === 0) return;
+    this.history?.step();
+    const ids = blocks.map((block) => {
+      const parent = this.tree.parent.get(block.id);
+      return addNode(this.doc, {
+        type: block.type,
+        ...(block.kind && { kind: block.kind }),
+        ...snapPoint({ x: block.x + block.width + 64, y: block.y }),
+        width: block.width,
+        height: block.height,
+        ...(parent && { parent }),
+        ref: block.id,
+        style: block.style,
+        text: block.text,
+      });
+    });
+    this.selectedIds = ids;
+    this.render();
+    this.emit();
+  }
+
+  // «Отвязать от блока»: the selected reference keeps what it shows, as its own.
+  unlinkRef(): void {
+    const node = this.selectedNode();
+    if (!node || node.type === "line" || !node.ref || this.locked) return;
+    this.history?.step();
+    writeNodeFields(this.doc, node.id, localCopy(node));
   }
 
   // --- swimlanes ---
@@ -3152,7 +3240,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const resolved = resolveConnectors(readNodes(this.doc));
+    const resolved = resolveConnectors(resolveRefs(readNodes(this.doc)));
     this.tree = frameTree(resolved);
     // Drawing order: each frame's content right after it (hit tests go
     // backwards through it).
@@ -3209,6 +3297,17 @@ export class CanvasEditor {
       frameType: this.frameType,
       sheetType: this.sheetType(),
       sheetHover: this.sheetHover,
+      deleteUsed: this.deleteUsed && {
+        names: this.deleteUsed.names,
+        referrers: this.deleteUsed.referrers.map((referrer) => ({
+          id: referrer.id,
+          label: referrerLabel(
+            referrer,
+            this.nodes.find((node) => node.id === referrer.id)?.type === "line",
+          ),
+        })),
+        refs: this.deleteUsed.referrers.filter((referrer) => referrer.kind === "ref").length,
+      },
       selection: top
         ? {
             ids: nodes.map((node) => node.id),
@@ -3299,6 +3398,17 @@ export class CanvasEditor {
                 (node) => node.type === "legend" && this.tree.parent.get(node.id) === top.id,
               ),
             attachedTo: top.type === "sticker" ? this.stickerTarget(top.id) : null,
+            ref:
+              top.type !== "line" && top.ref
+                ? (() => {
+                    const block = this.nodes.find((node) => node.id === top.ref);
+                    return block && block.type !== "line" && !block.ref
+                      ? { id: block.id, name: layerName(block) }
+                      : null;
+                  })()
+                : null,
+            isRef: top.type !== "line" && !!top.ref,
+            canRefer: nodes.some((node) => canRefer(node) && !(node.type !== "line" && node.ref)),
             bent:
               top.type === "line" &&
               (top.style.routing === "orthogonal"
@@ -3618,6 +3728,11 @@ export class CanvasEditor {
       node.type === "zone" ||
       node.type === "lanes"
     ) {
+      return;
+    }
+    // A reference's words are its block's: edit them there.
+    if (node.type !== "line" && node.ref && this.nodes.some((other) => other.id === node.ref)) {
+      this.startEditing(node.ref);
       return;
     }
     this.finishEditing();

@@ -23,6 +23,7 @@ import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
 import { chainOf } from "@/canvas/groups";
 import { type LayerRow, layerRows, pageTree, revealSelection } from "@/canvas/layers";
+import { resolveRefs } from "@/canvas/refs";
 import { ShapeGlyph } from "@/canvas/ShapeGlyph";
 import { IconGroup } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
@@ -56,7 +57,7 @@ function useLayerRows(doc: Y.Doc | null, open: ReadonlySet<string>): LayerRow[] 
       return;
     }
     const update = () => {
-      const nodes = readNodes(doc);
+      const nodes = resolveRefs(readNodes(doc));
       const next = layerRows(nodes, pageTree(nodes), open);
       const key = JSON.stringify(next);
       setRows((current) => (current?.key === key ? current : { rows: next, key }));
@@ -92,7 +93,7 @@ export function LayersList() {
     if (!doc || !pageId || selectedIds.length === 0) {
       return;
     }
-    const nodes = readNodes(doc);
+    const nodes = resolveRefs(readNodes(doc));
     const reveal = revealSelection(nodes, pageTree(nodes), selectedIds);
     const current = useOutline.getState().open[pageId] ?? [];
     if (reveal.open.some((id) => !current.includes(id))) {
@@ -131,7 +132,7 @@ export function LayersList() {
       return;
     }
     // Ids of deleted nodes and groups are dropped along the way.
-    const nodes = readNodes(doc);
+    const nodes = resolveRefs(readNodes(doc));
     const exist = new Set(nodes.flatMap((node) => [node.id, ...chainOf(node).map((g) => g.id)]));
     const kept = openIds.filter((other) => other !== id && exist.has(other));
     setOpen(pageId, open.has(id) ? kept : [...kept, id]);

@@ -20,6 +20,7 @@ import { parseIconLooks } from "./icon-look";
 import { parseLanes } from "./lanes";
 import { parseLegend } from "./legend";
 import { MAX_BENDS } from "./polyline";
+import { parseRef } from "./refs";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
 import { parseLineSheetLink, parseSheetLink } from "./sheet-links";
@@ -241,6 +242,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const replicas = type === "frame" ? null : parseReplicas(get("replicas"));
     const step = parseStep(get("step"));
     const sheetLink = parseSheetLink(get("link"));
+    const ref = parseRef(get("ref"));
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
@@ -291,6 +293,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(replicas && { replicas }),
       ...(step && type !== "frame" && { step }),
       ...(sheetLink && type !== "frame" && { link: sheetLink }),
+      ...(ref && ref !== id && type !== "frame" && { ref }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&
