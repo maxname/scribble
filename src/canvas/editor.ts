@@ -5488,8 +5488,10 @@ export class CanvasEditor {
     const interaction = this.interaction;
     this.preview.root.visible = interaction.kind === "draw";
     if (interaction.kind === "draw") {
-      // Resolved like a real node, so attached ends and routes show while drawing.
-      const draft = resolveConnectors([...this.nodes, this.draftNode(interaction)]).at(-1);
+      // Resolved like a real node, so attached ends and routes show while
+      // drawing (only lines change by it).
+      const node = this.draftNode(interaction);
+      const draft = node.type === "line" ? resolveConnectors([...this.nodes, node]).at(-1) : node;
       if (draft) {
         this.preview.draw(draft, false, { alpha: 0.6 });
       }
