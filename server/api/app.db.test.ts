@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "../auth.ts";
+import { MAX_PAGES } from "../db/pages.ts";
 import { createTestDatabase, type TestDatabase } from "../db/testing.ts";
 import { createApp } from "./app.ts";
 import { createPgStore } from "./store.ts";
@@ -154,5 +155,18 @@ describe("REST API with Postgres", () => {
     expect((await call("editor", "DELETE", base)).status).toBe(403);
     expect((await call("owner", "DELETE", base)).status).toBe(204);
     expect((await call("owner", "GET", base)).status).toBe(404);
+  });
+
+  it("turns away a page past the project's limit with page_limit", async () => {
+    const call = api();
+    const created = await call("owner", "POST", "/api/projects", { name: "Full" });
+    const pid: string = created.body.id;
+    await pool.query(
+      `insert into pages (project_id, name, position, created_by)
+       select $1, 'P' || n, n, $2 from generate_series(1, $3::int - 1) n`,
+      [pid, users.owner?.id, MAX_PAGES],
+    );
+    const refused = await call("owner", "POST", `/api/projects/${pid}/pages`, { name: "More" });
+    expect(refused).toMatchObject({ status: 409, body: { error: { code: "page_limit" } } });
   });
 });

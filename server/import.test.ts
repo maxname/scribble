@@ -5,6 +5,7 @@ import {
   MAX_PAGE_FILE_BYTES,
   MAX_UNPACKED_BYTES,
 } from "../shared/project-file.ts";
+import { MAX_PAGES } from "./db/pages.ts";
 import { buildProjectFile } from "./export.ts";
 import { readProjectFile, unpackProjectFile } from "./import.ts";
 
@@ -161,6 +162,20 @@ describe("readProjectFile", () => {
       "pages/1.json": EMPTY_PAGE,
     });
     expect(() => readProjectFile(declare(zip, "pages/1.json", 1024))).toThrow(
+      expect.objectContaining({ code: "bad_file" }),
+    );
+  });
+
+  it("refuses a file with more pages than a project may hold", () => {
+    const files = (count: number) =>
+      Array.from({ length: count }, (_, index) => `pages/${index + 1}.json`);
+    const zip = (count: number) =>
+      zipSync({
+        "manifest.json": manifest(files(count)),
+        ...Object.fromEntries(files(count).map((file) => [file, EMPTY_PAGE])),
+      });
+    expect(readProjectFile(zip(MAX_PAGES)).pages).toHaveLength(MAX_PAGES);
+    expect(() => readProjectFile(zip(MAX_PAGES + 1))).toThrow(
       expect.objectContaining({ code: "bad_file" }),
     );
   });

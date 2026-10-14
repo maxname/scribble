@@ -122,6 +122,12 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains the page limit", () => {
+    expect(localizeApiError(409, "page_limit", "a project can have at most 200 pages")).toBe(
+      "В проекте уже 200 страниц — больше нельзя. Удалите ненужные, чтобы добавить новую.",
+    );
+  });
+
   it("names what was not found", () => {
     expect(localizeApiError(404, "not_found", "page not found")).toBe("Страница не найдена.");
     expect(localizeApiError(404, "not_found", "route not found")).toBe("Не найдено.");

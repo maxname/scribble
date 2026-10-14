@@ -205,7 +205,9 @@ export function ImportDialog({
         controller.signal,
       );
       if (!last || !("project" in last)) {
-        setState({ step: "error", file, message: BROKEN });
+        // A page too large to store is found only while importing.
+        const tooLarge = !!last && "error" in last && last.error.code === "unpacked_too_large";
+        setState({ step: "error", file, message: tooLarge ? UNPACKED_TOO_LARGE : BROKEN });
         return;
       }
       await queryClient.invalidateQueries({ queryKey: ["projects"], exact: true });

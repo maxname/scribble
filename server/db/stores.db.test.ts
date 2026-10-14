@@ -20,7 +20,15 @@ import { createComponent, deleteComponent, listComponents, renameComponent } fro
 import { StoreError } from "./errors.ts";
 import { ImportCancelled, importProject } from "./import.ts";
 import { changeMember, getProjectRole, listMembers } from "./members.ts";
-import { createPage, deletePage, getPage, listPages, renamePage, reorderPages } from "./pages.ts";
+import {
+  createPage,
+  deletePage,
+  getPage,
+  listPages,
+  MAX_PAGES,
+  renamePage,
+  reorderPages,
+} from "./pages.ts";
 import { createPreset, deletePreset, listPresets, MAX_PRESETS } from "./presets.ts";
 import {
   createProject,
@@ -281,6 +289,27 @@ describe("pages", () => {
     );
   });
 
+  it("refuses a page past the project's limit until one is deleted", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    // The first page is there; the rest up to the limit directly.
+    await pool.query(
+      `insert into pages (project_id, name, position, created_by)
+       select $1, 'P' || n, n, $2 from generate_series(1, $3::int - 1) n`,
+      [project.id, owner.id, MAX_PAGES],
+    );
+
+    await expectStoreError(createPage(pool, project.id, "One too many", owner.id), "page_limit");
+    const pages = await listPages(pool, project.id);
+    expect(pages).toHaveLength(MAX_PAGES);
+
+    await deletePage(pool, project.id, pages[1]?.id as string);
+    await expect(createPage(pool, project.id, "Again", owner.id)).resolves.toMatchObject({
+      name: "Again",
+      position: MAX_PAGES,
+    });
+  });
+
   it("deletes a page with its document but keeps the last page", async () => {
     const owner = await newUser();
     const { project, firstPage } = await newProject(owner);
@@ -443,6 +472,23 @@ describe("project import", () => {
     });
     expect(await listPresets(pool, result.projectId)).toEqual([]);
     expect((await listColors(pool, result.projectId)).map((c) => c.color)).toEqual(["#e6eefb"]);
+  });
+
+  it("refuses a page whose document would be over the document limit", async () => {
+    const owner = await newUser();
+    await expect(
+      importProject(
+        pool,
+        owner.id,
+        file(),
+        "Q4",
+        () => {},
+        () => false,
+        { maxDocumentBytes: 100 },
+      ),
+    ).rejects.toMatchObject({ code: "unpacked_too_large" });
+    const { rows } = await pool.query("select 1 from projects where created_by = $1", [owner.id]);
+    expect(rows).toEqual([]);
   });
 
   it("leaves nothing behind when cancelled", async () => {

@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
 import { MAX_PROJECT_FILE_BYTES, projectFileName } from "../../../shared/project-file.ts";
 import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
+import { StoreError } from "../../db/errors.ts";
 import { ImportCancelled } from "../../db/import.ts";
 import { buildProjectFile } from "../../export.ts";
 import { claimImportSlot, unpackProjectFile } from "../../import.ts";
@@ -103,7 +104,10 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
             const project = await store.getProject(result.projectId, user.id);
             await send({ done: true, project, ...result });
           } catch (error) {
-            if (!(error instanceof ImportCancelled)) {
+            if (error instanceof StoreError) {
+              // Expected: e.g. a page too large to store.
+              await send({ error: { code: error.code, message: error.message } });
+            } else if (!(error instanceof ImportCancelled)) {
               console.error("project import failed", error);
               await send({
                 error: { code: "import_failed", message: "the project was not created" },
