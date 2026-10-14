@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { AgentConfig } from "../config.ts";
-import { anthropicContent, createChatStream, LlmError, openaiContent, sseData } from "./llm.ts";
+import {
+  anthropicContent,
+  type ChatUsage,
+  createChatStream,
+  LlmError,
+  openaiContent,
+  sseData,
+} from "./llm.ts";
 
 const body = (...chunks: string[]) =>
   new ReadableStream<Uint8Array>({
@@ -21,6 +28,7 @@ const config = (provider: AgentConfig["provider"]): AgentConfig => ({
   apiKey: "key",
   model: "m",
   baseUrl: "https://llm.test",
+  limits: { perMinute: 0, maxConcurrent: 0, dailyTokens: 0 },
 });
 
 describe("sseData", () => {
@@ -81,6 +89,74 @@ describe("createChatStream", () => {
       { role: "system", content: "S" },
       { role: "user", content: "Q" },
     ]);
+  });
+
+  it("caps the answer's length with both vendors", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(
+        body(
+          url.endsWith("/v1/messages") ? 'data: {"type":"message_stop"}\n\n' : "data: [DONE]\n\n",
+        ),
+      );
+    }) as unknown as typeof fetch;
+    const request = { system: "S", messages: [{ role: "user" as const, text: "Q" }] };
+    await collect(createChatStream(config("openai"), fetchImpl)(request));
+    await collect(createChatStream(config("anthropic"), fetchImpl)(request));
+    // Chat Completions: max_completion_tokens (max_tokens is deprecated and
+    // refused by reasoning models such as gpt-5), with the usage streamed.
+    expect(bodies[0]).toMatchObject({
+      max_completion_tokens: 12_000,
+      stream_options: { include_usage: true },
+    });
+    expect(bodies[0]).not.toHaveProperty("max_tokens");
+    expect(bodies[1]).toMatchObject({ max_tokens: 12_000 });
+  });
+
+  it("reports the tokens used, as each vendor streams them", async () => {
+    const stream = (provider: AgentConfig["provider"], ...events: string[]) => {
+      const fetchImpl = (async () => new Response(body(...events))) as unknown as typeof fetch;
+      const reports: ChatUsage[] = [];
+      const chat = createChatStream(config(provider), fetchImpl);
+      return collect(
+        chat({
+          system: "S",
+          messages: [{ role: "user", text: "Q" }],
+          onUsage: (usage) => reports.push(usage),
+        }),
+      ).then(() => reports.at(-1));
+    };
+    // Anthropic: input (with the cached system prompt) when the message
+    // starts, output (so far) with each message_delta.
+    expect(
+      await stream(
+        "anthropic",
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":1200,"cache_creation_input_tokens":300,"cache_read_input_tokens":500,"output_tokens":1}}}\n\n',
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Да"}}\n\n',
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}\n\n',
+        'data: {"type":"message_stop"}\n\n',
+      ),
+    ).toEqual({ input: 2000, output: 42 });
+    // OpenAI: a last chunk without choices.
+    expect(
+      await stream(
+        "openai",
+        'data: {"choices":[{"delta":{"content":"Да"}}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":900,"completion_tokens":30,"total_tokens":930}}\n\n',
+        "data: [DONE]\n\n",
+      ),
+    ).toEqual({ input: 900, output: 30 });
+    // Cut short: what was reported so far.
+    expect(
+      await stream(
+        "anthropic",
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+      ),
+    ).toEqual({ input: 10, output: 1 });
+    expect(await stream("openai", 'data: {"choices":[{"delta":{"content":"Да"}}]}\n\n')).toBe(
+      undefined,
+    );
   });
 
   it("turns a refusal into an LlmError with the vendor's message", async () => {

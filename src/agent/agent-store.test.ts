@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { ApiClient } from "@/api/client";
+import { type ApiClient, ApiError } from "@/api/client";
 import { addNode, readNodes, updateNodeText } from "@/canvas/doc";
 import {
   type AgentMessage,
   type Applier,
   canRollBack,
   loadedMessages,
-  outcomeOf,
   outgoing,
   pendingAsk,
   registerApplier,
@@ -108,6 +107,50 @@ describe("proposals", () => {
   });
 });
 
+describe("an answer that does not come", () => {
+  const ask = (api: ApiClient, pageId: string) =>
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: false });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("says which limit the server hit and when to ask again", async () => {
+    const api = {
+      postLines: async () => {
+        throw new ApiError(429, "agent_rate_limited", "too many", undefined, {
+          retryAfter: 30,
+          limit: 10,
+        });
+      },
+      put: async () => ({ revision: 1 }),
+    } as unknown as ApiClient;
+    ask(api, "limited-page");
+    await settle();
+    expect(lastAnswer("limited-page")).toMatchObject({
+      streaming: false,
+      error: "Слишком много вопросов агенту: не больше 10 в минуту. Спросите снова через 30 с.",
+    });
+  });
+
+  it("says when the server stopped an answer that took too long", async () => {
+    let onLine: (line: unknown) => void = () => {};
+    const api = {
+      postLines: async (_path: string, _body: unknown, callback: (line: unknown) => void) => {
+        onLine = callback;
+        onLine({ delta: "Сначала" });
+        onLine({ error: { code: "agent_timeout", message: "the answer took too long" } });
+      },
+      put: async () => ({ revision: 1 }),
+    } as unknown as ApiClient;
+    ask(api, "timeout-page");
+    await settle();
+    expect(lastAnswer("timeout-page")).toMatchObject({
+      text: "Сначала",
+      error: "Агент отвечал дольше 5 минут, ответ остановлен. Попробуйте разбить вопрос на части.",
+    });
+  });
+});
+
 describe("upstreamMessage", () => {
   it("explains the common refusals", () => {
     expect(upstreamMessage(400, "Your credit balance is too low")).toMatch(/средства/);
@@ -199,38 +242,6 @@ describe("attachments and saving", () => {
       "3a.png",
       "3b.png",
     ]);
-  });
-});
-
-describe("outcomeOf", () => {
-  const edits = (n: number) => ({
-    edits: Array.from({ length: n }, (_, i) => ({ op: "delete" as const, id: `n${i}` })),
-    ids: {},
-    skipped: 0,
-  });
-  it("tells edits, a plain answer and a rollback apart", () => {
-    expect(outcomeOf([{ id: "1", role: "assistant", text: "Ответ" }])).toEqual({
-      outcome: "answer",
-      edits: 0,
-    });
-    expect(
-      outcomeOf([
-        { id: "1", role: "assistant", text: "", proposal: edits(6), decision: "applied" },
-        {
-          id: "2",
-          role: "assistant",
-          text: "",
-          proposal: edits(3),
-          decision: "partial",
-          rolledBack: [0],
-        },
-      ]),
-    ).toEqual({ outcome: "edits", edits: 8 });
-    expect(
-      outcomeOf([
-        { id: "1", role: "assistant", text: "", proposal: edits(2), decision: "rolledback" },
-      ]),
-    ).toEqual({ outcome: "rolledback", edits: 0 });
   });
 });
 
@@ -501,5 +512,129 @@ describe("edits while the page is not on the canvas", () => {
       decision: "dropped",
       error: "Правки не применены: у вас только просмотр.",
     });
+  });
+});
+
+describe("saving a conversation others continue", () => {
+  const PID = "shared-project";
+  const conversation = `/projects/${PID}/agent/conversations/c1`;
+  const proposal: Proposal = { edits: [{ op: "delete", id: "n0" }], ids: {}, skipped: 0 };
+  const said = (id: string, role: "user" | "assistant", text: string, more = {}) => ({
+    id,
+    role,
+    text,
+    ...more,
+  });
+  type Saved = { id: string; text: string; decision?: string };
+
+  // The server: one stored conversation, saves checked against its revision
+  // (stored as sent: the merging is the server's own business).
+  function server(content: unknown[], revision: number) {
+    const stored = { content, revision };
+    const puts: { revision: number; messages: Saved[] }[] = [];
+    let onLine: (line: unknown) => void = () => {};
+    let finish: () => void = () => {};
+    const api = {
+      get: async (path: string) => {
+        expect(path).toBe(conversation);
+        return structuredClone(stored);
+      },
+      put: async (_path: string, body: { revision: number; messages: Saved[] }) => {
+        puts.push(structuredClone(body));
+        if (body.revision !== stored.revision) {
+          throw new ApiError(409, "conversation_conflict", "conflict");
+        }
+        stored.content = body.messages;
+        stored.revision++;
+        return { revision: stored.revision };
+      },
+      postLines: (_path: string, _body: unknown, callback: (line: unknown) => void) => {
+        onLine = callback;
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    };
+    const answer = async (text: string) => {
+      onLine({ delta: text });
+      finish();
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { api, client: api as unknown as ApiClient, stored, puts, answer };
+  }
+
+  const before = [
+    said("q0", "user", "Удали n0", { author: { id: "oleg", name: "Олег" }, at: 1 }),
+    said("a0", "assistant", "Удалил.", { proposal, decision: "applied" }),
+  ];
+  const ask = (api: ApiClient, pageId: string, text: string) =>
+    useAgent.getState().ask({ api, projectId: PID, pageId, text, selection: [], canEdit: false });
+
+  it("saves on the revision it read, then on the one it saved", async () => {
+    const pageId = "shared-page-1";
+    const { client, puts, answer } = server(before, 3);
+    expect(await useAgent.getState().open({ api: client, projectId: PID, pageId, id: "c1" })).toBe(
+      true,
+    );
+    ask(client, pageId, "Что ещё?");
+    await answer("Всё.");
+    ask(client, pageId, "Точно?");
+    await answer("Да.");
+    expect(puts.map((put) => put.revision)).toEqual([3, 4]);
+  });
+
+  it("puts its own changes on top of what others saved meanwhile, and saves once more", async () => {
+    const pageId = "shared-page-2";
+    const { client, stored, puts, answer } = server(before, 3);
+    await useAgent.getState().open({ api: client, projectId: PID, pageId, id: "c1" });
+    // Meanwhile another member rolled the edits back and asked something.
+    stored.content = [
+      before[0],
+      { ...before[1], decision: "rolledback", rolledBack: [0], rollback: { by: "Вера", at: "x" } },
+      said("q1", "user", "А так?", { author: { id: "vera", name: "Вера" }, at: 2 }),
+      said("a1", "assistant", "Так тоже.", { author: { id: "vera", name: "Вера" } }),
+    ];
+    stored.revision = 4;
+    ask(client, pageId, "Что ещё?");
+    await answer("Всё.");
+    expect(puts.map((put) => put.revision)).toEqual([3, 4]);
+    const retried = puts[1]?.messages ?? [];
+    // Theirs as they saved them (not this tab's stale copies), then this tab's.
+    expect(retried.map((message) => message.text)).toEqual([
+      "Удали n0",
+      "Удалил.",
+      "А так?",
+      "Так тоже.",
+      "Что ещё?",
+      "Всё.",
+    ]);
+    expect(retried[1]?.decision).toBe("rolledback");
+    // The tab shows the conversation as saved, and the next save builds on it.
+    const shown = useAgent.getState().conversations[pageId] ?? [];
+    expect(shown.map((message) => message.text)).toEqual(retried.map((message) => message.text));
+    expect(shown[1]?.decision).toBe("rolledback");
+    ask(client, pageId, "Ещё?");
+    await answer("Нет.");
+    expect(puts.map((put) => put.revision)).toEqual([3, 4, 5]);
+  });
+
+  it("gives up quietly when the retry conflicts too", async () => {
+    const pageId = "shared-page-3";
+    const { api, client, stored, puts, answer } = server(before, 3);
+    await useAgent.getState().open({ api: client, projectId: PID, pageId, id: "c1" });
+    // Someone saves before each of this tab's saves.
+    const put = api.put;
+    api.put = async (path, body) => {
+      stored.revision++;
+      return put(path, body);
+    };
+    ask(client, pageId, "?");
+    await answer("!");
+    expect(puts).toHaveLength(2);
+    expect(useAgent.getState().conversations[pageId]?.at(-1)).toMatchObject({
+      text: "!",
+      streaming: false,
+    });
+    expect(useAgent.getState().conversations[pageId]?.at(-1)?.error).toBeUndefined();
   });
 });
