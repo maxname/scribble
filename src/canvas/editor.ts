@@ -219,7 +219,14 @@ import {
   subtractBox,
 } from "./polyline";
 import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
-import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
+import {
+  baselineShift,
+  type DrawOptions,
+  freeUnusedGradients,
+  LABEL_FONTS,
+  labelLayout,
+  NodeView,
+} from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import { deriveScene } from "./scene";
@@ -286,6 +293,7 @@ import {
 } from "./sticker";
 import {
   canvasBackground,
+  colorAlpha,
   DEFAULT_STYLE,
   FONT_STACKS,
   FRAME_STYLE,
@@ -294,13 +302,13 @@ import {
   resolveTextColor,
   type StylePreset,
   toCss,
+  withAlpha,
 } from "./style";
 import { parsePath } from "./svg-path";
 import {
+  blockOrigin,
   ellipsize,
   LINE_HEIGHT,
-  labelBox,
-  labelVerticalAlign,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -5267,6 +5275,8 @@ export class CanvasEditor {
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Текст фигуры");
     textarea.spellcheck = false;
+    // Sized to the words by positionTextarea, not to the default two rows.
+    textarea.rows = 1;
     textarea.value = node.text;
     Object.assign(textarea.style, {
       position: "absolute",
@@ -5480,8 +5490,12 @@ export class CanvasEditor {
     this.emit();
   }
 
-  // Keeps the textarea over the label: same box, font and alignment, scaled
-  // with the zoom, grown to fit its content.
+  // Keeps the editing field over the label, laid out as the canvas lays the
+  // label out (render.ts `labelLayout`): the same box, font, line height and
+  // alignment, scaled with the zoom, its top at the words' top and as tall as
+  // they are (to the fraction) — taller only when the browser wraps them into
+  // more lines. The field paints nothing: a line's label keeps its patch on
+  // the canvas, sized to the words.
   private positionTextarea(): void {
     const textarea = this.textarea;
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
@@ -5511,48 +5525,45 @@ export class CanvasEditor {
     }
     const { style } = node;
     const zoom = this.camera.zoom;
-    const isLine = node.type === "line";
-    // Same placement as the rendered label (render.ts).
-    const box = isLine
-      ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
-    const verticalAlign = isLine ? "middle" : labelVerticalAlign(node, style.verticalAlign);
-    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+    const laid = labelLayout(node);
+    const color =
+      node.type === "line" ? resolveColor(style.textColor, false) : resolveTextColor(style, false);
     Object.assign(textarea.style, {
-      left: `${topLeft.x}px`,
-      width: `${box.width * zoom}px`,
+      left: `${worldToScreen(this.camera, laid.box).x}px`,
+      width: `${laid.box.width * zoom}px`,
       fontFamily: FONT_STACKS[style.fontFamily],
       fontSize: `${style.fontSize * zoom}px`,
-      lineHeight: String(isLine ? LINE_HEIGHT : style.lineHeight),
+      lineHeight: String(style.lineHeight),
       fontWeight: style.bold ? "600" : "400",
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
-      textAlign: isLine ? "center" : style.textAlign,
-      color: toCss(isLine ? resolveColor(style.textColor, false) : resolveTextColor(style, false)),
-      // A line's label edits on a patch of canvas colour, like it renders.
-      background: isLine
-        ? toCss(this.surfaceOf(node, false, canvasBackground(false)))
-        : "transparent",
-      borderRadius: isLine ? `${4 * zoom}px` : "0",
-      height: "auto",
+      textAlign: laid.align,
+      // A plain field fades like the label; formatted text keeps opaque
+      // colours (they would be read back as marks).
+      color:
+        textarea instanceof HTMLTextAreaElement
+          ? withAlpha(toCss(color), colorAlpha(style.textColor))
+          : toCss(color),
+      background: "transparent",
     });
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
     textarea.style.setProperty("--u", `${zoom}px`);
     // The label's space after each paragraph (index.css `.rich-editor`).
     textarea.style.setProperty("--para", `${style.paragraphSpacing * zoom}px`);
-    const height = Math.max(
-      textarea.scrollHeight,
-      style.fontSize * (isLine ? LINE_HEIGHT : style.lineHeight) * zoom,
-    );
-    const boxHeight = box.height * zoom;
-    const offset =
-      verticalAlign === "top"
-        ? 0
-        : verticalAlign === "bottom"
-          ? boxHeight - height
-          : (boxHeight - height) / 2;
+    const laidHeight = laid.height * zoom;
+    textarea.style.height = `${laidHeight}px`;
+    // What the field holds overflows it when the browser wraps the words
+    // into more lines than the canvas: then it grows (scrollHeight is whole
+    // px, so a fraction more is no other line).
+    const height = textarea.scrollHeight > laidHeight + 1 ? textarea.scrollHeight : laidHeight;
+    const origin =
+      height === laidHeight
+        ? laid.origin
+        : blockOrigin(laid.box, laid.width, height / zoom, laid.align, laid.vertical);
     textarea.style.height = `${height}px`;
-    textarea.style.top = `${topLeft.y + offset}px`;
+    // On the label's baseline (the browser centres glyphs by other metrics).
+    const top = worldToScreen(this.camera, origin).y + baselineShift(laid.style, zoom);
+    textarea.style.top = `${top}px`;
   }
 
   private renderPreview(): void {
