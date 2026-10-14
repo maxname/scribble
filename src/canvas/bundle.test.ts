@@ -61,6 +61,17 @@ describe("parseBundle", () => {
 });
 
 describe("bundleRoutes", () => {
+  it("leaves out links whose other block is gone", () => {
+    // Deleted by someone else while a line to it was drawn.
+    const list = [
+      ...nodes("tree").filter((node) => node.id !== "notify"),
+      line("l4", "x", "kafka"),
+    ];
+    const result = bundleRoutes(list, frameTree(list));
+    expect(result.sizes.get("kafka")).toBe(2);
+    expect([...result.lines.keys()].sort()).toEqual(["l1", "l3"]);
+  });
+
   it("runs a tree's trunk to a fork and a branch to each frame", () => {
     const list = nodes("tree");
     const result = bundleRoutes(list, frameTree(list));
