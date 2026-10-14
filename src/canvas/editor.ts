@@ -218,6 +218,7 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
+import { extractCanvas } from "./readback";
 import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
 import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
@@ -2031,14 +2032,19 @@ export class CanvasEditor {
     }
     try {
       const out = exportOutput(scene.bounds, scale);
-      const canvas = this.app.renderer.extract.canvas({
+      // Read back without stalling the page while the GPU draws (readback.ts).
+      const canvas = await extractCanvas(this.app.renderer, {
         target: scene.layer,
         frame: new Rectangle(out.frame.x, out.frame.y, out.frame.width, out.frame.height),
         resolution: out.resolution,
         clearColor: [0, 0, 0, 0], // transparent
         antialias: true,
-      }) as HTMLCanvasElement;
-      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      });
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      // Its pixels freed now, not whenever it is collected.
+      canvas.width = 0;
+      canvas.height = 0;
+      return blob;
     } finally {
       scene.dispose();
     }
