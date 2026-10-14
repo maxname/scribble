@@ -10,6 +10,7 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import type * as Y from "yjs";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { chainOf } from "@/canvas/groups";
@@ -29,19 +30,26 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   line: IconLine,
 };
 
-// Re-renders on every change of the page document (the outline is derived
-// from it on render, not copied).
-function useDocVersion(): number {
-  const doc = useActivePage((state) => state.doc);
-  const [version, setVersion] = useState(0);
+// The outline rows of the page document, derived from it on every change
+// (not copied), but handed on only when they differ: moving a node changes
+// nothing here, so a drag does not re-render the list.
+function useLayerRows(doc: Y.Doc | null, open: ReadonlySet<string>): LayerRow[] | null {
+  const [rows, setRows] = useState<{ rows: LayerRow[]; key: string } | null>(null);
   useEffect(() => {
     if (!doc) {
+      setRows(null);
       return;
     }
-    setVersion((v) => v + 1);
-    return observeNodes(doc, () => setVersion((v) => v + 1));
-  }, [doc]);
-  return version;
+    const update = () => {
+      const nodes = readNodes(doc);
+      const next = layerRows(nodes, pageTree(nodes), open);
+      const key = JSON.stringify(next);
+      setRows((current) => (current?.key === key ? current : { rows: next, key }));
+    };
+    update();
+    return observeNodes(doc, update);
+  }, [doc, open]);
+  return rows?.rows ?? null;
 }
 
 // «Структура страницы»: the open page's nodes by frame, topmost first.
@@ -54,21 +62,13 @@ export function LayersList() {
   const doc = useActivePage((state) => state.doc);
   const editor = useActivePage((state) => state.editor);
   const selectedIds = useActivePage((state) => state.selectedIds);
-  const version = useDocVersion();
   const openIds = useOpenLayers(pageId);
   const setOpen = useOutline((state) => state.setOpen);
   const open = useMemo(() => new Set(openIds), [openIds]);
   const list = useRef<HTMLUListElement>(null);
   const scrollTo = useRef<string | null>(null);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` marks document changes
-  const rows = useMemo(() => {
-    if (!doc) {
-      return null;
-    }
-    const nodes = readNodes(doc);
-    return layerRows(nodes, pageTree(nodes), open);
-  }, [doc, version, open]);
+  const rows = useLayerRows(doc, open);
 
   // A new selection: unfold what holds it (kept unfolded), then scroll to it.
   const selectionKey = selectedIds.join(" ");

@@ -26,11 +26,21 @@ export interface Gap {
 export function lineGaps(nodes: readonly StyledNode[]): Map<string, Gap[]> {
   const lines = nodes.filter((node) => node.type === "line");
   const paths = lines.map((line) => (line.type === "line" ? linePath(line) : []));
+  // Each path's extent: lines whose extents do not meet cannot cross (most
+  // pairs on a big page), so they are skipped before the segment tests.
+  const extents = paths.map((path) => {
+    const xs = path.map((p) => p.x);
+    const ys = path.map((p) => p.y);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
+  });
   const gaps = new Map<string, Gap[]>();
   lines.forEach((lower, i) => {
     const path = paths[i] as Point[];
+    const [x1, y1, x2, y2] = extents[i] as (typeof extents)[number];
     const found: Gap[] = [];
     for (let j = i + 1; j < lines.length; j++) {
+      const [u1, v1, u2, v2] = extents[j] as (typeof extents)[number];
+      if (u1 > x2 || u2 < x1 || v1 > y2 || v2 < y1) continue;
       const upper = lines[j] as StyledNode;
       const clear = upper.style.strokeWidth / 2 + JUMP_CLEAR;
       const half = clear + JUMP_FADE;

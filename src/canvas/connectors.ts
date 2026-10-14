@@ -33,6 +33,7 @@ import {
   type Preferred,
   pathCrosses,
   routeCost,
+  SEARCH_MARGIN,
   type Segment,
 } from "./routing";
 
@@ -447,8 +448,23 @@ function contains(outer: Box, inner: Box): boolean {
   );
 }
 
-// Shapes an orthogonal route goes round: all of them except zones that hold
-// one of its ends (a line from inside a container just crosses its border).
+// Shapes far from both ends play no part (the route search looks no farther,
+// from the stub ends round the inflated boxes), so they are left out.
+const OBSTACLE_REACH = SEARCH_MARGIN + STUB + CLEARANCE;
+
+// Every shape's box, once per resolution (each line looks through them all).
+const shapeBoxes = new WeakMap<ReadonlyMap<string, StyledShape>, [StyledShape, Box][]>();
+function boxesOf(shapes: ReadonlyMap<string, StyledShape>): [StyledShape, Box][] {
+  let boxes = shapeBoxes.get(shapes);
+  if (!boxes) {
+    boxes = [...shapes.values()].map((shape) => [shape, nodeBounds(shape)]);
+    shapeBoxes.set(shapes, boxes);
+  }
+  return boxes;
+}
+
+// Shapes an orthogonal route goes round: all of them near it except zones
+// that hold one of its ends (a line from inside a container just crosses its border).
 function obstaclesFor(
   start: Point,
   end: Point,
@@ -458,9 +474,20 @@ function obstaclesFor(
 ): Box[] {
   const startBox = startShape ? nodeBounds(startShape) : { ...start, width: 0, height: 0 };
   const endBox = endShape ? nodeBounds(endShape) : { ...end, width: 0, height: 0 };
+  const left = Math.min(start.x, end.x) - OBSTACLE_REACH;
+  const right = Math.max(start.x, end.x) + OBSTACLE_REACH;
+  const top = Math.min(start.y, end.y) - OBSTACLE_REACH;
+  const bottom = Math.max(start.y, end.y) + OBSTACLE_REACH;
   const boxes: Box[] = [];
-  for (const shape of shapes.values()) {
-    const box = nodeBounds(shape);
+  for (const [shape, box] of boxesOf(shapes)) {
+    if (
+      box.x >= right ||
+      box.x + box.width <= left ||
+      box.y >= bottom ||
+      box.y + box.height <= top
+    ) {
+      continue;
+    }
     const holdsStart = shape.id !== startShape?.id && contains(box, startBox);
     const holdsEnd = shape.id !== endShape?.id && contains(box, endBox);
     if (!holdsStart && !holdsEnd) {

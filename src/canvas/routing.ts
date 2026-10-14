@@ -23,7 +23,7 @@ export interface Preferred {
   y?: number;
 }
 // Obstacles farther than this from the endpoints' box are ignored.
-const SEARCH_MARGIN = 400;
+export const SEARCH_MARGIN = 400;
 // Safety valve for huge diagrams.
 const MAX_GRID = 160;
 
@@ -322,7 +322,9 @@ export function findRoute(
 
 // Memo for routes: resolving runs on every document change (each drag step).
 const cache = new Map<string, Point[] | null>();
-const CACHE_LIMIT = 1000;
+// Room for every route of a big page (a few per line), so a pass over it
+// does not evict its own routes.
+const CACHE_LIMIT = 8000;
 
 export function findRouteCached(
   from: Point,
@@ -345,12 +347,17 @@ export function findRouteCached(
       Math.max(a.y, b.y) >= y1 &&
       Math.min(a.y, b.y) <= y2,
   );
-  const k = JSON.stringify([from, fromDir, to, toDir, obstacles, nearby, preferred]);
+  // Only the obstacles findRoute looks at: moving a shape far away keeps
+  // the route cached.
+  const near = obstacles.filter(
+    (b) => b.x < x2 && b.x + b.width > x1 && b.y < y2 && b.y + b.height > y1,
+  );
+  const k = JSON.stringify([from, fromDir, to, toDir, near, nearby, preferred]);
   const hit = cache.get(k);
   if (hit !== undefined) {
     return hit;
   }
-  const route = findRoute(from, fromDir, to, toDir, obstacles, nearby, preferred);
+  const route = findRoute(from, fromDir, to, toDir, near, nearby, preferred);
   if (cache.size >= CACHE_LIMIT) {
     cache.delete(cache.keys().next().value as string);
   }

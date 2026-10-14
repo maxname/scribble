@@ -930,12 +930,26 @@ function convexHull(points: readonly Point[]): Point[] {
 // The shape's outer contour, for line ends (anchors on the visible border),
 // hit testing and the shadow: the body itself when it is one path, else the
 // hull round its parts (a server's front, top and side).
+// Asked for on every line end and hit test: kept per kind and box.
+const silhouettes = new Map<string, Point[]>();
+const SILHOUETTE_LIMIT = 4000;
+
 export function shapeSilhouette(kind: ShapeKind, box: Box): Point[] {
+  const key = `${kind}:${box.x}:${box.y}:${box.width}:${box.height}`;
+  const known = silhouettes.get(key);
+  if (known) return known;
   const body = shapeDrawing(kind, box)
     .marks.filter((mark) => mark.body)
     .flatMap((mark) => mark.paths);
-  if (body.length === 1) return (body[0] as Subpath).points;
-  return convexHull(body.flatMap((path) => path.points));
+  const outline =
+    body.length === 1
+      ? (body[0] as Subpath).points
+      : convexHull(body.flatMap((path) => path.points));
+  if (silhouettes.size >= SILHOUETTE_LIMIT) {
+    silhouettes.delete(silhouettes.keys().next().value as string);
+  }
+  silhouettes.set(key, outline);
+  return outline;
 }
 
 // Where the label wraps (before padding): under the picture, or the clear
