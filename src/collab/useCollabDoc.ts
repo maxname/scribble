@@ -1,9 +1,11 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
+import { toast } from "sonner";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { leaveGuard } from "./leave-guard";
+import { collabRefusal, REFUSAL_MESSAGES } from "./refusal";
 import { type SavePill, saveTracker } from "./save-status";
 
 export type CollabStatus = "connecting" | "synced" | "unauthorized" | "disconnected";
@@ -36,7 +38,9 @@ const INITIAL: CollabState = {
 // changes and once their token has expired) and on token sync, which is sent
 // whenever the token is renewed (react-oidc renews it silently a minute
 // before it expires). While my changes are not saved, closing or reloading the
-// tab asks first.
+// tab asks first. When the server refuses a change as too large
+// (refusal.ts), the document is opened anew from the server's copy and a
+// toast says what was lost.
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -53,7 +57,10 @@ export function useCollabDoc(name: string, url: string): CollabState {
   // (waking from sleep before the renewal came back).
   const deniedRef = useRef(false);
   const [state, setState] = useState<CollabState>(INITIAL);
+  // Bumped to open the document anew after a refusal.
+  const [generation, setGeneration] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new `generation` opens the document anew
   useEffect(() => {
     if (!signedIn) {
       return;
@@ -107,6 +114,17 @@ export function useCollabDoc(name: string, url: string): CollabState {
         online("unauthorized");
       },
       onDisconnect: () => online("disconnected"),
+      // A refused change would be sent again with the reconnect's sync and
+      // refused again: this copy is dropped (with the change) instead, and
+      // the server's loaded — before the provider's reconnect timer fires.
+      onClose: ({ event }) => {
+        const refusal = collabRefusal(event.code);
+        if (!refusal || closed) return;
+        closed = true;
+        const { title, description } = REFUSAL_MESSAGES[refusal];
+        toast.error(title, { description });
+        setGeneration((current) => current + 1);
+      },
       onStatus: ({ status }) => {
         if (status === "connecting") {
           online("connecting");
@@ -136,7 +154,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
       doc.destroy();
       setState(INITIAL);
     };
-  }, [signedIn, name, url]);
+  }, [signedIn, name, url, generation]);
 
   // Send renewed tokens to the server so it re-checks access and keeps the
   // connection open until the new token expires (onTokenSync). A document

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { StoreError } from "../db/errors.ts";
 import { buildProjectFile } from "../export.ts";
 import { createApp } from "./app.ts";
 import type { ApiStore } from "./store.ts";
@@ -46,6 +47,16 @@ describe("POST /api/projects/import", () => {
     expect(response.status).toBe(200);
     const lines = (await response.text()).trim().split("\n");
     expect(JSON.parse(lines.at(-1) ?? "")).toMatchObject({ done: true, projectId: PID });
+  });
+
+  it("ends the stream with the reason when a page is too large to store", async () => {
+    const post = setup(async () => {
+      throw new StoreError("unpacked_too_large", "page 1 is larger than 32 MB");
+    });
+    const lines = (await (await post()).text()).trim().split("\n");
+    expect(JSON.parse(lines.at(-1) ?? "")).toEqual({
+      error: { code: "unpacked_too_large", message: "page 1 is larger than 32 MB" },
+    });
   });
 
   it("refuses broken and oversized files before streaming", async () => {

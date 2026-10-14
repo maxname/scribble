@@ -7,7 +7,12 @@ import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
 import { createPgStore } from "./api/store.ts";
 import { createTokenVerifier } from "./auth.ts";
-import { type CollabContext, createCollabHooks, startSessionSweep } from "./collab.ts";
+import {
+  COLLAB_WEBSOCKET_OPTIONS,
+  type CollabContext,
+  createCollabHooks,
+  startSessionSweep,
+} from "./collab.ts";
 import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
@@ -49,16 +54,23 @@ const collabServer = new Server<CollabContext>({
   address: config.host,
   port: config.port,
   stopOnSignals: false, // shutdown below closes both listeners and the pool
+  // Messages over the limit are cut off by the WebSocket server itself;
+  // beforeHandleMessage refuses those and changes that would make a
+  // document too large (shared/collab-limits.ts).
+  websocketOptions: COLLAB_WEBSOCKET_OPTIONS,
   extensions: [
     redis,
     new Database({
       fetch: ({ documentName }) => documents.fetch(documentName),
-      store: ({ documentName, state, document }) =>
-        documents.store(
+      store: ({ documentName, state, document }) => {
+        // The exact size for the document limit; big ones are logged.
+        collab.documentStored(document, documentName, state.byteLength);
+        return documents.store(
           documentName,
           state,
           documentName.startsWith("page:") ? documentPreview(document) : undefined,
-        ),
+        );
+      },
     }),
   ],
   onAuthenticate: collab.onAuthenticate,

@@ -4,6 +4,7 @@ export type StoreErrorCode =
   | "not_member"
   | "last_owner"
   | "last_page"
+  | "page_limit"
   | "order_mismatch"
   | "email_taken"
   | "preset_limit"
