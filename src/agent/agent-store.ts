@@ -465,6 +465,8 @@ const savePath = ({ projectId, pageId }: Where, id: string) =>
 const revisions = new Map<string, number>();
 const synced = new Map<string, ReadonlyMap<string, string>>();
 const saving = new Map<string, Promise<void>>();
+// Whether this tab keeps a conversation's revision and saved messages (tests).
+export const keepsConversation = (id: string) => revisions.has(id) || synced.has(id);
 const asSaved = (messages: readonly AgentMessage[]): ReadonlyMap<string, string> =>
   new Map(savedMessages(messages).map((message) => [message.id, JSON.stringify(message)]));
 
@@ -702,6 +704,19 @@ export const useAgent = create<AgentState>()((set, get) => {
     });
   };
 
+  // A conversation's revision and messages as saved are kept while it is a
+  // page's, an answer works on it or a save of it is on the way (a 409 then
+  // still puts this tab's changes on top); then they go: opened again, it is
+  // read anew.
+  const forget = (id: string | undefined) => {
+    if (!id || saving.has(id) || Object.values(get().conversationIds).includes(id)) return;
+    for (const answers of working.values()) {
+      for (const answer of answers) if (answer.conversation === id) return;
+    }
+    revisions.delete(id);
+    synced.delete(id);
+  };
+
   // Saves conversation `id` (quietly: a failed save only costs history).
   const saveAs = (pageId: string, where: Where, id: string, messages: AgentMessage[]) => {
     if (messages.length === 0) return;
@@ -710,7 +725,9 @@ export const useAgent = create<AgentState>()((set, get) => {
       .catch(() => {});
     saving.set(id, queued);
     void queued.finally(() => {
-      if (saving.get(id) === queued) saving.delete(id);
+      if (saving.get(id) !== queued) return;
+      saving.delete(id);
+      forget(id);
     });
   };
 
@@ -876,6 +893,7 @@ export const useAgent = create<AgentState>()((set, get) => {
           working.get(pageId)?.delete(self);
           finished = true;
           finish();
+          forget(conversation);
         },
       });
       const self: Working = {
@@ -1051,11 +1069,13 @@ export const useAgent = create<AgentState>()((set, get) => {
       get().stop(pageId);
       restored.add(pageId);
       forgetRecords(get().conversations[pageId]);
+      const replaced = get().conversationIds[pageId];
       set((state) => {
         const { [pageId]: _, ...rest } = state.conversations;
         const { [pageId]: __, ...ids } = state.conversationIds;
         return { conversations: rest, conversationIds: ids };
       });
+      forget(replaced);
     },
     open: async (where) => {
       const { pageId, id } = where;
@@ -1075,10 +1095,12 @@ export const useAgent = create<AgentState>()((set, get) => {
         const messages = loadedMessages(found.content);
         revisions.set(id, found.revision ?? 0);
         synced.set(id, asSaved(messages));
+        const replaced = get().conversationIds[pageId];
         set((state) => ({
           conversations: { ...state.conversations, [pageId]: messages },
           conversationIds: { ...state.conversationIds, [pageId]: id },
         }));
+        forget(replaced);
         return true;
       } catch {
         return false;

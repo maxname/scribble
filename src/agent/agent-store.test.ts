@@ -7,6 +7,7 @@ import {
   type AgentMessage,
   type Applier,
   canRollBack,
+  keepsConversation,
   loadedMessages,
   outgoing,
   pendingAsk,
@@ -829,7 +830,6 @@ describe("a new conversation while the agent works", () => {
 
 describe("saving a conversation others continue", () => {
   const PID = "shared-project";
-  const conversation = `/projects/${PID}/agent/conversations/c1`;
   const proposal: Proposal = { edits: [{ op: "delete", id: "n0" }], ids: {}, skipped: 0 };
   const said = (id: string, role: "user" | "assistant", text: string, more = {}) => ({
     id,
@@ -839,16 +839,16 @@ describe("saving a conversation others continue", () => {
   });
   type Saved = { id: string; text: string; decision?: string };
 
-  // The server: one stored conversation, saves checked against its revision
-  // (stored as sent: the merging is the server's own business).
-  function server(content: unknown[], revision: number) {
+  // The server: one stored conversation (`id`), saves checked against its
+  // revision (stored as sent: the merging is the server's own business).
+  function server(content: unknown[], revision: number, id = "c1") {
     const stored = { content, revision };
     const puts: { revision: number; messages: Saved[] }[] = [];
     let onLine: (line: unknown) => void = () => {};
     let finish: () => void = () => {};
     const api = {
       get: async (path: string) => {
-        expect(path).toBe(conversation);
+        expect(path).toBe(`/projects/${PID}/agent/conversations/${id}`);
         return structuredClone(stored);
       },
       put: async (_path: string, body: { revision: number; messages: Saved[] }) => {
@@ -948,5 +948,51 @@ describe("saving a conversation others continue", () => {
       streaming: false,
     });
     expect(useAgent.getState().conversations[pageId]?.at(-1)?.error).toBeUndefined();
+  });
+
+  it("keeps only the page's conversation, and those being saved, to put its changes on top", async () => {
+    const pageId = "shared-page-4";
+    const long = "x".repeat(10_000);
+    const content = Array.from({ length: 10 }, (_, i) =>
+      said(`m${i}`, i % 2 ? "assistant" : "user", long),
+    );
+    const reader = { get: async () => ({ content, revision: 1 }) } as unknown as ApiClient;
+    const old = Array.from({ length: 25 }, (_, i) => `old-${i}`);
+    for (const id of old) {
+      await useAgent.getState().open({ api: reader, projectId: PID, pageId, id });
+      expect(keepsConversation(id)).toBe(true);
+    }
+    useAgent.getState().reset(pageId);
+    expect(old.filter(keepsConversation)).toEqual([]);
+
+    // A save still on the way when the window starts a new conversation is
+    // put on top of what others saved meanwhile, as it would be otherwise.
+    const { api, client, stored, puts, answer } = server(before, 3, "c4");
+    await useAgent.getState().open({ api: client, projectId: PID, pageId, id: "c4" });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const put = api.put;
+    api.put = async (path, body) => {
+      await gate;
+      return put(path, body);
+    };
+    ask(client, pageId, "Что ещё?");
+    await answer("Всё.");
+    stored.content = [before[0], { ...before[1], decision: "rolledback", rolledBack: [0] }];
+    stored.revision = 4;
+    useAgent.getState().reset(pageId);
+    expect(keepsConversation("c4")).toBe(true);
+    release();
+    for (let i = 0; i < 5; i++) await settle();
+    expect(puts.map((saved) => saved.revision)).toEqual([3, 4]);
+    expect(puts[1]?.messages.map((message) => message.decision)).toEqual([
+      undefined,
+      "rolledback",
+      undefined,
+      undefined,
+    ]);
+    expect(keepsConversation("c4")).toBe(false);
   });
 });
