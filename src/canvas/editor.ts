@@ -932,6 +932,9 @@ export class CanvasEditor {
     document.addEventListener("paste", this.onPaste);
 
     this.resizeObserver.observe(this.host);
+    // Both run after each transaction: observed before the history is made,
+    // the nodes are fresh when it announces a new step.
+    this.stopObserving = observeNodes(this.doc, this.sync);
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
       getSelection: () => this.selectedIds,
@@ -942,7 +945,6 @@ export class CanvasEditor {
         this.emit();
       },
     });
-    this.stopObserving = observeNodes(this.doc, this.sync);
     this.sync();
     this.emit();
 
