@@ -7,6 +7,10 @@ import {
   Text,
   TextStyle,
 } from "pixi.js";
+// Pixi compiles its shader and uniform sync code with `new Function`, which the
+// page's CSP forbids (no 'unsafe-eval', docker/web-config.sh); this swaps in its
+// eval-free versions.
+import "pixi.js/unsafe-eval";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 import { type EditRecord, rollbackEdits } from "@/agent/edits";
