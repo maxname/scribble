@@ -58,6 +58,7 @@ import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
 import { useOutline, useSection } from "@/project/outline-store";
 import { useActivePage } from "./active-page";
+import { BlockMiniBar } from "./BlockMiniBar";
 import { CanvasMenu } from "./CanvasMenu";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
@@ -565,6 +566,19 @@ export function PageCanvas({
             <AgentBubble status={bubble} onOpen={() => openAgent(true)} />
           ))}
 
+        {!locked &&
+          !state.editing &&
+          state.tool === "select" &&
+          editorRef.current &&
+          state.selection?.ids.length === 1 &&
+          state.selection.form && (
+            <BlockMiniBar
+              key={state.selection.ids[0]}
+              editor={editorRef.current}
+              projectId={projectId}
+              selection={state.selection}
+            />
+          )}
         {state.editing?.rich && editorRef.current && (
           <TextToolbar
             key={state.editing.id}

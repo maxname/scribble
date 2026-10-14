@@ -408,7 +408,7 @@ export function IconLibrarySection({
 // The «+» popover of a shape's icons: pick from the project library (search
 // by name; click toggles), find one in Iconify (saved to the library) or
 // upload new images, which are added right away.
-function IconPicker({
+export function IconPicker({
   projectId,
   picked,
   onToggle,

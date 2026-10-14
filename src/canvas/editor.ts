@@ -34,6 +34,7 @@ import {
 import {
   anchorPoint,
   anchorPoints,
+  boxCenter,
   channelFraction,
   type LineEnd,
   linesBoundTo,
@@ -41,6 +42,7 @@ import {
   portGroups,
   portKey,
   resolveConnectors,
+  SIDE_DIRECTION,
   type StyledLine,
   type StyledShape,
   shapeMap,
@@ -122,6 +124,7 @@ import {
   unitGroup,
   unitIds,
 } from "./groups";
+import { type GuideSnap, type GuideTarget, snapToGuides } from "./guides";
 import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
@@ -379,6 +382,18 @@ const FRAME_LABEL_SIZE = 12;
 const FRAME_LABEL_GAP = 4;
 // The type icon before a frame's name (screen px), shown when the frame is
 // at least this wide on screen.
+// How close (screen px) a dragged block's edge or centre must come to a
+// neighbour's to line up with it.
+const GUIDE_REACH = 6;
+// The «+» round a hovered block: their radius, how far out they sit (screen
+// px), and the gap to the block a click adds (world px).
+const PLUS_RADIUS = 10;
+// The pointer id of a line drawn without a press («Связь»).
+const RUBBER_BAND = -1;
+const PLUS_OFFSET = 15;
+const PLUS_GAP = 64;
+// The dashed ghost of where dragged blocks started.
+const GHOST_COLOR = 0xa39a94;
 const FRAME_ICON = 12;
 const FRAME_ICON_GAP = 6;
 const FRAME_ICON_ROOM = 64;
@@ -426,8 +441,14 @@ type Interaction =
       // The frame the moved nodes would be dropped into (null: the page);
       // undefined until the pointer moves.
       target?: string | null;
+      // What the moved blocks lined up with (smart guides), and where they
+      // started from (drawn as a ghost).
+      guides?: GuideSnap | null;
     }
   | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // Pressed a block's «+»: a click continues with a block beside it, a drag
+  // draws a line from that side.
+  | { kind: "plus"; pointerId: number; id: string; side: Side; start: Point }
   // Dragging bend `index` of a line (`original` already contains it when the
   // bend was just pulled out of a segment midpoint).
   | { kind: "bend"; pointerId: number; id: string; index: number; original: LineNode }
@@ -480,6 +501,10 @@ export class CanvasEditor {
   private readonly frameLabelIcons = new Map<string, { icon: Graphics; key: string }>();
   // Behind the name of the frame nodes are being dropped into.
   private readonly frameLabelChip = new Graphics();
+  // Smart guides' chips (names, gap sizes) while dragging.
+  private readonly guideChips = new Container();
+  // «Клик — такой же блок рядом · тяните — связь» by a hovered «+».
+  private readonly plusHint = new Container();
   private readonly sizeChip = new Container();
   private readonly sizeChipBg = new Graphics();
   private readonly sizeChipText = new Text({
@@ -601,10 +626,23 @@ export class CanvasEditor {
     this.sizeChip.addChild(this.sizeChipBg, this.sizeChipText);
     this.groupChip.addChild(this.groupChipBg, this.groupChipText);
     this.groupChip.visible = false;
+    {
+      const text = new Text({
+        text: "Клик — такой же блок рядом · тяните — связь",
+        style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 12, fill: 0xfdfaf8 }),
+      });
+      text.resolution = window.devicePixelRatio || 1;
+      text.position.set(9, (26 - text.height) / 2);
+      const bg = new Graphics().roundRect(0, 0, text.width + 18, 26, 7).fill({ color: 0x28211d });
+      this.plusHint.addChild(bg, text);
+      this.plusHint.visible = false;
+    }
     this.app.stage.addChild(
       this.world,
       this.frameLabels,
       this.overlay,
+      this.guideChips,
+      this.plusHint,
       this.sizeChip,
       this.groupChip,
       this.cursorLayer,
@@ -1183,6 +1221,10 @@ export class CanvasEditor {
 
   private readonly onPointerLeave = (): void => {
     this.publishCursor(null);
+    if (this.plus) {
+      this.plus = null;
+      this.render();
+    }
   };
 
   private readonly renderCursors = (): void => {
@@ -3013,8 +3055,285 @@ export class CanvasEditor {
     return fitted;
   }
 
+  // «Связь» on the block's mini bar: a line from the block follows the
+  // pointer; the next click ends it (on a block: attached to it).
+  connectFrom(id: string): void {
+    const node = this.plusBlock(id);
+    if (!node || this.locked) return;
+    this.finishEditing();
+    this.tool = "line";
+    const start = boxCenter(nodeBounds(node));
+    this.interaction = {
+      kind: "draw",
+      pointerId: RUBBER_BAND,
+      tool: "line",
+      start,
+      current: this.lastPointer ? screenToWorld(this.camera, this.lastPointer) : start,
+      startBinding: { nodeId: node.id, side: null },
+      endBinding: null,
+    };
+    this.render();
+    this.emit();
+  }
+
+  // Something is being dragged (the mini bar keeps out of the way).
+  get busy(): boolean {
+    return this.interaction.kind !== "idle" && this.interaction.kind !== "plus";
+  }
+
+  // --- «+» round a hovered block (17.7) ---
+
+  // The block under the pointer whose «+» are shown, and the «+» under it.
+  private plus: { id: string; side: Side | null } | null = null;
+
+  // Where a block's «+» sit (screen): just outside the middle of each side.
+  private plusPoints(node: StyledNode & ShapeNode): Record<Side, Point> {
+    const b = this.screenBox(nodeBounds(node));
+    return {
+      top: { x: b.x + b.width / 2, y: b.y - PLUS_OFFSET },
+      right: { x: b.x + b.width + PLUS_OFFSET, y: b.y + b.height / 2 },
+      bottom: { x: b.x + b.width / 2, y: b.y + b.height + PLUS_OFFSET },
+      left: { x: b.x - PLUS_OFFSET, y: b.y + b.height / 2 },
+    };
+  }
+
+  private plusBlock(id: string | undefined): (StyledNode & ShapeNode) | null {
+    const node = id ? this.nodes.find((candidate) => candidate.id === id) : undefined;
+    return node &&
+      (node.type === "rect" ||
+        node.type === "ellipse" ||
+        node.type === "triangle" ||
+        node.type === "shape") &&
+      !this.agentLocked(node.id)
+      ? node
+      : null;
+  }
+
+  // The «+» under the pointer (of the block whose «+» are shown).
+  private plusAt(screen: Point): { id: string; side: Side } | null {
+    const node = this.plusBlock(this.plus?.id);
+    if (!node) return null;
+    const points = this.plusPoints(node);
+    const side = SIDES.find(
+      (s) => Math.hypot(points[s].x - screen.x, points[s].y - screen.y) <= PLUS_RADIUS + 2,
+    );
+    return side ? { id: node.id, side } : null;
+  }
+
+  // The «+» follow the block under the pointer (and stay while it is on one
+  // of them); none while editing text or for viewers.
+  private updatePlus(screen: Point): void {
+    let next: { id: string; side: Side | null } | null = null;
+    if (!this.locked && this.tool === "select" && !this.editingId) {
+      const on = this.plusAt(screen);
+      if (on) {
+        next = on;
+      } else {
+        const hit = this.plusBlock(this.nodeAt(screen)?.id);
+        if (hit) next = { id: hit.id, side: null };
+      }
+    }
+    if (JSON.stringify(next) !== JSON.stringify(this.plus)) {
+      this.plus = next;
+      this.render();
+    }
+  }
+
+  private renderPlus(): void {
+    this.plusHint.visible = false;
+    const node = this.plusBlock(this.plus?.id);
+    if (!node || this.interaction.kind !== "idle" || this.editingId) return;
+    if (!this.selectedIds.includes(node.id)) {
+      const b = this.screenBox(nodeBounds(node));
+      this.overlay
+        .roundRect(b.x, b.y, b.width, b.height, 5)
+        .stroke({ width: 1.5, color: this.ring, alpha: 0.55 });
+    }
+    const points = this.plusPoints(node);
+    for (const side of SIDES) {
+      const p = points[side];
+      const on = this.plus?.side === side;
+      this.overlay
+        .circle(p.x, p.y, PLUS_RADIUS)
+        .fill({ color: on ? this.ring : 0xffffff })
+        .stroke({ width: 1.5, color: this.ring });
+      const arm = 4.5;
+      this.overlay
+        .moveTo(p.x - arm, p.y)
+        .lineTo(p.x + arm, p.y)
+        .moveTo(p.x, p.y - arm)
+        .lineTo(p.x, p.y + arm)
+        .stroke({ width: 1.6, color: on ? 0xffffff : this.ring, cap: "round" });
+    }
+    if (this.plus?.side) {
+      const b = this.screenBox(nodeBounds(node));
+      this.plusHint.visible = true;
+      this.plusHint.position.set(Math.round(b.x + b.width + 26), Math.round(b.y - 26));
+    }
+  }
+
+  // A click on a block's «+»: the same block (form, size, style) beside it on
+  // that side — the next free spot —, joined to it by a line, its label
+  // being typed straight away.
+  private continueFrom(id: string, side: Side): void {
+    const node = this.plusBlock(id);
+    if (!node || this.locked) return;
+    const dir = SIDE_DIRECTION[side];
+    const gap = PLUS_GAP;
+    const parent = this.tree.parent.get(node.id) ?? null;
+    let at = {
+      x: node.x + dir.x * (node.width + gap),
+      y: node.y + dir.y * (node.height + gap),
+    };
+    const taken = (box: Box) =>
+      this.nodes.some(
+        (other) =>
+          other.type !== "line" &&
+          other.type !== "frame" &&
+          other.type !== "sticker" &&
+          overlaps(nodeBounds(other), box),
+      );
+    for (let i = 0; i < 8 && taken({ ...at, width: node.width, height: node.height }); i++) {
+      at = {
+        x: at.x + dir.x * (node.width + gap),
+        y: at.y + dir.y * (node.height + gap),
+      };
+    }
+    at = snapPoint(at);
+    const opposite: Record<Side, Side> = {
+      top: "bottom",
+      bottom: "top",
+      left: "right",
+      right: "left",
+    };
+    const newId = crypto.randomUUID();
+    const from = anchorPoint(node, side);
+    this.history?.step();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type: node.type,
+          ...(node.type === "shape" && node.kind && { kind: node.kind }),
+          x: at.x,
+          y: at.y,
+          width: node.width,
+          height: node.height,
+          ...(parent && { parent }),
+          style: node.style,
+          text: "",
+        },
+        newId,
+      );
+      addNode(this.doc, {
+        type: "line",
+        x1: from.x,
+        y1: from.y,
+        x2: at.x,
+        y2: at.y,
+        startBinding: { nodeId: node.id, side },
+        endBinding: { nodeId: newId, side: opposite[side] },
+        style: this.options.defaultStyle,
+        text: "",
+      });
+    });
+    this.plus = null;
+    this.startEditing(newId);
+    this.reveal([newId]);
+  }
+
+  // Smart guides for blocks being moved: what they line up with among the
+  // nodes next to them (the same frame's, and that frame) on screen.
+  private guidesFor(originals: readonly CanvasNode[], raw: Point, grid: Point): GuideSnap | null {
+    const blocks = originals.filter(
+      (node): node is CanvasNode & ShapeNode => node.type !== "line" && node.type !== "sticker",
+    );
+    const box = unionBounds(blocks.map(nodeBounds));
+    const first = blocks[0];
+    if (!box || !first) return null;
+    const moving = new Set(originals.map((node) => node.id));
+    const parent = this.tree.parent.get(first.id) ?? null;
+    const view = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
+    const targets: GuideTarget[] = this.nodes.flatMap((node) =>
+      node.type !== "line" &&
+      node.type !== "sticker" &&
+      !moving.has(node.id) &&
+      ((this.tree.parent.get(node.id) ?? null) === parent || node.id === parent) &&
+      overlaps(nodeBounds(node), view)
+        ? [{ box: nodeBounds(node), name: layerName(node) }]
+        : [],
+    );
+    if (targets.length === 0) return null;
+    return snapToGuides(box, targets, raw, grid, GUIDE_REACH / this.camera.zoom);
+  }
+
+  // While blocks are dragged: where they started (a dashed ghost), dashed
+  // guides through what they line up with, the neighbour's name, and the
+  // even gaps with their size.
+  private renderGuides(): void {
+    for (const child of this.guideChips.removeChildren()) child.destroy();
+    const moving = this.interaction;
+    if (moving.kind !== "move" || !moving.guides) return;
+    const blocks = moving.originals.filter(
+      (node) => node.type !== "line" && node.type !== "sticker",
+    );
+    const ghost = unionBounds(blocks.map(nodeBounds));
+    if (ghost) this.dashScreenBox(ghost, 0, 4, GHOST_COLOR);
+    const chip = (text: string, at: Point) => {
+      const label = new Text({
+        text,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.mono,
+          fontSize: 10,
+          fontWeight: "500",
+          fill: 0xffffff,
+        }),
+      });
+      label.resolution = window.devicePixelRatio || 1;
+      const width = label.width + 10;
+      const bg = new Graphics().roundRect(0, 0, width, 16, 4).fill({ color: this.ring });
+      const holder = new Container();
+      holder.addChild(bg, label);
+      label.position.set(5, (16 - label.height) / 2);
+      holder.position.set(Math.round(at.x - width / 2), Math.round(at.y - 8));
+      this.guideChips.addChild(holder);
+    };
+    for (const line of moving.guides.lines) {
+      const a = worldToScreen(
+        this.camera,
+        line.axis === "x" ? { x: line.at, y: line.from } : { x: line.from, y: line.at },
+      );
+      const b = worldToScreen(
+        this.camera,
+        line.axis === "x" ? { x: line.at, y: line.to } : { x: line.to, y: line.at },
+      );
+      const pad = 16;
+      const from = line.axis === "x" ? { x: a.x, y: a.y - pad } : { x: a.x - pad, y: a.y };
+      const to = line.axis === "x" ? { x: b.x, y: b.y + pad } : { x: b.x + pad, y: b.y };
+      for (const segment of dashSegments({ points: [from, to], closed: false }, [3, 3])) {
+        this.overlay.poly(
+          segment.flatMap((p) => [p.x, p.y]),
+          false,
+        );
+      }
+      this.overlay.stroke({ width: 1, color: this.ring });
+      // The name by the neighbour's end of the line.
+      const end = line.near === "from" ? from : to;
+      const out = line.near === "from" ? -10 : 10;
+      chip(
+        `= ${line.label}`,
+        line.axis === "x" ? { x: end.x, y: end.y + out } : { x: end.x + out, y: end.y },
+      );
+    }
+    for (const gap of moving.guides.gaps) {
+      chip(String(gap.size), worldToScreen(this.camera, gap.at));
+    }
+  }
+
   private renderSelection(): void {
     this.overlay.clear();
+    this.renderGuides();
+    this.renderPlus();
     // While moving: the frame the nodes would be dropped into.
     const moving = this.interaction;
     if (moving.kind === "move" && moving.target) {
@@ -3815,6 +4134,12 @@ export class CanvasEditor {
   private readonly onPointerDown = (event: PointerEvent): void => {
     // A press something else claimed (the sidebar's resize handle reaches a
     // few pixels over the canvas) starts nothing here.
+    // A line following the pointer from a block («Связь»): this click ends it.
+    if (this.interaction.kind === "draw" && this.interaction.pointerId === RUBBER_BAND) {
+      this.interaction.pointerId = event.pointerId;
+      this.onPointerUp(new PointerEvent("pointerup", event));
+      return;
+    }
     if (event.button === 2 || event.defaultPrevented || this.interaction.kind !== "idle") {
       return;
     }
@@ -3836,6 +4161,10 @@ export class CanvasEditor {
       // ⌘/Ctrl+click on a link in a block's text opens it (viewers too).
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
+      return;
+    } else if (!this.locked && this.tool === "select" && this.plusAt(screen)) {
+      const plus = this.plusAt(screen) as { id: string; side: Side };
+      this.interaction = { kind: "plus", pointerId: event.pointerId, ...plus, start: screen };
       return;
     } else if (!this.locked && this.tool === "select" && this.toggleTaskAt(world)) {
       // A click on a task's box in a sticker ticks it.
@@ -4013,12 +4342,36 @@ export class CanvasEditor {
     switch (interaction.kind) {
       case "idle": {
         this.updateCursor(screen);
+        this.updatePlus(screen);
         const found = this.tool === "line" ? this.connectionAt(screen) : null;
         const target = found && this.placeOnSide(found, null, "start").target;
         if (JSON.stringify(target) !== JSON.stringify(this.connectTarget)) {
           this.connectTarget = target;
           this.render();
         }
+        return;
+      }
+      case "plus": {
+        if (Math.hypot(screen.x - interaction.start.x, screen.y - interaction.start.y) < 4) return;
+        // Dragged off the «+»: a line from that side, like the line tool.
+        const node = this.nodes.find((candidate) => candidate.id === interaction.id);
+        if (node?.type === "line" || !node) return;
+        const startBinding = this.placeOnSide(
+          { nodeId: node.id, side: interaction.side, t: 0.5 },
+          null,
+          "start",
+        ).target;
+        this.plus = null;
+        this.interaction = {
+          kind: "draw",
+          pointerId: interaction.pointerId,
+          tool: "line",
+          start: anchorPoint(node, interaction.side),
+          current: world,
+          startBinding,
+          endBinding: null,
+        };
+        this.render();
         return;
       }
       case "pan":
@@ -4039,12 +4392,15 @@ export class CanvasEditor {
         this.render();
         return;
       case "move": {
-        const delta = groupDelta(
-          interaction.grabbed,
-          world.x - interaction.start.x,
-          world.y - interaction.start.y,
-        );
+        const raw = { x: world.x - interaction.start.x, y: world.y - interaction.start.y };
+        let delta = groupDelta(interaction.grabbed, raw.x, raw.y);
+        // Blocks line up with their neighbours (⌥/Alt: the grid only).
+        const guides = event.altKey ? null : this.guidesFor(interaction.originals, raw, delta);
+        if (guides) delta = guides.delta;
+        interaction.guides =
+          guides && (guides.lines.length > 0 || guides.gaps.length > 0) ? guides : null;
         if (delta.x === 0 && delta.y === 0) {
+          this.render();
           return;
         }
         // Where the moved nodes would land: the frame under the pointer.
@@ -4192,6 +4548,11 @@ export class CanvasEditor {
     }
     if (interaction.kind === "move" && interaction.target !== undefined) {
       this.dropInto(interaction.target);
+    }
+    if (interaction.kind === "plus" && event.type === "pointerup") {
+      this.cancelInteraction();
+      this.continueFrom(interaction.id, interaction.side);
+      return;
     }
     if (interaction.kind === "draw" && event.type === "pointerup") {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));

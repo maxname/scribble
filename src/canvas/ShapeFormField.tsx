@@ -11,14 +11,17 @@ import { SHAPE_CATEGORIES, type ShapeId, searchShapes, shapeInfo } from "./shape
 // The panel's «Форма» for blocks: the current form, and a popover with every
 // form by group (the basic ones first). Text, icons, connections and style
 // stay; line ends move to the new outline.
+// `bar`: just the form's outline and a chevron (the block's mini bar).
 export function ShapeFormField({
   value,
   disabled,
   onChange,
+  bar = false,
 }: {
   value: ShapeId;
   disabled: boolean;
   onChange(id: ShapeId): void;
+  bar?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -27,7 +30,7 @@ export function ShapeFormField({
   const matches = searchShapes(query);
   return (
     <div className="flex items-center gap-2">
-      <span className="w-15 shrink-0 text-muted-foreground text-xs">Форма</span>
+      {!bar && <span className="w-15 shrink-0 text-muted-foreground text-xs">Форма</span>}
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -41,25 +44,33 @@ export function ShapeFormField({
               type="button"
               disabled={disabled}
               aria-label={`Форма блока: ${shapeInfo(value).name}`}
+              title={bar ? `Форма: ${shapeInfo(value).name}` : undefined}
               className={cn(
-                "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-input bg-background pr-1.5 pl-2 text-[13px] inset-shadow-field outline-none disabled:opacity-50",
-                open && "border-ring ring-3 ring-ring/18",
+                bar
+                  ? "flex h-7 items-center gap-1.25 rounded-md px-1.75 text-foreground outline-none hover:bg-muted"
+                  : "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-input bg-background pr-1.5 pl-2 text-[13px] inset-shadow-field outline-none disabled:opacity-50",
+                open && (bar ? "bg-muted" : "border-ring ring-3 ring-ring/18"),
               )}
             />
           }
         >
           <ShapeGlyph
             id={value}
-            width={20}
-            height={14}
+            width={bar ? 18 : 20}
+            height={bar ? 11 : 14}
             mono
-            className="text-secondary-foreground"
+            className={bar ? "text-foreground" : "text-secondary-foreground"}
           />
-          <span className="min-w-0 flex-1 truncate text-left">{shapeInfo(value).name}</span>
-          <Icon icon={IconChevronDown} className="size-3.5 text-muted-foreground" />
+          {!bar && (
+            <span className="min-w-0 flex-1 truncate text-left">{shapeInfo(value).name}</span>
+          )}
+          <Icon
+            icon={IconChevronDown}
+            className={cn("text-muted-foreground", bar ? "size-2.5" : "size-3.5")}
+          />
         </PopoverTrigger>
         <PopoverContent
-          side="left"
+          side={bar ? "bottom" : "left"}
           align="start"
           sideOffset={8}
           className="w-68 gap-2 rounded-xl p-3"

@@ -1160,12 +1160,12 @@ function GroupFooter({
 }
 
 // A preset applies when every field it sets matches the style.
-function matchesPreset(style: NodeStyle, preset: StylePreset): boolean {
+export function matchesPreset(style: NodeStyle, preset: StylePreset): boolean {
   const entries = Object.entries(preset.style) as [keyof NodeStyle, unknown][];
   return entries.length > 0 && entries.every(([key, value]) => style[key] === value);
 }
 
-function PresetGrid({
+export function PresetGrid({
   label,
   presets,
   current,
