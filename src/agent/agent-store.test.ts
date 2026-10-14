@@ -1,14 +1,58 @@
 import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import type { ApiClient } from "@/api/client";
+import { readNodes } from "@/canvas/doc";
 import {
   type AgentMessage,
+  type Applier,
   loadedMessages,
   outcomeOf,
   outgoing,
   pendingAsk,
+  registerApplier,
   savedMessages,
   upstreamMessage,
+  useAgent,
 } from "./agent-store";
-import type { Proposal } from "./edits";
+import { type AgentEdit, type Proposal, rollbackEdits, writeEdits } from "./edits";
+
+// A streamed answer under the test's control: `send` hands over a piece,
+// `end` finishes it.
+function streamed() {
+  let onLine: (line: unknown) => void = () => {};
+  let finish: () => void = () => {};
+  const api = {
+    postLines: (_path: string, _body: unknown, callback: (line: unknown) => void) => {
+      onLine = callback;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    },
+    put: async () => ({}),
+  } as unknown as ApiClient;
+  return {
+    api,
+    send: (delta: string) => onLine({ delta }),
+    end: async () => {
+      finish();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
+  };
+}
+
+// The canvas' applier, on a plain document.
+function docApplier(doc: Y.Doc, writes: AgentEdit[] = []): Applier {
+  return {
+    write: (edits, ids, first) => {
+      writes.push(...edits);
+      return writeEdits(doc, edits, ids, {}, first);
+    },
+    rollback: (records) => rollbackEdits(doc, records),
+    show() {},
+  };
+}
+
+const lastAnswer = (pageId: string) => useAgent.getState().conversations[pageId]?.at(-1);
 
 const proposal: Proposal = { edits: [{ op: "delete", id: "a" }], ids: {}, skipped: 0 };
 
@@ -185,5 +229,25 @@ describe("outcomeOf", () => {
         { id: "1", role: "assistant", text: "", proposal: edits(2), decision: "rolledback" },
       ]),
     ).toEqual({ outcome: "rolledback", edits: 0 });
+  });
+});
+
+describe("answers' edits", () => {
+  it("counts only the edits written on the page", async () => {
+    const pageId = "count-page";
+    const doc = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(doc));
+    const { api, send, end } = streamed();
+    useAgent.getState().ask({ api, projectId: "p", pageId, text: "?", selection: [] });
+    send(
+      '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64},' +
+        '{"op":"set","id":"deadbeef","text":"?"},{"op":"set","id":"a","text":"A"}]</edits>',
+    );
+    await end();
+    unmount();
+    const answer = lastAnswer(pageId);
+    expect(answer?.proposal?.edits.map((edit) => edit.op)).toEqual(["add", "set"]);
+    expect(answer?.proposal?.skipped).toBe(1);
+    expect(readNodes(doc).map((node) => node.text)).toEqual(["A"]);
   });
 });

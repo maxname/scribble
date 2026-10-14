@@ -173,7 +173,7 @@ export function ResultCard({
         )}
         {proposal.skipped > 0 && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">
-            Пропущено непонятных правок: {proposal.skipped}
+            Пропущено правок: {proposal.skipped}
           </div>
         )}
         {message.decision === "rolledback" && message.rollback && (

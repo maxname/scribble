@@ -127,6 +127,47 @@ describe("writeProposal", () => {
     expect(readNodes(doc)).toEqual([]);
   });
 
+  it("changes and connects elements added earlier in the same block", () => {
+    const doc = new Y.Doc();
+    const result = writeEdits(
+      doc,
+      [
+        { op: "add", key: "new", type: "rect", x: 0, y: 0, width: 100, height: 100, text: "First" },
+        { op: "set", id: "new", text: "Updated" },
+        { op: "add", key: "two", type: "rect", x: 200, y: 0, width: 100, height: 100 },
+        { op: "connect", key: "l", from: "new", to: "two" },
+      ],
+      { new: "new-id", two: "two-id", l: "line-id" },
+    );
+    expect(byId(doc).get("new-id")?.text).toBe("Updated");
+    expect(byId(doc).get("line-id")).toMatchObject({ endBinding: { nodeId: "two-id" } });
+    expect(result.skipped).toEqual([]);
+    expect(result.records.map((record) => record.index)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("tells which edits it skipped and why; records number the applied ones", () => {
+    const doc = page();
+    const result = writeEdits(
+      doc,
+      [
+        { op: "set", id: "deadbeef", text: "?" },
+        { op: "set", id: A, text: "Nginx 2" },
+        { op: "connect", from: A, to: A },
+        { op: "delete", id: B },
+        { op: "set", id: B, text: "API 2" },
+      ],
+      {},
+      {},
+      5,
+    );
+    expect(result.skipped).toEqual([
+      { index: 0, reason: "missing" },
+      { index: 2, reason: "invalid" },
+      { index: 4, reason: "missing" },
+    ]);
+    expect(result.records.map((record) => record.index)).toEqual([5, 6]);
+  });
+
   it("skips edits whose elements are gone, in one undoable transaction", () => {
     const doc = page();
     const undo = new Y.UndoManager([doc.getMap("nodes"), doc.getArray("order")]);

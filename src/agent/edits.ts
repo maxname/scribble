@@ -8,6 +8,7 @@ import {
   type NewNode,
   NODES,
   ORDER,
+  parseNodeFields,
   readNodes,
   type StyledNode,
   updateNodeRich,
@@ -115,7 +116,8 @@ export interface Proposal {
   // New elements' keys → the ids they get (fixed, so the preview and the
   // applied edits share them).
   ids: Record<string, string>;
-  // Edits that did not validate.
+  // Edits that did not validate or could not be written (their elements
+  // were gone): `edits` are the ones written.
   skipped: number;
 }
 
@@ -169,7 +171,7 @@ export interface NodeSnapshot {
 }
 
 export interface EditRecord {
-  // The edit's position in the answer's edits.
+  // The edit's position in the answer's written edits.
   index: number;
   before: NodeSnapshot[];
 }
@@ -209,20 +211,39 @@ function withDependents(doc: Y.Doc, ids: ReadonlySet<string>): Set<string> {
   return doomed;
 }
 
+// Why an edit was not written: an element it names is not on the page (or
+// was deleted earlier in the answer), its new element's id is taken, or it
+// makes no sense (a line from a block to itself).
+export type SkipReason = "missing" | "taken" | "invalid";
+
+export interface WriteResult {
+  // What was added or changed (to select or outline).
+  touched: string[];
+  // How to undo each written edit.
+  records: EditRecord[];
+  // The edits not written (by their index in `edits`).
+  skipped: { index: number; reason: SkipReason }[];
+}
+
 // Writes edits into a page document (the real one, or a copy), in one
 // transaction; edits whose elements are gone are skipped. `ids` gives new
 // elements' keys their ids (shared by all of an answer's blocks); `first` is
-// the index of the first edit in the answer. Returns what was added or
-// changed (to select or outline) and how to undo each edit.
+// the index the first written edit gets among the answer's written edits.
+// Each edit sees what the ones before it did (a block added, then renamed).
 export function writeEdits(
   doc: Y.Doc,
   edits: readonly AgentEdit[],
   ids: Record<string, string>,
   defaults: Partial<NodeStyle> = {},
   first = 0,
-): { touched: string[]; records: EditRecord[] } {
+): WriteResult {
+  const map = doc.getMap<Y.Map<unknown>>(NODES);
   const nodes = readNodes(doc);
-  const byId = new Map(nodes.map((node) => [node.id, node]));
+  // The node as it is now (earlier edits may have added or changed it).
+  const nodeAt = (id: string) => {
+    const fields = map.get(id);
+    return fields instanceof Y.Map ? parseNodeFields(id, (key) => fields.get(key)) : null;
+  };
   const resolve = resolver(nodes, ids);
   // Boxes of the blocks (existing and added), for line ends and parents.
   const boxes = new Map<string, Box & { frame: boolean }>();
@@ -235,6 +256,7 @@ export function writeEdits(
   const touched = new Set<string>();
   const gone = new Set<string>();
   const records: EditRecord[] = [];
+  const skipped: WriteResult["skipped"] = [];
   const frameOf = (value: string | null | undefined) => {
     const id = value ? resolve(value) : null;
     return id && boxes.get(id)?.frame && !gone.has(id) ? id : null;
@@ -242,171 +264,177 @@ export function writeEdits(
   const record = (index: number, targets: Iterable<string>) =>
     records.push({ index: first + index, before: snapshot(doc, targets) });
 
-  doc.transact(() => {
-    edits.forEach((edit, index) => {
-      if (edit.op === "set") {
-        const id = resolve(edit.id);
-        const node = id ? byId.get(id) : undefined;
-        if (!id || !node || gone.has(id)) return;
-        record(index, [id]);
-        if (node.type !== "line") {
-          const geometry: Record<string, unknown> = {};
-          if (edit.x !== undefined) geometry.x = snap(edit.x);
-          if (edit.y !== undefined) geometry.y = snap(edit.y);
-          if (edit.width !== undefined) geometry.width = Math.max(16, snap(edit.width));
-          if (edit.height !== undefined) geometry.height = Math.max(16, snap(edit.height));
-          if (edit.parent !== undefined) {
-            const parent = frameOf(edit.parent);
-            if (parent !== id) geometry.parent = parent;
-          }
-          writeNodeFields(doc, id, geometry);
-          const box = boxes.get(id);
-          if (box) boxes.set(id, { ...box, ...(geometry as Partial<Box>) });
+  // Writes one edit; returns why it was not written (null: it was).
+  const write = (edit: AgentEdit): SkipReason | null => {
+    const index = records.length;
+    if (edit.op === "set") {
+      const id = resolve(edit.id);
+      const node = id && !gone.has(id) ? nodeAt(id) : null;
+      if (!id || !node) return "missing";
+      record(index, [id]);
+      if (node.type !== "line") {
+        const geometry: Record<string, unknown> = {};
+        if (edit.x !== undefined) geometry.x = snap(edit.x);
+        if (edit.y !== undefined) geometry.y = snap(edit.y);
+        if (edit.width !== undefined) geometry.width = Math.max(16, snap(edit.width));
+        if (edit.height !== undefined) geometry.height = Math.max(16, snap(edit.height));
+        if (edit.parent !== undefined) {
+          const parent = frameOf(edit.parent);
+          if (parent !== id) geometry.parent = parent;
         }
-        if (edit.style) updateNodeStyle(doc, id, edit.style);
-        // A new scenario or outline, keeping what stays the same.
-        if (edit.mermaid !== undefined && node.type === "sequence") {
-          const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
-          const sequence = linkParticipants(parsed.settings, nodes);
-          const laid = layoutSequence(sequence, node);
-          writeNodeFields(doc, id, { sequence, width: laid.width, height: laid.height });
-        }
-        if (edit.outline !== undefined && node.type === "mindmap") {
-          const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
-          const laid = layoutMindmap(mindmap, node);
-          writeNodeFields(doc, id, { mindmap, width: laid.width, height: laid.height });
-        }
-        if (edit.text !== undefined) {
-          const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
-          if (node.rich) updateNodeRich(doc, id, null, words);
-          else writeNodeFields(doc, id, { text: words });
-        }
-        touched.add(id);
-      } else if (edit.op === "add") {
-        const id = ids[edit.key];
-        if (!id || boxes.has(id)) return;
-        const box = {
-          x: snap(edit.x),
-          y: snap(edit.y),
-          width: Math.max(16, snap(edit.width)),
-          height: Math.max(16, snap(edit.height)),
-        };
-        // A sticker: the agent's note on top of the diagram, «Агент» on it.
-        if (edit.type === "sticker") {
-          const target = resolve(edit.attach ?? "");
-          const note: StickerNote = {
-            color: edit.color ?? "yellow",
-            size: "m",
-            agent: true,
-            at: new Date().toISOString(),
-            ...(target && !gone.has(target) && boxes.has(target) && { attached: target }),
-          };
-          record(index, [id]);
-          addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
-          touched.add(id);
-          return;
-        }
-        const parent = frameOf(edit.parent);
-        // A sequence diagram from its Mermaid, a mind map from its outline:
-        // laid out by themselves, so only the corner counts.
-        if (edit.type === "sequence" || edit.type === "mindmap") {
-          const at = { x: box.x, y: box.y };
-          const content =
-            edit.type === "sequence"
-              ? (() => {
-                  const sequence = linkParticipants(
-                    parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
-                      participants: [],
-                      items: [],
-                    }).settings,
-                    nodes,
-                  );
-                  const laid = layoutSequence(sequence, at);
-                  return { sequence, width: laid.width, height: laid.height };
-                })()
-              : (() => {
-                  const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
-                    root: { id: "root", text: "", children: [] },
-                  }).settings;
-                  const laid = layoutMindmap(mindmap, at);
-                  return { mindmap, width: laid.width, height: laid.height };
-                })();
-          record(index, [id]);
-          addNode(
-            doc,
-            {
-              type: edit.type,
-              ...at,
-              ...content,
-              ...(parent && { parent }),
-              text: edit.type === "sequence" ? "Последовательность" : "Карта мыслей",
-            },
-            id,
-          );
-          boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
-          touched.add(id);
-          return;
-        }
-        const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
-        const node: NewNode = {
-          type: edit.type === "shape" && !kind ? "rect" : edit.type,
-          ...box,
-          ...(kind && { kind }),
-          ...(parent && { parent }),
-          ...(edit.type === "frame" &&
-            edit.frameType &&
-            edit.frameType !== "schema" && { frameType: edit.frameType }),
-          text:
-            edit.type === "frame"
-              ? (edit.text ?? "").replace(/\s+/g, " ").trim()
-              : (edit.text ?? ""),
-          // Frames are sheets, like the ones the frame tool draws.
-          style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
+        writeNodeFields(doc, id, geometry);
+        const box = boxes.get(id);
+        if (box) boxes.set(id, { ...box, ...(geometry as Partial<Box>) });
+      }
+      if (edit.style) updateNodeStyle(doc, id, edit.style);
+      // A new scenario or outline, keeping what stays the same.
+      if (edit.mermaid !== undefined && node.type === "sequence") {
+        const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
+        const sequence = linkParticipants(parsed.settings, readNodes(doc));
+        const laid = layoutSequence(sequence, node);
+        writeNodeFields(doc, id, { sequence, width: laid.width, height: laid.height });
+      }
+      if (edit.outline !== undefined && node.type === "mindmap") {
+        const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
+        const laid = layoutMindmap(mindmap, node);
+        writeNodeFields(doc, id, { mindmap, width: laid.width, height: laid.height });
+      }
+      if (edit.text !== undefined) {
+        const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
+        if (node.rich) updateNodeRich(doc, id, null, words);
+        else writeNodeFields(doc, id, { text: words });
+      }
+      touched.add(id);
+    } else if (edit.op === "add") {
+      const id = ids[edit.key];
+      if (!id) return "invalid";
+      if (map.has(id)) return "taken";
+      const box = {
+        x: snap(edit.x),
+        y: snap(edit.y),
+        width: Math.max(16, snap(edit.width)),
+        height: Math.max(16, snap(edit.height)),
+      };
+      // A sticker: the agent's note on top of the diagram, «Агент» on it.
+      if (edit.type === "sticker") {
+        const target = resolve(edit.attach ?? "");
+        const note: StickerNote = {
+          color: edit.color ?? "yellow",
+          size: "m",
+          agent: true,
+          at: new Date().toISOString(),
+          ...(target && !gone.has(target) && boxes.has(target) && { attached: target }),
         };
         record(index, [id]);
-        addNode(doc, node, id);
-        boxes.set(id, { ...box, frame: edit.type === "frame" });
+        addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
         touched.add(id);
-      } else if (edit.op === "connect") {
-        const from = resolve(edit.from);
-        const to = resolve(edit.to);
-        const a = from && !gone.has(from) ? boxes.get(from) : undefined;
-        const b = to && !gone.has(to) ? boxes.get(to) : undefined;
-        const id = edit.key ? ids[edit.key] : crypto.randomUUID();
-        if (!from || !to || !a || !b || from === to || !id || byId.has(id) || touched.has(id)) {
-          return;
-        }
+        return null;
+      }
+      const parent = frameOf(edit.parent);
+      // A sequence diagram from its Mermaid, a mind map from its outline:
+      // laid out by themselves, so only the corner counts.
+      if (edit.type === "sequence" || edit.type === "mindmap") {
+        const at = { x: box.x, y: box.y };
+        const content =
+          edit.type === "sequence"
+            ? (() => {
+                const sequence = linkParticipants(
+                  parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
+                    participants: [],
+                    items: [],
+                  }).settings,
+                  readNodes(doc),
+                );
+                const laid = layoutSequence(sequence, at);
+                return { sequence, width: laid.width, height: laid.height };
+              })()
+            : (() => {
+                const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
+                  root: { id: "root", text: "", children: [] },
+                }).settings;
+                const laid = layoutMindmap(mindmap, at);
+                return { mindmap, width: laid.width, height: laid.height };
+              })();
         record(index, [id]);
         addNode(
           doc,
           {
-            type: "line",
-            x1: a.x + a.width / 2,
-            y1: a.y + a.height / 2,
-            x2: b.x + b.width / 2,
-            y2: b.y + b.height / 2,
-            startBinding: { nodeId: from, side: null },
-            endBinding: { nodeId: to, side: null },
-            text: edit.text ?? "",
-            style: { ...lineStyle, ...edit.style },
+            type: edit.type,
+            ...at,
+            ...content,
+            ...(parent && { parent }),
+            text: edit.type === "sequence" ? "Последовательность" : "Карта мыслей",
           },
           id,
         );
+        boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
         touched.add(id);
-      } else {
-        const id = resolve(edit.id);
-        if (!id || gone.has(id) || !doc.getMap(NODES).has(id)) return;
-        const doomed = withDependents(doc, new Set([id]));
-        record(index, doomed);
-        for (const victim of doomed) {
-          deleteNode(doc, victim);
-          gone.add(victim);
-          boxes.delete(victim);
-        }
+        return null;
       }
+      const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
+      const node: NewNode = {
+        type: edit.type === "shape" && !kind ? "rect" : edit.type,
+        ...box,
+        ...(kind && { kind }),
+        ...(parent && { parent }),
+        ...(edit.type === "frame" &&
+          edit.frameType &&
+          edit.frameType !== "schema" && { frameType: edit.frameType }),
+        text:
+          edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
+        // Frames are sheets, like the ones the frame tool draws.
+        style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
+      };
+      record(index, [id]);
+      addNode(doc, node, id);
+      boxes.set(id, { ...box, frame: edit.type === "frame" });
+      touched.add(id);
+    } else if (edit.op === "connect") {
+      const from = resolve(edit.from);
+      const to = resolve(edit.to);
+      const a = from && !gone.has(from) ? boxes.get(from) : undefined;
+      const b = to && !gone.has(to) ? boxes.get(to) : undefined;
+      const id = edit.key ? ids[edit.key] : crypto.randomUUID();
+      if (!from || !to || !a || !b) return "missing";
+      if (from === to || !id) return "invalid";
+      if (map.has(id)) return "taken";
+      record(index, [id]);
+      addNode(
+        doc,
+        {
+          type: "line",
+          x1: a.x + a.width / 2,
+          y1: a.y + a.height / 2,
+          x2: b.x + b.width / 2,
+          y2: b.y + b.height / 2,
+          startBinding: { nodeId: from, side: null },
+          endBinding: { nodeId: to, side: null },
+          text: edit.text ?? "",
+          style: { ...lineStyle, ...edit.style },
+        },
+        id,
+      );
+      touched.add(id);
+    } else {
+      const id = resolve(edit.id);
+      if (!id || gone.has(id) || !map.has(id)) return "missing";
+      const doomed = withDependents(doc, new Set([id]));
+      record(index, doomed);
+      for (const victim of doomed) {
+        deleteNode(doc, victim);
+        gone.add(victim);
+        boxes.delete(victim);
+      }
+    }
+    return null;
+  };
+  doc.transact(() => {
+    edits.forEach((edit, index) => {
+      const reason = write(edit);
+      if (reason) skipped.push({ index, reason });
     });
   });
-  return { touched: [...touched].filter((id) => !gone.has(id)), records };
+  return { touched: [...touched].filter((id) => !gone.has(id)), records, skipped };
 }
 
 // Undoes edits from their records, newest first, in one transaction.

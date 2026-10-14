@@ -8,7 +8,7 @@ import {
 } from "@shared/schemas";
 import { create } from "zustand";
 import { type ApiClient, ApiError } from "@/api/client";
-import type { AgentEdit, EditRecord, Proposal } from "./edits";
+import type { AgentEdit, EditRecord, Proposal, WriteResult } from "./edits";
 import { restoreProposal } from "./edits";
 import { parseWork } from "./work";
 
@@ -63,7 +63,7 @@ export interface Applier {
     ids: Record<string, string>,
     first: number,
     newStep: boolean,
-  ): { touched: string[]; records: EditRecord[] } | null;
+  ): WriteResult | null;
   rollback(records: readonly EditRecord[]): void;
   show(ids: readonly string[]): void;
 }
@@ -424,7 +424,10 @@ export const useAgent = create<AgentState>()((set, get) => {
             .get(pageId)
             ?.write(block.edits, ids, edits.length, edits.length === 0);
           if (!result) continue;
-          edits.push(...block.edits);
+          // The proposal lists what is on the page; the rest is counted.
+          const missed = new Set(result.skipped.map((skip) => skip.index));
+          edits.push(...block.edits.filter((_, index) => !missed.has(index)));
+          skipped += missed.size;
           for (const id of result.touched) touched.add(id);
           undoRecords.set(answer.id, [...(undoRecords.get(answer.id) ?? []), ...result.records]);
           patch(pageId, answer.id, () => ({
@@ -509,8 +512,13 @@ export const useAgent = create<AgentState>()((set, get) => {
       const result = applier.write(message.proposal.edits, ids, 0, true);
       if (!result) return;
       undoRecords.set(messageId, result.records);
+      const missed = new Set(result.skipped.map((skip) => skip.index));
       patch(pageId, messageId, (last) => ({
-        proposal: { ...(last.proposal as Proposal), ids },
+        proposal: {
+          edits: (last.proposal as Proposal).edits.filter((_, index) => !missed.has(index)),
+          ids,
+          skipped: (last.proposal as Proposal).skipped + missed.size,
+        },
         decision: "applied",
         rolledBack: [],
         touched: result.touched,

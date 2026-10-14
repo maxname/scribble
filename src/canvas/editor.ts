@@ -9,7 +9,7 @@ import {
 } from "pixi.js";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { type EditRecord, rollbackEdits } from "@/agent/edits";
+import { type EditRecord, rollbackEdits, type WriteResult } from "@/agent/edits";
 import { type DiagramFormat, detectFormat } from "../diagram/detect";
 import { offsetNodes } from "../diagram/to-nodes";
 import {
@@ -528,7 +528,7 @@ const AGENT_MARK_COLOR = 0x059669;
 
 // Writes the agent's edits into the page; returns what they touched and how
 // to undo each (src/agent/edits.ts).
-export type AgentWriteResult = { touched: string[]; records: EditRecord[] };
+export type AgentWriteResult = WriteResult;
 export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
 type AgentMark = "added" | "changed";
 const SELECTION_WIDTH = 1.5; // screen px
