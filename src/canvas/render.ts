@@ -2282,7 +2282,10 @@ export class NodeView {
   }
 
   destroy(): void {
-    this.root.destroy({ children: true });
+    // `context`: each Graphics' own drawing goes too (with options Pixi
+    // keeps it otherwise, and the renderer holds on to it and its buffers).
+    // Textures stay: icons and gradients are shared.
+    this.root.destroy({ children: true, context: true });
     this.blur?.destroy();
     gradients.release([...this.shapeGradients, ...this.decorGradients]);
     this.shapeGradients = [];

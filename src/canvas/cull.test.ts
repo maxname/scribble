@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { drawExtent, overlaps, viewBox } from "./cull";
+import { drawExtent, overlaps, staleViews, viewBox } from "./cull";
 
 describe("viewBox", () => {
   it("is the world box on screen, widened by the margin", () => {
@@ -44,6 +44,45 @@ describe("drawExtent", () => {
     } as const;
     const box = drawExtent(line);
     expect(box.y + box.height).toBeGreaterThan(300);
+  });
+});
+
+describe("staleViews", () => {
+  // Views hidden at 0, 1000, 2000… ms, oldest first.
+  const hidden = (count: number) =>
+    new Map(Array.from({ length: count }, (_, i) => [`v${i}`, i * 1000]));
+  const options = { keep: 3, minAge: 5000, limit: 100, inUse: new Set<string>() };
+
+  it("keeps the most recently hidden ones", () => {
+    expect(staleViews(hidden(3), 60_000, options)).toEqual({ drop: [], wait: null });
+    expect(staleViews(hidden(6), 60_000, options)).toEqual({
+      drop: ["v0", "v1", "v2"],
+      wait: null,
+    });
+  });
+
+  it("drops none hidden too recently, and says when the next one may go", () => {
+    // At 7.5 s: v0–v2 have been hidden 5 s or more, v3 only 4.5 s.
+    expect(staleViews(hidden(10), 7500, options)).toEqual({
+      drop: ["v0", "v1", "v2"],
+      wait: 500,
+    });
+    expect(staleViews(hidden(10), 1000, options)).toEqual({ drop: [], wait: 4000 });
+  });
+
+  it("drops at most `limit` at a time", () => {
+    expect(staleViews(hidden(10), 60_000, { ...options, limit: 2 })).toEqual({
+      drop: ["v0", "v1"],
+      wait: null,
+    });
+  });
+
+  it("never drops views in use (they count among those kept)", () => {
+    const inUse = new Set(["v0", "v2"]);
+    expect(staleViews(hidden(6), 60_000, { ...options, inUse })).toEqual({
+      drop: ["v1", "v3", "v4"],
+      wait: null,
+    });
   });
 });
 

@@ -70,7 +70,7 @@ import {
   shapeMap,
   sidePoint,
 } from "./connectors";
-import { drawExtent, overlaps, viewBox } from "./cull";
+import { drawExtent, overlaps, staleViews, viewBox } from "./cull";
 import {
   addNode,
   deleteNode,
@@ -81,6 +81,7 @@ import {
   type NewNode,
   NodeReader,
   observeNodes,
+  positionOf,
   readNodes,
   type StyledNode,
   setOrder,
@@ -531,6 +532,15 @@ const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 const ANCHOR_REACH = 12; // screen px
 // A label dropped this close to its line snaps back onto it.
 const LABEL_SNAP = 6; // screen px
+// Views of nodes off screen: this many of the most recently hidden are kept
+// however long ago they went; the rest go once hidden for VIEW_TTL, up to
+// EVICT_BATCH at a time while the browser is idle. Showing a kept view is
+// cheap, making it again is not (a zoom-out over a big page that has to make
+// thousands takes ~10× longer), but each holds its own Pixi objects (~20 KB
+// and its GPU buffers).
+const KEPT_VIEWS = 1500;
+const VIEW_TTL = 30_000; // ms
+const EVICT_BATCH = 100;
 // The agent's edits on the canvas, outlined until the next action.
 const AGENT_MARK_COLOR = 0x059669;
 
@@ -757,6 +767,10 @@ export class CanvasEditor {
   private readonly preview = new NodeView();
   private readonly overlay = new Graphics();
   private readonly shapes = new Map<string, NodeView>();
+  // Views of nodes gone off screen, by when (oldest first): the oldest are
+  // dropped while the canvas is idle once there are many (`staleViews`).
+  private readonly hiddenViews = new Map<string, number>();
+  private evictRequest: { cancel(): void } | null = null;
   // Which frame each node is in (frames.ts), and per frame the container its
   // content is drawn in (masked when the frame clips).
   private tree: FrameTree = { parent: new Map(), children: new Map() };
@@ -1064,6 +1078,8 @@ export class CanvasEditor {
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
     }
+    this.evictRequest?.cancel();
+    this.evictRequest = null;
     cancelAnimationFrame(this.frameRequest);
     this.frameListeners.clear();
     this.setAwareness(null, null);
@@ -1083,6 +1099,7 @@ export class CanvasEditor {
       view.destroy();
     }
     this.shapes.clear();
+    this.hiddenViews.clear();
     if (this.ready) {
       this.app.destroy(true, { children: true });
     }
@@ -1897,7 +1914,11 @@ export class CanvasEditor {
         const d = deltas[i] as Point;
         if (d.x === 0 && d.y === 0) return;
         for (const node of unit.nodes) {
-          updateNode(this.doc, node.id, geometryOf(translateNode(node, d.x, d.y)));
+          updateNode(
+            this.doc,
+            node.id,
+            positionOf(translateNode(node, d.x, d.y), { x: d.x !== 0, y: d.y !== 0 }),
+          );
         }
       });
     });
@@ -3368,10 +3389,15 @@ export class CanvasEditor {
     const dy = settings.vertical
       ? 0
       : lane.body.y + lane.body.height / 2 - (box.y + box.height / 2);
+    const [x, y] = [snap(dx), snap(dy)];
     this.history?.step();
     this.doc.transact(() => {
       for (const moved of this.withContent([node.id])) {
-        updateNode(this.doc, moved.id, geometryOf(translateNode(moved, snap(dx), snap(dy))));
+        updateNode(
+          this.doc,
+          moved.id,
+          positionOf(translateNode(moved, x, y), { x: x !== 0, y: y !== 0 }),
+        );
       }
     });
   }
@@ -3689,7 +3715,10 @@ export class CanvasEditor {
         updateNode(
           this.doc,
           moved.id,
-          geometryOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+          positionOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift), {
+            x: vertical,
+            y: !vertical,
+          }),
         );
       }
     }
@@ -4956,8 +4985,10 @@ export class CanvasEditor {
 
     // Only what can show on screen (plus a margin) is drawn and kept up to
     // date; the rest is hidden and catches up when it comes into view. A
-    // view is made the first time its node shows.
+    // view is made the first time its node shows, and dropped some time
+    // after it went off screen when there are many (`evictViews`).
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
+    const now = performance.now();
     const alive = new Set<string>();
     const footnotes = this.footnoteLetters();
     const sheets = this.sheets();
@@ -4993,14 +5024,19 @@ export class CanvasEditor {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
       if (!overlaps(drawExtent(node), onScreen)) {
-        if (view) view.root.visible = false;
+        if (view?.root.visible) {
+          view.root.visible = false;
+          this.hiddenViews.set(node.id, now);
+        }
         continue;
       }
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
+      } else if (!view.root.visible) {
+        view.root.visible = true;
+        this.hiddenViews.delete(node.id);
       }
-      view.root.visible = true;
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
@@ -5095,8 +5131,10 @@ export class CanvasEditor {
       if (!alive.has(id)) {
         view.destroy();
         this.shapes.delete(id);
+        this.hiddenViews.delete(id);
       }
     }
+    this.scheduleEviction();
     this.renderFrameLabels();
 
     if (this.agentLocks.size > 0 && this.selectedIds.some((id) => this.agentLocked(id))) {
@@ -5107,6 +5145,59 @@ export class CanvasEditor {
     this.renderAgentMarks();
     this.positionTextarea();
     this.requestFrame();
+  }
+
+  // Once more views are off screen than are kept, the ones off screen
+  // longest go while the browser is idle (`delay`: not before then).
+  private scheduleEviction(delay = 0): void {
+    if (this.evictRequest || this.destroyed || this.hiddenViews.size <= KEPT_VIEWS) {
+      return;
+    }
+    if (delay > 0) {
+      const timer = window.setTimeout(() => {
+        this.evictRequest = null;
+        this.scheduleEviction();
+      }, delay);
+      this.evictRequest = { cancel: () => window.clearTimeout(timer) };
+      return;
+    }
+    this.evictRequest = whenIdle((deadline) => {
+      this.evictRequest = null;
+      this.evictViews(deadline);
+    });
+  }
+
+  // Drops views off screen for VIEW_TTL beyond the KEPT_VIEWS most recently
+  // hidden, a batch at a time while there is idle time; never one in use
+  // (selected, edited, hovered), nor under a gesture (the next render looks
+  // again). They are made again when their nodes show.
+  private evictViews(deadline: { timeRemaining(): number }): void {
+    if (this.destroyed || this.interaction.kind !== "idle") return;
+    const inUse = new Set(this.selectedIds);
+    for (const id of [this.editingId, this.hoverId, this.mindEditing?.nodeId]) {
+      if (id) inUse.add(id);
+    }
+    for (;;) {
+      const { drop, wait } = staleViews(this.hiddenViews, performance.now(), {
+        keep: KEPT_VIEWS,
+        minAge: VIEW_TTL,
+        limit: EVICT_BATCH,
+        inUse,
+      });
+      for (const id of drop) {
+        this.shapes.get(id)?.destroy();
+        this.shapes.delete(id);
+        this.hiddenViews.delete(id);
+      }
+      if (drop.length < EVICT_BATCH) {
+        if (wait !== null) this.scheduleEviction(wait);
+        return;
+      }
+      if (deadline.timeRemaining() < 2) {
+        this.scheduleEviction();
+        return;
+      }
+    }
   }
 
   // --- clipboard ---
@@ -7495,7 +7586,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               original.id,
-              geometryOf(translateNode(original, delta.x, delta.y)),
+              positionOf(translateNode(original, delta.x, delta.y)),
             );
           }
         });
@@ -7559,7 +7650,10 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               node.id,
-              geometryOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+              positionOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift), {
+                x: vertical,
+                y: !vertical,
+              }),
             );
           }
         });
@@ -8119,6 +8213,20 @@ function intersectBox(a: Box, b: Box): Box | null {
   const right = Math.min(a.x + a.width, b.x + b.width);
   const bottom = Math.min(a.y + a.height, b.y + b.height);
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
+}
+
+// Runs `work` when the browser is idle (a moment later where it cannot
+// tell), with how long it may take.
+function whenIdle(work: (deadline: { timeRemaining(): number }) => void): { cancel(): void } {
+  if (typeof requestIdleCallback === "function") {
+    const handle = requestIdleCallback(work, { timeout: 2000 });
+    return { cancel: () => cancelIdleCallback(handle) };
+  }
+  const handle = window.setTimeout(() => {
+    const end = performance.now() + 8;
+    work({ timeRemaining: () => Math.max(0, end - performance.now()) });
+  }, 100);
+  return { cancel: () => window.clearTimeout(handle) };
 }
 
 function placeViews(

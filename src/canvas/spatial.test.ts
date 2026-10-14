@@ -34,6 +34,34 @@ describe("BoxGrid", () => {
     }
   });
 
+  it("visits the same boxes as it finds, each once, and bounds them by its load", () => {
+    const next = seededRandom(3);
+    const grid = new BoxGrid(100);
+    const boxes: Box4[] = Array.from({ length: 300 }, () => {
+      const x = (next() - 0.5) * 3000;
+      const y = (next() - 0.5) * 3000;
+      const w = next() < 0.05 ? 5000 : next() * 300;
+      return [x, y, x + w, y + next() * 300];
+    });
+    boxes.forEach(([x1, y1, x2, y2], i) => {
+      grid.add(i, x1, y1, x2, y2);
+    });
+    for (let k = 0; k < 100; k++) {
+      const x = (next() - 0.5) * 4000;
+      const y = (next() - 0.5) * 4000;
+      const asked: Box4 = [x, y, x + next() * 2000, y + next() * 2000];
+      const visited: number[] = [];
+      grid.visit(...asked, (id) => {
+        visited.push(id);
+      });
+      expect(visited.sort((a, b) => a - b)).toEqual(grid.near(...asked));
+      expect(grid.load(...asked)).toBeGreaterThanOrEqual(visited.length);
+    }
+    // Asked about more cells than there are, and with nothing kept.
+    expect(grid.load(-1e7, -1e7, 1e7, 1e7)).toBeGreaterThanOrEqual(boxes.length);
+    expect(new BoxGrid(10).load(0, 0, 100, 100)).toBe(0);
+  });
+
   it("counts touching edges and points as meeting", () => {
     const grid = new BoxGrid(64);
     grid.add(0, 0, 0, 64, 64);

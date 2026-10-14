@@ -140,4 +140,41 @@ describe("lineGaps", () => {
       expect(lineGaps(lines)).toEqual(expected);
     }
   });
+
+  // Every pair's gaps on their own, in z-order (what `lineGaps` must match).
+  const pairwise = (lines: readonly StyledLine[]) => {
+    const expected = new Map<string, unknown[]>();
+    lines.forEach((lower, i) => {
+      const found = lines
+        .slice(i + 1)
+        .flatMap((upper) => lineGaps([lower, upper]).get(lower.id) ?? []);
+      if (found.length > 0) expected.set(lower.id, found);
+    });
+    return expected;
+  };
+
+  it("finds the same gaps among long lines whose extents all overlap", () => {
+    const next = seededRandom(5);
+    // Long, almost parallel lines across one band (every extent meets every
+    // other, the index can rule nothing out), a few crossing the others,
+    // and short ones scattered in and round the band.
+    const lines = Array.from({ length: 240 }, (_, i) => {
+      if (i % 3 === 0) {
+        const x = Math.round(next() * 5000);
+        const y = Math.round(next() * 400) - 100;
+        return line(`s${i}`, { x1: x, y1: y, x2: x + 48, y2: y + 96 });
+      }
+      const tilt = i % 20 === 1 ? -150 : 100;
+      return line(`l${i}`, {
+        x1: 0,
+        y1: i * 0.25,
+        x2: 5000,
+        y2: tilt + i * 0.25,
+        points: i % 7 === 0 ? [{ x: 2500, y: 40 + i * 0.25 }] : [],
+      });
+    });
+    const expected = pairwise(lines);
+    expect(expected.size).toBeGreaterThan(10);
+    expect(lineGaps(lines)).toEqual(expected);
+  });
 });
