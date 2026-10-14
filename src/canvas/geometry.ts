@@ -7,6 +7,7 @@ import type { IconLook } from "./icon-look";
 import type { LegendSettings } from "./legend";
 import type { ShapeKind } from "./shapes";
 import type { StampFields } from "./stamp";
+import type { StepsSettings } from "./steps";
 import type { StickerNote } from "./sticker";
 
 export const GRID = 16;
@@ -35,7 +36,8 @@ export type ShapeType =
   | "frame"
   | "sticker"
   | "legend"
-  | "stamp";
+  | "stamp"
+  | "steps";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -68,6 +70,10 @@ export interface ShapeNode extends Box {
   legend?: LegendSettings;
   // Stamps (type "stamp"): title, version, status… (stamp.ts).
   stamp?: StampFields;
+  // Step lists (type "steps"): each step's words (steps.ts).
+  steps?: StepsSettings;
+  // Blocks: their step number («3a»), drawn at their corner (steps.ts).
+  step?: string;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
   // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).
@@ -84,6 +90,8 @@ export interface LineNode {
   y1: number;
   x2: number;
   y2: number;
+  // Its step number («3a»), drawn on it (steps.ts).
+  step?: string;
   // Bend points between the ends, in order (none for a straight line).
   points?: Point[];
   // Ends attached to shapes (null/absent: free end at x1,y1 / x2,y2). When the
@@ -253,6 +261,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "sticker":
     case "legend":
     case "stamp":
+    case "steps":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&

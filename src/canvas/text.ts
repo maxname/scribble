@@ -17,6 +17,7 @@ export function textBox(node: ShapeNode): Box {
       return stickerTextBox(node, node.note ?? parseNote(null));
     case "legend":
     case "stamp":
+    case "steps":
       // Drawn from their rows and fields, no label of their own.
       return node;
     case "rect":

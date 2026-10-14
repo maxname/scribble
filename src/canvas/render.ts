@@ -62,6 +62,7 @@ import {
 } from "./rich-text";
 import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
 import { STAMP_STATUS_INFO, type StampStatus, type StampValues } from "./stamp";
+import type { StepRow } from "./steps";
 import {
   hasFooter,
   parseNote,
@@ -91,6 +92,7 @@ import {
   labelBox,
   labelVerticalAlign,
   lineLabelBox,
+  pointAlongPath,
   underlineSegments,
 } from "./text";
 
@@ -128,6 +130,8 @@ export interface DrawOptions {
   // Stamps: what they show (their fields, the frame's and project's names,
   // the sheet's number).
   stamp?: StampValues & { line: boolean };
+  // Step lists: the frame's steps with their words.
+  steps?: readonly StepRow[];
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -326,6 +330,7 @@ export class NodeView {
     const legend = options.legend ?? null;
     const ports = options.ports ?? null;
     const stamp = options.stamp ?? null;
+    const steps = options.steps ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -336,6 +341,7 @@ export class NodeView {
       legend,
       ports,
       stamp,
+      steps,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -345,6 +351,8 @@ export class NodeView {
       this.drawPorts(node, textResolution, ports);
       this.drawMeta(node, textResolution);
       this.drawStamp(node, textResolution, stamp);
+      this.drawStepMarker(node, textResolution);
+      this.drawStepsList(node, textResolution, steps);
     }
     this.drawIcons(node, image);
   }
@@ -675,7 +683,7 @@ export class NodeView {
       this.drawSticker(node);
       return;
     }
-    if (node.type === "legend" || node.type === "stamp") {
+    if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
       for (const graphics of [
         this.shadow,
         this.fill,
@@ -691,7 +699,7 @@ export class NodeView {
       this.fill.alpha = 1;
       this.stroke.alpha = 1;
       this.fill.rect(node.x, node.y, node.width, node.height).fill(0xffffff);
-      // A stamp draws its own rules (drawStamp).
+      // A stamp draws its own rules (drawStamp), a step list has none.
       if (node.type === "legend") {
         this.stroke
           .rect(node.x, node.y, node.width, node.height)
@@ -959,6 +967,101 @@ export class NodeView {
       words.anchor.set(0, 0.5);
       words.position.set(node.x + left + 24, cy);
     }
+  }
+
+  // A step's numbered circle (a pill for «3a»): dark, ringed in white and
+  // dark again; at the start of the text's centre.
+  private stepMarker(step: string, x: number, y: number, resolution: number): void {
+    const text = new Text({
+      text: step,
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: 11,
+        fontWeight: "700",
+        fill: 0xffffff,
+      }),
+    });
+    text.resolution = resolution;
+    const ink = resolveColor("#28211d", false);
+    const width = Math.max(18, text.width + 12);
+    const g = new Graphics()
+      .roundRect(x - width / 2 - 3, y - 12, width + 6, 24, 12)
+      .fill(ink)
+      .roundRect(x - width / 2 - 2, y - 11, width + 4, 22, 11)
+      .fill(0xffffff)
+      .roundRect(x - width / 2, y - 9, width, 18, 9)
+      .fill(ink);
+    text.anchor.set(0.5);
+    text.position.set(x, y);
+    this.decor.addChild(g, text);
+  }
+
+  // A line's step in the middle of it (a quarter along when its label is
+  // there); a block's at its top-left corner.
+  private drawStepMarker(node: StyledNode, resolution: number): void {
+    if (!node.step) return;
+    if (node.type === "line") {
+      const path = linePath(node);
+      const labelled = node.text.trim() !== "" && Math.abs((node.labelT ?? 0.5) - 0.5) < 0.2;
+      const { point } = pointAlongPath(path, labelled ? 0.22 : 0.5);
+      this.stepMarker(node.step, point.x, point.y, resolution);
+    } else {
+      this.stepMarker(node.step, node.x, node.y, resolution);
+    }
+  }
+
+  // «Описание шагов»: the frame's steps in order, each with its words.
+  private drawStepsList(
+    node: StyledNode,
+    resolution: number,
+    rows: readonly StepRow[] | null,
+  ): void {
+    if (node.type !== "steps" || !rows) return;
+    const ink = resolveColor("#28211d", false);
+    const muted = resolveColor("#706762", false);
+    const title = new Text({
+      text: "ОПИСАНИЕ ШАГОВ",
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: 10,
+        fontWeight: "700",
+        fill: muted,
+        letterSpacing: 0.6,
+      }),
+    });
+    title.resolution = resolution;
+    title.position.set(node.x, node.y);
+    this.decor.addChild(title);
+    let y = node.y + title.height + 7;
+    for (const row of rows) {
+      const words = new Text({
+        text: row.text || "Опишите шаг в панели свойств",
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: 12.5,
+          fill: row.text ? ink : resolveColor("#a8a09b", false),
+          lineHeight: 12.5 * 1.45,
+          wordWrap: true,
+          wordWrapWidth: Math.max(40, node.width - 31),
+        }),
+      });
+      words.resolution = resolution;
+      words.position.set(node.x + 31, y);
+      this.decor.addChild(words);
+      this.stepMarker(row.step, node.x + 11, y + 9, resolution);
+      y += Math.max(22, words.height) + 7;
+    }
+    if (rows.length === 0) {
+      const empty = new Text({
+        text: "Номера шагов ставятся на линиях и блоках",
+        style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 12, fill: muted }),
+      });
+      empty.resolution = resolution;
+      empty.position.set(node.x, y);
+      this.decor.addChild(empty);
+      y += empty.height + 7;
+    }
+    this.legendSize = { width: node.width, height: Math.ceil(y - 7 - node.y) };
   }
 
   // A stamp: the full table (a heavy rule along its top and left — the

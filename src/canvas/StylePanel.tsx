@@ -23,6 +23,7 @@ import {
   IconLine,
   IconLineHeight,
   IconListDetails,
+  IconListNumbers,
   IconNote,
   IconPlus,
   IconSquare,
@@ -68,6 +69,7 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { plural } from "@/lib/plural";
@@ -236,6 +238,7 @@ const TITLES: Record<StyleTarget, string> = {
   sticker: "Стикер",
   legend: "Легенда",
   stamp: "Штамп",
+  steps: "Описание шагов",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -249,6 +252,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   sticker: IconNote,
   legend: IconListDetails,
   stamp: IconTable,
+  steps: IconListNumbers,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -331,8 +335,25 @@ export interface StampPanel {
   onChange(patch: Partial<Record<keyof StampFields, string | boolean | undefined>>): void;
 }
 
+// A line's or block's step number (steps.ts) and the next free one.
+export interface StepPanel {
+  value: string | null;
+  next: string;
+  onChange(step: string): void;
+}
+
+// A step list: the frame's steps and their words.
+export interface StepsPanel {
+  rows: readonly { step: string; text: string }[];
+  onChange(step: string, text: string): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // A line or a block: its step number.
+  stepField?: StepPanel;
+  // A step list is selected: its words instead of the style sections.
+  stepsList?: StepsPanel;
   // A stamp is selected: its fields instead of the style sections.
   stamp?: StampPanel;
   // Blocks: their replicas and badges.
@@ -378,6 +399,8 @@ export interface StylePanelProps {
     onAddLegend?(): void;
     // A frame without a stamp: put one in its corner.
     onAddStamp?(): void;
+    // A frame with steps and no list of them: put one under its content.
+    onAddSteps?(): void;
   };
   // Selected rectangles: turn them into frames.
   onConvertToFrame?(): void;
@@ -432,6 +455,8 @@ export function StylePanel({
   port,
   meta,
   stamp,
+  stepField,
+  stepsList,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -600,7 +625,8 @@ export function StylePanel({
         {legend && <LegendSections legend={legend} disabled={disabled} />}
         {port && <PortSection port={port} disabled={disabled} />}
         {stamp && <StampSection stamp={stamp} disabled={disabled} />}
-        {!sticker && !legend && !port && !stamp && (
+        {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
+        {!sticker && !legend && !port && !stamp && !stepsList && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -720,6 +746,17 @@ export function StylePanel({
                         />
                       </div>
                     )}
+                    {frame.onAddSteps && (
+                      <Button
+                        variant="outline"
+                        className="mt-1 w-full"
+                        disabled={disabled}
+                        onClick={frame.onAddSteps}
+                      >
+                        <Icon icon={IconListNumbers} data-icon="inline-start" />
+                        Добавить описание шагов
+                      </Button>
+                    )}
                     {frame.onAddStamp && (
                       <Button
                         variant="outline"
@@ -806,6 +843,7 @@ export function StylePanel({
                       renderIcon={(kind) => <LineKindSample kind={kind} />}
                       onChange={(kind) => kind !== "custom" && onChange(LINE_KIND_INFO[kind].style)}
                     />
+                    {stepField && <StepField field={stepField} disabled={disabled} />}
                     <div className="flex gap-1.5">
                       <div className="min-w-0 flex-1">
                         <ColorPicker
@@ -1136,7 +1174,9 @@ export function StylePanel({
                     </div>
                   </Section>
                 )}
-                {isBlock && !many && meta && <MetaSection meta={meta} disabled={disabled} />}
+                {isBlock && !many && meta && (
+                  <MetaSection meta={meta} step={stepField} disabled={disabled} />
+                )}
 
                 {!hasRouting && !many && (
                   <Section
@@ -1561,6 +1601,72 @@ function StrokeSample({ dash }: { dash: string }) {
 
 // A foldable section: a small heading (with an optional note or action on the
 // right) and its controls.
+function StepField({ field, disabled }: { field: StepPanel; disabled: boolean }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className="min-w-0 flex-1">
+        <CommitInput
+          label="Номер шага"
+          value={field.value ?? ""}
+          placeholder="—"
+          disabled={disabled}
+          onCommit={(step) => field.onChange(step)}
+        />
+      </div>
+      {!field.value && (
+        <Button variant="outline" disabled={disabled} onClick={() => field.onChange(field.next)}>
+          {field.next}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function StepsSection({ list, disabled }: { list: StepsPanel; disabled: boolean }) {
+  return (
+    <Section title="Описание шагов" aside={`${list.rows.length}`}>
+      {list.rows.map((row) => (
+        <StepText key={row.step} row={row} disabled={disabled} onChange={list.onChange} />
+      ))}
+      {list.rows.length === 0 && (
+        <span className="text-[12px] text-muted-foreground">
+          Поставьте номера шагов на линиях и блоках фрейма — они соберутся здесь.
+        </span>
+      )}
+    </Section>
+  );
+}
+
+function StepText({
+  row,
+  disabled,
+  onChange,
+}: {
+  row: { step: string; text: string };
+  disabled: boolean;
+  onChange(step: string, text: string): void;
+}) {
+  const [draft, setDraft] = useState(row.text);
+  useEffect(() => setDraft(row.text), [row.text]);
+  return (
+    <div className="flex items-start gap-2">
+      <span className="mt-1.5 flex h-5.5 min-w-5.5 shrink-0 items-center justify-center rounded-full bg-foreground px-1.5 font-bold text-[11px] text-background">
+        {row.step}
+      </span>
+      <Textarea
+        aria-label={`Шаг ${row.step}`}
+        value={draft}
+        rows={2}
+        disabled={disabled}
+        placeholder="Что происходит на этом шаге"
+        className="min-h-14 text-[12.5px]"
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => draft.trim() !== row.text && onChange(row.step, draft)}
+      />
+    </div>
+  );
+}
+
 function StampSection({ stamp, disabled }: { stamp: StampPanel; disabled: boolean }) {
   const { fields, values, onChange } = stamp;
   const id = useId();
@@ -1664,7 +1770,15 @@ function StampSection({ stamp, disabled }: { stamp: StampPanel; disabled: boolea
   );
 }
 
-function MetaSection({ meta, disabled }: { meta: MetaPanel; disabled: boolean }) {
+function MetaSection({
+  meta,
+  step,
+  disabled,
+}: {
+  meta: MetaPanel;
+  step?: StepPanel;
+  disabled: boolean;
+}) {
   const { replicas, badges, members, onChange } = meta;
   const count = replicas?.count ?? 1;
   const used = badgeCount(badges);
@@ -1678,6 +1792,7 @@ function MetaSection({ meta, disabled }: { meta: MetaPanel; disabled: boolean })
   };
   return (
     <Section title="Экземпляры и метки" aside={`${used} из ${MAX_BADGES} меток`}>
+      {step && <StepField field={step} disabled={disabled} />}
       <div className="flex items-center gap-2">
         <span className="w-18 shrink-0 text-muted-foreground text-xs">Реплики</span>
         <Stepper

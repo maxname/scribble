@@ -36,6 +36,7 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   sticker: "Стикер",
   legend: "Легенда",
   stamp: "Штамп",
+  steps: "Описание шагов",
 };
 
 // A node's name: the first line of its label, else its type.

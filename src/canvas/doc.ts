@@ -21,6 +21,7 @@ import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
 import { parseStamp } from "./stamp";
+import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
@@ -192,6 +193,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const startBinding = parseBinding(get("startBinding"));
     const endBinding = parseBinding(get("endBinding"));
     const channels = parseChannels(get("channels"));
+    const step = parseStep(get("step"));
     return {
       id,
       type,
@@ -205,6 +207,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(finite(labelT) && { labelT: Math.max(0, Math.min(1, labelT)) }),
       ...(finite(labelOffset) && { labelOffset: Math.max(-1000, Math.min(1000, labelOffset)) }),
       ...(channels && { channels }),
+      ...(step && { step }),
     };
   }
   if (
@@ -215,7 +218,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "frame" ||
     type === "sticker" ||
     type === "legend" ||
-    type === "stamp"
+    type === "stamp" ||
+    type === "steps"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -224,6 +228,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const icons = parseIcons(get("icons"));
     const ports = type === "frame" ? [] : parsePorts(get("ports"));
     const replicas = type === "frame" ? null : parseReplicas(get("replicas"));
+    const step = parseStep(get("step"));
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
@@ -237,7 +242,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
     }
     // A legend and a stamp lie in their frame and draw themselves.
-    if (type === "legend" || type === "stamp") {
+    if (type === "legend" || type === "stamp" || type === "steps") {
       return {
         id,
         type,
@@ -245,9 +250,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         y,
         width,
         height,
-        ...(type === "legend"
-          ? { legend: parseLegend(get("legend")) }
-          : { stamp: parseStamp(get("stamp")) }),
+        ...(type === "legend" && { legend: parseLegend(get("legend")) }),
+        ...(type === "stamp" && { stamp: parseStamp(get("stamp")) }),
+        ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }
@@ -262,6 +267,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(icons.length > 0 && type !== "frame" && { icons }),
       ...(ports.length > 0 && { ports }),
       ...(replicas && { replicas }),
+      ...(step && type !== "frame" && { step }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&

@@ -6,6 +6,7 @@ import {
   IconFrame,
   IconLine,
   IconListDetails,
+  IconListNumbers,
   IconNote,
   IconSquare,
   IconTable,
@@ -35,6 +36,7 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   sticker: IconNote,
   legend: IconListDetails,
   stamp: IconTable,
+  steps: IconListNumbers,
 };
 
 // The outline rows of the page document, derived from it on every change

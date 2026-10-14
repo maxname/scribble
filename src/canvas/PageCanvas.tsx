@@ -854,6 +854,12 @@ export function PageCanvas({
             state.selection?.types.every((type) => type === "frame")
               ? {
                   type: state.selection.frameType ?? "schema",
+                  onAddSteps:
+                    state.selection.canAddSteps && state.selection.ids.length === 1
+                      ? () =>
+                          state.selection &&
+                          editorRef.current?.addSteps(state.selection.ids[0] as string)
+                      : undefined,
                   onAddStamp:
                     state.selection.canAddStamp && state.selection.ids.length === 1
                       ? () =>
@@ -930,6 +936,22 @@ export function PageCanvas({
                   port: state.selection.port,
                   onChange: (patch) => editorRef.current?.setPort(patch),
                   onDelete: () => editorRef.current?.deletePort(),
+                }
+              : undefined
+          }
+          stepField={
+            state.selection?.step && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.step,
+                  onChange: (step) => editorRef.current?.setStep(step),
+                }
+              : undefined
+          }
+          stepsList={
+            state.selection?.stepRows && state.selection.ids.length === 1
+              ? {
+                  rows: state.selection.stepRows,
+                  onChange: (step, text) => editorRef.current?.setStepText(step, text),
                 }
               : undefined
           }

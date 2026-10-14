@@ -155,6 +155,7 @@ import {
 } from "./selection";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import { parseStamp, type StampFields, type StampValues, sheetNumber, stampValues } from "./stamp";
+import { frameSteps, nextStep, parseStep, type StepRow, stepRows } from "./steps";
 import {
   autoHeight,
   noteByline,
@@ -242,6 +243,12 @@ export interface Selection {
   canAddLegend: boolean;
   // The topmost selected frame has no stamp yet.
   canAddStamp: boolean;
+  // The topmost selected frame has steps and no list of them yet.
+  canAddSteps: boolean;
+  // The topmost selected line's or block's step, and the next free one.
+  step: { value: string | null; next: string } | null;
+  // The topmost selected step list's rows.
+  stepRows: StepRow[] | null;
   // The topmost selected stamp: its fields and what it shows.
   stamp: { fields: StampFields; values: StampValues } | null;
   // A port of the selected block, picked on the canvas, and its lines.
@@ -1829,15 +1836,80 @@ export class CanvasEditor {
     if (!size || this.locked) return;
     if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
     const keepRight = node.type === "stamp" && !node.stamp?.line;
+    // A step list grows downwards from where it was put.
+    const keepTop = node.type === "steps";
     queueMicrotask(() => {
       if (this.nodes.some((other) => other.id === node.id)) {
         updateNode(this.doc, node.id, {
           ...size,
-          y: node.y + node.height - size.height,
+          ...(!keepTop && { y: node.y + node.height - size.height }),
           ...(keepRight && { x: node.x + node.width - size.width }),
         });
       }
     });
+  }
+
+  // --- steps ---
+
+  // The steps on the frame a node is in (or on the page).
+  private stepsAround(node: StyledNode): string[] {
+    const frame = ancestors(this.tree, node.id).at(-1);
+    return [
+      ...new Set(
+        this.nodes
+          .filter(
+            (other) =>
+              other.step &&
+              (frame
+                ? ancestors(this.tree, other.id).includes(frame) || other.id === frame
+                : !this.tree.parent.has(other.id)),
+          )
+          .map((other) => other.step as string),
+      ),
+    ];
+  }
+
+  // The selected line's or block's step number (empty: none).
+  setStep(step: string): void {
+    const node = this.selectedNode();
+    if (!node || this.locked) return;
+    const value = parseStep(step);
+    this.history?.step("step");
+    updateNode(this.doc, node.id, { step: value } as GeometryPatch);
+  }
+
+  // «Добавить описание шагов»: the list under the frame's content.
+  addSteps(frameId: string): void {
+    const frame = this.nodes.find((node) => node.id === frameId);
+    if (frame?.type !== "frame" || this.locked) return;
+    const id = crypto.randomUUID();
+    this.history?.step();
+    addNode(
+      this.doc,
+      {
+        type: "steps",
+        ...snapPoint({ x: frame.x + 32, y: frame.y + frame.height - 160 }),
+        width: 448,
+        height: 96,
+        parent: frame.id,
+        steps: {},
+      },
+      id,
+    );
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
+  }
+
+  // A step's words in the selected list (empty: none).
+  setStepText(step: string, text: string): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "steps");
+    if (node?.type !== "steps" || this.locked) return;
+    const descriptions = { ...(node.steps?.descriptions ?? {}) };
+    if (text.trim()) descriptions[step] = text.trim();
+    else delete descriptions[step];
+    this.history?.step(`steps:${step}`);
+    updateNode(this.doc, node.id, { steps: { descriptions } });
   }
 
   // --- stamps ---
@@ -2559,6 +2631,22 @@ export class CanvasEditor {
               top.type === "shape"
                 ? { replicas: top.replicas ?? null, badges: top.badges ?? null }
                 : null,
+            canAddSteps:
+              top.type === "frame" &&
+              this.nodes.some(
+                (node) => node.step && ancestors(this.tree, node.id).includes(top.id),
+              ) &&
+              !this.nodes.some(
+                (node) => node.type === "steps" && this.tree.parent.get(node.id) === top.id,
+              ),
+            step:
+              top.type === "line" || this.plusBlock(top.id)
+                ? { value: top.step ?? null, next: nextStep(this.stepsAround(top)) }
+                : null,
+            stepRows:
+              top.type === "steps"
+                ? stepRows(top.steps ?? {}, frameSteps(top, this.nodes, this.tree))
+                : null,
             canAddStamp:
               top.type === "frame" &&
               !this.nodes.some(
@@ -2704,8 +2792,13 @@ export class CanvasEditor {
         ...(node.type === "stamp" && {
           stamp: { ...this.stampValuesOf(node), line: !!node.stamp?.line },
         }),
+        ...(node.type === "steps" && {
+          steps: stepRows(node.steps ?? {}, frameSteps(node, this.nodes, this.tree)),
+        }),
       });
-      if (node.type === "legend" || node.type === "stamp") this.fitLegend(node, view);
+      if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
+        this.fitLegend(node, view);
+      }
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
@@ -2854,7 +2947,13 @@ export class CanvasEditor {
   private startEditing(id: string): void {
     const node = this.nodes.find((candidate) => candidate.id === id);
     // A legend has no words of its own: it lists the frame's.
-    if (!node || this.locked || node.type === "legend" || node.type === "stamp") {
+    if (
+      !node ||
+      this.locked ||
+      node.type === "legend" ||
+      node.type === "stamp" ||
+      node.type === "steps"
+    ) {
       return;
     }
     this.finishEditing();
@@ -3961,6 +4060,7 @@ export class CanvasEditor {
         node.type === "sticker" ||
         node.type === "legend" ||
         node.type === "stamp" ||
+        node.type === "steps" ||
         node.id === exclude
       ) {
         continue;
