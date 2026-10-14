@@ -5,6 +5,7 @@ import type { BlockPort } from "./block-ports";
 import type { CalloutSettings } from "./callout";
 import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
+import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
 import type { LegendSettings } from "./legend";
 import type { ShapeKind } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
@@ -42,7 +43,8 @@ export type ShapeType =
   | "stamp"
   | "steps"
   | "callout"
-  | "zone";
+  | "zone"
+  | "lanes";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -81,6 +83,8 @@ export interface ShapeNode extends Box {
   callout?: CalloutSettings;
   // Security zones (type "zone"): kind, locks (zone.ts); `text` is the name.
   zone?: ZoneSettings;
+  // Swimlanes (type "lanes"): the lanes and their sizes (lanes.ts).
+  lanes?: LanesSettings;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).
@@ -282,6 +286,26 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
         p.y >= node.y - tolerance &&
         p.y <= node.y + node.height + tolerance
       );
+    case "lanes": {
+      // Lanes are picked by their headers or their outer edge: inside, a
+      // press reaches the blocks or starts a marquee.
+      const band = tolerance + 4;
+      const near =
+        p.x >= node.x - band &&
+        p.x <= node.x + node.width + band &&
+        p.y >= node.y - band &&
+        p.y <= node.y + node.height + band;
+      if (!near) return false;
+      const header = node.lanes?.vertical
+        ? p.y <= node.y + LANE_HEADER_VERTICAL
+        : p.x <= node.x + LANE_HEADER;
+      const deep =
+        p.x > node.x + band &&
+        p.x < node.x + node.width - band &&
+        p.y > node.y + band &&
+        p.y < node.y + node.height - band;
+      return header || !deep;
+    }
     case "zone": {
       // A zone is picked by its boundary or its tag: inside, a press
       // reaches the blocks or starts a marquee.

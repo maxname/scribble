@@ -561,6 +561,7 @@ export function PageCanvas({
             onArrange={(op) => editorRef.current?.arrangeSelection(op)}
             onDelete={() => editorRef.current?.deleteSelection()}
             onAddZone={() => editorRef.current?.addZone()}
+            onAddLanes={() => editorRef.current?.addLanes()}
           />
         </ContextMenu>
 
@@ -878,6 +879,10 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addStamp(state.selection.ids[0] as string)
                       : undefined,
+                  onAddLanes:
+                    state.selection.ids.length === 1
+                      ? () => editorRef.current?.addLanes()
+                      : undefined,
                   onAddZone:
                     state.selection.ids.length === 1
                       ? () => editorRef.current?.addZone()
@@ -928,11 +933,15 @@ export function PageCanvas({
               ? selectionCaption(state.selection.kinds)
               : state.selection?.note
                 ? stickerCaption(state.selection.note, me?.id ?? null)
-                : state.selection?.legend
-                  ? state.selection.legend.settings.rows
-                    ? "Условные обозначения"
-                    : "Условные обозначения · авто"
-                  : state.selection?.text
+                : state.selection?.lanes
+                  ? state.selection.lanes.settings.items
+                      .map((lane, i) => lane.title || `Дорожка ${i + 1}`)
+                      .join(" · ")
+                  : state.selection?.legend
+                    ? state.selection.legend.settings.rows
+                      ? "Условные обозначения"
+                      : "Условные обозначения · авто"
+                    : state.selection?.text
           }
           meta={
             state.selection?.meta
@@ -958,6 +967,19 @@ export function PageCanvas({
                   ...state.selection.sheetLink,
                   line: state.selection.types[0] === "line",
                   onChange: (link) => editorRef.current?.setSheetLink(link),
+                }
+              : undefined
+          }
+          lanes={
+            state.selection?.lanes && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.lanes,
+                  onVertical: (vertical) => editorRef.current?.setLanesVertical(vertical),
+                  onSelect: (index) => editorRef.current?.selectLane(index),
+                  onChange: (index, patch) => editorRef.current?.setLane(index, patch),
+                  onMove: (index, by) => editorRef.current?.moveLaneBy(index, by),
+                  onRemove: (index) => editorRef.current?.removeLane(index),
+                  onAdd: () => editorRef.current?.addLane(),
                 }
               : undefined
           }

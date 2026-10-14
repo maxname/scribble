@@ -17,6 +17,7 @@ import {
 } from "./geometry";
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { parseIconLooks } from "./icon-look";
+import { parseLanes } from "./lanes";
 import { parseLegend } from "./legend";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
@@ -228,7 +229,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "stamp" ||
     type === "steps" ||
     type === "callout" ||
-    type === "zone"
+    type === "zone" ||
+    type === "lanes"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -257,7 +259,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       type === "stamp" ||
       type === "steps" ||
       type === "callout" ||
-      type === "zone"
+      type === "zone" ||
+      type === "lanes"
     ) {
       return {
         id,
@@ -271,6 +274,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
         ...(type === "zone" && { zone: parseZone(get("zone")) }),
+        ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

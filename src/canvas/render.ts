@@ -34,6 +34,7 @@ import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
+import { LANE_COLORS, laneBoxes, parseLanes } from "./lanes";
 import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
 import {
@@ -144,6 +145,9 @@ export interface DrawOptions {
   footnotes?: readonly string[];
   // A link to another sheet: «Лист 3 · Дашборды», or the sheet is gone.
   sheetLink?: { label: string; broken: boolean };
+  // Swimlanes: the lane picked on the canvas (a violet frame and its
+  // height handle).
+  lanes?: { selected: number | null };
   // Lines: locks where they cross a security zone's boundary.
   locks?: readonly { x: number; y: number; label: string }[];
 }
@@ -353,6 +357,7 @@ export class NodeView {
     const footnotes = options.footnotes ?? null;
     const sheetLink = options.sheetLink ?? null;
     const locks = options.locks ?? null;
+    const selectedLane = options.lanes?.selected ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -368,6 +373,7 @@ export class NodeView {
       footnotes,
       sheetLink,
       locks,
+      selectedLane,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -383,6 +389,7 @@ export class NodeView {
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawZoneTag(node, textResolution);
+      this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawLocks(node, textResolution, locks);
     }
     this.drawIcons(node, image);
@@ -471,7 +478,13 @@ export class NodeView {
     this.labelPatch = null;
     // A frame's text is its name, drawn above it by the editor (screen size);
     // a zone's is on its tag (drawZoneTag).
-    if (node.text.trim() === "" || hidden || node.type === "frame" || node.type === "zone") {
+    if (
+      node.text.trim() === "" ||
+      hidden ||
+      node.type === "frame" ||
+      node.type === "zone" ||
+      node.type === "lanes"
+    ) {
       this.label.visible = false;
       return;
     }
@@ -721,6 +734,10 @@ export class NodeView {
     }
     if (node.type === "zone") {
       this.drawZone(node);
+      return;
+    }
+    if (node.type === "lanes") {
+      this.drawLanes(node);
       return;
     }
     if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
@@ -1026,6 +1043,95 @@ export class NodeView {
       this.stroke.poly(flat(dash), false);
     }
     this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
+  }
+
+  // Swimlanes: alternating rows (columns) with a tinted header, hairlines.
+  private drawLanes(node: StyledNode & ShapeNode): void {
+    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
+      graphics.clear();
+    }
+    this.shadow.visible = false;
+    this.pattern.mask = null;
+    this.patternMask.visible = false;
+    this.fill.alpha = 1;
+    this.stroke.alpha = 1;
+    const settings = node.lanes ?? parseLanes(null);
+    const border = resolveColor(LANE_COLORS.border, false);
+    for (const lane of laneBoxes(node, settings)) {
+      const { box, header } = lane;
+      this.fill
+        .rect(box.x, box.y, box.width, box.height)
+        .fill(resolveColor(lane.index % 2 === 0 ? LANE_COLORS.odd : LANE_COLORS.even, false));
+      this.fill
+        .rect(header.x, header.y, header.width, header.height)
+        .fill(resolveColor(LANE_COLORS.header, false));
+      this.stroke.rect(box.x, box.y, box.width, box.height);
+      if (settings.vertical) {
+        this.stroke
+          .moveTo(header.x, header.y + header.height)
+          .lineTo(header.x + header.width, header.y + header.height);
+      } else {
+        this.stroke
+          .moveTo(header.x + header.width, header.y)
+          .lineTo(header.x + header.width, header.y + header.height);
+      }
+    }
+    this.stroke.stroke({ width: 1, color: border, alignment: 0.5 });
+  }
+
+  // The lanes' titles and owners in their headers; the picked lane's frame
+  // and its height handle.
+  private drawLaneHeaders(node: StyledNode, resolution: number, selected: number | null): void {
+    if (node.type !== "lanes") return;
+    const settings = node.lanes ?? parseLanes(null);
+    for (const lane of laneBoxes(node, settings)) {
+      const { header } = lane;
+      const width = Math.max(1, header.width - 24);
+      const title = new Text({
+        text: lane.lane.title || `Дорожка ${lane.index + 1}`,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: 13,
+          fontWeight: "600",
+          fill: resolveColor(LANE_COLORS.title, false),
+          wordWrap: true,
+          wordWrapWidth: width,
+          breakWords: true,
+        }),
+      });
+      title.resolution = resolution;
+      title.position.set(header.x + 12, header.y + (settings.vertical ? 8 : 12));
+      this.decor.addChild(title);
+      if (lane.lane.subtitle) {
+        const subtitle = new Text({
+          text: lane.lane.subtitle,
+          style: new TextStyle({
+            fontFamily: FONT_STACKS.sans,
+            fontSize: 11,
+            fill: resolveColor(LANE_COLORS.subtitle, false),
+            wordWrap: true,
+            wordWrapWidth: width,
+            breakWords: true,
+          }),
+        });
+        subtitle.resolution = resolution;
+        subtitle.position.set(header.x + 12, title.y + title.height + 2);
+        this.decor.addChild(subtitle);
+      }
+      if (lane.index === selected) {
+        const { box } = lane;
+        const ring = PORT_SELECTED;
+        const g = new Graphics()
+          .rect(box.x, box.y, box.width, box.height)
+          .stroke({ width: 2, color: ring, alignment: 0.5 });
+        if (settings.vertical) {
+          g.roundRect(box.x + box.width - 2, box.y + box.height / 2 - 14, 4, 28, 2).fill(ring);
+        } else {
+          g.roundRect(box.x + header.width / 2 - 14, box.y + box.height - 2, 28, 4, 2).fill(ring);
+        }
+        this.decor.addChild(g);
+      }
+    }
   }
 
   // A zone's tag over its top-left edge: its icon and name.

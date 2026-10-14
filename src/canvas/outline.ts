@@ -129,7 +129,8 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       };
     case "rect":
     case "frame":
-    case "zone": {
+    case "zone":
+    case "lanes": {
       const right = node.x + node.width;
       const bottom = node.y + node.height;
       const corners = [

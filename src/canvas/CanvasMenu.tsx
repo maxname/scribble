@@ -1,5 +1,6 @@
 import {
   IconCopy,
+  IconLayoutRows,
   IconShield,
   IconStackBackward,
   IconStackForward,
@@ -26,6 +27,7 @@ export function CanvasMenu({
   onArrange,
   onDelete,
   onAddZone,
+  onAddLanes,
 }: {
   selection: Selection | null;
   onGroup(): void;
@@ -34,6 +36,7 @@ export function CanvasMenu({
   onArrange(op: ArrangeOp): void;
   onDelete(): void;
   onAddZone(): void;
+  onAddLanes(): void;
 }) {
   const none = !selection;
   return (
@@ -70,6 +73,13 @@ export function CanvasMenu({
       >
         <Icon icon={IconShield} />
         Обвести зоной безопасности
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={!!selection && !(selection.ids.length === 1 && selection.types[0] === "frame")}
+        onClick={onAddLanes}
+      >
+        <Icon icon={IconLayoutRows} />
+        Добавить дорожки
       </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem variant="destructive" disabled={none} onClick={onDelete}>

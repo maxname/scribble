@@ -397,7 +397,8 @@ export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape>
       node.type !== "stamp" &&
       node.type !== "steps" &&
       node.type !== "callout" &&
-      node.type !== "zone"
+      node.type !== "zone" &&
+      node.type !== "lanes"
     ) {
       shapes.set(node.id, node);
     }

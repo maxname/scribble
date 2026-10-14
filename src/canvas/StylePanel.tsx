@@ -20,6 +20,7 @@ import {
   IconLayoutAlignTop,
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
+  IconLayoutRows,
   IconLine,
   IconLineHeight,
   IconListDetails,
@@ -96,6 +97,7 @@ import {
 import { FrameTypeIcon } from "./FrameTypeMenu";
 import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
 import type { CanvasNode, Side } from "./geometry";
+import type { LanesSettings } from "./lanes";
 import type { LegendRow, LegendSettings } from "./legend";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { ShapeFormField } from "./ShapeFormField";
@@ -251,6 +253,7 @@ const TITLES: Record<StyleTarget, string> = {
   steps: "Описание шагов",
   callout: "Выноска",
   zone: "Зона безопасности",
+  lanes: "Дорожки",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -267,6 +270,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   steps: IconListNumbers,
   callout: IconMessage2,
   zone: IconShield,
+  lanes: IconLayoutRows,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -372,6 +376,19 @@ export interface CalloutPanel {
   onShowTarget(id: string): void;
 }
 
+// Swimlanes (lanes.ts).
+export interface LanesPanel {
+  settings: LanesSettings;
+  selected: number | null;
+  counts: readonly number[];
+  onVertical(vertical: boolean): void;
+  onSelect(index: number | null): void;
+  onChange(index: number, patch: { title?: string; subtitle?: string }): void;
+  onMove(index: number, by: -1 | 1): void;
+  onRemove(index: number): void;
+  onAdd(): void;
+}
+
 // A security zone (zone.ts).
 export interface ZonePanel {
   settings: ZoneSettings;
@@ -398,6 +415,8 @@ export interface StylePanelProps {
   callout?: CalloutPanel;
   // A security zone is selected: its section instead of the style ones.
   zone?: ZonePanel;
+  // Swimlanes are selected: their section instead of the style ones.
+  lanes?: LanesPanel;
   // A line or a block: its step number.
   stepField?: StepPanel;
   // A step list is selected: its words instead of the style sections.
@@ -445,6 +464,8 @@ export interface StylePanelProps {
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
     // A schema frame without a legend: put one on it.
     onAddLegend?(): void;
+    // Swimlanes across the frame.
+    onAddLanes?(): void;
     // A security zone in the frame.
     onAddZone?(): void;
     // A frame without a stamp: put one in its corner.
@@ -509,6 +530,7 @@ export function StylePanel({
   stepsList,
   callout,
   zone,
+  lanes,
   sheetLink,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
@@ -681,7 +703,8 @@ export function StylePanel({
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
         {callout && <CalloutSection callout={callout} disabled={disabled} />}
         {zone && <ZoneSection zone={zone} disabled={disabled} />}
-        {!sticker && !legend && !port && !stamp && !stepsList && !callout && !zone && (
+        {lanes && <LanesSection lanes={lanes} disabled={disabled} />}
+        {!sticker && !legend && !port && !stamp && !stepsList && !callout && !zone && !lanes && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -821,6 +844,17 @@ export function StylePanel({
                       >
                         <Icon icon={IconTable} data-icon="inline-start" />
                         Добавить штамп
+                      </Button>
+                    )}
+                    {frame.onAddLanes && (
+                      <Button
+                        variant="outline"
+                        className="mt-1 w-full"
+                        disabled={disabled}
+                        onClick={frame.onAddLanes}
+                      >
+                        <Icon icon={IconLayoutRows} data-icon="inline-start" />
+                        Добавить дорожки
                       </Button>
                     )}
                     {frame.onAddZone && (
@@ -1758,6 +1792,150 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
           </span>
         </Section>
       )}
+    </>
+  );
+}
+
+function LanesSection({ lanes, disabled }: { lanes: LanesPanel; disabled: boolean }) {
+  const { settings, selected } = lanes;
+  const current = selected !== null ? settings.items[selected] : undefined;
+  return (
+    <>
+      <Section title="Дорожки" aside={`${settings.items.length}`}>
+        <div className="flex items-center gap-2">
+          <span className="w-18 shrink-0 text-muted-foreground text-xs">Направление</span>
+          <Segmented
+            label="Направление дорожек"
+            className="min-w-0 flex-1"
+            value={[settings.vertical ? "columns" : "rows"]}
+            disabled={disabled}
+            onChange={([next]) => next && lanes.onVertical(next === "columns")}
+            items={[
+              {
+                value: "rows",
+                label: "Горизонтальные",
+                content: <span className="text-xs">Строки</span>,
+              },
+              {
+                value: "columns",
+                label: "Вертикальные",
+                content: <span className="text-xs">Столбцы</span>,
+              },
+            ]}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          {settings.items.map((lane, index) => (
+            <div
+              key={lane.id}
+              data-selected={index === selected || undefined}
+              className="group flex h-8 items-center gap-1 rounded-md border bg-card pr-0.5 pl-2 data-selected:border-ring data-selected:ring-2 data-selected:ring-ring/20"
+            >
+              <button
+                type="button"
+                className="min-w-0 flex-1 truncate text-left text-[13px]"
+                onClick={() => lanes.onSelect(index === selected ? null : index)}
+              >
+                {lane.title || `Дорожка ${index + 1}`}
+              </button>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {lanes.counts[index] ?? 0}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Выше"
+                disabled={disabled || index === 0}
+                onClick={() => lanes.onMove(index, -1)}
+              >
+                <Icon icon={IconArrowUp} />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Ниже"
+                disabled={disabled || index === settings.items.length - 1}
+                onClick={() => lanes.onMove(index, 1)}
+              >
+                <Icon icon={IconArrowDown} />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Удалить дорожку"
+                disabled={disabled || settings.items.length <= 1}
+                onClick={() => lanes.onRemove(index)}
+              >
+                <Icon icon={IconX} />
+              </Button>
+            </div>
+          ))}
+          <Button
+            variant="outline"
+            className="w-full border-dashed"
+            disabled={disabled}
+            onClick={lanes.onAdd}
+          >
+            <Icon icon={IconPlus} data-icon="inline-start" />
+            Добавить дорожку
+          </Button>
+        </div>
+        <span className="text-[11.5px] text-muted-foreground leading-snug">
+          Блок принадлежит дорожке, в которой лежит его центр, и двигается вместе с ней. Высоту
+          дорожки тянут за нижний край.
+        </span>
+      </Section>
+      {current && selected !== null && (
+        <Section title="Дорожка" aside={`${selected + 1} из ${settings.items.length}`}>
+          <LaneFields
+            key={current.id}
+            title={current.title}
+            subtitle={current.subtitle ?? ""}
+            disabled={disabled}
+            onChange={(patch) => lanes.onChange(selected, patch)}
+          />
+        </Section>
+      )}
+    </>
+  );
+}
+
+function LaneFields({
+  title,
+  subtitle,
+  disabled,
+  onChange,
+}: {
+  title: string;
+  subtitle: string;
+  disabled: boolean;
+  onChange(patch: { title?: string; subtitle?: string }): void;
+}) {
+  const [draft, setDraft] = useState({ title, subtitle });
+  useEffect(() => setDraft({ title, subtitle }), [title, subtitle]);
+  const field = (key: "title" | "subtitle", label: string, placeholder: string) => (
+    <div className="flex items-center gap-2">
+      <span className="w-18 shrink-0 text-muted-foreground text-xs">{label}</span>
+      <Input
+        aria-label={label}
+        className="min-w-0 flex-1"
+        value={draft[key]}
+        placeholder={placeholder}
+        disabled={disabled}
+        onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+        onBlur={() =>
+          draft[key] !== (key === "title" ? title : subtitle) && onChange({ [key]: draft[key] })
+        }
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+    </div>
+  );
+  return (
+    <>
+      {field("title", "Название", "Например, ETL")}
+      {field("subtitle", "Владелец", "Необязательно")}
     </>
   );
 }

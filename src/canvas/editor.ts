@@ -141,6 +141,17 @@ import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
+import {
+  LANE_SIZE,
+  type LanesSettings,
+  laneBoxes,
+  laneEdgeAt,
+  laneMembers,
+  MAX_LANES,
+  moveLane,
+  parseLanes,
+  resizeLane,
+} from "./lanes";
 import { layerName } from "./layers";
 import { gatherLegend, type LegendRow, type LegendSettings, legendRows } from "./legend";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
@@ -289,6 +300,9 @@ export interface Selection {
     inside: { id: string; name: string }[];
     crossings: number;
   } | null;
+  // The topmost selected swimlanes: their lanes, the one picked on the
+  // canvas and how many blocks each holds.
+  lanes: { settings: LanesSettings; selected: number | null; counts: number[] } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -519,6 +533,16 @@ type Interaction =
       guides?: GuideSnap | null;
     }
   | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // Pulling a lane's far edge: the lanes after it move with their blocks.
+  | {
+      kind: "lane";
+      pointerId: number;
+      id: string;
+      index: number;
+      original: StyledNode & ShapeNode;
+      // The blocks (with their content) of each lane, as they were.
+      members: { node: StyledNode; lane: number }[];
+    }
   // Pressed a block's «+»: a click continues with a block beside it, a drag
   // draws a line from that side.
   | { kind: "plus"; pointerId: number; id: string; side: Side; start: Point }
@@ -2066,6 +2090,228 @@ export class CanvasEditor {
     updateNode(this.doc, node.id, { callout: next });
   }
 
+  // --- swimlanes ---
+
+  private selectedLane: { nodeId: string; index: number } | null = null;
+
+  // The blocks in the lanes, by their centres: not lines, zones, stickers or
+  // other lanes, nor the frames holding the lanes.
+  private laneMembersOf(node: StyledNode & ShapeNode): Map<string, number> {
+    const around = new Set(ancestors(this.tree, node.id));
+    const blocks = this.nodes
+      .filter(
+        (other) =>
+          other.id !== node.id &&
+          other.type !== "line" &&
+          other.type !== "zone" &&
+          other.type !== "lanes" &&
+          other.type !== "sticker" &&
+          !around.has(other.id),
+      )
+      .map((other) => ({ id: other.id, box: nodeBounds(other) }));
+    return laneMembers(node, node.lanes ?? parseLanes(null), blocks);
+  }
+
+  private laneCounts(node: StyledNode & ShapeNode): number[] {
+    const counts = (node.lanes ?? parseLanes(null)).items.map(() => 0);
+    const members = this.laneMembersOf(node);
+    // A block inside a frame in the lane counts once, with its frame.
+    for (const [id, lane] of members) {
+      if (!ancestors(this.tree, id).some((frame) => members.has(frame))) {
+        counts[lane] = (counts[lane] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
+  private selectedLanes(): (StyledNode & ShapeNode) | null {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "lanes");
+    return node?.type === "lanes" && !this.locked ? node : null;
+  }
+
+  // Moves the blocks of each lane by its shift (along the lanes' axis).
+  private shiftLanes(node: StyledNode & ShapeNode, shifts: readonly number[]): void {
+    const vertical = !!node.lanes?.vertical;
+    const members = this.laneMembersOf(node);
+    for (const [id, lane] of members) {
+      // A frame's content moves with the frame.
+      if (ancestors(this.tree, id).some((frame) => members.has(frame))) continue;
+      const shift = shifts[lane] ?? 0;
+      if (shift === 0) continue;
+      for (const moved of this.withContent([id])) {
+        updateNode(
+          this.doc,
+          moved.id,
+          withoutIdentity(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+        );
+      }
+    }
+  }
+
+  // «Добавить дорожки»: three lanes across the selected frame (or on the
+  // page), behind everything on their level.
+  addLanes(): void {
+    if (this.locked) return;
+    const found = this.selectedNodes().find((node) => node.type === "frame");
+    const frame = found?.type === "frame" ? found : null;
+    const id = crypto.randomUUID();
+    const width = frame ? Math.max(GRID * 20, frame.width - 64) : 960;
+    const at = frame
+      ? snapPoint({ x: frame.x + 32, y: frame.y + 64 })
+      : snapPoint(screenToWorld(this.camera, { x: 80, y: 80 }));
+    this.history?.step();
+    addNode(
+      this.doc,
+      {
+        type: "lanes",
+        ...at,
+        width: snap(width),
+        height: LANE_SIZE * 3,
+        ...(frame && { parent: frame.id }),
+        lanes: {
+          items: [1, 2, 3].map((n) => ({
+            id: crypto.randomUUID(),
+            title: `Дорожка ${n}`,
+            size: LANE_SIZE,
+          })),
+        },
+      },
+      id,
+    );
+    setOrder(this.doc, [
+      id,
+      ...readNodes(this.doc).flatMap((node) => (node.id === id ? [] : [node.id])),
+    ]);
+    this.selectedIds = [id];
+    this.selectedLane = null;
+    this.render();
+    this.emit();
+  }
+
+  // The lanes' direction: rows or columns (the blocks stay where they are).
+  setLanesVertical(vertical: boolean): void {
+    const node = this.selectedLanes();
+    const settings = node?.lanes ?? parseLanes(null);
+    if (!node || !!settings.vertical === vertical) return;
+    const sizes = laneBoxes(node, settings).map((lane) =>
+      settings.vertical ? lane.box.width : lane.box.height,
+    );
+    const items = settings.items.map((lane, i) => ({ ...lane, size: sizes[i] as number }));
+    const length = sizes.reduce((sum, size) => sum + size, 0);
+    const across = settings.vertical ? node.height : node.width;
+    this.history?.step();
+    updateNode(this.doc, node.id, {
+      lanes: { items, ...(vertical && { vertical: true as const }) },
+      width: vertical ? length : across,
+      height: vertical ? across : length,
+    });
+  }
+
+  // A lane's title or owner changed.
+  setLane(index: number, patch: { title?: string; subtitle?: string }): void {
+    const node = this.selectedLanes();
+    const settings = node?.lanes ?? parseLanes(null);
+    const lane = settings.items[index];
+    if (!node || !lane) return;
+    const next = { ...lane };
+    if (patch.title !== undefined) next.title = patch.title.trim().slice(0, 80);
+    if (patch.subtitle !== undefined) {
+      const subtitle = patch.subtitle.trim().slice(0, 80);
+      if (subtitle) next.subtitle = subtitle;
+      else delete next.subtitle;
+    }
+    this.history?.step(`lane:${index}:${Object.keys(patch).join(",")}`);
+    updateNode(this.doc, node.id, {
+      lanes: { ...settings, items: settings.items.map((item, i) => (i === index ? next : item)) },
+    });
+  }
+
+  // «+ Добавить дорожку»: one more at the end, as tall as the last one.
+  addLane(): void {
+    const node = this.selectedLanes();
+    const settings = node?.lanes ?? parseLanes(null);
+    if (!node || settings.items.length >= MAX_LANES) return;
+    const boxes = laneBoxes(node, settings);
+    const sizes = boxes.map((lane) => (settings.vertical ? lane.box.width : lane.box.height));
+    const size = snap(sizes.at(-1) ?? LANE_SIZE);
+    const items = [
+      ...settings.items.map((lane, i) => ({ ...lane, size: sizes[i] as number })),
+      { id: crypto.randomUUID(), title: `Дорожка ${settings.items.length + 1}`, size },
+    ];
+    this.history?.step();
+    updateNode(this.doc, node.id, {
+      lanes: { ...settings, items },
+      ...(settings.vertical ? { width: node.width + size } : { height: node.height + size }),
+    });
+    this.selectedLane = { nodeId: node.id, index: items.length - 1 };
+    this.render();
+    this.emit();
+  }
+
+  // A lane removed: its blocks stay where they are, the lanes after it move
+  // up (left) with theirs. The last lane stays.
+  removeLane(index: number): void {
+    const node = this.selectedLanes();
+    const settings = node?.lanes ?? parseLanes(null);
+    if (!node || settings.items.length <= 1 || !settings.items[index]) return;
+    const boxes = laneBoxes(node, settings);
+    const sizes = boxes.map((lane) => (settings.vertical ? lane.box.width : lane.box.height));
+    const gone = sizes[index] as number;
+    this.history?.step();
+    this.doc.transact(() => {
+      this.shiftLanes(
+        node,
+        sizes.map((_, i) => (i > index ? -gone : 0)),
+      );
+      updateNode(this.doc, node.id, {
+        lanes: {
+          ...settings,
+          items: settings.items
+            .map((lane, i) => ({ ...lane, size: sizes[i] as number }))
+            .filter((_, i) => i !== index),
+        },
+        ...(settings.vertical ? { width: node.width - gone } : { height: node.height - gone }),
+      });
+    });
+    this.selectedLane = null;
+    this.render();
+    this.emit();
+  }
+
+  // A lane swapped with its neighbour, its blocks going along.
+  moveLaneBy(index: number, by: -1 | 1): void {
+    const node = this.selectedLanes();
+    const settings = node?.lanes ?? parseLanes(null);
+    if (!node) return;
+    const moved = moveLane(node, settings, index, by);
+    if (!moved) return;
+    this.history?.step();
+    this.doc.transact(() => {
+      this.shiftLanes(node, moved.shifts);
+      updateNode(this.doc, node.id, { lanes: moved.settings });
+    });
+    this.selectedLane = { nodeId: node.id, index: index + by };
+    this.render();
+    this.emit();
+  }
+
+  // The panel picks a lane (null: the lanes as a whole).
+  selectLane(index: number | null): void {
+    const node = this.selectedLanes();
+    if (!node) return;
+    this.selectedLane = index === null ? null : { nodeId: node.id, index };
+    this.render();
+    this.emit();
+  }
+
+  // A selected lanes' far lane edge under the pointer.
+  private laneEdgeAt(world: Point): { node: StyledNode & ShapeNode; index: number } | null {
+    const node = this.selectedLanes();
+    if (!node || this.selectedIds.length !== 1) return null;
+    const index = laneEdgeAt(node, node.lanes ?? parseLanes(null), world, 5 / this.camera.zoom);
+    return index === -1 ? null : { node, index };
+  }
+
   // --- security zones ---
 
   // Where lines cross the boundaries of zones with locks on: a lock per
@@ -2540,6 +2786,13 @@ export class CanvasEditor {
   // and go with their element).
   private withContent(ids: readonly string[], attached = false): StyledNode[] {
     const all = new Set([...ids, ...descendants(this.tree, ids)]);
+    // Swimlanes take their blocks along.
+    for (const id of [...all]) {
+      const node = this.nodes.find((candidate) => candidate.id === id);
+      if (node?.type !== "lanes") continue;
+      const members = [...this.laneMembersOf(node).keys()];
+      for (const member of [...members, ...descendants(this.tree, members)]) all.add(member);
+    }
     if (attached) {
       for (const node of this.nodes) {
         const to =
@@ -3020,6 +3273,14 @@ export class CanvasEditor {
                 ? stepRows(top.steps ?? {}, frameSteps(top, this.nodes, this.tree))
                 : null,
             zone: top.type === "zone" ? this.zoneInfo(top) : null,
+            lanes:
+              top.type === "lanes"
+                ? {
+                    settings: top.lanes ?? parseLanes(null),
+                    selected: this.selectedLane?.nodeId === top.id ? this.selectedLane.index : null,
+                    counts: this.laneCounts(top),
+                  }
+                : null,
             canAddZone:
               top.type === "frame" || this.selectedNodes().every((node) => this.plusBlock(node.id)),
             canAddStamp:
@@ -3187,6 +3448,14 @@ export class CanvasEditor {
         ...(footnotes.byBlock.has(node.id) && { footnotes: footnotes.byBlock.get(node.id) }),
         ...(node.link && { sheetLink: sheetOf(node.link) }),
         ...(locks.has(node.id) && { locks: locks.get(node.id) }),
+        ...(node.type === "lanes" && {
+          lanes: {
+            selected:
+              this.selectedLane?.nodeId === node.id && this.selectedIds.includes(node.id)
+                ? this.selectedLane.index
+                : null,
+          },
+        }),
       });
       if (node.type === "callout") this.fitCallout(node, view);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
@@ -3346,7 +3615,8 @@ export class CanvasEditor {
       node.type === "legend" ||
       node.type === "stamp" ||
       node.type === "steps" ||
-      node.type === "zone"
+      node.type === "zone" ||
+      node.type === "lanes"
     ) {
       return;
     }
@@ -4457,6 +4727,7 @@ export class CanvasEditor {
         node.type === "steps" ||
         node.type === "callout" ||
         node.type === "zone" ||
+        node.type === "lanes" ||
         node.id === exclude
       ) {
         continue;
@@ -5062,7 +5333,11 @@ export class CanvasEditor {
     if (interaction.kind === "channel")
       return interaction.axis === "x" ? "col-resize" : "row-resize";
     if (interaction.kind === "resize") return handleCursor(interaction.handle);
+    if (interaction.kind === "lane")
+      return interaction.original.lanes?.vertical ? "col-resize" : "row-resize";
     if (!screen || this.locked) return "default";
+    const laneEdge = this.laneEdgeAt(screenToWorld(this.camera, screen));
+    if (laneEdge) return laneEdge.node.lanes?.vertical ? "col-resize" : "row-resize";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
     const run = this.runAt(screen);
@@ -5096,6 +5371,9 @@ export class CanvasEditor {
     this.app.canvas.setPointerCapture(event.pointerId);
     this.clearAgentMarks();
     this.selectedPort = null;
+    const laneEdge = this.tool === "select" && !this.spaceDown ? this.laneEdgeAt(world) : null;
+    const pickedLane = this.selectedLane;
+    this.selectedLane = null;
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -5116,6 +5394,23 @@ export class CanvasEditor {
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
       return;
+    } else if (laneEdge && event.button === 0) {
+      // A selected lanes' lane edge: pull it.
+      const { node, index } = laneEdge;
+      const members = this.laneMembersOf(node);
+      this.selectedLane = { nodeId: node.id, index };
+      this.interaction = {
+        kind: "lane",
+        pointerId: event.pointerId,
+        id: node.id,
+        index,
+        original: node,
+        members: [...members].flatMap(([id, lane]) =>
+          ancestors(this.tree, id).some((frame) => members.has(frame))
+            ? []
+            : this.withContent([id]).map((moved) => ({ node: moved, lane })),
+        ),
+      };
     } else if (!this.locked && this.tool === "select" && this.portAt(world)) {
       // A press on a block's port selects it (the panel shows «Порт»).
       const hit = this.portAt(world) as { nodeId: string; portId: string };
@@ -5240,6 +5535,23 @@ export class CanvasEditor {
         } else if (!this.selectedIds.includes(node.id)) {
           this.selectedIds = unit;
         }
+        // A press on a lane's header picks that lane.
+        if (
+          node.type === "lanes" &&
+          this.selectedIds.length === 1 &&
+          this.selectedIds[0] === node.id
+        ) {
+          const settings = node.lanes ?? parseLanes(null);
+          const lane = laneBoxes(node, settings).find(
+            (box) =>
+              world.x >= box.header.x &&
+              world.x <= box.header.x + box.header.width &&
+              world.y >= box.header.y &&
+              world.y <= box.header.y + box.header.height,
+          );
+          if (lane) this.selectedLane = { nodeId: node.id, index: lane.index };
+          else if (pickedLane?.nodeId === node.id) this.selectedLane = pickedLane;
+        }
         if (this.selectedIds.includes(node.id)) {
           this.interaction = {
             kind: "move",
@@ -5275,7 +5587,8 @@ export class CanvasEditor {
       kind === "resize" ||
       kind === "scale" ||
       kind === "bend" ||
-      kind === "label"
+      kind === "label" ||
+      kind === "lane"
     ) {
       this.history?.step(); // one drag = one undo step
     }
@@ -5418,6 +5731,31 @@ export class CanvasEditor {
         const { axis } = interaction;
         const t = channelFraction(line, shapeMap(this.nodes), axis, snap(world[axis]));
         updateNode(this.doc, line.id, { channels: { ...line.channels, [axis]: t } });
+        return;
+      }
+      case "lane": {
+        const { original, index } = interaction;
+        const settings = original.lanes ?? parseLanes(null);
+        const lane = laneBoxes(original, settings)[index];
+        if (!lane) return;
+        const edge = settings.vertical ? snap(world.x) : snap(world.y);
+        const size = edge - (settings.vertical ? lane.box.x : lane.box.y);
+        const resized = resizeLane(original, settings, index, size);
+        const vertical = !!settings.vertical;
+        this.doc.transact(() => {
+          updateNode(this.doc, original.id, {
+            lanes: resized.settings,
+            ...(vertical ? { width: resized.length } : { height: resized.length }),
+          });
+          for (const { node, lane: at } of interaction.members) {
+            const shift = resized.shifts[at] ?? 0;
+            updateNode(
+              this.doc,
+              node.id,
+              withoutIdentity(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+            );
+          }
+        });
         return;
       }
       case "bend": {
