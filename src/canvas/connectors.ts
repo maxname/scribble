@@ -59,6 +59,18 @@ export function boxCenter(box: Box): Point {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
+// Each shape's outline, made once: nodes are never changed in place (a moved
+// shape is a new object), and every port and floating end casts onto it.
+const outlines = new WeakMap<StyledShape, readonly Point[]>();
+function outlineOf(shape: StyledShape): readonly Point[] {
+  let points = outlines.get(shape);
+  if (!points) {
+    points = nodeOutline(shape, shape.style.radius).points;
+    outlines.set(shape, points);
+  }
+  return points;
+}
+
 // Where the ray from `origin` along `direction` first crosses the shape's
 // outline (rounded corners, ellipse and triangle included), or null.
 function rayExit(shape: StyledShape, origin: Point, direction: Point): Point | null {
@@ -72,7 +84,7 @@ function rayExit(shape: StyledShape, origin: Point, direction: Point): Point | n
     x: origin.x + (direction.x / len) * reach,
     y: origin.y + (direction.y / len) * reach,
   };
-  const outline = nodeOutline(shape, shape.style.radius).points;
+  const outline = outlineOf(shape);
   let best: Point | null = null;
   let bestT = Number.POSITIVE_INFINITY;
   for (let i = 0; i < outline.length; i++) {
@@ -183,7 +195,7 @@ export function orthogonalRoute(
   startSide: Side | null,
   end: Point,
   endSide: Side | null,
-  obstacles: readonly Box[] = [],
+  obstacles: readonly Box[] | Obstacles = [],
   // The start's place among the ends on its side: staggers where the route
   // turns, so connectors fanning out of one side do not run on top of each other.
   channel?: { index: number; count: number },
@@ -192,10 +204,14 @@ export function orthogonalRoute(
   // Where the user put the middle runs (see LineNode.channels).
   preferred: Preferred = {},
 ): Point[] {
-  // Only lines near a path can cross it.
+  // Only lines near a path can cross it, only shapes near it block it.
   const near = (path: readonly Point[]) =>
     others instanceof RoutedSegments ? others.nearPath(path) : others;
   const any = others instanceof RoutedSegments ? others.size > 0 : others.length > 0;
+  const shapes: Obstacles =
+    "all" in obstacles ? obstacles : { near: () => obstacles, all: () => obstacles };
+  // Slightly less than the stub, so the stub ends sit just outside.
+  const inflated = (boxes: readonly Box[]) => boxes.map((box) => inflate(box, CLEARANCE - 0.5));
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
@@ -204,14 +220,13 @@ export function orthogonalRoute(
   // A run placed by hand stays unless it runs into a shape: no detours round
   // other lines then.
   const placed = preferred.x !== undefined || preferred.y !== undefined;
-  // Slightly less than the stub, so the stub ends sit just outside.
-  const inflated = obstacles.map((box) => inflate(box, CLEARANCE - 0.5));
   const full = (inner: Point[]) => [start, p1, ...inner, p2, end];
-  const blocked = inflated.length > 0 && pathCrosses([p1, ...middle, p2], inflated);
+  const plain = [p1, ...middle, p2];
+  const blocked = pathCrosses(plain, inflated(shapes.near(plain)));
   const cost = (path: Point[]) => routeCost(path, near(path));
   const crossing = !placed && any && countCrossings(full(middle), near(full(middle))) > 0;
   if (blocked || crossing) {
-    const around = findRouteCached(p1, sd, p2, ed, inflated, others, preferred);
+    const around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
     // A detour round other lines only when it is cheaper than crossing them.
     if (around && (blocked || cost(full(around.slice(1, -1))) < cost(full(middle)))) {
       middle = around.slice(1, -1);
@@ -517,12 +532,14 @@ function boxesOf(shapes: ReadonlyMap<string, StyledShape>): ShapeBoxes {
 
 // Shapes an orthogonal route goes round: all of them near it except zones
 // that hold one of its ends (a line from inside a container just crosses its border).
+// `within`: only those meeting that box (of all those near the line).
 function obstaclesFor(
   start: Point,
   end: Point,
   startShape: StyledShape | undefined,
   endShape: StyledShape | undefined,
   shapes: ReadonlyMap<string, StyledShape>,
+  within?: Box,
 ): Box[] {
   const startBox = startShape ? nodeBounds(startShape) : { ...start, width: 0, height: 0 };
   const endBox = endShape ? nodeBounds(endShape) : { ...end, width: 0, height: 0 };
@@ -532,7 +549,10 @@ function obstaclesFor(
   const bottom = Math.max(start.y, end.y) + OBSTACLE_REACH;
   const boxes: Box[] = [];
   const { list, grid } = boxesOf(shapes);
-  for (const i of grid.near(left, top, right, bottom)) {
+  const ids = within
+    ? grid.near(within.x, within.y, within.x + within.width, within.y + within.height)
+    : grid.near(left, top, right, bottom);
+  for (const i of ids) {
     const [shape, box] = list[i] as [StyledShape, Box];
     if (
       box.x >= right ||
@@ -549,6 +569,44 @@ function obstaclesFor(
     }
   }
   return boxes;
+}
+
+// The shapes a route goes round, gathered only as far as it needs them:
+// those near a path to see whether it runs into one, all of those near the
+// line to search a way round.
+export interface Obstacles {
+  near(path: readonly Point[]): readonly Box[];
+  all(): readonly Box[];
+}
+
+function lineObstacles(
+  start: Point,
+  end: Point,
+  startShape: StyledShape | undefined,
+  endShape: StyledShape | undefined,
+  shapes: ReadonlyMap<string, StyledShape>,
+): Obstacles {
+  let all: Box[] | undefined;
+  return {
+    all: () => {
+      all ??= obstaclesFor(start, end, startShape, endShape, shapes);
+      return all;
+    },
+    near: (path) => {
+      // A route keeps CLEARANCE off the shapes: those within it of the path.
+      const xs = path.map((p) => p.x);
+      const ys = path.map((p) => p.y);
+      const x = Math.min(...xs) - CLEARANCE;
+      const y = Math.min(...ys) - CLEARANCE;
+      const within = {
+        x,
+        y,
+        width: Math.max(...xs) + CLEARANCE - x,
+        height: Math.max(...ys) + CLEARANCE - y,
+      };
+      return obstaclesFor(start, end, startShape, endShape, shapes, within);
+    },
+  };
 }
 
 const portPointKey = (lineId: string, end: LineEnd) => `${lineId}|${end}`;
@@ -821,7 +879,7 @@ export function resolveLine(
         : undefined;
     const start = onSide(startShape, startSide, startPort) ?? rawStart;
     const end = onSide(endShape, endSide, endPort) ?? rawEnd;
-    const obstacles = obstaclesFor(start, end, startShape, endShape, shapes);
+    const obstacles = lineObstacles(start, end, startShape, endShape, shapes);
     return {
       ...line,
       x1: start.x,

@@ -344,6 +344,32 @@ describe("orthogonalRoute", () => {
       expect(points).toEqual(
         orthogonalRoute(start, startSide, end, endSide, obstacles, undefined, all, preferred),
       );
+      // The shapes gathered as far as the route needs them: those within
+      // the clearance of one of its segments.
+      const near = (path: readonly Point[]) =>
+        obstacles.filter((box) =>
+          path.slice(1).some((q, k) => {
+            const p = path[k] as Point;
+            return (
+              Math.max(p.x, q.x) >= box.x - 16 &&
+              Math.min(p.x, q.x) <= box.x + box.width + 16 &&
+              Math.max(p.y, q.y) >= box.y - 16 &&
+              Math.min(p.y, q.y) <= box.y + box.height + 16
+            );
+          }),
+        );
+      expect(
+        orthogonalRoute(
+          start,
+          startSide,
+          end,
+          endSide,
+          { near, all: () => obstacles },
+          undefined,
+          routed,
+          preferred,
+        ),
+      ).toEqual(points);
       const path = [start, ...points, end];
       for (let k = 1; k < path.length; k++) {
         routed.add(path[k - 1] as Point, path[k] as Point);
