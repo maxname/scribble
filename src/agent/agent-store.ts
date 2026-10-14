@@ -86,9 +86,22 @@ export function registerApplier(pageId: string, applier: Applier): () => void {
 }
 
 // How to undo each applied edit, by message: this tab only (after a reload
-// an answer's edits can be applied again, not rolled back).
+// an answer's edits can be applied again, not rolled back), for the latest
+// answers only, dropped with their conversation.
+const MAX_UNDOABLE_ANSWERS = 20;
 const undoRecords = new Map<string, EditRecord[]>();
 export const canRollBack = (messageId: string) => (undoRecords.get(messageId)?.length ?? 0) > 0;
+function keepRecords(messageId: string, records: EditRecord[]) {
+  undoRecords.delete(messageId);
+  undoRecords.set(messageId, records);
+  for (const oldest of undoRecords.keys()) {
+    if (undoRecords.size <= MAX_UNDOABLE_ANSWERS) break;
+    undoRecords.delete(oldest);
+  }
+}
+function forgetRecords(messages: readonly AgentMessage[] | undefined) {
+  for (const message of messages ?? []) undoRecords.delete(message.id);
+}
 
 interface Where {
   api: ApiClient;
@@ -438,7 +451,7 @@ export const useAgent = create<AgentState>()((set, get) => {
           edits.push(...block.edits.filter((_, index) => !missed.has(index)));
           skipped += missed.size;
           for (const id of result.touched) touched.add(id);
-          undoRecords.set(answer.id, [...(undoRecords.get(answer.id) ?? []), ...result.records]);
+          keepRecords(answer.id, [...(undoRecords.get(answer.id) ?? []), ...result.records]);
           patch(pageId, answer.id, () => ({
             proposal: { edits: [...edits], ids: { ...ids }, skipped },
             decision: "applied",
@@ -541,7 +554,7 @@ export const useAgent = create<AgentState>()((set, get) => {
       );
       const result = applier.write(message.proposal.edits, ids, 0, true);
       if (!result) return;
-      undoRecords.set(messageId, result.records);
+      keepRecords(messageId, result.records);
       const missed = new Set(result.skipped.map((skip) => skip.index));
       patch(pageId, messageId, (last) => ({
         proposal: {
@@ -564,6 +577,7 @@ export const useAgent = create<AgentState>()((set, get) => {
     reset: (pageId) => {
       get().stop(pageId);
       restored.add(pageId);
+      forgetRecords(get().conversations[pageId]);
       set((state) => {
         const { [pageId]: _, ...rest } = state.conversations;
         const { [pageId]: __, ...ids } = state.conversationIds;
@@ -579,6 +593,7 @@ export const useAgent = create<AgentState>()((set, get) => {
           `${historyPath(where.projectId)}/${id}`,
         );
         get().stop(pageId);
+        forgetRecords(get().conversations[pageId]);
         set((state) => ({
           conversations: { ...state.conversations, [pageId]: loadedMessages(found.content) },
           conversationIds: { ...state.conversationIds, [pageId]: id },

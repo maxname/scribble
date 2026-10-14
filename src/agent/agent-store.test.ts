@@ -312,3 +312,47 @@ describe("answers' edits", () => {
     unmount();
   });
 });
+
+describe("rollback records", () => {
+  // One answer adding a block on the page; returns the answer's id.
+  async function answer(pageId: string) {
+    const stream = streamed();
+    useAgent.getState().ask({ api: stream.api, projectId: "p", pageId, text: "?", selection: [] });
+    stream.send(
+      '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64}]</edits>',
+    );
+    await stream.end();
+    return lastAnswer(pageId)?.id as string;
+  }
+
+  it("are dropped with the conversation", async () => {
+    const pageId = "records-reset";
+    const unmount = registerApplier(pageId, docApplier(new Y.Doc()));
+    const id = await answer(pageId);
+    expect(canRollBack(id)).toBe(true);
+    useAgent.getState().reset(pageId);
+    expect(canRollBack(id)).toBe(false);
+    unmount();
+  });
+
+  it("are dropped when another conversation is opened", async () => {
+    const pageId = "records-open";
+    const unmount = registerApplier(pageId, docApplier(new Y.Doc()));
+    const api = {
+      get: async () => ({ content: [{ id: "old", role: "user", text: "Раньше" }] }),
+    } as unknown as ApiClient;
+    const id = await answer(pageId);
+    expect(await useAgent.getState().open({ api, projectId: "p", pageId, id: "c2" })).toBe(true);
+    expect(canRollBack(id)).toBe(false);
+    unmount();
+  });
+
+  it("are kept for the latest answers only", async () => {
+    const pageId = "records-cap";
+    const unmount = registerApplier(pageId, docApplier(new Y.Doc()));
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++) ids.push(await answer(pageId));
+    expect(ids.map(canRollBack)).toEqual([false, ...Array(20).fill(true)]);
+    unmount();
+  });
+});
