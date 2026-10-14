@@ -1,5 +1,6 @@
 import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
+import { isFrameType } from "./frame-types";
 import {
   type Binding,
   type CanvasNode,
@@ -213,6 +214,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
     const clip = get("clip");
+    const frameType = get("frameType");
     // A shape of a kind this version does not know is drawn as a rectangle.
     const kind = get("kind");
     const known = type !== "shape" || isShapeKind(kind);
@@ -235,6 +237,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         parent.length <= 100 &&
         parent !== id && { parent }),
       ...(type === "frame" && typeof clip === "boolean" && { clip }),
+      ...(type === "frame" && isFrameType(frameType) && frameType !== "schema" && { frameType }),
     };
   }
   return null;

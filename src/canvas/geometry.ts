@@ -1,5 +1,6 @@
 // Pure canvas geometry in world coordinates. Everything a user creates or
 // edits lands on the 16px grid.
+import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import type { ShapeKind } from "./shapes";
 import type { StickerNote } from "./sticker";
@@ -45,6 +46,8 @@ export interface ShapeNode extends Box {
   parent?: string | null;
   // Frames: whether content is cut off at the frame's edge (default true).
   clip?: boolean;
+  // Frames: what kind of sheet (frame-types.ts; absent: a schema).
+  frameType?: FrameType;
   // Library shapes (type "shape"): which outline (shapes.ts).
   kind?: ShapeKind;
   // Stickers (type "sticker"): colour, size, author… (sticker.ts).

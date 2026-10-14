@@ -64,6 +64,7 @@ import {
   updateNodeText,
   writeNodeFields,
 } from "./doc";
+import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./frame-types";
 import {
   ancestors,
   descendants,
@@ -167,6 +168,7 @@ import {
   resolveTextColor,
   toCss,
 } from "./style";
+import { parsePath } from "./svg-path";
 import {
   ellipsize,
   LINE_HEIGHT,
@@ -206,6 +208,8 @@ export interface Selection {
   iconUses: Record<string, number>;
   // The topmost selected frame cuts off its content.
   clip: boolean;
+  // The topmost selected frame's type.
+  frameType: FrameType | null;
   // The topmost selected node's label, first line (the panel's caption).
   text: string;
   // The topmost selected line has hand-made bends or moved runs.
@@ -231,6 +235,12 @@ export interface EditorState {
   tool: Tool;
   // The library shape the shape tool draws (the «last used» button).
   shapeKind: ShapeKind;
+  // The type of frame the frame tool draws.
+  frameType: FrameType;
+  // The type of the sheet being worked on: the top-level frame holding the
+  // selection (or selected); a schema on the page itself. It picks the
+  // bottom toolbar's tools.
+  sheetType: FrameType;
   selection: Selection | null;
   zoom: number;
   // A label being edited; `rich`: a block's, with the formatting toolbar.
@@ -367,6 +377,11 @@ const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
 // Frame names above frames (screen px).
 const FRAME_LABEL_SIZE = 12;
 const FRAME_LABEL_GAP = 4;
+// The type icon before a frame's name (screen px), shown when the frame is
+// at least this wide on screen.
+const FRAME_ICON = 12;
+const FRAME_ICON_GAP = 6;
+const FRAME_ICON_ROOM = 64;
 
 // Stickers resize from their corners only.
 const CORNER_HANDLES: readonly BoxHandle[] = ["nw", "ne", "se", "sw"];
@@ -461,6 +476,8 @@ export class CanvasEditor {
   // they are (screen) for hit tests.
   private readonly frameLabels = new Container();
   private readonly frameLabelTexts = new Map<string, Text>();
+  // Each frame's type icon before its name, and what it was drawn as.
+  private readonly frameLabelIcons = new Map<string, { icon: Graphics; key: string }>();
   // Behind the name of the frame nodes are being dropped into.
   private readonly frameLabelChip = new Graphics();
   private readonly sizeChip = new Container();
@@ -488,6 +505,7 @@ export class CanvasEditor {
   });
   // What the shape tool draws, and where the pointer last was (canvas px).
   private shapeKind: ShapeKind = "database";
+  private frameType: FrameType = "schema";
   private lastPointer: Point | null = null;
   // The groups entered by double-clicking, outermost first (groups.ts);
   // empty: clicks pick whole groups.
@@ -694,13 +712,18 @@ export class CanvasEditor {
 
   // --- public controls (toolbar) ---
 
-  setTool(tool: Tool, kind?: ShapeKind): void {
+  // `kind`: the library shape the shape tool draws; `frameType`: the type
+  // of frame the frame tool draws.
+  setTool(tool: Tool, kind?: ShapeKind, frameType?: FrameType): void {
     if (this.locked && tool !== "select") {
       return;
     }
     this.tool = tool;
     if (kind) {
       this.shapeKind = kind;
+    }
+    if (tool === "frame") {
+      this.frameType = frameType ?? "schema";
     }
     if (tool !== "select") {
       this.selectedIds = [];
@@ -2257,6 +2280,8 @@ export class CanvasEditor {
     const state: EditorState = {
       tool: this.tool,
       shapeKind: this.shapeKind,
+      frameType: this.frameType,
+      sheetType: this.sheetType(),
       selection: top
         ? {
             ids: nodes.map((node) => node.id),
@@ -2268,6 +2293,7 @@ export class CanvasEditor {
             iconLooks: top.type === "line" ? {} : (top.iconLooks ?? {}),
             iconUses: top.type === "line" ? {} : this.iconUses(top.icons ?? []),
             clip: top.type === "frame" && top.clip !== false,
+            frameType: top.type === "frame" ? frameTypeOf(top) : null,
             text: top.text.trim().split("\n")[0] ?? "",
             // Orthogonal routes are computed: hand edits live in channels;
             // straight lines keep hand bends as points.
@@ -2697,6 +2723,15 @@ export class CanvasEditor {
     return this.textarea instanceof HTMLDivElement ? this.textarea : null;
   }
 
+  // The type of the top-level frame holding the selection (or selected).
+  private sheetType(): FrameType {
+    const first = this.selectedIds[0];
+    if (!first) return "schema";
+    const chain = [first, ...ancestors(this.tree, first)];
+    const top = this.nodes.find((node) => node.id === chain.at(-1));
+    return top?.type === "frame" ? frameTypeOf(top) : "schema";
+  }
+
   private editingSticker(): StickerColor | null {
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
     return node?.type === "sticker" ? (node.note?.color ?? "yellow") : null;
@@ -2854,6 +2889,12 @@ export class CanvasEditor {
         this.frameLabelTexts.delete(id);
       }
     }
+    for (const [id, { icon }] of this.frameLabelIcons) {
+      if (!alive.has(id)) {
+        icon.destroy();
+        this.frameLabelIcons.delete(id);
+      }
+    }
     // While moving nodes: the frame they would be dropped into gets its name
     // on a ring-coloured chip.
     const moving = this.interaction;
@@ -2885,28 +2926,73 @@ export class CanvasEditor {
           fill,
         });
       }
-      // No wider than the frame on screen, so neighbours' names never overlap.
+      // No wider than the frame on screen, so neighbours' names never overlap
+      // (the type icon goes first when there is room for it).
+      const room = frame.width * this.camera.zoom;
+      const iconRoom = room >= FRAME_ICON_ROOM ? FRAME_ICON + FRAME_ICON_GAP : 0;
       const name = this.fitFrameLabel(
         frame.text.trim().split("\n")[0] || "Фрейм",
-        frame.width * this.camera.zoom,
+        room - iconRoom,
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
-      text.position.set(corner.x, corner.y - text.height - FRAME_LABEL_GAP);
+      text.position.set(corner.x + iconRoom, corner.y - text.height - FRAME_LABEL_GAP);
       text.visible = frame.id !== this.editingId && name !== "";
+      this.drawFrameIcon(frame, fill, iconRoom > 0 && text.visible, {
+        x: corner.x,
+        y: text.y + (text.height - FRAME_ICON) / 2,
+      });
       if (dropping && text.visible) {
         this.frameLabelChip
-          .roundRect(text.x - 8, text.y - (20 - text.height) / 2 - 2, text.width + 16, 20, 5)
+          .roundRect(
+            text.x - 8 - iconRoom,
+            text.y - (20 - text.height) / 2 - 2,
+            text.width + 16 + iconRoom,
+            20,
+            5,
+          )
           .fill({ color: this.ring });
         text.position.y -= 2;
       }
       if (text.visible) {
-        rects.set(frame.id, { x: text.x, y: text.y, width: text.width, height: text.height });
+        rects.set(frame.id, {
+          x: text.x - iconRoom,
+          y: text.y,
+          width: text.width + iconRoom,
+          height: text.height,
+        });
       }
     }
     this.frameLabelRects = rects;
+  }
+
+  // A frame's type icon before its name (screen-sized, the label's colour).
+  private drawFrameIcon(frame: StyledShape, color: number, visible: boolean, at: Point): void {
+    let entry = this.frameLabelIcons.get(frame.id);
+    if (!entry) {
+      entry = { icon: new Graphics(), key: "" };
+      this.frameLabelIcons.set(frame.id, entry);
+      this.frameLabels.addChild(entry.icon);
+    }
+    entry.icon.visible = visible;
+    if (!visible) return;
+    const type = frameTypeOf(frame);
+    const key = `${type}:${color}`;
+    if (entry.key !== key) {
+      entry.key = key;
+      entry.icon.clear();
+      const scale = FRAME_ICON / 24;
+      for (const path of parsePath(FRAME_TYPE_INFO[type].icon)) {
+        entry.icon.poly(
+          path.points.flatMap((p) => [p.x * scale, p.y * scale]),
+          path.closed,
+        );
+      }
+      entry.icon.stroke({ width: 1.1, color, join: "round", cap: "round" });
+    }
+    entry.icon.position.set(Math.round(at.x), Math.round(at.y));
   }
 
   // A frame's name cut with an ellipsis to `maxWidth` screen px (cached:
@@ -3545,13 +3631,17 @@ export class CanvasEditor {
       };
     }
     if (draw.tool === "frame") {
-      const count = this.nodes.filter((node) => node.type === "frame").length;
+      const type = this.frameType;
+      const count = this.nodes.filter(
+        (node) => node.type === "frame" && frameTypeOf(node) === type,
+      ).length;
       return {
         id: "draft",
         type: "frame",
+        ...(type !== "schema" && { frameType: type }),
         ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
         style: FRAME_STYLE,
-        text: `Фрейм ${count + 1}`,
+        text: newFrameName(type, count),
       };
     }
     if (draw.tool === "sticker") {

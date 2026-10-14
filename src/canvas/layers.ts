@@ -1,6 +1,8 @@
 // The page outline for «Структура страницы» (pure): nodes as a tree by
 // frame, topmost first (like Figma's layers), with display names.
+
 import type { StyledNode } from "./doc";
+import type { FrameType } from "./frame-types";
 import { type FrameTree, frameTree } from "./frames";
 import { type GroupRef, nodeBounds, type Point } from "./geometry";
 import { chainOf, inContext } from "./groups";
@@ -20,6 +22,8 @@ export interface LayerRow {
   members?: string[];
   // Library shapes: which one (the row shows its outline).
   kind?: ShapeKind;
+  // Frames other than schemas: their type (the row shows its icon).
+  frameType?: FrameType;
 }
 
 const TYPE_NAMES: Record<StyledNode["type"], string> = {
@@ -133,6 +137,7 @@ export function layerRows(
         count: node.type === "frame" ? children.length : 0,
         groups: path,
         ...(node.type === "shape" && node.kind && { kind: node.kind }),
+        ...(node.type === "frame" && node.frameType && { frameType: node.frameType }),
       });
       if (children.length > 0 && !folded(node.id)) {
         // A frame's content is grouped on its own (not with the frame).

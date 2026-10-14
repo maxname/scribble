@@ -45,6 +45,7 @@ import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Kbd } from "@/components/ui/kbd";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -61,6 +62,7 @@ import { CanvasMenu } from "./CanvasMenu";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
+import { FrameTypeList } from "./FrameTypeMenu";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { ProjectStylePanel } from "./ProjectStylePanel";
@@ -147,6 +149,7 @@ export function PageCanvas({
   userIdRef.current = useAuth().user?.profile.sub;
   // The shape library popover and the quick insert (canvas px) are open.
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [frameMenu, setFrameMenu] = useState(false);
   const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
   // The agent's ⌘K bar (canvas px: under the selection).
   const [command, setCommand] = useState<{
@@ -190,6 +193,8 @@ export function PageCanvas({
   const [state, setState] = useState<EditorState>({
     tool: "select",
     shapeKind: "database",
+    frameType: "schema",
+    sheetType: "schema",
     selection: null,
     zoom: 1,
     editing: null,
@@ -601,25 +606,61 @@ export function PageCanvas({
               }
             }}
           >
-            {TOOLS.map(({ tool, label, shortcut, icon }) => (
-              <Tooltip key={tool}>
-                <TooltipTrigger
-                  render={
-                    <ToggleGroupItem
-                      value={tool}
-                      aria-label={label}
-                      className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
-                      disabled={locked && tool !== "select"}
+            {TOOLS.map(({ tool, label, shortcut, icon }) =>
+              tool === "frame" ? (
+                // The frame tool asks for the frame's type.
+                <Popover key={tool} open={frameMenu} onOpenChange={setFrameMenu}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <PopoverTrigger
+                          render={
+                            <ToggleGroupItem
+                              value={tool}
+                              aria-label={label}
+                              className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
+                              disabled={locked}
+                            />
+                          }
+                        />
+                      }
+                    >
+                      <Icon icon={icon} />
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      {label} <Kbd>{shortcut}</Kbd>
+                    </TooltipContent>
+                  </Tooltip>
+                  <PopoverContent side="top" sideOffset={10} className="w-auto gap-0 p-1.5">
+                    <FrameTypeList
+                      current={state.tool === "frame" ? state.frameType : null}
+                      onPick={(type) => {
+                        editorRef.current?.setTool("frame", undefined, type);
+                        setFrameMenu(false);
+                      }}
                     />
-                  }
-                >
-                  <Icon icon={icon} />
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {label} <Kbd>{shortcut}</Kbd>
-                </TooltipContent>
-              </Tooltip>
-            ))}
+                  </PopoverContent>
+                </Popover>
+              ) : (
+                <Tooltip key={tool}>
+                  <TooltipTrigger
+                    render={
+                      <ToggleGroupItem
+                        value={tool}
+                        aria-label={label}
+                        className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
+                        disabled={locked && tool !== "select"}
+                      />
+                    }
+                  >
+                    <Icon icon={icon} />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {label} <Kbd>{shortcut}</Kbd>
+                  </TooltipContent>
+                </Tooltip>
+              ),
+            )}
           </ToggleGroup>
           <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
           <ShapeLibraryButton
@@ -761,6 +802,7 @@ export function PageCanvas({
           frame={
             state.selection?.types.every((type) => type === "frame")
               ? {
+                  type: state.selection.frameType ?? "schema",
                   clip: state.selection.clip,
                   onClip: (clip) => editorRef.current?.setClip(clip),
                   cover: coverControl,

@@ -70,6 +70,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
 import { ColorPicker } from "./ColorPicker";
+import { FrameTypeIcon } from "./FrameTypeMenu";
+import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
 import type { CanvasNode } from "./geometry";
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
@@ -306,6 +308,8 @@ export interface StylePanelProps {
   icons?: ReactNode;
   // Selected frames: whether they cut off their content.
   frame?: {
+    // Its type (shown, not changed: it is chosen when the frame is drawn).
+    type: FrameType;
     clip: boolean;
     onClip(clip: boolean): void;
     // A single top-level frame: whether it is the project card's cover.
@@ -607,6 +611,19 @@ export function StylePanel({
               <>
                 {frame && !many && (
                   <Section title="Фрейм">
+                    <div className="flex h-8 items-center gap-2">
+                      <span className="w-14 shrink-0 text-muted-foreground text-xs">Тип</span>
+                      <span
+                        className="flex size-6 flex-none items-center justify-center rounded-md"
+                        style={{
+                          background: FRAME_TYPE_INFO[frame.type].tint.bg,
+                          color: FRAME_TYPE_INFO[frame.type].tint.fg,
+                        }}
+                      >
+                        <FrameTypeIcon type={frame.type} size={13} />
+                      </span>
+                      <span className="text-[13px]">{FRAME_TYPE_INFO[frame.type].name}</span>
+                    </div>
                     <SwitchRow
                       label="Обрезать содержимое"
                       hint="Скрывать всё, что за краем"
