@@ -93,6 +93,49 @@ describe("canvas document", () => {
     expect(listener).toHaveBeenCalledTimes(calls);
   });
 
+  it("notifies observers once per transaction, after it", () => {
+    const doc = new Y.Doc();
+    const seen: string[][] = [];
+    const listener = vi.fn(() => seen.push(readNodes(doc).map((node) => node.id)));
+    const stop = observeNodes(doc, listener);
+    // A new node changes both the nodes and the z-order.
+    addNode(doc, square, "a");
+    expect(listener).toHaveBeenCalledOnce();
+    expect(seen).toEqual([["a"]]);
+    // Nested transactions: once, when the outermost one ends.
+    doc.transact(() => {
+      addNode(doc, square, "b");
+      doc.transact(() => updateNode(doc, "a", { x: 16 }));
+      deleteNode(doc, "b");
+      expect(listener).toHaveBeenCalledOnce();
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    // The z-order alone, and a field deep in a node.
+    setOrder(doc, ["a"]);
+    updateNodeStyle(doc, "a", { fillStyle: "hatch" });
+    expect(listener).toHaveBeenCalledTimes(4);
+    // Remote updates too.
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+    addNode(other, square, "c");
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+    expect(listener).toHaveBeenCalledTimes(5);
+    expect(seen.at(-1)).toEqual(["a", "c"]);
+    stop();
+    addNode(doc, square, "d");
+    expect(listener).toHaveBeenCalledTimes(5);
+  });
+
+  it("ignores changes outside the canvas content", () => {
+    const doc = new Y.Doc();
+    const listener = vi.fn();
+    const stop = observeNodes(doc, listener);
+    doc.getMap("meta").set("title", "Page 1");
+    doc.transact(() => {});
+    expect(listener).not.toHaveBeenCalled();
+    stop();
+  });
+
   it("stores styles with new nodes and updates them field by field", () => {
     const doc = new Y.Doc();
     addNode(doc, { ...square, style: { strokeColor: "#ef4444", shadow: true } }, "a");

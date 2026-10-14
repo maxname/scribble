@@ -225,7 +225,7 @@ import {
   referrersOf,
   resolveRefs,
 } from "./refs";
-import { type DrawOptions, LABEL_FONTS, NodeView } from "./render";
+import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import {
@@ -852,8 +852,18 @@ export class CanvasEditor {
   // What the agent's last edits added or changed, outlined in green until
   // the next action.
   private marks = new Map<string, AgentMark>();
-  // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
-  private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
+  // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable
+  // panel. Resized in the next frame, right before it is drawn (a canvas is
+  // blank once resized), what comes into view included.
+  private resized = false;
+  private readonly resizeObserver = new ResizeObserver(() => {
+    this.resized = true;
+    this.requestFrame();
+  });
+  // The canvas is drawn on demand (no ticker): at most once a frame, after
+  // something on it changed. Then the overlays following it are told.
+  private frameRequest = 0;
+  private readonly frameListeners = new Set<() => void>();
 
   private readonly host: HTMLElement;
   private readonly doc: Y.Doc;
@@ -877,12 +887,16 @@ export class CanvasEditor {
       resolution: window.devicePixelRatio || 1,
       // The canvas tone and dot grid are CSS on the host (paintBackground).
       backgroundAlpha: 0,
+      // Drawn on demand (requestFrame), not on every frame while idle.
+      autoStart: false,
     });
     if (this.destroyed) {
       this.app.destroy(true, { children: true });
       return;
     }
     this.ready = true;
+    // A restored GL context starts out blank: drawn again.
+    this.app.renderer.runners.contextChange.add({ contextChange: () => this.requestFrame() });
     const canvas = this.app.canvas;
     canvas.style.display = "block";
     canvas.style.touchAction = "none";
@@ -943,6 +957,9 @@ export class CanvasEditor {
     document.addEventListener("paste", this.onPaste);
 
     this.resizeObserver.observe(this.host);
+    // Both run after each transaction: observed before the history is made,
+    // the nodes are fresh when it announces a new step.
+    this.stopObserving = observeNodes(this.doc, this.sync);
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
       getSelection: () => this.selectedIds,
@@ -953,7 +970,6 @@ export class CanvasEditor {
         this.emit();
       },
     });
-    this.stopObserving = observeNodes(this.doc, this.sync);
     this.sync();
     this.emit();
 
@@ -974,6 +990,38 @@ export class CanvasEditor {
     }
     this.render();
   };
+
+  // Draws the canvas in the next animation frame (once, however many
+  // changes come before it).
+  private requestFrame(): void {
+    if (this.frameRequest || !this.ready || this.destroyed) {
+      return;
+    }
+    this.frameRequest = requestAnimationFrame(() => {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.resized) {
+        this.resized = false;
+        this.app.renderer.resize(this.host.clientWidth, this.host.clientHeight);
+        this.render(); // part of this frame (it is still pending)
+      }
+      this.frameRequest = 0;
+      this.app.render();
+      for (const listener of this.frameListeners) {
+        listener();
+      }
+    });
+  }
+
+  // Calls `listener` after each frame drawn (the camera or the content may
+  // have moved): overlays on the canvas follow it without polling.
+  onFrame(listener: () => void): () => void {
+    this.frameListeners.add(listener);
+    return () => {
+      this.frameListeners.delete(listener);
+    };
+  }
 
   // Tells the page where the view is, once it has settled (redraws that do
   // not move it don't put that off).
@@ -1005,6 +1053,8 @@ export class CanvasEditor {
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
     }
+    cancelAnimationFrame(this.frameRequest);
+    this.frameListeners.clear();
     this.setAwareness(null, null);
     this.images?.destroy();
     this.stopObserving?.();
@@ -1025,6 +1075,8 @@ export class CanvasEditor {
     if (this.ready) {
       this.app.destroy(true, { children: true });
     }
+    // Shared with other editors: only what none of them draws.
+    freeUnusedGradients();
   }
 
   // --- public controls (toolbar) ---
@@ -1569,6 +1621,7 @@ export class CanvasEditor {
     }
     this.renderAgents(states);
     this.updateAgentLocks();
+    this.requestFrame();
   };
 
   // Each agent at work: a dashed box round its area with «Агент · …» on a
@@ -4835,7 +4888,8 @@ export class CanvasEditor {
     this.renderCursors();
 
     // Only what can show on screen (plus a margin) is drawn and kept up to
-    // date; the rest is hidden and catches up when it comes into view.
+    // date; the rest is hidden and catches up when it comes into view. A
+    // view is made the first time its node shows.
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
     const footnotes = this.footnoteLetters();
@@ -4871,15 +4925,15 @@ export class CanvasEditor {
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
+      if (!overlaps(drawExtent(node), onScreen)) {
+        if (view) view.root.visible = false;
+        continue;
+      }
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
       }
-      const visible = overlaps(drawExtent(node), onScreen);
-      view.root.visible = visible;
-      if (!visible) {
-        continue;
-      }
+      view.root.visible = true;
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
@@ -4986,6 +5040,7 @@ export class CanvasEditor {
     this.renderSelection();
     this.renderAgentMarks();
     this.positionTextarea();
+    this.requestFrame();
   }
 
   // --- clipboard ---
@@ -6947,6 +7002,7 @@ export class CanvasEditor {
   private cancelInteraction(): void {
     this.interaction = { kind: "idle" };
     this.preview.root.visible = false;
+    this.requestFrame();
   }
 
   // --- input ---
@@ -7948,22 +8004,24 @@ function placeViews(
   const frames = new Set<string>();
   for (const node of nodes) {
     const view = views.get(node.id);
-    if (!view) continue;
     const up = tree.parent.get(node.id);
     const container = (up && groups.get(up)?.content) || root;
     if (node.type !== "frame") {
-      place(container, view.root);
+      if (view) place(container, view.root);
       continue;
     }
+    // A frame without a view (not shown yet) still holds and clips its
+    // content, part of which may show.
     frames.add(node.id);
     let frame = groups.get(node.id);
     if (!frame) {
       frame = { group: new Container(), mask: new Graphics(), content: new Container() };
       groups.set(node.id, frame);
     }
-    frame.group.addChildAt(view.root, 0);
-    frame.group.addChildAt(frame.mask, Math.min(1, frame.group.children.length));
-    frame.group.addChildAt(frame.content, Math.min(2, frame.group.children.length));
+    const parts = view ? [view.root, frame.mask, frame.content] : [frame.mask, frame.content];
+    parts.forEach((part, i) => {
+      frame.group.addChildAt(part, Math.min(i, frame.group.children.length));
+    });
     const clip = node.clip !== false;
     frame.mask.clear();
     if (clip) {

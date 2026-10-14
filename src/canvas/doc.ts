@@ -485,13 +485,19 @@ export function deleteNode(doc: Y.Doc, id: string): void {
 }
 
 // Calls `listener` after any change to the canvas content; returns an unsubscribe.
+// Once per transaction, however much of it changed (a new node changes both
+// the nodes and the z-order), synchronously at the end of the outermost one.
 export function observeNodes(doc: Y.Doc, listener: () => void): () => void {
   const nodes = nodesMap(doc);
   const order = orderArray(doc);
-  nodes.observeDeep(listener);
-  order.observe(listener);
-  return () => {
-    nodes.unobserveDeep(listener);
-    order.unobserve(listener);
+  // Yjs lists every changed type's ancestors too: a field deep in a node
+  // counts as a change of the nodes.
+  const onTransaction = (transaction: Y.Transaction) => {
+    const changed: ReadonlyMap<unknown, unknown> = transaction.changedParentTypes;
+    if (changed.has(nodes) || changed.has(order)) {
+      listener();
+    }
   };
+  doc.on("afterTransaction", onTransaction);
+  return () => doc.off("afterTransaction", onTransaction);
 }

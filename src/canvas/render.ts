@@ -70,6 +70,7 @@ import {
   TABLE_RADIUS,
   ZONE_RADIUS,
 } from "./outline";
+import { RefCache } from "./ref-cache";
 import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
@@ -259,32 +260,40 @@ const GRADIENT_AXIS: Record<GradientDirection, [Point, Point]> = {
   ],
 };
 
-// Fill gradients, shared by every node with the same colours and direction
-// and never freed: Pixi keeps each texture it has drawn in a cache of its own
-// and warns when one is destroyed, and the set in use is small.
-const gradients = new Map<string, FillGradient>();
-function fillGradient(
-  direction: keyof typeof GRADIENT_AXIS,
-  from: number,
-  to: number,
-): FillGradient {
-  const key = `${direction}:${from}:${to}`;
-  let gradient = gradients.get(key);
-  if (!gradient) {
-    const [start, end] = GRADIENT_AXIS[direction];
-    gradient = new FillGradient({
-      type: "linear",
-      start,
-      end,
-      textureSpace: "local",
-      colorStops: [
-        { offset: 0, color: from },
-        { offset: 1, color: to },
-      ],
-    });
-    gradients.set(key, gradient);
-  }
-  return gradient;
+// Fill gradients, shared by every view drawing the same colours and
+// direction and counted by them (ref-cache.ts): one no view draws any more
+// is kept for reuse, past GRADIENT_SPARE such (a colour dragged through in
+// the picker) the one unused longest is freed.
+const GRADIENT_SPARE = 256;
+const gradients = new RefCache<FillGradient>(GRADIENT_SPARE, freeGradient);
+
+// Pixi keeps the batch bind groups of big graphics for good, each listening
+// to its textures and warning when one is destroyed. Nothing draws this
+// gradient any more, so none of them is used again: they are let go first.
+function freeGradient(gradient: FillGradient): void {
+  const source = gradient.texture?.source;
+  source?.removeAllListeners("change");
+  source?.style.removeAllListeners("change");
+  gradient.destroy();
+}
+
+function makeGradient(direction: GradientDirection, from: number, to: number): FillGradient {
+  const [start, end] = GRADIENT_AXIS[direction];
+  return new FillGradient({
+    type: "linear",
+    start,
+    end,
+    textureSpace: "local",
+    colorStops: [
+      { offset: 0, color: from },
+      { offset: 1, color: to },
+    ],
+  });
+}
+
+// Frees the gradients no view draws (an editor went away).
+export function freeUnusedGradients(): void {
+  gradients.trim();
 }
 
 const flat = (points: readonly Point[]) => points.flatMap((p) => [p.x, p.y]);
@@ -317,6 +326,12 @@ export class NodeView {
   private readonly decor = new Container();
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
+  // The shared gradients (their keys) its shape and its decor (sequence
+  // diagrams, mind maps) are drawn with, given back when they are redrawn;
+  // and those the drawing under way takes.
+  private shapeGradients: string[] = [];
+  private decorGradients: string[] = [];
+  private taking: string[] = [];
   // What was drawn last: rendering runs on every pan/zoom frame, redrawing
   // (and re-rasterizing text) only when something visible changed.
   private shapeKey = "";
@@ -359,6 +374,29 @@ export class NodeView {
     );
   }
 
+  // A shared fill gradient, taken by the drawing under way.
+  private readonly gradient = (
+    direction: GradientDirection,
+    from: number,
+    to: number,
+  ): FillGradient => {
+    const key = `${direction}:${from}:${to}`;
+    this.taking.push(key);
+    return gradients.acquire(key, () => makeGradient(direction, from, to));
+  };
+
+  // Runs a drawing that replaces the one that took the gradients `before`:
+  // returns those it takes and gives back the old ones (after, so the ones
+  // both use are not let go in between).
+  private redraw(before: readonly string[], draw: () => void): string[] {
+    const taken: string[] = [];
+    this.taking = taken;
+    draw();
+    this.taking = [];
+    gradients.release(before);
+    return taken;
+  }
+
   // Forces the next draw to redo everything (e.g. after fonts loaded).
   invalidate(): void {
     this.shapeKey = "";
@@ -377,9 +415,11 @@ export class NodeView {
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.casing = casing;
-      this.drawShape(node, dark, gaps);
-      this.drawTie(node, tie);
-      this.drawLeader(node, leader);
+      this.shapeGradients = this.redraw(this.shapeGradients, () => {
+        this.drawShape(node, dark, gaps);
+        this.drawTie(node, tie);
+        this.drawLeader(node, leader);
+      });
     }
     const surface = options.surface ?? canvasBackground(dark);
     const byline = options.byline ?? "";
@@ -434,32 +474,35 @@ export class NodeView {
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
       if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
-      if (node.type === "mindmap") {
-        drawMindmap(
-          this.decor,
-          layoutMindmap(node.mindmap ?? parseMindmap(null), node),
-          textResolution,
-          mindExtras ?? { selection: null, editing: null, links: {} },
-          fillGradient,
-        );
-      }
-      if (node.type === "sequence") {
-        const settings = node.sequence ?? parseSequence(null);
-        const names = sequenceExtras?.names ?? {};
-        const named = {
-          ...settings,
-          participants: settings.participants.map((p) =>
-            names[p.id] ? { ...p, name: names[p.id] as string } : p,
-          ),
-        };
-        drawSequence(
-          this.decor,
-          layoutSequence(named, node),
-          textResolution,
-          sequenceExtras?.selection ?? null,
-          fillGradient,
-        );
-      }
+      // (Their old drawing went with the decor's children in drawDecor.)
+      this.decorGradients = this.redraw(this.decorGradients, () => {
+        if (node.type === "mindmap") {
+          drawMindmap(
+            this.decor,
+            layoutMindmap(node.mindmap ?? parseMindmap(null), node),
+            textResolution,
+            mindExtras ?? { selection: null, editing: null, links: {} },
+            this.gradient,
+          );
+        }
+        if (node.type === "sequence") {
+          const settings = node.sequence ?? parseSequence(null);
+          const names = sequenceExtras?.names ?? {};
+          const named = {
+            ...settings,
+            participants: settings.participants.map((p) =>
+              names[p.id] ? { ...p, name: names[p.id] as string } : p,
+            ),
+          };
+          drawSequence(
+            this.decor,
+            layoutSequence(named, node),
+            textResolution,
+            sequenceExtras?.selection ?? null,
+            this.gradient,
+          );
+        }
+      });
       this.drawLocks(node, textResolution, locks);
     }
     this.drawIcons(node, image);
@@ -883,7 +926,7 @@ export class NodeView {
       } else if (style.fillStyle === "gradient") {
         this.fill
           .poly(flat(outline.points))
-          .fill(fillGradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark)));
+          .fill(this.gradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark)));
       } else if (patterned) {
         this.patternMask.poly(flat(outline.points)).fill(0xffffff);
         drawPattern(this.pattern, nodeBounds(node), style.fillStyle, fillColor);
@@ -945,7 +988,7 @@ export class NodeView {
     const tones = shapeTones(fillColor, strokeColor);
     const own =
       style.fillStyle === "gradient"
-        ? fillGradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark))
+        ? this.gradient(style.gradientDirection, fillColor, resolveGradientEnd(style, dark))
         : null;
     const inOrder =
       opaque && colorAlpha(style.fillColor) === 1 && colorAlpha(style.strokeColor) === 1;
@@ -967,7 +1010,7 @@ export class NodeView {
           const fill =
             mark.fill !== "fill"
               ? tones[mark.fill]
-              : (own ?? (mark.gradient ? fillGradient("south", tones.top, fillColor) : fillColor));
+              : (own ?? (mark.gradient ? this.gradient("south", tones.top, fillColor) : fillColor));
           fills.poly(points).fill(fill);
         }
         if (stroke === "none" || !outlined || (stroke === "white" && !opaque)) continue;
@@ -2241,6 +2284,9 @@ export class NodeView {
   destroy(): void {
     this.root.destroy({ children: true });
     this.blur?.destroy();
+    gradients.release([...this.shapeGradients, ...this.decorGradients]);
+    this.shapeGradients = [];
+    this.decorGradients = [];
   }
 }
 
