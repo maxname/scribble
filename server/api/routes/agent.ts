@@ -1,13 +1,16 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
+import { outcomeOf } from "../../../shared/agent-history.ts";
 import type { RawNode } from "../../../shared/preview.ts";
 import {
   type AgentTextAttachment,
   agentConversationSchema,
   agentRequestSchema,
   isImageAttachment,
+  MAX_SAVED_AGENT_ATTACHED,
 } from "../../../shared/schemas.ts";
+import { attachedText, mergeMessages } from "../../agent/history.ts";
 import { type ChatStream, LlmError } from "../../agent/llm.ts";
 import { describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
@@ -15,10 +18,9 @@ import type { AgentProvider } from "../../config.ts";
 import { can } from "../../permissions.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { HttpError, notFound } from "../errors.ts";
+import { parseInput, ValidationError } from "../validate.ts";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-import { parseInput } from "../validate.ts";
 
 export interface AgentDeps {
   provider: AgentProvider;
@@ -138,6 +140,10 @@ export function registerAgentRoutes(
     return c.json(found);
   });
 
+  // Saves a conversation after an answer or a rollback: merged into what is
+  // stored (history.ts — what was said, by whom and when stays; questions
+  // are signed with the caller), based on the revision the client read.
+  // Answers {revision}; 409 when someone saved it meanwhile.
   app.put(
     "/api/projects/:pid/pages/:id/agent/conversations/:cid",
     limit(AGENT_BODY_LIMIT),
@@ -149,11 +155,44 @@ export function registerAgentRoutes(
       }
       const id = pathId(c, "cid", "conversation");
       const body = parseInput(agentConversationSchema, await readBody(c));
-      const saved = await store.saveConversation({ id, projectId, pageId, userId, ...body });
-      if (!saved) {
+      const { name } = c.get("user");
+      const result = await store.saveConversation(
+        { id, projectId, pageId, userId, revision: body.revision },
+        (stored) => {
+          const messages = mergeMessages(
+            stored?.messages ?? [],
+            body.messages,
+            { id: userId, name },
+            new Date(),
+          );
+          if (messages.length === 0) {
+            throw new ValidationError("messages", "Пустой диалог");
+          }
+          if (attachedText(messages) > MAX_SAVED_AGENT_ATTACHED) {
+            throw new ValidationError("messages", "Вложения слишком большие");
+          }
+          const first = messages.find((message) => message.role === "user")?.text;
+          return {
+            title:
+              stored?.title ??
+              (typeof first === "string" ? first.trim().slice(0, 200) : body.title),
+            messages,
+            ...outcomeOf(messages),
+          };
+        },
+      );
+      if (result.status === "missing") {
         throw notFound("conversation");
       }
-      return c.body(null, 204);
+      if (result.status === "conflict") {
+        throw new HttpError(
+          409,
+          "conversation_conflict",
+          "the conversation was saved by someone else meanwhile",
+          { revision: result.revision },
+        );
+      }
+      return c.json({ revision: result.revision });
     },
   );
 

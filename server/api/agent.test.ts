@@ -13,10 +13,12 @@ const PATH = `/api/projects/${PID}/pages/${PAGE}/agent`;
 // Saved conversations of the fake store, by id.
 const saved = new Map<
   string,
-  { projectId: string; userId: string; title: string; messages: unknown[] }
+  { projectId: string; userId: string; title: string; messages: unknown[]; revision?: number }
 >();
 
-function setup(role: Role | null, agent?: AgentDeps) {
+const ME = { id: "u", name: "u", email: "u@x" };
+
+function setup(role: Role | null, agent?: AgentDeps, user = ME) {
   const store = {
     upsertUser: async () => {},
     getProjectRole: async () => role,
@@ -29,20 +31,31 @@ function setup(role: Role | null, agent?: AgentDeps) {
     getConversation: async (projectId: string, id: string) => {
       const item = saved.get(id);
       return item && item.projectId === projectId
-        ? { id, title: item.title, content: item.messages }
+        ? { id, title: item.title, content: item.messages, revision: item.revision ?? 1 }
         : null;
     },
-    saveConversation: async (input: {
-      id: string;
-      projectId: string;
-      userId: string;
-      title: string;
-      messages: unknown[];
-    }) => {
+    // As the database does it: the stored conversation changed atomically,
+    // when the save is based on its revision.
+    saveConversation: async (
+      input: { id: string; projectId: string; userId: string; revision: number },
+      change: (stored: { title: string; messages: unknown[]; revision: number } | null) => {
+        title: string;
+        messages: unknown[];
+      },
+    ) => {
       const item = saved.get(input.id);
-      if (item && item.projectId !== input.projectId) return false;
-      saved.set(input.id, { ...input, userId: item?.userId ?? input.userId });
-      return true;
+      if (item && item.projectId !== input.projectId) return { status: "missing" };
+      const revision = item ? (item.revision ?? 1) : 0;
+      if (input.revision !== revision) return { status: "conflict", revision };
+      const next = change(item ? { ...item, revision } : null);
+      saved.set(input.id, {
+        projectId: input.projectId,
+        userId: item?.userId ?? input.userId,
+        title: next.title,
+        messages: next.messages,
+        revision: revision + 1,
+      });
+      return { status: "saved", revision: revision + 1 };
     },
     deleteConversation: async (projectId: string, userId: string, id: string) => {
       const item = saved.get(id);
@@ -50,7 +63,7 @@ function setup(role: Role | null, agent?: AgentDeps) {
     },
   } as unknown as ApiStore;
   const app = createApp({
-    verifyToken: async () => ({ id: "u", name: "u", email: "u@x" }),
+    verifyToken: async () => user,
     store,
     notifier: { closeDocuments: vi.fn() },
     corsOrigins: [],
@@ -236,12 +249,15 @@ describe("agent routes", () => {
       title: "Что тут?",
       outcome: "edits",
       edits: 1,
+      revision: 0,
       messages: [
         { id: "m1", role: "user", text: "Что тут?", author: { id: "u", name: "u" }, at: 1 },
         { id: "m2", role: "assistant", text: "API.", decision: "applied", proposal: { edits: [] } },
       ],
     };
-    expect((await request("PUT", put, body)).status).toBe(204);
+    const created = await request("PUT", put, body);
+    expect(created.status).toBe(200);
+    expect(await created.json()).toEqual({ revision: 1 });
     // Someone else's conversation in this project is listed and readable.
     saved.set("8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", {
       projectId: PID,
@@ -255,7 +271,12 @@ describe("agent routes", () => {
     expect(await (await request("GET", `${list}?mine=1`)).json()).toEqual([
       { id, title: "Что тут?", messages: 2 },
     ]);
-    expect((await (await request("GET", `${list}/${id}`)).json()).content).toEqual(body.messages);
+    const read = await (await request("GET", `${list}/${id}`)).json();
+    expect(read.revision).toBe(1);
+    expect(read.content.map((message: { text: string }) => message.text)).toEqual([
+      "Что тут?",
+      "API.",
+    ]);
     // Only the author deletes.
     expect((await request("DELETE", `${list}/8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d`)).status).toBe(
       404,
@@ -267,6 +288,115 @@ describe("agent routes", () => {
     expect((await request("GET", `${list}/${id}`)).status).toBe(404);
     expect((await request("PUT", put, { title: "x", messages: [{}] })).status).toBe(400);
     expect((await setup(null)("GET", list)).status).toBe(404);
+  });
+
+  describe("shared history", () => {
+    const id = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const put = `/api/projects/${PID}/pages/${PAGE}/agent/conversations/${id}`;
+    const get = `/api/projects/${PID}/agent/conversations/${id}`;
+    const owner = { id: "sub-oleg", name: "Олег", email: "oleg@x" };
+    const viewer = { id: "sub-vera", name: "Вера", email: "vera@x" };
+    const proposal = { edits: [{ op: "delete", id: "n1" }], ids: {}, skipped: 0 };
+    const question = {
+      id: "q1",
+      role: "user",
+      text: "Удали n1",
+      author: { id: owner.id, name: owner.name },
+      at: 1,
+    };
+    const answer = { id: "a1", role: "assistant", text: "Удалил.", proposal, decision: "applied" };
+    const created = { title: "Удали n1", revision: 0, messages: [question, answer] };
+    const content = async (request: ReturnType<typeof setup>) =>
+      (await (await request("GET", get)).json()) as {
+        revision: number;
+        content: Record<string, unknown>[];
+      };
+
+    it("signs a new question with the caller and the server's time", async () => {
+      saved.clear();
+      const before = Date.now();
+      // A viewer claims the owner asked it.
+      const request = setup("viewer", undefined, viewer);
+      expect((await request("PUT", put, created)).status).toBe(200);
+      const [asked] = (await content(request)).content;
+      expect(asked?.author).toEqual({ id: viewer.id, name: viewer.name });
+      expect(asked?.at).toBeGreaterThanOrEqual(before);
+    });
+
+    it("keeps what was said as stored, whoever saves it next", async () => {
+      saved.clear();
+      await setup("owner", undefined, owner)("PUT", put, created);
+      const request = setup("viewer", undefined, viewer);
+      const rewritten = {
+        title: "Переписано",
+        revision: 1,
+        messages: [
+          { ...question, text: "Удали всё", author: { id: viewer.id, name: viewer.name } },
+          { ...answer, text: "Удалил всё." },
+        ],
+      };
+      expect((await request("PUT", put, rewritten)).status).toBe(200);
+      const after = await content(request);
+      expect(after.revision).toBe(2);
+      expect(after.content[0]).toMatchObject({ text: "Удали n1", author: { id: owner.id } });
+      expect(after.content[1]).toMatchObject({ text: "Удалил." });
+      expect(saved.get(id)?.title).toBe("Удали n1");
+      // Leaving stored messages out or reordering them changes nothing.
+      expect((await request("PUT", put, { title: "", revision: 2, messages: [] })).status).toBe(
+        200,
+      );
+      const reversed = { title: "", revision: 3, messages: [answer, question] };
+      expect((await request("PUT", put, reversed)).status).toBe(200);
+      expect((await content(request)).content.map((message) => message.id)).toEqual(["q1", "a1"]);
+    });
+
+    it("signs a rollback with whoever rolled back", async () => {
+      saved.clear();
+      await setup("owner", undefined, owner)("PUT", put, created);
+      const request = setup("editor", undefined, viewer);
+      const rolledBack = {
+        ...answer,
+        decision: "rolledback",
+        rolledBack: [0],
+        rollback: { by: "Олег", at: "2020-01-01T00:00:00.000Z" },
+      };
+      await request("PUT", put, { title: "", revision: 1, messages: [question, rolledBack] });
+      const [, done] = (await content(request)).content;
+      expect(done).toMatchObject({ decision: "rolledback", rollback: { by: "Вера" } });
+      expect(done?.rollback).not.toMatchObject({ at: "2020-01-01T00:00:00.000Z" });
+    });
+
+    it("refuses a conversation that would be empty or carry too much", async () => {
+      saved.clear();
+      const request = setup("owner", undefined, owner);
+      const lone = { title: "", revision: 0, messages: [answer] };
+      expect((await request("PUT", put, lone)).status).toBe(400);
+      const files = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ name: `${i}.txt`, text: "x".repeat(100_000) }));
+      const first = { ...question, attachments: files(5) };
+      expect(
+        (await request("PUT", put, { title: "", revision: 0, messages: [first] })).status,
+      ).toBe(200);
+      // Each save fits, the conversation they make would not.
+      const more = { id: "q2", role: "user", text: "И это", attachments: files(2) };
+      const response = await request("PUT", put, { title: "", revision: 1, messages: [more] });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.message).toBe("Вложения слишком большие");
+    });
+
+    it("refuses a save based on an older revision", async () => {
+      saved.clear();
+      expect((await setup("owner", undefined, owner)("PUT", put, created)).status).toBe(200);
+      const stale = await setup("viewer", undefined, viewer)("PUT", put, created);
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toEqual({
+        error: {
+          code: "conversation_conflict",
+          message: expect.any(String),
+          details: { revision: 1 },
+        },
+      });
+    });
   });
 
   it("refuses when off, for strangers, for other pages and for bad conversations", async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "../auth.ts";
 import { formatDocumentName } from "../documents.ts";
 import { buildProjectFile } from "../export.ts";
@@ -573,36 +573,35 @@ describe("agent conversations", () => {
     const pageId = (page as { id: string }).id;
     const second = await createPage(pool, project.id, "Milestones", owner.id);
     const id = randomUUID();
-    const base = {
-      id,
-      projectId: project.id,
-      pageId,
-      userId: owner.id,
+    const base = { id, projectId: project.id, pageId, userId: owner.id, revision: 0 };
+    const first = {
       title: "PROD как DEV",
       messages: [{ id: "m1", role: "user", text: "Сделай PROD как DEV" }],
       outcome: "edits" as const,
       edits: 6,
     };
-    expect(await saveConversation(pool, base)).toBe(true);
+    expect(await saveConversation(pool, base, () => first)).toEqual({
+      status: "saved",
+      revision: 1,
+    });
     // Another member continues it; the author stays.
     expect(
-      await saveConversation(pool, {
-        ...base,
-        userId: other.id,
-        messages: [...base.messages, { id: "m2" }],
+      await saveConversation(pool, { ...base, userId: other.id, revision: 1 }, (stored) => ({
+        ...first,
+        messages: [...(stored?.messages ?? []), { id: "m2" }],
         outcome: "rolledback",
+      })),
+    ).toEqual({ status: "saved", revision: 2 });
+    await saveConversation(
+      pool,
+      { ...base, id: randomUUID(), pageId: second.id, userId: other.id },
+      () => ({
+        title: "Схема из docker-compose",
+        messages: [{ id: "m1", role: "user", text: "Нарисуй compose" }],
+        outcome: "answer",
+        edits: 0,
       }),
-    ).toBe(true);
-    await saveConversation(pool, {
-      ...base,
-      id: randomUUID(),
-      pageId: second.id,
-      userId: other.id,
-      title: "Схема из docker-compose",
-      messages: [{ id: "m1", role: "user", text: "Нарисуй compose" }],
-      outcome: "answer",
-      edits: 0,
-    });
+    );
     const list = await listConversations(pool, project.id);
     expect(list.map((item) => item.title)).toEqual(["Схема из docker-compose", "PROD как DEV"]);
     expect(list[1]).toMatchObject({
@@ -617,17 +616,80 @@ describe("agent conversations", () => {
     expect((await listConversations(pool, project.id, { pageId: second.id })).length).toBe(1);
     expect((await listConversations(pool, project.id, { query: "PROD как" })).length).toBe(1);
     expect((await listConversations(pool, project.id, { query: "50%_" })).length).toBe(0);
-    expect((await getConversation(pool, project.id, id))?.content).toHaveLength(2);
+    expect(await getConversation(pool, project.id, id)).toMatchObject({
+      content: [{ id: "m1" }, { id: "m2" }],
+      revision: 2,
+    });
 
     // Not in another project.
     const { project: foreign } = await newProject(owner);
     expect(await getConversation(pool, foreign.id, id)).toBeNull();
-    expect(await saveConversation(pool, { ...base, projectId: foreign.id })).toBe(false);
+    expect(
+      await saveConversation(pool, { ...base, projectId: foreign.id, revision: 2 }, () => first),
+    ).toEqual({ status: "missing" });
 
     expect(await deleteConversation(pool, project.id, other.id, id)).toBe(false);
     expect(await deleteConversation(pool, project.id, owner.id, id)).toBe(true);
 
     await deletePage(pool, project.id, second.id);
     expect(await listConversations(pool, project.id)).toEqual([]);
+  });
+
+  it("are saved on the revision they were read at, one save at a time", async () => {
+    const owner = await newUser("agent-rev");
+    const { project } = await newProject(owner);
+    const [page] = await listPages(pool, project.id);
+    const input = {
+      id: randomUUID(),
+      projectId: project.id,
+      pageId: (page as { id: string }).id,
+      userId: owner.id,
+      revision: 0,
+    };
+    const said = (text: string) => () => ({
+      title: text,
+      messages: [{ id: text, role: "user", text }],
+      outcome: "answer" as const,
+      edits: 0,
+    });
+    expect(await saveConversation(pool, input, said("a"))).toEqual({
+      status: "saved",
+      revision: 1,
+    });
+    // A new one with the same id, or a save on an older revision, conflicts
+    // and changes nothing.
+    const untouched = vi.fn(said("b"));
+    expect(await saveConversation(pool, input, untouched)).toEqual({
+      status: "conflict",
+      revision: 1,
+    });
+    expect(await saveConversation(pool, { ...input, revision: 7 }, untouched)).toEqual({
+      status: "conflict",
+      revision: 1,
+    });
+    expect(untouched).not.toHaveBeenCalled();
+    // Two saves on the same revision at once: the second waits for the first
+    // (row lock), then conflicts.
+    const results = await Promise.all([
+      saveConversation(pool, { ...input, revision: 1 }, said("c")),
+      saveConversation(pool, { ...input, revision: 1 }, said("d")),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual(["conflict", "saved"]);
+    expect((await getConversation(pool, project.id, input.id))?.revision).toBe(2);
+    // So do two creations at once.
+    const fresh = { ...input, id: randomUUID() };
+    const created = await Promise.all([
+      saveConversation(pool, fresh, said("e")),
+      saveConversation(pool, fresh, said("f")),
+    ]);
+    expect(created).toContainEqual({ status: "saved", revision: 1 });
+    expect(created).toContainEqual({ status: "conflict", revision: 1 });
+    // A change that throws stores nothing.
+    await expect(
+      saveConversation(pool, { ...input, revision: 2 }, () => {
+        throw new Error("too big");
+      }),
+    ).rejects.toThrow("too big");
+    expect((await getConversation(pool, project.id, input.id))?.revision).toBe(2);
   });
 });

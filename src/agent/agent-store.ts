@@ -344,20 +344,6 @@ export interface SavedConversation {
   updatedAt: string;
 }
 
-// What a conversation did, for the history list.
-export function outcomeOf(messages: readonly AgentMessage[]) {
-  const answers = messages.filter((m) => (m.proposal?.edits.length ?? 0) > 0);
-  const live = answers.filter((m) => m.decision === "applied" || m.decision === "partial");
-  const edits = live.reduce(
-    (sum, m) => sum + (m.proposal?.edits.length ?? 0) - (m.rolledBack?.length ?? 0),
-    0,
-  );
-  if (answers.length === 0) return { outcome: "answer" as const, edits: 0 };
-  return live.length === 0 || edits === 0
-    ? { outcome: "rolledback" as const, edits: 0 }
-    : { outcome: "edits" as const, edits };
-}
-
 // The agent's question waiting for an answer: the last message asks one.
 export function pendingAsk(messages: readonly AgentMessage[] | undefined) {
   const last = messages?.at(-1);
@@ -397,6 +383,50 @@ const restored = new Set<string>();
 const historyPath = (projectId: string) => `/projects/${projectId}/agent/conversations`;
 const savePath = ({ projectId, pageId }: Where, id: string) =>
   `/projects/${projectId}/pages/${pageId}/agent/conversations/${id}`;
+
+// Other members continue a conversation too: each save names the revision
+// it is based on (kept per conversation: read with it, or returned by the
+// last save), and the server refuses one based on an older revision. What
+// this tab changed is told apart from what it only has a copy of by the
+// messages as last saved or read here (`synced`, as saved, by id). Saves of
+// a conversation go one after another.
+const revisions = new Map<string, number>();
+const synced = new Map<string, ReadonlyMap<string, string>>();
+const saving = new Map<string, Promise<void>>();
+const asSaved = (messages: readonly AgentMessage[]): ReadonlyMap<string, string> =>
+  new Map(savedMessages(messages).map((message) => [message.id, JSON.stringify(message)]));
+
+// The conversation as others saved it (`theirs`) with what this tab changed
+// since it last saved or read it (against `base`) on top: this tab's version
+// of every message it changed or added, theirs of the rest (keeping this
+// tab's own flags), in their order; then the messages only this tab has.
+export function rebaseMessages(
+  mine: readonly AgentMessage[],
+  theirs: readonly AgentMessage[],
+  base: ReadonlyMap<string, string>,
+): AgentMessage[] {
+  const now = asSaved(mine);
+  const local = new Map(mine.map((message) => [message.id, message]));
+  const changed = (id: string) => {
+    const saved = now.get(id);
+    return saved === undefined || saved !== base.get(id);
+  };
+  const known = new Set(theirs.map((message) => message.id));
+  return [
+    ...theirs.map((message) => {
+      const own = local.get(message.id);
+      if (!own) return message;
+      if (changed(message.id)) return own;
+      const { restored: _, lastRollback: __, ...shared } = message;
+      return {
+        ...shared,
+        ...(own.restored && { restored: true }),
+        ...(own.lastRollback && { lastRollback: own.lastRollback }),
+      };
+    }),
+    ...mine.filter((message) => !known.has(message.id)),
+  ];
+}
 
 // Messages as saved: no half-streamed answers, nothing undecided left
 // pending (a reload drops the preview).
@@ -567,20 +597,52 @@ export const useAgent = create<AgentState>()((set, get) => {
       };
     });
 
+  // Saves `messages` as conversation `id`, on the revision this tab has. When
+  // someone saved it meanwhile: reads theirs, puts this tab's changes on top,
+  // saves that once more and shows it (with what changed here meanwhile).
+  const persist = async (pageId: string, where: Where, id: string, messages: AgentMessage[]) => {
+    const put = async (list: readonly AgentMessage[], revision: number) => {
+      const title = list.find((message) => message.role === "user")?.text.trim() ?? "";
+      const saved = await where.api.put<{ revision: number }>(savePath(where, id), {
+        title: title.slice(0, 200),
+        revision,
+        messages: savedMessages(list),
+      });
+      revisions.set(id, saved.revision);
+      synced.set(id, asSaved(list));
+    };
+    try {
+      await put(messages, revisions.get(id) ?? 0);
+      return;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "conversation_conflict") return;
+    }
+    const base = synced.get(id) ?? new Map();
+    const found = await where.api.get<{ content: unknown; revision: number }>(
+      `${historyPath(where.projectId)}/${id}`,
+    );
+    const merged = rebaseMessages(messages, loadedMessages(found.content), base);
+    await put(merged, found.revision);
+    set((state) => {
+      if (state.conversationIds[pageId] !== id) return state;
+      const shown = rebaseMessages(state.conversations[pageId] ?? [], merged, asSaved(messages));
+      return { conversations: { ...state.conversations, [pageId]: shown } };
+    });
+  };
+
   // Saves the page's conversation (quietly: a failed save only costs history).
   const save = (pageId: string) => {
     const where = places.get(pageId);
     const id = get().conversationIds[pageId];
     const messages = get().conversations[pageId] ?? [];
     if (!where || !id || messages.length === 0) return;
-    const title = messages.find((message) => message.role === "user")?.text.trim() ?? "";
-    void where.api
-      .put(savePath(where, id), {
-        title: title.slice(0, 200),
-        ...outcomeOf(messages),
-        messages: savedMessages(messages),
-      })
+    const queued = (saving.get(id) ?? Promise.resolve())
+      .then(() => persist(pageId, where, id, messages))
       .catch(() => {});
+    saving.set(id, queued);
+    void queued.finally(() => {
+      if (saving.get(id) === queued) saving.delete(id);
+    });
   };
 
   return {
@@ -845,13 +907,16 @@ export const useAgent = create<AgentState>()((set, get) => {
       places.set(pageId, where);
       restored.add(pageId);
       try {
-        const found = await where.api.get<{ content: unknown }>(
+        const found = await where.api.get<{ content: unknown; revision?: number }>(
           `${historyPath(where.projectId)}/${id}`,
         );
         get().stop(pageId);
         forgetRecords(get().conversations[pageId]);
+        const messages = loadedMessages(found.content);
+        revisions.set(id, found.revision ?? 0);
+        synced.set(id, asSaved(messages));
         set((state) => ({
-          conversations: { ...state.conversations, [pageId]: loadedMessages(found.content) },
+          conversations: { ...state.conversations, [pageId]: messages },
           conversationIds: { ...state.conversationIds, [pageId]: id },
         }));
         return true;
@@ -880,6 +945,8 @@ export const useAgent = create<AgentState>()((set, get) => {
     },
     remove: async (where) => {
       await where.api.delete(`${historyPath(where.projectId)}/${where.id}`);
+      revisions.delete(where.id);
+      synced.delete(where.id);
       if (get().conversationIds[where.pageId] === where.id) get().reset(where.pageId);
     },
   };

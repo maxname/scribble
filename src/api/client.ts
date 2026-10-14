@@ -24,6 +24,8 @@ const CODE_MESSAGES: Record<string, string> = {
     "Пользователь с таким email не зарегистрирован. Ему нужно хотя бы раз войти в scribble.",
   internal: "Внутренняя ошибка сервера. Попробуйте позже.",
   agent_disabled: "Агент не настроен: администратору нужно указать ключ API на сервере.",
+  conversation_conflict:
+    "Диалог с агентом тем временем продолжил другой участник. Откройте его заново и повторите.",
 };
 
 // not_found messages are "<what> not found" on the server.
