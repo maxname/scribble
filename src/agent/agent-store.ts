@@ -8,8 +8,15 @@ import {
 } from "@shared/schemas";
 import { create } from "zustand";
 import { type ApiClient, ApiError } from "@/api/client";
-import type { AgentEdit, EditRecord, Proposal, WriteResult } from "./edits";
-import { restoreProposal } from "./edits";
+import type {
+  AgentEdit,
+  EditRecord,
+  Proposal,
+  RollbackResult,
+  RollbackSummary,
+  WriteResult,
+} from "./edits";
+import { restoreProposal, withDependentEdits } from "./edits";
 import { parseWork } from "./work";
 
 // The conversation with the agent on each page. The answer streams into the
@@ -41,6 +48,8 @@ export interface AgentMessage {
   rolledBack?: number[];
   // Who rolled the answer's edits back, and when.
   rollback?: { by: string; at: string };
+  // What the last rollback could not undo (this tab only).
+  lastRollback?: RollbackSummary;
   // What the edits added or changed (to show them on the canvas).
   touched?: string[];
   // When the answer began and ended (ms), for «Готово · 6 правок · 14 с».
@@ -64,7 +73,7 @@ export interface Applier {
     first: number,
     newStep: boolean,
   ): WriteResult | null;
-  rollback(records: readonly EditRecord[]): void;
+  rollback(records: readonly EditRecord[]): RollbackResult | null;
   show(ids: readonly string[]): void;
 }
 
@@ -191,7 +200,7 @@ export function savedMessages(messages: readonly AgentMessage[]) {
     .filter((message) => !message.streaming)
     .slice(-MAX_SAVED_AGENT_MESSAGES)
     .reverse()
-    .map(({ streaming: _, restored: __, ...message }) => {
+    .map(({ streaming: _, restored: __, lastRollback: ___, ...message }) => {
       if (!message.attachments?.some(isImageAttachment)) return message;
       const attachments = [...message.attachments].reverse().map((file) => {
         if (!isImageAttachment(file) || !file.image.data) return file;
@@ -483,21 +492,42 @@ export const useAgent = create<AgentState>()((set, get) => {
       const records = undoRecords.get(messageId) ?? [];
       const message = get().conversations[pageId]?.find((m) => m.id === messageId);
       const done = new Set(message?.rolledBack ?? []);
-      const wanted = (indices ?? records.map((record) => record.index)).filter((i) => !done.has(i));
+      // What hangs on the new elements of the picked edits goes with them.
+      const wanted = withDependentEdits(
+        records,
+        indices ?? records.map((record) => record.index),
+      ).filter((i) => !done.has(i));
       const picked = records.filter((record) => wanted.includes(record.index));
       const applier = appliers.get(pageId);
       if (!applier || picked.length === 0) return;
-      applier.rollback(picked);
+      const result = applier.rollback(picked);
+      if (!result) return;
       const total = message?.proposal?.edits.length ?? 0;
-      const rolledBack = [...done, ...wanted].sort((a, b) => a - b);
+      // An edit counts as rolled back only when all it did is undone; one
+      // someone changed since (wholly or in part) stays applied, its record
+      // keeping what is left of it, so «Откатить всё» can try it again.
+      const rolledBack = [...done, ...result.reverted].sort((a, b) => a - b);
+      const left = new Map(result.left.map((record) => [record.index, record]));
       undoRecords.set(
         messageId,
-        records.filter((record) => !wanted.includes(record.index)),
+        records.flatMap((record) =>
+          !wanted.includes(record.index) ? [record] : (left.get(record.index) ?? []),
+        ),
       );
-      patch(pageId, messageId, () => ({
+      patch(pageId, messageId, (last) => ({
         rolledBack,
-        decision: rolledBack.length >= total ? "rolledback" : "partial",
-        rollback: { by, at: new Date().toISOString() },
+        decision:
+          rolledBack.length >= total
+            ? "rolledback"
+            : rolledBack.length > 0
+              ? "partial"
+              : last.decision,
+        ...(result.reverted.length > 0 && { rollback: { by, at: new Date().toISOString() } }),
+        lastRollback: {
+          tried: picked.length,
+          reverted: result.reverted.length,
+          conflicts: result.conflicts.map(({ name, reason }) => ({ name, reason })),
+        },
       }));
       save(pageId);
     },
@@ -521,6 +551,7 @@ export const useAgent = create<AgentState>()((set, get) => {
         },
         decision: "applied",
         rolledBack: [],
+        lastRollback: undefined,
         touched: result.touched,
         restored: false,
       }));

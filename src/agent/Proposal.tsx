@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { agentWork } from "./activity";
 import { type AgentMessage, canRollBack, useAgent } from "./agent-store";
-import { type AgentEdit, describeProposal, type ProposalRow } from "./edits";
+import { type AgentEdit, describeProposal, type ProposalRow, rollbackNote } from "./edits";
 import type { AgentAsk, AgentWorkText, StepState } from "./work";
 import { stepStates } from "./work";
 
@@ -174,6 +174,11 @@ export function ResultCard({
         {proposal.skipped > 0 && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">
             Пропущено правок: {proposal.skipped}
+          </div>
+        )}
+        {message.lastRollback && rollbackNote(message.lastRollback) && (
+          <div className="px-1.5 py-1 text-[12px] text-warning leading-snug">
+            {rollbackNote(message.lastRollback)}
           </div>
         )}
         {message.decision === "rolledback" && message.rollback && (

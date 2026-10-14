@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addNode, readNodes, updateNodeRich } from "@/canvas/doc";
+import { addNode, readNodes, updateNode, updateNodeRich, updateNodeText } from "@/canvas/doc";
 import {
   describeProposal,
   type Proposal,
   resolver,
   rollbackEdits,
+  rollbackNote,
+  withDependentEdits,
   writeEdits,
   writeProposal,
 } from "./edits";
@@ -240,6 +242,137 @@ describe("rollbackEdits", () => {
       records.filter((record) => record.index === 1),
     );
     expect(byId(doc).has("new")).toBe(false);
+  });
+
+  it("restores only what the edit changed, keeping later changes to other fields", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 100, height: 100, text: "Original" }, "block");
+    const { records } = writeEdits(doc, [{ op: "set", id: "block", text: "Agent" }], {});
+    updateNode(doc, "block", { x: 800 });
+    const result = rollbackEdits(doc, records);
+    expect(readNodes(doc)[0]).toMatchObject({ text: "Original", x: 800 });
+    expect(result).toEqual({ reverted: [0], conflicts: [], left: [] });
+  });
+
+  it("keeps a field changed again since and reports it", () => {
+    const doc = page();
+    const { records } = writeEdits(
+      doc,
+      [{ op: "set", id: A, text: "Ingress", style: { fillColor: "#e6eefb" } }],
+      {},
+    );
+    updateNodeText(doc, A, "Ingress 2");
+    const result = rollbackEdits(doc, records);
+    // The fill goes back, the words someone wrote since stay.
+    expect(byId(doc).get(A)).toMatchObject({ text: "Ingress 2", style: { fillColor: "paper" } });
+    expect(result.reverted).toEqual([]);
+    expect(result.conflicts).toEqual([{ index: 0, id: A, name: "Ingress 2", reason: "changed" }]);
+    // What is left can be tried again once that change is undone.
+    updateNodeText(doc, A, "Ingress");
+    expect(rollbackEdits(doc, result.left).reverted).toEqual([0]);
+    expect(byId(doc).get(A)?.text).toBe("Nginx");
+  });
+
+  it("keeps a new block that something was attached to since", () => {
+    const doc = page();
+    const { records } = writeEdits(
+      doc,
+      [{ op: "add", key: "n", type: "rect", x: 0, y: 480, width: 64, height: 64, text: "БД" }],
+      { n: "new" },
+    );
+    addNode(doc, {
+      type: "line",
+      x1: 0,
+      y1: 0,
+      x2: 0,
+      y2: 0,
+      startBinding: { nodeId: A, side: null },
+      endBinding: { nodeId: "new", side: null },
+    });
+    const result = rollbackEdits(doc, records);
+    expect(byId(doc).has("new")).toBe(true);
+    expect(result.conflicts).toEqual([{ index: 0, id: "new", name: "БД", reason: "used" }]);
+    expect(result.left).toEqual(records);
+  });
+
+  it("keeps a new block changed since", () => {
+    const doc = page();
+    const { records } = writeEdits(
+      doc,
+      [{ op: "add", key: "n", type: "rect", x: 0, y: 480, width: 64, height: 64, text: "БД" }],
+      { n: "new" },
+    );
+    updateNode(doc, "new", { x: 160 });
+    expect(rollbackEdits(doc, records).conflicts).toMatchObject([{ reason: "changed" }]);
+    expect(byId(doc).has("new")).toBe(true);
+  });
+
+  it("brings back a deleted frame with its content in their places", () => {
+    const doc = page();
+    const before = readNodes(doc);
+    const { records } = writeEdits(doc, [{ op: "delete", id: F }], {});
+    expect(readNodes(doc)).toEqual([]);
+    expect(rollbackEdits(doc, records)).toEqual({ reverted: [0], conflicts: [], left: [] });
+    expect(readNodes(doc)).toEqual(before);
+  });
+
+  it("rolls back a whole answer: a line to a new block goes before the block", () => {
+    const doc = page();
+    const before = readNodes(doc);
+    const { records } = writeEdits(
+      doc,
+      [
+        { op: "add", key: "f", type: "frame", x: 0, y: 480, width: 400, height: 200 },
+        { op: "add", key: "n", type: "rect", x: 32, y: 512, width: 64, height: 64, parent: "f" },
+        { op: "connect", from: A, to: "n" },
+        { op: "set", id: B, parent: "f" },
+      ],
+      { f: "frame", n: "new" },
+    );
+    expect(rollbackEdits(doc, records).reverted).toEqual([3, 2, 1, 0]);
+    expect(readNodes(doc)).toEqual(before);
+  });
+});
+
+describe("withDependentEdits", () => {
+  it("takes the edits that hang on what the picked ones made", () => {
+    const doc = page();
+    const { records } = writeEdits(
+      doc,
+      [
+        { op: "add", key: "f", type: "frame", x: 0, y: 480, width: 400, height: 200 },
+        { op: "add", key: "n", type: "rect", x: 32, y: 512, width: 64, height: 64, parent: "f" },
+        { op: "connect", from: A, to: "n" },
+        { op: "set", id: B, text: "API 2" },
+        { op: "set", id: A, parent: "f" },
+      ],
+      { f: "frame", n: "new" },
+    );
+    expect(withDependentEdits(records, [1])).toEqual([1, 2]);
+    expect(withDependentEdits(records, [0])).toEqual([0, 1, 2, 4]);
+    expect(withDependentEdits(records, [3])).toEqual([3]);
+  });
+});
+
+describe("rollbackNote", () => {
+  it("says what was left and why", () => {
+    expect(rollbackNote({ tried: 6, reverted: 6, conflicts: [] })).toBeNull();
+    expect(
+      rollbackNote({ tried: 6, reverted: 5, conflicts: [{ name: "Nginx", reason: "changed" }] }),
+    ).toBe("Откатил 5 из 6 · «Nginx» не тронул: его изменили после ответа");
+    expect(
+      rollbackNote({
+        tried: 4,
+        reverted: 1,
+        conflicts: [
+          { name: "Nginx", reason: "changed" },
+          { name: "API", reason: "changed" },
+          { name: "БД", reason: "used" },
+        ],
+      }),
+    ).toBe(
+      "Откатил 1 из 4 · «Nginx», «API» не тронул: их изменили после ответа · «БД» оставил: к нему привязали другие элементы",
+    );
   });
 });
 

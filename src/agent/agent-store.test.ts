@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { ApiClient } from "@/api/client";
-import { readNodes } from "@/canvas/doc";
+import { addNode, readNodes, updateNodeText } from "@/canvas/doc";
 import {
   type AgentMessage,
   type Applier,
+  canRollBack,
   loadedMessages,
   outcomeOf,
   outgoing,
@@ -249,5 +250,65 @@ describe("answers' edits", () => {
     expect(answer?.proposal?.edits.map((edit) => edit.op)).toEqual(["add", "set"]);
     expect(answer?.proposal?.skipped).toBe(1);
     expect(readNodes(doc).map((node) => node.text)).toEqual(["A"]);
+  });
+
+  it("rolls back what nobody changed since and tells what it left", async () => {
+    const pageId = "rollback-page";
+    const doc = new Y.Doc();
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 64, height: 64, text: "Nginx" }, "nginx-id");
+    const unmount = registerApplier(pageId, docApplier(doc));
+    const { api, send, end } = streamed();
+    useAgent.getState().ask({ api, projectId: "p", pageId, text: "?", selection: [] });
+    send(
+      '<edits>[{"op":"set","id":"nginx-id","text":"Ingress"},' +
+        '{"op":"add","key":"db","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"БД"},' +
+        '{"op":"connect","from":"nginx-id","to":"db"}]</edits>',
+    );
+    await end();
+    const id = lastAnswer(pageId)?.id as string;
+    updateNodeText(doc, "nginx-id", "Ingress 2");
+    // The new block's row: its line goes with it.
+    useAgent.getState().rollBack(pageId, id, "Ирина", [1]);
+    expect(lastAnswer(pageId)).toMatchObject({ rolledBack: [1, 2], decision: "partial" });
+    expect(readNodes(doc).map((node) => node.text)).toEqual(["Ingress 2"]);
+    // The renamed block was renamed again since: it stays, and the card says so.
+    useAgent.getState().rollBack(pageId, id, "Ирина");
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({ rolledBack: [1, 2], decision: "partial" });
+    expect(answer?.lastRollback).toEqual({
+      tried: 1,
+      reverted: 0,
+      conflicts: [{ name: "Ingress 2", reason: "changed" }],
+    });
+    expect(canRollBack(id)).toBe(true);
+    expect(readNodes(doc).map((node) => node.text)).toEqual(["Ingress 2"]);
+    expect(
+      savedMessages(useAgent.getState().conversations[pageId] ?? []).at(-1),
+    ).not.toHaveProperty("lastRollback");
+    unmount();
+  });
+
+  it("applies a rolled back answer again", async () => {
+    const pageId = "reapply-page";
+    const doc = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(doc));
+    const { api, send, end } = streamed();
+    useAgent.getState().ask({ api, projectId: "p", pageId, text: "?", selection: [] });
+    send(
+      '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"A"},' +
+        '{"op":"add","key":"b","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"B"},' +
+        '{"op":"connect","from":"a","to":"b"}]</edits>',
+    );
+    await end();
+    const id = lastAnswer(pageId)?.id as string;
+    useAgent.getState().rollBack(pageId, id, "Ирина");
+    expect(readNodes(doc)).toEqual([]);
+    expect(lastAnswer(pageId)?.decision).toBe("rolledback");
+    useAgent.getState().reapply(pageId, id);
+    expect(readNodes(doc).map((node) => node.type)).toEqual(["rect", "rect", "line"]);
+    expect(lastAnswer(pageId)).toMatchObject({ decision: "applied", rolledBack: [] });
+    useAgent.getState().rollBack(pageId, id, "Ирина");
+    expect(readNodes(doc)).toEqual([]);
+    unmount();
   });
 });
