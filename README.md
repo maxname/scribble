@@ -12,7 +12,7 @@ pnpm dev:server             # REST http://127.0.0.1:3000/api + collab ws://127.0
 pnpm dev                    # http://localhost:5173 (вход: dev / dev)
 ```
 
-Проверки: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:db` (нужен docker compose).
+Проверки: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:db` (нужен docker compose), `pnpm test:browser` (Playwright по запущенному стенду — compose, сервер и `pnpm dev`; браузер один раз: `pnpm exec playwright install chromium`).
 
 ## Образы
 

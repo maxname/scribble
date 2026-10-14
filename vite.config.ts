@@ -6,6 +6,8 @@ import { configDefaults, defineConfig } from "vitest/config";
 // `*.db.test.ts` need a running Postgres (docker compose); they only run via
 // `pnpm test:db`, which sets DB_TESTS=1.
 const dbTests = process.env.DB_TESTS === "1";
+// e2e/ holds Playwright's browser tests (`pnpm test:browser`), not Vitest's.
+const exclude = [...configDefaults.exclude, "e2e/**"];
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -18,6 +20,6 @@ export default defineConfig({
   test: {
     environment: "node",
     include: dbTests ? ["**/*.db.test.ts"] : configDefaults.include,
-    exclude: dbTests ? configDefaults.exclude : [...configDefaults.exclude, "**/*.db.test.ts"],
+    exclude: dbTests ? exclude : [...exclude, "**/*.db.test.ts"],
   },
 });
