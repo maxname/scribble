@@ -50,6 +50,7 @@ import { DeleteUsedDialog } from "./DeleteUsedDialog";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState } from "./editor";
 import { pngFileName } from "./export-name";
+import { useExportPrefs } from "./export-prefs";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { MindEditInput } from "./MindEditInput";
@@ -163,10 +164,12 @@ export function PageCanvas({
   const [pasted, setPasted] = useState<{ text: string; format: DiagramFormat } | null>(null);
   // The paragraphs under the caret while a block's text is edited.
   const paragraph = useParagraphState((state) => state.paragraph);
+  // At the scale picked in «PNG» (⇧⌘E too), remembered in this browser.
   const savePng = async () => {
     try {
       const frame = editorRef.current?.soleFrame();
-      const blob = await editorRef.current?.exportPng();
+      const scale = useExportPrefs.getState().scale;
+      const blob = await editorRef.current?.exportPng(undefined, false, scale);
       if (!blob) {
         toast.info(frame ? "Нечего сохранять: фрейм пуст" : "Нечего сохранять: на странице пусто");
         return;
@@ -697,6 +700,8 @@ export function PageCanvas({
             locked={locked}
             viewOnly={readOnly}
             canExport={status === "synced"}
+            exportWhat={exportWhat(state, editorRef.current)}
+            measureExport={async () => (await editorRef.current?.exportBounds()) ?? null}
             libraryOpen={libraryOpen}
             onLibraryOpenChange={setLibraryOpen}
             onSavePng={() => void savePng()}
@@ -1085,6 +1090,16 @@ function panelTarget({ selection, tool }: EditorState): StyleTarget {
     return selection.types.includes("line") ? "any" : "rect";
   }
   return tool === "select" ? "any" : tool;
+}
+
+// What the canvas' PNG export saves: «Вся страница», «Фрейм «PROD»» or
+// «Выделенное · 3 элемента».
+function exportWhat({ selection }: EditorState, editor: CanvasEditor | null): string {
+  const count = selection?.ids.length ?? 0;
+  if (count === 0) return "Вся страница";
+  const frame = editor?.soleFrame();
+  if (frame) return `Фрейм «${frame.name}»`;
+  return `Выделенное · ${count} ${plural(count, ["элемент", "элемента", "элементов"])}`;
 }
 
 // A linked sheet's thumbnail by its tag (sheet-links.ts): its name, page and

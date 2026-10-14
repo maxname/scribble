@@ -102,6 +102,7 @@ import {
   tableHeight,
   tableRelations,
 } from "./er";
+import { DEFAULT_EXPORT_SCALE, exportOutput } from "./export-size";
 import {
   decisionLabel,
   FLOW_INFO,
@@ -517,11 +518,6 @@ export interface EditorOptions {
   camera?: Camera;
   onCamera?(camera: Camera): void;
 }
-
-// PNG export: pixels per world px and the longest side allowed (keeps within
-// GPU texture limits).
-const EXPORT_SCALE = 2;
-const EXPORT_MAX_SIDE = 8192;
 
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
@@ -1997,12 +1993,54 @@ export class CanvasEditor {
 
   // A PNG of the selection (everything when nothing is selected), as printed:
   // light theme on a transparent background, cropped to what is drawn, line
-  // gaps only where exported lines cross, at EXPORT_SCALE. Null when there is
-  // nothing to export.
+  // gaps only where exported lines cross, at `scale` px per world px (less
+  // when the longest side would pass EXPORT_MAX_SIDE; export-size.ts). Null
+  // when there is nothing to export.
   // `ids`: these nodes instead of the selection (the project's PNG archive).
   // A single frame gives its content only: no fill, border or shadow of its
   // own, cropped to the content (still cut at its edge when it clips).
-  async exportPng(ids?: readonly string[], stickers = false): Promise<Blob | null> {
+  async exportPng(
+    ids?: readonly string[],
+    stickers = false,
+    scale: number = DEFAULT_EXPORT_SCALE,
+  ): Promise<Blob | null> {
+    // Labels rasterized at the scale, so they stay crisp in print.
+    const scene = await this.exportScene(ids, stickers, scale);
+    if (!scene) {
+      return null;
+    }
+    try {
+      const out = exportOutput(scene.bounds, scale);
+      const canvas = this.app.renderer.extract.canvas({
+        target: scene.layer,
+        frame: new Rectangle(out.frame.x, out.frame.y, out.frame.width, out.frame.height),
+        resolution: out.resolution,
+        clearColor: [0, 0, 0, 0], // transparent
+        antialias: true,
+      }) as HTMLCanvasElement;
+      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    } finally {
+      scene.dispose();
+    }
+  }
+
+  // What exportPng would draw (world px), for its size at a scale before
+  // saving (export-size.ts `exportOutput`); null when there is nothing.
+  async exportBounds(ids?: readonly string[], stickers = false): Promise<Box | null> {
+    const scene = await this.exportScene(ids, stickers, 1);
+    if (!scene) {
+      return null;
+    }
+    scene.dispose();
+    return scene.bounds;
+  }
+
+  // The picture's nodes drawn off screen, and the bounds of what is drawn.
+  private async exportScene(
+    ids: readonly string[] | undefined,
+    stickers: boolean,
+    textResolution: number,
+  ): Promise<{ layer: Container; bounds: Box; dispose(): void } | null> {
     if (!this.ready) {
       return null;
     }
@@ -2027,7 +2065,7 @@ export class CanvasEditor {
     for (const node of nodes) {
       const view = new NodeView();
       view.draw(node, false, {
-        textResolution: EXPORT_SCALE,
+        textResolution,
         gaps: gaps.get(node.id),
         image: this.image,
         // Printed on paper: labels outside frames sit on white.
@@ -2044,6 +2082,17 @@ export class CanvasEditor {
     // Frames as on the canvas: content in their (clipping) groups.
     const groups = new Map<string, FrameGroup>();
     placeViews(nodes, this.tree, views, layer, groups);
+    const dispose = () => {
+      for (const view of views.values()) {
+        view.destroy();
+      }
+      for (const { group, mask, content } of groups.values()) {
+        mask.destroy();
+        content.destroy();
+        group.destroy();
+      }
+      layer.destroy();
+    };
     // What a clipping frame in the picture holds does not reach past it (the
     // left-out frame's content counts, cut at its edge below).
     const exported = new Set(nodes.map((node) => node.id));
@@ -2056,54 +2105,21 @@ export class CanvasEditor {
     const cut = nodes.find(
       (node) => node.id === sheet && node.type === "frame" && node.clip !== false,
     );
-    try {
-      // Tight round what is drawn (Pixi's own bounds would count the hidden,
-      // empty labels sitting at the origin).
-      const drawn = unionBounds(
-        nodes.flatMap((node) =>
-          node.id === sheet || clippedAway(node.id)
-            ? []
-            : (views.get(node.id)?.contentBounds() ?? []),
-        ),
-      );
-      const bounds = drawn && cut ? intersectBox(drawn, nodeBounds(cut)) : drawn;
-      if (!bounds) {
-        return null;
-      }
-      // Stay within the GPU's texture size for huge pages.
-      const resolution = Math.min(
-        EXPORT_SCALE,
-        EXPORT_MAX_SIDE / Math.max(bounds.width, bounds.height),
-      );
-      // Snapped to output pixels (not world px), so no empty edge is left.
-      const snap = (v: number, round: (n: number) => number) => round(v * resolution) / resolution;
-      const x = snap(bounds.x, Math.floor);
-      const y = snap(bounds.y, Math.floor);
-      const frame = new Rectangle(
-        x,
-        y,
-        snap(bounds.x + bounds.width, Math.ceil) - x,
-        snap(bounds.y + bounds.height, Math.ceil) - y,
-      );
-      const canvas = this.app.renderer.extract.canvas({
-        target: layer,
-        frame,
-        resolution,
-        clearColor: [0, 0, 0, 0], // transparent
-        antialias: true,
-      }) as HTMLCanvasElement;
-      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    } finally {
-      for (const view of views.values()) {
-        view.destroy();
-      }
-      for (const { group, mask, content } of groups.values()) {
-        mask.destroy();
-        content.destroy();
-        group.destroy();
-      }
-      layer.destroy();
+    // Tight round what is drawn (Pixi's own bounds would count the hidden,
+    // empty labels sitting at the origin).
+    const drawn = unionBounds(
+      nodes.flatMap((node) =>
+        node.id === sheet || clippedAway(node.id)
+          ? []
+          : (views.get(node.id)?.contentBounds() ?? []),
+      ),
+    );
+    const bounds = drawn && cut ? intersectBox(drawn, nodeBounds(cut)) : drawn;
+    if (!bounds) {
+      dispose();
+      return null;
     }
+    return { layer, bounds, dispose };
   }
 
   // Whether the selected frames cut off their content.

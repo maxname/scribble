@@ -44,10 +44,13 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
+import { useExportPrefs } from "./export-prefs";
 import { FrameTypeIcon, FrameTypeList } from "./FrameTypeMenu";
 import { FLOW_INFO, FLOW_KINDS, type FlowKind, isFlowKind } from "./flow";
 import { FRAME_TYPE_INFO, FRAME_TYPES } from "./frame-types";
+import type { Box } from "./geometry";
 import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
+import { PngExportForm } from "./PngExport";
 import { ShapeGlyph } from "./ShapeGlyph";
 import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
 import { shapeInfo } from "./shapes";
@@ -185,6 +188,8 @@ export function CanvasToolbar({
   locked,
   viewOnly = false,
   canExport,
+  exportWhat,
+  measureExport,
   libraryOpen,
   onLibraryOpenChange,
   onSavePng,
@@ -198,13 +203,22 @@ export function CanvasToolbar({
   viewOnly?: boolean;
   // PNG export works once the page is synced (viewers too).
   canExport: boolean;
+  // What «PNG» saves («Вся страница», «Фрейм «PROD»»…) and how big it is
+  // drawn (world px; null: nothing).
+  exportWhat: string;
+  measureExport(): Promise<Box | null>;
   libraryOpen: boolean;
   onLibraryOpenChange(open: boolean): void;
+  // Saves at the remembered scale (export-prefs.ts).
   onSavePng(): void;
   onCorner?(taken: boolean): void;
 }) {
   const [frameMenu, setFrameMenu] = useState(false);
   const [structureMenu, setStructureMenu] = useState(false);
+  // «PNG»: its scale and size, then «Сохранить».
+  const [exportOpen, setExportOpen] = useState(false);
+  const scale = useExportPrefs((prefs) => prefs.scale);
+  const setScale = useExportPrefs((prefs) => prefs.setScale);
   const bar = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
 
@@ -559,9 +573,9 @@ export function CanvasToolbar({
         );
       case "png":
         return (
-          <DropdownMenuItem key={id} disabled={!canExport} onClick={onSavePng}>
+          <DropdownMenuItem key={id} disabled={!canExport} onClick={() => setExportOpen(true)}>
             <Icon icon={IconPhotoDown} />
-            Сохранить в PNG
+            Сохранить в PNG…
             <DropdownMenuShortcut>⇧⌘E</DropdownMenuShortcut>
           </DropdownMenuItem>
         );
@@ -767,19 +781,23 @@ export function CanvasToolbar({
         </>
       )}
 
-      {shown("png") && (
-        <>
-          {between("export")}
+      {shown("png") && between("export")}
+      {/* By «⋯» while the button is in its menu. */}
+      <Popover open={exportOpen} onOpenChange={setExportOpen}>
+        {shown("png") && (
           <Tooltip>
             <TooltipTrigger
               render={
-                <Button
-                  variant="ghost"
-                  aria-label="Сохранить в PNG"
-                  data-toolbar-slot="png"
-                  className="pr-2.5 pl-2 text-[13px] font-normal"
-                  disabled={!canExport}
-                  onClick={onSavePng}
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      aria-label="Сохранить в PNG"
+                      data-toolbar-slot="png"
+                      className="pr-2.5 pl-2 text-[13px] font-normal aria-expanded:bg-muted"
+                      disabled={!canExport}
+                    />
+                  }
                 />
               }
             >
@@ -791,8 +809,26 @@ export function CanvasToolbar({
               <Kbd>⇧⌘E</Kbd>
             </TooltipContent>
           </Tooltip>
-        </>
-      )}
+        )}
+        <PopoverContent
+          anchor={shown("png") ? undefined : more}
+          side="top"
+          align="end"
+          sideOffset={10}
+          className="w-66 p-3"
+        >
+          <PngExportForm
+            what={exportWhat}
+            measure={measureExport}
+            scale={scale}
+            onScale={setScale}
+            onSave={() => {
+              setExportOpen(false);
+              onSavePng();
+            }}
+          />
+        </PopoverContent>
+      </Popover>
 
       {hidden.size > 0 && (
         <>
