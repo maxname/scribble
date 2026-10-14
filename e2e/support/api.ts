@@ -8,6 +8,7 @@ import type { ProjectRecord } from "../../server/db/projects.ts";
 import type { Role } from "../../server/permissions.ts";
 import { accessToken } from "./auth.ts";
 import { API_URL, USERS, type UserName } from "./env.ts";
+import { type FilePage, projectFile } from "./project-file.ts";
 
 export type { MemberRecord, PageRecord, ProjectRecord, Role };
 
@@ -130,6 +131,12 @@ export class ApiClient {
     if (status !== 204 && status !== 404) {
       throw new ApiError(status, undefined, `DELETE /projects/${projectId}: ${status}`);
     }
+  }
+
+  // A new project holding `pages` (their nodes as the page document stores
+  // them), imported from a .scribble file built here; its id.
+  async importPages(name: string, pages: readonly FilePage[]): Promise<string> {
+    return (await this.importProject(name, projectFile(name, pages))).id;
   }
 
   listPages(projectId: string): Promise<PageRecord[]> {

@@ -176,6 +176,15 @@ import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import {
+  FRAME_ICON,
+  FRAME_LABEL_GAP,
+  FRAME_LABEL_SIZE,
+  frameIconRoom,
+  frameLabelPlace,
+  MIND_TEXT,
+  mindTextPlace,
+} from "./label-layout";
+import {
   LANE_SIZE,
   type LanesSettings,
   laneBoxes,
@@ -221,7 +230,16 @@ import {
 } from "./polyline";
 import { extractCanvas } from "./readback";
 import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
-import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
+import {
+  baselineShift,
+  type DrawOptions,
+  freeUnusedGradients,
+  LABEL_FONTS,
+  labelLayout,
+  NodeView,
+  richLabelLayout,
+} from "./render";
+import { mindMarksWidth } from "./render-mindmap";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import { deriveScene } from "./scene";
@@ -287,6 +305,7 @@ import {
   stickerTie,
 } from "./sticker";
 import {
+  colorAlpha,
   DEFAULT_STYLE,
   FONT_STACKS,
   FRAME_STYLE,
@@ -295,14 +314,13 @@ import {
   resolveTextColor,
   type StylePreset,
   toCss,
+  withAlpha,
 } from "./style";
 import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
 import {
+  blockOrigin,
   ellipsize,
-  LINE_HEIGHT,
-  labelBox,
-  labelVerticalAlign,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -473,15 +491,20 @@ export interface EditorState {
   editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
   canUndo: boolean;
   canRedo: boolean;
-  // A mind map node's words being typed: where (screen px) and how.
+  // A mind map node's words being typed, where the canvas draws them (screen
+  // px; label-layout.ts `mindTextPlace`): their top and height, and the x
+  // that stays put as they change — their left edge, right edge or middle by
+  // `align`; in their font (CSS) and colour.
   mindEdit: {
     item: string;
     text: string;
-    box: Box;
+    anchor: number;
+    top: number;
+    height: number;
+    align: "left" | "right" | "center";
     fontSize: number;
-    bold: boolean;
-    center: boolean;
-    dark: boolean;
+    fontWeight: string;
+    color: string;
   } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только со схемы» / «везде» / cancel.
@@ -614,11 +637,12 @@ function parseAgent(value: unknown): AgentPresence | null {
   };
 }
 
-// Frame names above frames (screen px).
-const FRAME_LABEL_SIZE = 12;
-const FRAME_LABEL_GAP = 4;
-// The type icon before a frame's name (screen px), shown when the frame is
-// at least this wide on screen.
+// Frame names: muted, semibold in the ring colour when selected (placed by
+// label-layout.ts `frameLabelPlace`; the field renaming one takes this too).
+const frameLabelStyle = (fontWeight: "500" | "600", fill: number) =>
+  new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: FRAME_LABEL_SIZE, fontWeight, fill });
+// Room for the caret after a frame's name being renamed (screen px).
+const FRAME_NAME_CARET = 4;
 // How close (screen px) a dragged block's edge or centre must come to a
 // neighbour's to line up with it.
 const GUIDE_REACH = 6;
@@ -633,9 +657,6 @@ const PLUS_OFFSET = 15;
 const PLUS_GAP = 64;
 // The dashed ghost of where dragged blocks started.
 const GHOST_COLOR = 0xa39a94;
-const FRAME_ICON = 12;
-const FRAME_ICON_GAP = 6;
-const FRAME_ICON_ROOM = 64;
 
 // Stickers resize from their corners only.
 const CORNER_HANDLES: readonly BoxHandle[] = ["nw", "ne", "se", "sw"];
@@ -1070,7 +1091,11 @@ export class CanvasEditor {
     this.options.onCamera?.(this.reportedCamera);
   }
 
+  // Once: a second call finds nothing left to free.
   destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
     if (this.cameraTimer) {
       this.reportCamera();
     }
@@ -1093,7 +1118,9 @@ export class CanvasEditor {
     document.removeEventListener("cut", this.onCut);
     document.removeEventListener("paste", this.onPaste);
     document.fonts.removeEventListener("loadingdone", this.redrawAll);
-    this.textarea?.remove();
+    // A field still being edited goes without finishing (its blur, fired by
+    // the removal, finds nothing to finish), so the rest is freed too.
+    this.dropEditingField();
     this.history?.destroy();
     for (const view of this.shapes.values()) {
       view.destroy();
@@ -2795,22 +2822,28 @@ export class CanvasEditor {
     if (node?.type !== "mindmap") return null;
     const laid = this.mindLayout(node).nodes.find((n) => n.node.id === editing.item);
     if (!laid) return null;
-    const topLeft = worldToScreen(this.camera, { x: laid.box.x, y: laid.box.y });
+    // Measured and placed as render-mindmap.ts draws the node's words.
+    const font = MIND_TEXT[laid.level];
+    const style = new TextStyle({
+      fontFamily: FONT_STACKS.sans,
+      fontSize: font.size,
+      fontWeight: font.weight,
+    });
+    const words = CanvasTextMetrics.measureText(laid.node.text || " ", style);
+    const marks = mindMarksWidth(laid, this.mindLinks(node));
+    const place = mindTextPlace(laid, words.width, words.height, marks);
     const zoom = this.camera.zoom;
-    const font = { center: 17, pill: 13, line: 12.5, small: 11.5 }[laid.level];
+    const at = worldToScreen(this.camera, { x: place.anchor, y: place.y });
     return {
       item: editing.item,
       text: editing.text,
-      box: {
-        x: topLeft.x,
-        y: topLeft.y,
-        width: Math.max(120, laid.box.width) * zoom,
-        height: laid.box.height * zoom,
-      },
-      fontSize: font * zoom,
-      bold: laid.level === "center" || laid.level === "pill",
-      center: laid.level === "center" || laid.level === "pill",
-      dark: laid.level === "center",
+      anchor: at.x,
+      top: at.y + baselineShift(style, zoom),
+      height: words.height * zoom,
+      align: place.align,
+      fontSize: font.size * zoom,
+      fontWeight: font.weight,
+      color: font.color,
     };
   }
 
@@ -5366,6 +5399,8 @@ export class CanvasEditor {
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Текст фигуры");
     textarea.spellcheck = false;
+    // Sized to the words by positionTextarea, not to the default two rows.
+    textarea.rows = 1;
     textarea.value = node.text;
     Object.assign(textarea.style, {
       position: "absolute",
@@ -5497,9 +5532,11 @@ export class CanvasEditor {
     const base = toCss(resolveTextColor(node.style, false));
     const rich = richFromDom(editable, base, node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
-    // An auto-sized sticker grows (and shrinks) with its text.
+    // An auto-sized sticker grows (and shrinks) with its text, as the canvas
+    // lays it out (as when it is picked).
     if (node.type === "sticker" && node.note?.size === "auto") {
-      const height = autoHeight(node.note, editable.scrollHeight / this.camera.zoom);
+      const words = richLabelLayout(node, rich).layout.height;
+      const height = autoHeight(node.note, words);
       if (height !== node.height) updateNode(this.doc, node.id, { height });
     }
     this.positionTextarea();
@@ -5567,20 +5604,37 @@ export class CanvasEditor {
   }
 
   private finishEditing(): void {
-    if (!this.textarea) {
+    // Removing the focused field blurs it, which finishes editing again: by
+    // then the field is no longer ours, so that call does nothing.
+    const textarea = this.dropEditingField();
+    if (!textarea) {
       return;
     }
-    const textarea = this.textarea;
-    this.textarea = null;
-    this.editingId = null;
-    textarea.remove();
     this.history?.step();
     this.render();
     this.emit();
   }
 
-  // Keeps the textarea over the label: same box, font and alignment, scaled
-  // with the zoom, grown to fit its content.
+  // Takes the editing field off the page, once (its words are in the
+  // document already: they are written as they are typed). Null when there
+  // is none.
+  private dropEditingField(): HTMLElement | null {
+    const textarea = this.textarea;
+    if (!textarea) {
+      return null;
+    }
+    this.textarea = null;
+    this.editingId = null;
+    textarea.remove();
+    return textarea;
+  }
+
+  // Keeps the editing field over the label, laid out as the canvas lays the
+  // label out (render.ts `labelLayout`): the same box, font, line height and
+  // alignment, scaled with the zoom, its top at the words' top and as tall as
+  // they are (to the fraction) — taller only when the browser wraps them into
+  // more lines. The field paints nothing: a line's label keeps its patch on
+  // the canvas, sized to the words.
   private positionTextarea(): void {
     const textarea = this.textarea;
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
@@ -5588,68 +5642,78 @@ export class CanvasEditor {
       return;
     }
     if (node.type === "frame") {
-      // A frame's name: over its label above the frame, screen-sized.
-      const corner = worldToScreen(this.camera, { x: node.x, y: node.y });
-      const height = FRAME_LABEL_SIZE * LINE_HEIGHT;
-      Object.assign(textarea.style, {
-        left: `${corner.x}px`,
-        top: `${corner.y - height - FRAME_LABEL_GAP}px`,
-        width: `${Math.max(120, node.width * this.camera.zoom)}px`,
-        height: `${height}px`,
-        fontFamily: FONT_STACKS.sans,
-        fontSize: `${FRAME_LABEL_SIZE}px`,
-        lineHeight: String(LINE_HEIGHT),
-        fontWeight: "600",
-        fontStyle: "normal",
-        textDecoration: "none",
-        textAlign: "left",
-        color: toCss(this.ring),
-        background: toCss(this.surface.canvas),
-      });
+      this.positionFrameName(textarea, node);
       return;
     }
     const { style } = node;
     const zoom = this.camera.zoom;
-    const isLine = node.type === "line";
-    // Same placement as the rendered label (render.ts).
-    const box = isLine
-      ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
-    const verticalAlign = isLine ? "middle" : labelVerticalAlign(node, style.verticalAlign);
-    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+    const laid = labelLayout(node);
+    const color =
+      node.type === "line" ? resolveColor(style.textColor, false) : resolveTextColor(style, false);
     Object.assign(textarea.style, {
-      left: `${topLeft.x}px`,
-      width: `${box.width * zoom}px`,
+      left: `${worldToScreen(this.camera, laid.box).x}px`,
+      width: `${laid.box.width * zoom}px`,
       fontFamily: FONT_STACKS[style.fontFamily],
       fontSize: `${style.fontSize * zoom}px`,
-      lineHeight: String(isLine ? LINE_HEIGHT : style.lineHeight),
+      lineHeight: String(style.lineHeight),
       fontWeight: style.bold ? "600" : "400",
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
-      textAlign: isLine ? "center" : style.textAlign,
-      color: toCss(isLine ? resolveColor(style.textColor, false) : resolveTextColor(style, false)),
-      // A line's label edits on a patch of canvas colour, like it renders.
-      background: isLine ? toCss(this.surfaceOf(node, false, this.surface.canvas)) : "transparent",
-      borderRadius: isLine ? `${4 * zoom}px` : "0",
-      height: "auto",
+      textAlign: laid.align,
+      // A plain field fades like the label; formatted text keeps opaque
+      // colours (they would be read back as marks).
+      color:
+        textarea instanceof HTMLTextAreaElement
+          ? withAlpha(toCss(color), colorAlpha(style.textColor))
+          : toCss(color),
+      background: "transparent",
     });
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
     textarea.style.setProperty("--u", `${zoom}px`);
     // The label's space after each paragraph (index.css `.rich-editor`).
     textarea.style.setProperty("--para", `${style.paragraphSpacing * zoom}px`);
-    const height = Math.max(
-      textarea.scrollHeight,
-      style.fontSize * (isLine ? LINE_HEIGHT : style.lineHeight) * zoom,
-    );
-    const boxHeight = box.height * zoom;
-    const offset =
-      verticalAlign === "top"
-        ? 0
-        : verticalAlign === "bottom"
-          ? boxHeight - height
-          : (boxHeight - height) / 2;
+    const laidHeight = laid.height * zoom;
+    textarea.style.height = `${laidHeight}px`;
+    // What the field holds overflows it when the browser wraps the words
+    // into more lines than the canvas: then it grows (scrollHeight is whole
+    // px, so a fraction more is no other line).
+    const height = textarea.scrollHeight > laidHeight + 1 ? textarea.scrollHeight : laidHeight;
+    const origin =
+      height === laidHeight
+        ? laid.origin
+        : blockOrigin(laid.box, laid.width, height / zoom, laid.align, laid.vertical);
     textarea.style.height = `${height}px`;
-    textarea.style.top = `${topLeft.y + offset}px`;
+    // On the label's baseline (the browser centres glyphs by other metrics).
+    const top = worldToScreen(this.camera, origin).y + baselineShift(laid.style, zoom);
+    textarea.style.top = `${top}px`;
+  }
+
+  // A frame's name being renamed: where its label is drawn (renderFrameLabels
+  // — after the type icon, which stays), in its font, as tall as it and as
+  // wide as the words with room for the caret; the field paints nothing.
+  private positionFrameName(field: HTMLElement, frame: StyledNode & ShapeNode): void {
+    const label = this.frameLabelTexts.get(frame.id);
+    const style = label?.style ?? frameLabelStyle("600", this.ring);
+    const height = label?.height ?? CanvasTextMetrics.measureText("Фрейм", style).height;
+    const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
+    const place = frameLabelPlace(corner, frame.width * this.camera.zoom, height);
+    const words = field instanceof HTMLTextAreaElement ? field.value : (field.textContent ?? "");
+    const width = CanvasTextMetrics.measureText(words, style).width;
+    Object.assign(field.style, {
+      left: `${place.x}px`,
+      top: `${place.y + baselineShift(style, 1)}px`,
+      width: `${Math.ceil(width) + FRAME_NAME_CARET}px`,
+      height: `${height}px`,
+      fontFamily: FONT_STACKS.sans,
+      fontSize: `${FRAME_LABEL_SIZE}px`,
+      lineHeight: `${height}px`,
+      fontWeight: String(style.fontWeight),
+      fontStyle: "normal",
+      textDecoration: "none",
+      textAlign: "left",
+      color: toCss(this.ring),
+      background: "transparent",
+    });
   }
 
   private renderPreview(): void {
@@ -5706,31 +5770,27 @@ export class CanvasEditor {
       const fill = dropping ? 0xffffff : selected ? this.ring : this.surface.frameLabel;
       const fontWeight = selected || dropping ? "600" : "500";
       if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
-        text.style = new TextStyle({
-          fontFamily: FONT_STACKS.sans,
-          fontSize: FRAME_LABEL_SIZE,
-          fontWeight,
-          fill,
-        });
+        text.style = frameLabelStyle(fontWeight, fill);
       }
       // No wider than the frame on screen, so neighbours' names never overlap
       // (the type icon goes first when there is room for it).
-      const room = frame.width * this.camera.zoom;
-      const iconRoom = room >= FRAME_ICON_ROOM ? FRAME_ICON + FRAME_ICON_GAP : 0;
+      const width = frame.width * this.camera.zoom;
       const name = this.fitFrameLabel(
         frame.text.trim().split("\n")[0] || "Фрейм",
-        room - iconRoom,
+        width - frameIconRoom(width),
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
-      text.position.set(corner.x + iconRoom, corner.y - text.height - FRAME_LABEL_GAP);
-      text.visible = frame.id !== this.editingId && name !== "";
-      this.drawFrameIcon(frame, fill, iconRoom > 0 && text.visible, {
-        x: corner.x,
-        y: text.y + (text.height - FRAME_ICON) / 2,
-      });
+      const place = frameLabelPlace(corner, width, text.height);
+      const { iconRoom } = place;
+      text.position.set(place.x, place.y);
+      // While renamed the field takes the words' place (positionTextarea);
+      // the icon stays.
+      const renaming = frame.id === this.editingId;
+      text.visible = !renaming && name !== "";
+      this.drawFrameIcon(frame, fill, iconRoom > 0 && (text.visible || renaming), place.icon);
       if (dropping && text.visible) {
         this.frameLabelChip
           .roundRect(

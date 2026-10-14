@@ -98,6 +98,14 @@ describe("layoutRich", () => {
     expect(layout).toMatchObject({ width: 50, height: 24 });
   });
 
+  it("leaves out the space a line wraps after, also when it joined the words", () => {
+    const layout = layoutRich([{ runs: [{ text: "ab cd ef" }] }], { ...options, width: 60 });
+    expect(layout.lines.map((line) => [line.segments[0]?.text, line.width])).toEqual([
+      ["ab cd", 50],
+      ["ef", 20],
+    ]);
+  });
+
   it("breaks a word longer than the line", () => {
     const layout = layoutRich([{ runs: [{ text: "abcdefgh" }] }], { ...options, width: 30 });
     expect(layout.lines.map((line) => line.segments[0]?.text)).toEqual(["abc", "def", "gh"]);
@@ -136,6 +144,28 @@ describe("layoutRich", () => {
     // The empty line after keeps the size the text ended with.
     expect(empty?.height).toBe(12);
     expect(layout.height).toBe(36);
+  });
+
+  it("keeps a line with code, or with small text only, as tall as a plain one", () => {
+    // As the editor's HTML lays them out: code's line box is its own (smaller)
+    // size × the line height, and every line holds the label's font too.
+    const layout = layoutRich(
+      [
+        { runs: [{ text: "a " }, { text: "fn()", code: true }] },
+        { runs: [{ text: "tiny", size: 5 }] },
+      ],
+      { ...options, width: 200 },
+    );
+    const [withCode, small] = layout.lines;
+    expect(withCode).toMatchObject({ height: 12, baseline: 9 });
+    // Code (9 px: ascent 7.2) sits on the same baseline.
+    expect(withCode?.segments.map((s) => [s.text, s.y])).toEqual([
+      ["a ", 0],
+      ["fn()", expect.closeTo(0.9, 6)],
+    ]);
+    expect(small).toMatchObject({ height: 12, baseline: 9 });
+    expect(small?.segments[0]?.y).toBe(4.5);
+    expect(layout.height).toBe(24);
   });
 
   it("breaks lines within a paragraph and adds the space after paragraphs", () => {
