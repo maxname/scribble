@@ -13,5 +13,10 @@ coverage/
 
 .claude/settings.local.json
 
+# Playwright (pnpm test:browser): results, report, saved sign-ins
+test-results/
+playwright-report/
+e2e/.auth/
+
 # Helm dependencies (fetched by `helm dependency build`)
 deploy/helm/*/charts/
