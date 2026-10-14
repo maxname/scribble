@@ -78,6 +78,19 @@ import {
   updateNodeText,
   writeNodeFields,
 } from "./doc";
+import {
+  DEFAULT_SHOWN,
+  layoutTables,
+  MAX_COLUMNS,
+  newColumnName,
+  parseTable,
+  type Relation,
+  TABLE_WIDTH,
+  type TableColumn,
+  type TableSettings,
+  tableHeight,
+  tableRelations,
+} from "./er";
 import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./frame-types";
 import {
   ancestors,
@@ -311,6 +324,17 @@ export interface Selection {
   // The topmost selected swimlanes: their lanes, the one picked on the
   // canvas and how many blocks each holds.
   lanes: { settings: LanesSettings; selected: number | null; counts: number[] } | null;
+  // The topmost selected table: its settings, its relations and the tables
+  // its foreign keys may point at.
+  table: {
+    settings: TableSettings;
+    relations: { column: string; target: { id: string; name: string; column: string } }[];
+    selected: string | null;
+    targets: { id: string; name: string; columns: { id: string; name: string }[] }[];
+  } | null;
+  // The topmost selected data-model frame, or a table in one: its tables can
+  // be laid out by their relations.
+  canLayoutTables: boolean;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -2133,6 +2157,202 @@ export class CanvasEditor {
     updateNode(this.doc, node.id, { callout: next });
   }
 
+  // --- data models ---
+
+  private selectedRelation: { table: string; column: string } | null = null;
+
+  private tablesOf(nodes: readonly StyledNode[] = this.nodes) {
+    return nodes.flatMap((node) =>
+      node.type === "table"
+        ? [{ id: node.id, box: nodeBounds(node), table: node.table ?? parseTable(null) }]
+        : [],
+    );
+  }
+
+  private tableInfo(node: StyledNode & ShapeNode): Selection["table"] {
+    const settings = node.table ?? parseTable(null);
+    const tables = this.tablesOf();
+    const byId = new Map(tables.map((table) => [table.id, table]));
+    return {
+      settings,
+      relations: settings.columns.flatMap((column) => {
+        const target = column.fk && byId.get(column.fk.table);
+        const to = target?.table.columns.find((other) => other.id === column.fk?.column);
+        return target && to
+          ? [
+              {
+                column: column.id,
+                target: { id: target.id, name: target.table.name, column: to.name },
+              },
+            ]
+          : [];
+      }),
+      selected: this.selectedRelation?.table === node.id ? this.selectedRelation.column : null,
+      targets: tables.map((table) => ({
+        id: table.id,
+        name: table.table.name,
+        columns: table.table.columns.map((column) => ({ id: column.id, name: column.name })),
+      })),
+    };
+  }
+
+  // A table's height follows its rows.
+  private fitTable(node: StyledNode & ShapeNode): void {
+    if (this.locked) return;
+    const height = tableHeight(node.table ?? parseTable(null));
+    if (Math.abs(height - node.height) < 1) return;
+    queueMicrotask(() => {
+      if (this.nodes.some((other) => other.id === node.id))
+        updateNode(this.doc, node.id, { height });
+    });
+  }
+
+  private selectedTable(): (StyledNode & ShapeNode) | null {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "table");
+    return node?.type === "table" && !this.locked ? node : null;
+  }
+
+  private writeTable(node: StyledNode & ShapeNode, table: TableSettings, mergeKey?: string): void {
+    this.history?.step(mergeKey);
+    updateNode(this.doc, node.id, { table, height: tableHeight(table) });
+    if (table.name !== node.text) updateNodeText(this.doc, node.id, table.name);
+  }
+
+  // The selected table's name, schema, folding or how many columns show.
+  setTable(patch: { name?: string; schema?: string; collapsed?: boolean; shown?: number }): void {
+    const node = this.selectedTable();
+    if (!node) return;
+    const table = parseTable({
+      ...(node.table ?? parseTable(null)),
+      ...(patch.name !== undefined && { name: patch.name }),
+      ...(patch.schema !== undefined && { schema: patch.schema }),
+      ...(patch.collapsed !== undefined && { collapsed: patch.collapsed }),
+      ...(patch.shown !== undefined && { shown: patch.shown }),
+    });
+    this.writeTable(node, table, `table:${Object.keys(patch).join(",")}`);
+  }
+
+  // A column's name, type, primary key or foreign key changed.
+  setColumn(
+    id: string,
+    patch: {
+      name?: string;
+      type?: string;
+      pk?: boolean;
+      fk?: { table: string; column: string } | null;
+    },
+  ): void {
+    const node = this.selectedTable();
+    const table = node?.table ?? parseTable(null);
+    if (!node || !table.columns.some((column) => column.id === id)) return;
+    const columns = table.columns.map((column) => {
+      if (column.id !== id) return column;
+      const next: TableColumn = { ...column };
+      if (patch.name !== undefined) next.name = patch.name.trim().slice(0, 80);
+      if (patch.type !== undefined) next.type = patch.type.trim().slice(0, 40);
+      if (patch.pk !== undefined) {
+        if (patch.pk) next.pk = true;
+        else delete next.pk;
+      }
+      if (patch.fk !== undefined) {
+        if (patch.fk) next.fk = patch.fk;
+        else delete next.fk;
+      }
+      return next;
+    });
+    this.writeTable(node, { ...table, columns }, `column:${id}:${Object.keys(patch).join(",")}`);
+  }
+
+  // «+ Колонка»: at the end, shown (the table unfolds to it).
+  addColumn(): void {
+    const node = this.selectedTable();
+    const table = node?.table ?? parseTable(null);
+    if (!node || table.columns.length >= MAX_COLUMNS) return;
+    const columns = [
+      ...table.columns,
+      { id: crypto.randomUUID(), name: newColumnName(table), type: "text" },
+    ];
+    const shown = Math.max(table.shown ?? DEFAULT_SHOWN, columns.length);
+    const { collapsed: _collapsed, ...open } = table;
+    this.writeTable(node, { ...open, columns, shown });
+  }
+
+  removeColumn(id: string): void {
+    const node = this.selectedTable();
+    const table = node?.table ?? parseTable(null);
+    if (!node) return;
+    this.writeTable(node, {
+      ...table,
+      columns: table.columns.filter((column) => column.id !== id),
+    });
+    if (this.selectedRelation?.column === id) this.selectedRelation = null;
+  }
+
+  moveColumn(id: string, by: -1 | 1): void {
+    const node = this.selectedTable();
+    const table = node?.table ?? parseTable(null);
+    const index = table.columns.findIndex((column) => column.id === id);
+    const other = index + by;
+    if (!node || index === -1 || other < 0 || other >= table.columns.length) return;
+    const columns = [...table.columns];
+    [columns[index], columns[other]] = [
+      columns[other] as TableColumn,
+      columns[index] as TableColumn,
+    ];
+    this.writeTable(node, { ...table, columns });
+  }
+
+  // The panel picks a relation of the selected table (its column), or none:
+  // the column is highlighted in both tables.
+  selectRelation(column: string | null): void {
+    const node = this.selectedTable();
+    if (!node) return;
+    this.selectedRelation = column ? { table: node.id, column } : null;
+    this.render();
+    this.emit();
+  }
+
+  // The data-model frame the selection is about (selected, or holding a
+  // selected table), with at least one table.
+  private tablesFrame(): (StyledNode & ShapeNode) | null {
+    const top = this.selectedNodes().at(-1);
+    if (!top) return null;
+    const id = top.type === "frame" ? top.id : ancestors(this.tree, top.id).at(-1);
+    const frame = id ? this.nodes.find((node) => node.id === id) : undefined;
+    if (frame?.type !== "frame" || frameTypeOf(frame) !== "er") return null;
+    const inside = descendants(this.tree, [frame.id]);
+    return this.nodes.some((node) => node.type === "table" && inside.has(node.id)) ? frame : null;
+  }
+
+  // «Разложить по связям»: the frame's tables in layers by their relations,
+  // from the frame's top-left corner.
+  layoutTables(): void {
+    const frame = this.tablesFrame();
+    if (!frame || this.locked) return;
+    const inside = descendants(this.tree, [frame.id]);
+    const tables = this.tablesOf().filter((table) => inside.has(table.id));
+    const placed = layoutTables(
+      tables.map((table) => ({
+        id: table.id,
+        width: table.box.width,
+        height: table.box.height,
+        refs: table.table.columns.flatMap((column) => (column.fk ? [column.fk.table] : [])),
+      })),
+    );
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const table of tables) {
+        const at = placed.get(table.id);
+        if (!at) continue;
+        updateNode(
+          this.doc,
+          table.id,
+          snapPoint({ x: frame.x + 48 + at.x, y: frame.y + 64 + at.y }),
+        );
+      }
+    });
+  }
+
   // --- references ---
 
   private deleteUsed: { names: string[]; referrers: Referrer[] } | null = null;
@@ -3372,6 +3592,8 @@ export class CanvasEditor {
                 ? stepRows(top.steps ?? {}, frameSteps(top, this.nodes, this.tree))
                 : null,
             zone: top.type === "zone" ? this.zoneInfo(top) : null,
+            table: top.type === "table" ? this.tableInfo(top) : null,
+            canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
                 ? {
@@ -3500,6 +3722,18 @@ export class CanvasEditor {
       return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
     };
     const locks = this.zoneLocks();
+    // Relations between tables, drawn by the table holding the key.
+    const relations = new Map<string, Relation[]>();
+    for (const relation of tableRelations(this.tablesOf())) {
+      relations.set(relation.from.table, [...(relations.get(relation.from.table) ?? []), relation]);
+    }
+    const picked = this.selectedRelation;
+    const pickedRelation =
+      picked && this.selectedIds.includes(picked.table)
+        ? [...(relations.get(picked.table) ?? [])].find(
+            (relation) => relation.from.column === picked.column,
+          )
+        : undefined;
     // Ports with a line on them (drawn filled).
     const usedPorts = new Map<string, string[]>();
     for (const node of this.nodes) {
@@ -3558,6 +3792,17 @@ export class CanvasEditor {
         ...(footnotes.byBlock.has(node.id) && { footnotes: footnotes.byBlock.get(node.id) }),
         ...(node.link && { sheetLink: sheetOf(node.link) }),
         ...(locks.has(node.id) && { locks: locks.get(node.id) }),
+        ...(node.type === "table" && {
+          table: {
+            relations: relations.get(node.id) ?? [],
+            highlight: pickedRelation
+              ? [
+                  ...(pickedRelation.from.table === node.id ? [pickedRelation.from.column] : []),
+                  ...(pickedRelation.to.table === node.id ? [pickedRelation.to.column] : []),
+                ]
+              : [],
+          },
+        }),
         ...(node.type === "lanes" && {
           lanes: {
             selected:
@@ -3568,6 +3813,7 @@ export class CanvasEditor {
         }),
       });
       if (node.type === "callout") this.fitCallout(node, view);
+      if (node.type === "table") this.fitTable(node);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
         this.fitLegend(node, view);
       }
@@ -3726,7 +3972,8 @@ export class CanvasEditor {
       node.type === "stamp" ||
       node.type === "steps" ||
       node.type === "zone" ||
-      node.type === "lanes"
+      node.type === "lanes" ||
+      node.type === "table"
     ) {
       return;
     }
@@ -3898,12 +4145,17 @@ export class CanvasEditor {
   }
 
   // The type of the top-level frame holding the selection (or selected).
+  // While a drawing tool is on (the selection is dropped when it is picked)
+  // the sheet stays the one it was picked on.
+  private lastSheet: FrameType = "schema";
+
   private sheetType(): FrameType {
     const first = this.selectedIds[0];
-    if (!first) return "schema";
+    if (!first) return this.tool === "select" ? "schema" : this.lastSheet;
     const chain = [first, ...ancestors(this.tree, first)];
     const top = this.nodes.find((node) => node.id === chain.at(-1));
-    return top?.type === "frame" ? frameTypeOf(top) : "schema";
+    this.lastSheet = top?.type === "frame" ? frameTypeOf(top) : "schema";
+    return this.lastSheet;
   }
 
   private editingSticker(): StickerColor | null {
@@ -5299,6 +5551,27 @@ export class CanvasEditor {
     if (draw.tool === "sticker") {
       return this.draftSticker(draw.start);
     }
+    if (draw.tool === "table") {
+      // A click puts a table with its key; a drag sets its width.
+      const a = snapPoint(draw.start);
+      const b = snapPoint(draw.current);
+      const count = this.nodes.filter((node) => node.type === "table").length;
+      const table: TableSettings = {
+        name: `table_${count + 1}`,
+        columns: [{ id: crypto.randomUUID(), name: "id", type: "bigint", pk: true }],
+      };
+      return {
+        id: "draft",
+        type: "table",
+        x: Math.min(a.x, b.x),
+        y: Math.min(a.y, b.y),
+        width: Math.abs(b.x - a.x) >= GRID * 8 ? Math.abs(b.x - a.x) : TABLE_WIDTH,
+        height: tableHeight(table),
+        table,
+        style,
+        text: table.name,
+      };
+    }
     if (draw.tool === "shape") {
       // A click puts the shape at its usual size; a drag draws its box.
       const a = snapPoint(draw.start);
@@ -6234,7 +6507,9 @@ export class CanvasEditor {
       this.startEditing(single.id);
       return;
     }
-    const tool = TOOL_KEYS[event.key.toLowerCase()];
+    const key = TOOL_KEYS[event.key.toLowerCase()];
+    // On a data model T is the table.
+    const tool = key === "triangle" && this.sheetType() === "er" ? "table" : key;
     if (tool && !event.repeat) {
       this.setTool(tool);
     }

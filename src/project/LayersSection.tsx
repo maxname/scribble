@@ -13,6 +13,7 @@ import {
   IconShield,
   IconSquare,
   IconTable,
+  IconTableColumn,
   IconTriangle,
 } from "@tabler/icons-react";
 import { cn } from "cn";
@@ -44,6 +45,7 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   callout: IconMessage2,
   zone: IconShield,
   lanes: IconLayoutRows,
+  table: IconTableColumn,
 };
 
 // The outline rows of the page document, derived from it on every change

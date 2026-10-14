@@ -40,6 +40,7 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   callout: "Выноска",
   zone: "Зона",
   lanes: "Дорожки",
+  table: "Таблица",
 };
 
 // A node's name: the first line of its label, else its type.

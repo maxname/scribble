@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
 import { calloutStyle, parseCallout } from "./callout";
+import { parseTable } from "./er";
 import { isFrameType } from "./frame-types";
 import {
   type Binding,
@@ -231,7 +232,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "steps" ||
     type === "callout" ||
     type === "zone" ||
-    type === "lanes"
+    type === "lanes" ||
+    type === "table"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -262,7 +264,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       type === "steps" ||
       type === "callout" ||
       type === "zone" ||
-      type === "lanes"
+      type === "lanes" ||
+      type === "table"
     ) {
       return {
         id,
@@ -277,6 +280,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
         ...(type === "zone" && { zone: parseZone(get("zone")) }),
         ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
+        ...(type === "table" && { table: parseTable(get("table")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

@@ -9,6 +9,7 @@ import {
   IconPhotoDown,
   IconPointer,
   IconSquare,
+  IconTableColumn,
   IconTriangle,
   IconZoomIn,
   IconZoomOut,
@@ -105,6 +106,13 @@ const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPoi
   { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle },
   { tool: "line", label: "Линия", shortcut: "L", icon: IconLine },
   { tool: "sticker", label: "Стикер", shortcut: "S", icon: IconNote },
+];
+
+// A data model's tools: tables instead of the basic shapes.
+const ER_TOOLS: typeof TOOLS = [
+  ...TOOLS.slice(0, 2),
+  { tool: "table", label: "Таблица", shortcut: "T", icon: IconTableColumn },
+  ...TOOLS.slice(5),
 ];
 
 const ZOOM_STEP = 1.25;
@@ -681,7 +689,7 @@ export function PageCanvas({
               }
             }}
           >
-            {TOOLS.map(({ tool, label, shortcut, icon }) =>
+            {(state.sheetType === "er" ? ER_TOOLS : TOOLS).map(({ tool, label, shortcut, icon }) =>
               tool === "frame" ? (
                 // The frame tool asks for the frame's type.
                 <Popover key={tool} open={frameMenu} onOpenChange={setFrameMenu}>
@@ -890,6 +898,9 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addStamp(state.selection.ids[0] as string)
                       : undefined,
+                  onLayoutTables: state.selection.canLayoutTables
+                    ? () => editorRef.current?.layoutTables()
+                    : undefined,
                   onAddLanes:
                     state.selection.ids.length === 1
                       ? () => editorRef.current?.addLanes()
@@ -990,6 +1001,27 @@ export function PageCanvas({
                   ...state.selection.sheetLink,
                   line: state.selection.types[0] === "line",
                   onChange: (link) => editorRef.current?.setSheetLink(link),
+                }
+              : undefined
+          }
+          table={
+            state.selection?.table && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.table,
+                  id: state.selection.ids[0] as string,
+                  onChange: (patch) => editorRef.current?.setTable(patch),
+                  onColumn: (id, patch) => editorRef.current?.setColumn(id, patch),
+                  onAddColumn: () => editorRef.current?.addColumn(),
+                  onRemoveColumn: (id) => editorRef.current?.removeColumn(id),
+                  onMoveColumn: (id, by) => editorRef.current?.moveColumn(id, by),
+                  onSelectRelation: (column) => editorRef.current?.selectRelation(column),
+                  onShowTable: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
+                  onLayout: state.selection.canLayoutTables
+                    ? () => editorRef.current?.layoutTables()
+                    : undefined,
                 }
               : undefined
           }

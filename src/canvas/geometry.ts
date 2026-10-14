@@ -3,6 +3,7 @@
 import type { BlockBadges, Replicas } from "./block-meta";
 import type { BlockPort } from "./block-ports";
 import type { CalloutSettings } from "./callout";
+import type { TableSettings } from "./er";
 import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
@@ -44,7 +45,8 @@ export type ShapeType =
   | "steps"
   | "callout"
   | "zone"
-  | "lanes";
+  | "lanes"
+  | "table";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -85,6 +87,8 @@ export interface ShapeNode extends Box {
   zone?: ZoneSettings;
   // Swimlanes (type "lanes"): the lanes and their sizes (lanes.ts).
   lanes?: LanesSettings;
+  // Tables of a data model (type "table"): name, schema, columns (er.ts).
+  table?: TableSettings;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).
@@ -282,6 +286,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "stamp":
     case "steps":
     case "callout":
+    case "table":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&
