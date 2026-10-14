@@ -10,6 +10,7 @@ import {
 import { cn } from "cn";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useActivePage } from "@/canvas/active-page";
 import { DEFAULT_STYLE, type NodeStyle } from "@/canvas/style";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,7 @@ import { CodeEditor } from "./CodeEditor";
 import { DiagramPreview } from "./DiagramPreview";
 import { type DiagramFormat, FORMAT_NAMES, formatOfFile } from "./detect";
 import { type DrawioFile, parseDrawio } from "./drawio";
-import { useDiagramInsert } from "./insert";
+import { onPageUnavailable, useDiagramInsert } from "./insert";
 import { parseMermaid } from "./mermaid";
 import { type Diagram, type Direction, diagramSummary, plural } from "./model";
 import { parsePlantUml } from "./plantuml";
@@ -51,7 +52,8 @@ function Segmented<T extends string>({
   className,
 }: {
   value: T;
-  items: { value: NoInfer<T>; label: ReactNode }[];
+  // `disabled`: why the item cannot be picked now (shown on hover).
+  items: { value: NoInfer<T>; label: ReactNode; disabled?: string | null }[];
   onChange(value: NoInfer<T>): void;
   className?: string;
 }) {
@@ -62,12 +64,14 @@ function Segmented<T extends string>({
           key={item.value}
           type="button"
           aria-pressed={value === item.value}
+          disabled={!!item.disabled}
+          title={item.disabled ?? undefined}
           onClick={() => onChange(item.value)}
           className={cn(
-            "flex flex-[1_0_auto] items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            "flex flex-[1_0_auto] items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50",
             value === item.value
               ? "bg-card font-medium text-foreground shadow-control"
-              : "text-muted-foreground hover:text-foreground",
+              : "text-muted-foreground enabled:hover:text-foreground",
           )}
         >
           {item.label}
@@ -205,8 +209,14 @@ export function DiagramImportDialog({
   };
 
   const drawioPages = file ? file.parsed.pages.filter((_, i) => pickedPages.has(i)) : [];
+  // The open page may take no edits now (no connection, read-only).
+  const pageEditor = useActivePage((page) => page.editor);
+  const pageAccess = useActivePage((page) => page.access);
+  const pageUnavailable = onPageUnavailable({ editor: pageEditor, access: pageAccess });
+  const onThisPage = tab === "drawio" ? drawioTarget === "current" : target === "frame";
   const canImport =
     !busy &&
+    !(onThisPage && pageUnavailable) &&
     (tab === "drawio"
       ? drawioPages.length > 0
       : !!shown && errors.length === 0 && !!parsed && parsed.nodes.length > 0);
@@ -259,6 +269,7 @@ export function DiagramImportDialog({
   const status = (() => {
     if (tab === "drawio") {
       if (!file) return { tone: "idle" as const, text: "Выберите файл .drawio" };
+      if (onThisPage && pageUnavailable) return { tone: "error" as const, text: pageUnavailable };
       const n = drawioPages.length;
       return {
         tone: n > 0 ? ("ok" as const) : ("idle" as const),
@@ -282,6 +293,7 @@ export function DiagramImportDialog({
       return { tone: "error" as const, text: "Исправьте ошибку, чтобы импортировать" };
     if (!parsed || parsed.nodes.length === 0)
       return { tone: "idle" as const, text: "Вставьте код диаграммы" };
+    if (onThisPage && pageUnavailable) return { tone: "error" as const, text: pageUnavailable };
     return {
       tone: "ok" as const,
       text: (
@@ -445,7 +457,11 @@ export function DiagramImportDialog({
                     value={target}
                     onChange={setTarget}
                     items={[
-                      { value: "frame", label: "Новый фрейм на этой странице" },
+                      {
+                        value: "frame",
+                        label: "Новый фрейм на этой странице",
+                        disabled: pageUnavailable,
+                      },
                       { value: "page", label: "Новая страница" },
                     ]}
                   />
@@ -481,6 +497,7 @@ export function DiagramImportDialog({
               onPick={setPickedPages}
               target={drawioTarget}
               onTarget={setDrawioTarget}
+              pageUnavailable={pageUnavailable}
               colors={colors}
               onColors={setColors}
               dragOver={dragOver}
@@ -516,6 +533,7 @@ function DrawioPanel({
   onPick,
   target,
   onTarget,
+  pageUnavailable,
   colors,
   onColors,
   dragOver,
@@ -526,6 +544,8 @@ function DrawioPanel({
   onPick(pages: Set<number>): void;
   target: "pages" | "current";
   onTarget(target: "pages" | "current"): void;
+  // Why the open page cannot take the diagrams now (null: it can).
+  pageUnavailable: string | null;
   colors: "source" | "palette";
   onColors(colors: "source" | "palette"): void;
   dragOver: boolean;
@@ -658,7 +678,7 @@ function DrawioPanel({
               onChange={onTarget}
               items={[
                 { value: "pages", label: "Каждую в новую страницу" },
-                { value: "current", label: "Всё в текущую" },
+                { value: "current", label: "Всё в текущую", disabled: pageUnavailable },
               ]}
             />
           </div>

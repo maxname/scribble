@@ -66,6 +66,7 @@ import {
   addNode,
   deleteNode,
   type GeometryPatch,
+  geometryOf,
   MAX_ICONS,
   makeFrame,
   type NewNode,
@@ -257,6 +258,7 @@ import {
 } from "./sequence-text";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
+import { shortcutKey } from "./shortcuts";
 import {
   parseStamp,
   projectSheets,
@@ -1810,7 +1812,7 @@ export class CanvasEditor {
         const d = deltas[i] as Point;
         if (d.x === 0 && d.y === 0) return;
         for (const node of unit.nodes) {
-          updateNode(this.doc, node.id, withoutIdentity(translateNode(node, d.x, d.y)));
+          updateNode(this.doc, node.id, geometryOf(translateNode(node, d.x, d.y)));
         }
       });
     });
@@ -3225,7 +3227,7 @@ export class CanvasEditor {
     this.history?.step();
     this.doc.transact(() => {
       for (const moved of this.withContent([node.id])) {
-        updateNode(this.doc, moved.id, withoutIdentity(translateNode(moved, snap(dx), snap(dy))));
+        updateNode(this.doc, moved.id, geometryOf(translateNode(moved, snap(dx), snap(dy))));
       }
     });
   }
@@ -3543,7 +3545,7 @@ export class CanvasEditor {
         updateNode(
           this.doc,
           moved.id,
-          withoutIdentity(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+          geometryOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
         );
       }
     }
@@ -4424,13 +4426,18 @@ export class CanvasEditor {
   // Imported nodes (a diagram, `width` × `height` from their top-left
   // corner) put on this page: to the right of what is there (or in the
   // middle of the view on an empty page), selected and brought into view.
+  // False when the page takes no edits now (not mounted yet, read-only, not
+  // synced): nothing was put on it.
   insertImported(
     items: readonly { id: string; node: NewNode }[],
     width: number,
     height: number,
-  ): void {
-    if (!this.ready || this.locked || items.length === 0) {
-      return;
+  ): boolean {
+    if (!this.ready || this.locked) {
+      return false;
+    }
+    if (items.length === 0) {
+      return true;
     }
     const tops = this.nodes.filter(
       (node) => !this.tree.parent.has(node.id) && node.type !== "line",
@@ -4461,6 +4468,7 @@ export class CanvasEditor {
     this.reveal(this.selectedIds, true);
     this.render();
     this.emit();
+    return true;
   }
 
   // Text put on the page as a borderless block in the middle of the view
@@ -7317,7 +7325,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               original.id,
-              withoutIdentity(translateNode(original, delta.x, delta.y)),
+              geometryOf(translateNode(original, delta.x, delta.y)),
             );
           }
         });
@@ -7364,9 +7372,16 @@ export class CanvasEditor {
         const size = edge - (settings.vertical ? lane.box.x : lane.box.y);
         const resized = resizeLane(original, settings, index, size);
         const vertical = !!settings.vertical;
+        // Only the sizes come from the start: titles may have changed meanwhile.
+        const current = this.nodes.find((node) => node.id === original.id);
+        const now = (current?.type === "lanes" && current.lanes) || settings;
+        const sizes = new Map(resized.settings.items.map((item) => [item.id, item.size]));
         this.doc.transact(() => {
           updateNode(this.doc, original.id, {
-            lanes: resized.settings,
+            lanes: {
+              ...now,
+              items: now.items.map((item) => ({ ...item, size: sizes.get(item.id) ?? item.size })),
+            },
             ...(vertical ? { width: resized.length } : { height: resized.length }),
           });
           for (const { node, lane: at } of interaction.members) {
@@ -7374,7 +7389,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               node.id,
-              withoutIdentity(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+              geometryOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
             );
           }
         });
@@ -7411,7 +7426,7 @@ export class CanvasEditor {
         const scaled = scaleNodes(interaction.originals, interaction.box, to);
         this.doc.transact(() => {
           for (const node of scaled) {
-            updateNode(this.doc, node.id, withoutIdentity(node));
+            updateNode(this.doc, node.id, geometryOf(node));
           }
         });
         return;
@@ -7685,11 +7700,13 @@ export class CanvasEditor {
     }
     if (!["Meta", "Control", "Shift", "Alt"].includes(event.key)) this.clearAgentMarks();
     if (!event.metaKey && !event.ctrlKey && this.mindKey(event)) return;
+    // Letters whatever the keyboard layout (R is R on a Russian one too).
+    const letter = shortcutKey(event);
     // ⌘/Ctrl+D duplicates (and keeps the browser from bookmarking the page).
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
-      event.key.toLowerCase() === "d" &&
+      letter === "d" &&
       this.selectedIds.length > 0
     ) {
       event.preventDefault();
@@ -7699,12 +7716,12 @@ export class CanvasEditor {
     // ⌘Z undo, ⇧⌘Z / Ctrl+Y redo (inside text fields the native undo applies).
     const mod = event.metaKey || event.ctrlKey;
     // ⇧⌘E saves a PNG (viewers too).
-    if (mod && event.shiftKey && !event.altKey && event.code === "KeyE") {
+    if (mod && event.shiftKey && !event.altKey && letter === "e") {
       event.preventDefault();
       this.options.onExport?.();
       return;
     }
-    if (mod && !event.altKey && event.key.toLowerCase() === "z") {
+    if (mod && !event.altKey && letter === "z") {
       event.preventDefault();
       if (event.shiftKey) {
         this.redo();
@@ -7713,7 +7730,7 @@ export class CanvasEditor {
       }
       return;
     }
-    if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "y") {
+    if (event.ctrlKey && !event.metaKey && letter === "y") {
       event.preventDefault();
       this.redo();
       return;
@@ -7730,7 +7747,7 @@ export class CanvasEditor {
       return;
     }
     // ⌘G groups, ⇧⌘G ungroups (and keeps the browser's find-next away).
-    if (mod && !event.altKey && event.code === "KeyG") {
+    if (mod && !event.altKey && letter === "g") {
       event.preventDefault();
       if (event.shiftKey) {
         this.ungroupSelection();
@@ -7740,18 +7757,12 @@ export class CanvasEditor {
       return;
     }
     // ⌘K: ask the agent about the selection (viewers too).
-    if (
-      mod &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.code === "KeyK" &&
-      this.options.onCommand
-    ) {
+    if (mod && !event.altKey && !event.shiftKey && letter === "k" && this.options.onCommand) {
       event.preventDefault();
       this.options.onCommand();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && letter === "a") {
       event.preventDefault();
       this.selectAll();
       return;
@@ -7760,12 +7771,12 @@ export class CanvasEditor {
       return;
     }
     // Shift+A: the shape library; «/»: quick insert under the pointer.
-    if (!this.locked && event.shiftKey && event.code === "KeyA") {
+    if (!this.locked && event.shiftKey && letter === "a") {
       event.preventDefault();
       this.options.onShapeLibrary?.();
       return;
     }
-    if (!this.locked && event.key === "/") {
+    if (!this.locked && letter === "/") {
       event.preventDefault();
       this.options.onQuickInsert?.(this.pointerOrCenter());
       return;
@@ -7812,7 +7823,7 @@ export class CanvasEditor {
       this.startEditing(single.id);
       return;
     }
-    const letter = event.key.toLowerCase();
+    if (!letter) return;
     // On a flowchart P is a step and D a decision.
     const flowKey =
       this.sheetType() === "flow" && !event.repeat
@@ -7859,17 +7870,6 @@ export class CanvasEditor {
 
 function handleCursor(handle: Handle): string {
   return handle === "start" || handle === "end" ? "crosshair" : BOX_HANDLE_CURSORS[handle];
-}
-
-// Geometry fields only: what a move or resize writes back.
-function withoutIdentity(node: CanvasNode): GeometryPatch {
-  const { id: _id, type: _type, style, text: _text, ...fields } = node as StyledNode;
-  if (node.type === "line" && style?.routing === "orthogonal") {
-    // The route is computed (connectors.ts), not the user's bends.
-    const { points: _points, ...rest } = fields as GeometryPatch & { points?: unknown };
-    return rest;
-  }
-  return fields;
 }
 
 // The point of a shape's side nearest to `p` (sampled along the side's
