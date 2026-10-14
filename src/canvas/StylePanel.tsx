@@ -510,6 +510,8 @@ export interface StylePanelProps {
   sticker?: StickerPanel;
   // Above the panel's content (the «Свойства | Агент» switch).
   header?: ReactNode;
+  // The panel's own classes (floating over the canvas on narrow windows).
+  className?: string;
   // Overrides the heading (e.g. "Выбрано: 3").
   title?: string;
   // Under the heading: the selected element's label.
@@ -600,6 +602,7 @@ export function StylePanel({
   paragraph,
   form,
   header,
+  className,
   sticker,
   legend,
   port,
@@ -724,7 +727,10 @@ export function StylePanel({
   return (
     <aside
       aria-label="Свойства"
-      className="flex h-full w-62 shrink-0 flex-col border-sidebar-border border-l bg-sidebar"
+      className={cn(
+        "flex h-full w-62 shrink-0 flex-col border-sidebar-border border-l bg-sidebar",
+        className,
+      )}
     >
       {header}
       <ScrollArea className="min-h-0 flex-1">

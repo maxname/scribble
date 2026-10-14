@@ -1,6 +1,6 @@
 import { IconFolder, IconHome, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
-import { Fragment, type MouseEvent } from "react";
+import { Fragment, type MouseEvent, useEffect, useRef } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,19 +36,29 @@ function Separator({ hidden }: { hidden: boolean }) {
 
 // Browser-like tab bar on a muted track: Home is a pinned icon; project tabs
 // are up to 180px and shrink evenly when space runs out. Below 72px inactive
-// tabs collapse to an icon (down to 36px); the active one keeps 140px.
+// tabs collapse to an icon (down to 36px); the active one keeps 140px. When
+// even that does not fit (many tabs in a narrow window), the track scrolls
+// instead of pushing the header out, keeping the active tab in view.
 // Tabs close via the button, a middle click, or the context menu.
 export function TabStrip() {
   const tabs = useTabs((state) => state.tabs);
   const { activeId } = useActiveRoute();
   const actions = useTabActions();
   const homeActive = activeId === HOME;
+  const track = useRef<HTMLDivElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: on a new active tab or tab count
+  useEffect(() => {
+    track.current
+      ?.querySelector('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId, tabs.length]);
 
   return (
     <div
+      ref={track}
       role="tablist"
       aria-label="Открытые вкладки"
-      className="flex h-9 min-w-0 shrink items-center gap-0.5 rounded-[10px] bg-muted p-0.5"
+      className="flex h-9 min-w-0 shrink items-center gap-0.5 overflow-x-auto rounded-[10px] bg-muted p-0.5 [scrollbar-width:none]"
     >
       <Tooltip>
         <TooltipTrigger
