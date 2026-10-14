@@ -2,6 +2,7 @@ import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
+import { calloutStyle, parseCallout } from "./callout";
 import { isFrameType } from "./frame-types";
 import {
   type Binding,
@@ -77,7 +78,9 @@ export function parseNodeFields(id: string, get: (key: string) => unknown): Styl
       style:
         geometry.type === "sticker"
           ? { ...parseStyle(get), ...stickerStyle(geometry.note ?? parseNote(null)) }
-          : parseStyle(get),
+          : geometry.type === "callout"
+            ? { ...parseStyle(get), ...calloutStyle(geometry.callout ?? parseCallout(null)) }
+            : parseStyle(get),
       text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
       ...(rich && { rich }),
     }
@@ -219,7 +222,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "sticker" ||
     type === "legend" ||
     type === "stamp" ||
-    type === "steps"
+    type === "steps" ||
+    type === "callout"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -242,7 +246,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
     }
     // A legend and a stamp lie in their frame and draw themselves.
-    if (type === "legend" || type === "stamp" || type === "steps") {
+    if (type === "legend" || type === "stamp" || type === "steps" || type === "callout") {
       return {
         id,
         type,
@@ -253,6 +257,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "legend" && { legend: parseLegend(get("legend")) }),
         ...(type === "stamp" && { stamp: parseStamp(get("stamp")) }),
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
+        ...(type === "callout" && { callout: parseCallout(get("callout")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

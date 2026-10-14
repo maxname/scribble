@@ -24,6 +24,7 @@ import {
   IconLineHeight,
   IconListDetails,
   IconListNumbers,
+  IconMessage2,
   IconNote,
   IconPlus,
   IconSquare,
@@ -84,6 +85,13 @@ import {
 } from "./block-meta";
 import type { BlockPort } from "./block-ports";
 import { ColorPicker } from "./ColorPicker";
+import {
+  CALLOUT_INFO,
+  CALLOUT_KINDS,
+  type CalloutKind,
+  type CalloutSettings,
+  calloutPrinted,
+} from "./callout";
 import { FrameTypeIcon } from "./FrameTypeMenu";
 import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
 import type { CanvasNode, Side } from "./geometry";
@@ -239,6 +247,7 @@ const TITLES: Record<StyleTarget, string> = {
   legend: "Легенда",
   stamp: "Штамп",
   steps: "Описание шагов",
+  callout: "Выноска",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -253,6 +262,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   legend: IconListDetails,
   stamp: IconTable,
   steps: IconListNumbers,
+  callout: IconMessage2,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -326,6 +336,8 @@ export interface MetaPanel {
   badges: BlockBadges | null;
   members: readonly { id: string; name: string }[];
   onChange(patch: { replicas?: Replicas | null; badges?: BlockBadges | null }): void;
+  // A callout about this block.
+  onAddCallout?(): void;
 }
 
 // A stamp's fields (stamp.ts) and what it shows (defaults, the sheet).
@@ -348,8 +360,18 @@ export interface StepsPanel {
   onChange(step: string, text: string): void;
 }
 
+// A callout (callout.ts): its kind, footnote mode, print, block.
+export interface CalloutPanel {
+  settings: CalloutSettings;
+  target: { id: string; name: string } | null;
+  onChange(patch: { kind?: CalloutKind; footnote?: boolean; print?: boolean; target?: null }): void;
+  onShowTarget(id: string): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // A callout is selected: its sections instead of the style ones.
+  callout?: CalloutPanel;
   // A line or a block: its step number.
   stepField?: StepPanel;
   // A step list is selected: its words instead of the style sections.
@@ -457,6 +479,7 @@ export function StylePanel({
   stamp,
   stepField,
   stepsList,
+  callout,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -626,7 +649,8 @@ export function StylePanel({
         {port && <PortSection port={port} disabled={disabled} />}
         {stamp && <StampSection stamp={stamp} disabled={disabled} />}
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
-        {!sticker && !legend && !port && !stamp && !stepsList && (
+        {callout && <CalloutSection callout={callout} disabled={disabled} />}
+        {!sticker && !legend && !port && !stamp && !stepsList && !callout && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -1601,6 +1625,100 @@ function StrokeSample({ dash }: { dash: string }) {
 
 // A foldable section: a small heading (with an optional note or action on the
 // right) and its controls.
+function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled: boolean }) {
+  const { settings, target, onChange } = callout;
+  return (
+    <>
+      <Section title="Выноска" aside={CALLOUT_INFO[settings.kind].name}>
+        <div className="grid grid-cols-2 gap-1">
+          {CALLOUT_KINDS.map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              aria-pressed={settings.kind === kind}
+              disabled={disabled}
+              onClick={() => onChange({ kind })}
+              className="flex h-8 items-center gap-1.5 rounded-md border px-2 text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
+              style={{ background: CALLOUT_INFO[kind].fill }}
+            >
+              <span
+                className="h-4 w-0.75 shrink-0 rounded-full"
+                style={{ background: CALLOUT_INFO[kind].accent }}
+              />
+              <span className="truncate" style={{ color: CALLOUT_INFO[kind].text }}>
+                {CALLOUT_INFO[kind].name}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="w-18 shrink-0 text-muted-foreground text-xs">Вид</span>
+          <Segmented
+            label="Выноска или сноска"
+            className="min-w-0 flex-1"
+            value={[settings.footnote ? "footnote" : "callout"]}
+            disabled={disabled}
+            onChange={([next]) => next && onChange({ footnote: next === "footnote" })}
+            items={[
+              {
+                value: "callout",
+                label: "Выноска с линией к блоку",
+                content: <span className="text-xs">Выноска</span>,
+              },
+              {
+                value: "footnote",
+                label: "Сноска: буква на блоке, текст — где лежит",
+                content: <span className="text-xs">Сноска</span>,
+              },
+            ]}
+          />
+        </div>
+        <SwitchRow
+          label="Печать и экспорт в PNG"
+          checked={calloutPrinted(settings)}
+          disabled={disabled}
+          onChange={(print) => onChange({ print })}
+        />
+        <span className="text-[11.5px] text-muted-foreground leading-snug">
+          Открытый вопрос по умолчанию не печатается. Двойной щелчок — правка текста.
+        </span>
+      </Section>
+      {target && (
+        <Section title="Блок">
+          <div className="flex h-8 items-center gap-2 rounded-lg border bg-card px-2">
+            <button
+              type="button"
+              className="min-w-0 flex-1 truncate text-left text-[13px] hover:underline"
+              onClick={() => callout.onShowTarget(target.id)}
+            >
+              {target.name}
+            </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Отвязать"
+                    disabled={disabled}
+                    onClick={() => onChange({ target: null })}
+                  />
+                }
+              >
+                <Icon icon={IconX} />
+              </TooltipTrigger>
+              <TooltipContent>Отвязать от блока</TooltipContent>
+            </Tooltip>
+          </div>
+          <span className="text-[11.5px] text-muted-foreground leading-snug">
+            Выноска двигается вместе с блоком и пропадает, если блок удалить.
+          </span>
+        </Section>
+      )}
+    </>
+  );
+}
+
 function StepField({ field, disabled }: { field: StepPanel; disabled: boolean }) {
   return (
     <div className="flex items-center gap-1.5">
@@ -1779,6 +1897,7 @@ function MetaSection({
   step?: StepPanel;
   disabled: boolean;
 }) {
+  const addCallout = meta.onAddCallout;
   const { replicas, badges, members, onChange } = meta;
   const count = replicas?.count ?? 1;
   const used = badgeCount(badges);
@@ -1879,6 +1998,12 @@ function MetaSection({
       <span className="text-[11.5px] text-muted-foreground leading-snug">
         Реплики — стопка и счётчик на блоке; метки — на верхнем крае, не больше трёх.
       </span>
+      {addCallout && (
+        <Button variant="outline" className="mt-1 w-full" disabled={disabled} onClick={addCallout}>
+          <Icon icon={IconMessage2} data-icon="inline-start" />
+          Добавить выноску
+        </Button>
+      )}
     </Section>
   );
 }

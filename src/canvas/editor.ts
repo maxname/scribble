@@ -24,6 +24,16 @@ import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
 import {
+  CALLOUT_FONT,
+  type CalloutKind,
+  type CalloutSettings,
+  calloutHeight,
+  calloutPrinted,
+  footnoteLetter,
+  leaderPath,
+  parseCallout,
+} from "./callout";
+import {
   assignCopyIds,
   CLIPBOARD_TYPE,
   type Copy,
@@ -249,6 +259,8 @@ export interface Selection {
   step: { value: string | null; next: string } | null;
   // The topmost selected step list's rows.
   stepRows: StepRow[] | null;
+  // The topmost selected callout: its settings and the block it is about.
+  callout: { settings: CalloutSettings; target: { id: string; name: string } | null } | null;
   // The topmost selected stamp: its fields and what it shows.
   stamp: { fields: StampFields; values: StampValues } | null;
   // A port of the selected block, picked on the canvas, and its lines.
@@ -1670,7 +1682,9 @@ export class CanvasEditor {
     const picked = ids ?? this.selectedIds;
     // Stickers are working notes: printed only when asked (or `stickers`).
     const nodes = (picked.length > 0 ? this.withContent([...picked], true) : this.nodes).filter(
-      (node) => node.type !== "sticker" || node.note?.print || stickers,
+      (node) =>
+        (node.type !== "sticker" || node.note?.print || stickers) &&
+        (node.type !== "callout" || calloutPrinted(node.callout ?? parseCallout(null))),
     );
     const sheet = this.soleFrame(picked)?.id;
     if (nodes.length === 0 || (sheet && nodes.length === 1)) {
@@ -1847,6 +1861,104 @@ export class CanvasEditor {
         });
       }
     });
+  }
+
+  // --- callouts ---
+
+  private calloutTarget(node: StyledNode): { id: string; name: string } | null {
+    const id = node.type === "callout" ? node.callout?.target : undefined;
+    const target = id ? this.plusBlock(id) : null;
+    return target ? { id: target.id, name: layerName(target) } : null;
+  }
+
+  // The leader from a callout's block to it (none for a footnote, or when
+  // the block is gone).
+  private leaderOf(node: StyledNode): { dot: Point; path: Point[] } | null {
+    if (node.type !== "callout" || node.callout?.footnote) return null;
+    const target = node.callout?.target ? this.plusBlock(node.callout.target) : null;
+    if (!target) return null;
+    return leaderPath(nodeBounds(target), nodeBounds(node), (side) => sidePoint(target, side, 0.5));
+  }
+
+  // Footnote letters per sheet (top-level frame, or the page), in reading
+  // order: each footnote's, and each block's.
+  private footnoteLetters(): { byCallout: Map<string, string>; byBlock: Map<string, string[]> } {
+    const byCallout = new Map<string, string>();
+    const byBlock = new Map<string, string[]>();
+    const sheets = new Map<string, (StyledNode & ShapeNode)[]>();
+    for (const node of this.nodes) {
+      if (node.type !== "callout" || !node.callout?.footnote) continue;
+      const sheet = ancestors(this.tree, node.id).at(-1) ?? "";
+      sheets.set(sheet, [...(sheets.get(sheet) ?? []), node]);
+    }
+    for (const list of sheets.values()) {
+      list
+        .sort((a, b) => a.y - b.y || a.x - b.x)
+        .forEach((node, index) => {
+          const letter = footnoteLetter(index);
+          byCallout.set(node.id, letter);
+          const target = node.callout?.target;
+          if (target) byBlock.set(target, [...(byBlock.get(target) ?? []), letter]);
+        });
+    }
+    return { byCallout, byBlock };
+  }
+
+  // A callout's height follows its words (not while they are typed).
+  private fitCallout(node: StyledNode & ShapeNode, view: NodeView): void {
+    if (this.locked || this.editingId === node.id) return;
+    const settings = node.callout ?? parseCallout(null);
+    const height = calloutHeight(settings, view.labelRect?.height ?? CALLOUT_FONT * 1.4);
+    if (Math.abs(height - node.height) < 1) return;
+    queueMicrotask(() => {
+      if (this.nodes.some((other) => other.id === node.id))
+        updateNode(this.doc, node.id, { height });
+    });
+  }
+
+  // «Добавить выноску» for a block: a note to its right, its words typed
+  // straight away.
+  addCallout(blockId: string): void {
+    const block = this.plusBlock(blockId);
+    if (!block || this.locked) return;
+    const id = crypto.randomUUID();
+    const parent = this.tree.parent.get(block.id);
+    this.history?.step();
+    addNode(
+      this.doc,
+      {
+        type: "callout",
+        ...snapPoint({ x: block.x + block.width + 64, y: block.y - 32 }),
+        width: 240,
+        height: 56,
+        ...(parent && { parent }),
+        callout: { kind: "note", target: block.id },
+        text: "",
+      },
+      id,
+    );
+    this.startEditing(id);
+  }
+
+  // The selected callout's kind, footnote mode, print or block changed.
+  setCallout(patch: {
+    kind?: CalloutKind;
+    footnote?: boolean;
+    print?: boolean;
+    target?: null;
+  }): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "callout");
+    if (node?.type !== "callout" || this.locked) return;
+    const next: CalloutSettings = { ...(node.callout ?? parseCallout(null)) };
+    if (patch.kind) next.kind = patch.kind;
+    if (patch.footnote !== undefined) {
+      if (patch.footnote) next.footnote = true;
+      else delete next.footnote;
+    }
+    if (patch.print !== undefined) next.print = patch.print;
+    if (patch.target === null) delete next.target;
+    this.history?.step(`callout:${Object.keys(patch).join(",")}`);
+    updateNode(this.doc, node.id, { callout: next });
   }
 
   // --- steps ---
@@ -2186,9 +2298,13 @@ export class CanvasEditor {
     const all = new Set([...ids, ...descendants(this.tree, ids)]);
     if (attached) {
       for (const node of this.nodes) {
-        if (node.type === "sticker" && node.note?.attached && all.has(node.note.attached)) {
-          all.add(node.id);
-        }
+        const to =
+          node.type === "sticker"
+            ? node.note?.attached
+            : node.type === "callout"
+              ? node.callout?.target
+              : undefined;
+        if (to && all.has(to)) all.add(node.id);
       }
     }
     return this.nodes.filter((node) => all.has(node.id));
@@ -2643,6 +2759,13 @@ export class CanvasEditor {
               top.type === "line" || this.plusBlock(top.id)
                 ? { value: top.step ?? null, next: nextStep(this.stepsAround(top)) }
                 : null,
+            callout:
+              top.type === "callout"
+                ? {
+                    settings: top.callout ?? parseCallout(null),
+                    target: this.calloutTarget(top),
+                  }
+                : null,
             stepRows:
               top.type === "steps"
                 ? stepRows(top.steps ?? {}, frameSteps(top, this.nodes, this.tree))
@@ -2746,6 +2869,7 @@ export class CanvasEditor {
     // date; the rest is hidden and catches up when it comes into view.
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
+    const footnotes = this.footnoteLetters();
     // Ports with a line on them (drawn filled).
     const usedPorts = new Map<string, string[]>();
     for (const node of this.nodes) {
@@ -2795,7 +2919,15 @@ export class CanvasEditor {
         ...(node.type === "steps" && {
           steps: stepRows(node.steps ?? {}, frameSteps(node, this.nodes, this.tree)),
         }),
+        ...(node.type === "callout" && {
+          callout: {
+            leader: this.leaderOf(node),
+            letter: footnotes.byCallout.get(node.id) ?? null,
+          },
+        }),
+        ...(footnotes.byBlock.has(node.id) && { footnotes: footnotes.byBlock.get(node.id) }),
       });
+      if (node.type === "callout") this.fitCallout(node, view);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
         this.fitLegend(node, view);
       }
@@ -4061,6 +4193,7 @@ export class CanvasEditor {
         node.type === "legend" ||
         node.type === "stamp" ||
         node.type === "steps" ||
+        node.type === "callout" ||
         node.id === exclude
       ) {
         continue;

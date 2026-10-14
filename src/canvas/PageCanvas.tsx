@@ -927,6 +927,24 @@ export function PageCanvas({
                     name: member.name,
                   })),
                   onChange: (patch) => editorRef.current?.setBlockMeta(patch),
+                  onAddCallout:
+                    state.selection.ids.length === 1
+                      ? () =>
+                          state.selection &&
+                          editorRef.current?.addCallout(state.selection.ids[0] as string)
+                      : undefined,
+                }
+              : undefined
+          }
+          callout={
+            state.selection?.callout && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.callout,
+                  onChange: (patch) => editorRef.current?.setCallout(patch),
+                  onShowTarget: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
                 }
               : undefined
           }

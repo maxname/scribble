@@ -28,6 +28,7 @@ import {
   VERSION_TONE,
 } from "./block-meta";
 import { portLabel } from "./block-ports";
+import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
 import type { StyledNode } from "./doc";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
@@ -132,6 +133,11 @@ export interface DrawOptions {
   stamp?: StampValues & { line: boolean };
   // Step lists: the frame's steps with their words.
   steps?: readonly StepRow[];
+  // Callouts: the leader from the block (none for a footnote) and, for a
+  // footnote, its letter.
+  callout?: { leader: { dot: Point; path: Point[] } | null; letter: string | null };
+  // Blocks with footnotes: their letters, on the top-right corner.
+  footnotes?: readonly string[];
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -319,11 +325,13 @@ export class NodeView {
     this.root.alpha = alpha;
     const { text: _text, ...shape } = node;
     const tie = options.tie ?? null;
-    const shapeKey = JSON.stringify([shape, dark, gaps, tie]);
+    const leader = options.callout?.leader ?? null;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.drawShape(node, dark, gaps);
       this.drawTie(node, tie);
+      this.drawLeader(node, leader);
     }
     const surface = options.surface ?? canvasBackground(dark);
     const byline = options.byline ?? "";
@@ -331,6 +339,8 @@ export class NodeView {
     const ports = options.ports ?? null;
     const stamp = options.stamp ?? null;
     const steps = options.steps ?? null;
+    const callout = options.callout ?? null;
+    const footnotes = options.footnotes ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -342,6 +352,8 @@ export class NodeView {
       ports,
       stamp,
       steps,
+      callout,
+      footnotes,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -353,6 +365,8 @@ export class NodeView {
       this.drawStamp(node, textResolution, stamp);
       this.drawStepMarker(node, textResolution);
       this.drawStepsList(node, textResolution, steps);
+      this.drawCalloutDecor(node, textResolution, callout);
+      this.drawFootnoteLetters(node, textResolution, footnotes);
     }
     this.drawIcons(node, image);
   }
@@ -683,6 +697,10 @@ export class NodeView {
       this.drawSticker(node);
       return;
     }
+    if (node.type === "callout") {
+      this.drawCalloutBox(node);
+      return;
+    }
     if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
       for (const graphics of [
         this.shadow,
@@ -966,6 +984,104 @@ export class NodeView {
       const words = text(byline, 11, "400", 0.75);
       words.anchor.set(0, 0.5);
       words.position.set(node.x + left + 24, cy);
+    }
+  }
+
+  // A callout's box: its kind's tint, a hairline in its accent and a heavy
+  // accent edge on the left; a footnote has none.
+  private drawCalloutBox(node: StyledNode & ShapeNode): void {
+    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
+      graphics.clear();
+    }
+    this.shadow.visible = false;
+    this.pattern.mask = null;
+    this.patternMask.visible = false;
+    this.fill.alpha = 1;
+    this.stroke.alpha = 1;
+    const settings = node.callout ?? parseCallout(null);
+    if (settings.footnote) return;
+    const info = CALLOUT_INFO[settings.kind];
+    const accent = resolveColor(info.accent, false);
+    this.fill
+      .roundRect(node.x, node.y, node.width, node.height, 4)
+      .fill(resolveColor(info.fill, false))
+      .stroke({ width: 1, color: mixRgb(accent, 0xffffff, 0.65), alignment: 1 });
+    this.stroke.roundRect(node.x, node.y, 3, node.height, 1.5).fill(accent);
+  }
+
+  // The leader from the block to a callout: a thin warm line and a hollow
+  // dot on the block's edge.
+  private drawLeader(node: StyledNode, leader: { dot: Point; path: Point[] } | null): void {
+    if (node.type !== "callout") return;
+    this.tieLine.clear();
+    if (!leader) return;
+    const color = resolveColor("#8a817c", false);
+    this.tieLine.poly(flat(leader.path), false).stroke({ width: 1, color, join: "miter" });
+    this.tieLine
+      .circle(leader.dot.x, leader.dot.y, 3.25)
+      .fill(0xffffff)
+      .stroke({ width: 1.5, color, alignment: 0.5 });
+  }
+
+  // A callout's kind above its words, or a footnote's letter before them.
+  private drawCalloutDecor(
+    node: StyledNode,
+    resolution: number,
+    state: { leader: unknown; letter: string | null } | null,
+  ): void {
+    if (node.type !== "callout") return;
+    const settings = node.callout ?? parseCallout(null);
+    if (settings.footnote) {
+      if (state?.letter) this.footnoteBadge(state.letter, node.x, node.y + 1, resolution);
+      return;
+    }
+    const info = CALLOUT_INFO[settings.kind];
+    const title = new Text({
+      text: info.name.toUpperCase(),
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: 9.5,
+        fontWeight: "700",
+        fill: resolveColor(info.accent, false),
+        letterSpacing: 0.57,
+      }),
+    });
+    title.resolution = resolution;
+    title.position.set(node.x + CALLOUT_PADDING.left, node.y + CALLOUT_PADDING.top);
+    this.decor.addChild(title);
+  }
+
+  // A footnote letter: a small dark square, mono.
+  private footnoteBadge(letter: string, x: number, y: number, resolution: number): number {
+    const text = new Text({
+      text: letter,
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.mono,
+        fontSize: 9.5,
+        fontWeight: "700",
+        fill: 0xffffff,
+      }),
+    });
+    text.resolution = resolution;
+    const width = Math.max(16, text.width + 6);
+    const g = new Graphics().roundRect(x, y, width, 16, 3).fill(resolveColor("#28211d", false));
+    text.position.set(x + (width - text.width) / 2, y + (16 - text.height) / 2);
+    this.decor.addChild(g, text);
+    return width;
+  }
+
+  // A block's footnote letters in its top-right corner.
+  private drawFootnoteLetters(
+    node: StyledNode,
+    resolution: number,
+    letters: readonly string[] | null,
+  ): void {
+    if (node.type === "line" || !letters?.length) return;
+    let right = node.x + node.width - 8;
+    for (const letter of [...letters].reverse()) {
+      const width = Math.max(16, letter.length * 6 + 6);
+      this.footnoteBadge(letter, right - width, node.y + 2, resolution);
+      right -= width + 3;
     }
   }
 

@@ -2,6 +2,7 @@
 // edits lands on the 16px grid.
 import type { BlockBadges, Replicas } from "./block-meta";
 import type { BlockPort } from "./block-ports";
+import type { CalloutSettings } from "./callout";
 import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import type { LegendSettings } from "./legend";
@@ -37,7 +38,8 @@ export type ShapeType =
   | "sticker"
   | "legend"
   | "stamp"
-  | "steps";
+  | "steps"
+  | "callout";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -72,6 +74,8 @@ export interface ShapeNode extends Box {
   stamp?: StampFields;
   // Step lists (type "steps"): each step's words (steps.ts).
   steps?: StepsSettings;
+  // Callouts (type "callout"): kind, block, footnote… (callout.ts).
+  callout?: CalloutSettings;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: ports on their edges (block-ports.ts).
@@ -262,6 +266,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "legend":
     case "stamp":
     case "steps":
+    case "callout":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&
