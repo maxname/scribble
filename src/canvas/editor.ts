@@ -5890,6 +5890,19 @@ export class CanvasEditor {
     return side ? { id: node.id, side } : null;
   }
 
+  // Whether a screen point is round a block within its «+» (its box grown to
+  // their far edge).
+  private inPlusReach(node: StyledNode & ShapeNode, screen: Point): boolean {
+    const b = this.screenBox(nodeBounds(node));
+    const reach = PLUS_OFFSET + PLUS_RADIUS + 2;
+    return (
+      screen.x >= b.x - reach &&
+      screen.x <= b.x + b.width + reach &&
+      screen.y >= b.y - reach &&
+      screen.y <= b.y + b.height + reach
+    );
+  }
+
   // The «+» follow the block under the pointer (and stay while it is on one
   // of them); none while editing text or for viewers.
   private updatePlus(screen: Point): void {
@@ -5899,8 +5912,13 @@ export class CanvasEditor {
       if (on) {
         next = on;
       } else {
+        // On the way from a block to its «+» the pointer may cross what lies
+        // between them — a line leaving that side is hit before the block —:
+        // the «+» stay while it is within their reach.
         const hit = this.plusBlock(this.nodeAt(screen)?.id);
-        if (hit) next = { id: hit.id, side: null };
+        const shown = this.plusBlock(this.plus?.id);
+        const block = hit ?? (shown && this.inPlusReach(shown, screen) ? shown : null);
+        if (block) next = { id: block.id, side: null };
       }
     }
     if (JSON.stringify(next) !== JSON.stringify(this.plus)) {
@@ -5950,7 +5968,6 @@ export class CanvasEditor {
     if (!node || this.locked) return;
     const dir = SIDE_DIRECTION[side];
     const gap = PLUS_GAP;
-    const parent = this.tree.parent.get(node.id) ?? null;
     let at = {
       x: node.x + dir.x * (node.width + gap),
       y: node.y + dir.y * (node.height + gap),
@@ -5970,6 +5987,20 @@ export class CanvasEditor {
       };
     }
     at = snapPoint(at);
+    // It goes into the block's frame (or the nearest one round it) only if it
+    // lies in it whole: a frame cuts off what is past its edge, so a block put
+    // there would not be seen (only its line).
+    const parent =
+      ancestors(this.tree, node.id).find((id) => {
+        const frame = this.nodes.find((candidate) => candidate.id === id);
+        if (frame?.type !== "frame") return false;
+        return (
+          at.x >= frame.x &&
+          at.y >= frame.y &&
+          at.x + node.width <= frame.x + frame.width &&
+          at.y + node.height <= frame.y + frame.height
+        );
+      }) ?? null;
     const opposite: Record<Side, Side> = {
       top: "bottom",
       bottom: "top",

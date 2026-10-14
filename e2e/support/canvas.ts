@@ -19,6 +19,8 @@ export interface Modifiers {
 
 // The first open of a page also loads the editor's chunk and Pixi.
 const READY_TIMEOUT = 30_000;
+// Where a new page's view puts the world origin (editor.ts, the camera).
+const DEFAULT_ORIGIN = 64;
 
 export class CanvasPage {
   // The canvas host (role «application», «Холст страницы»).
@@ -91,6 +93,26 @@ export class CanvasPage {
   async drag(from: CanvasPoint, to: CanvasPoint): Promise<void> {
     const start = await this.at(from);
     const end = await this.at(to);
+    await this.page.mouse.move(start.x, start.y);
+    await this.page.mouse.down();
+    await this.page.mouse.move(end.x, end.y, { steps: 8 });
+    await this.page.mouse.up();
+  }
+
+  // Page coordinates of a world point on a page whose view is still the
+  // editor's default (the origin 64 px in from the canvas' top-left, 100%).
+  async world(point: { x: number; y: number }): Promise<{ x: number; y: number }> {
+    const box = await this.host.boundingBox();
+    if (!box) {
+      throw new Error("The canvas is not on screen");
+    }
+    return { x: box.x + DEFAULT_ORIGIN + point.x, y: box.y + DEFAULT_ORIGIN + point.y };
+  }
+
+  // A drag between two world points (see `world`).
+  async dragWorld(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+    const start = await this.world(from);
+    const end = await this.world(to);
     await this.page.mouse.move(start.x, start.y);
     await this.page.mouse.down();
     await this.page.mouse.move(end.x, end.y, { steps: 8 });
