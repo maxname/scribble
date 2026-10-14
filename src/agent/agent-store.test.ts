@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { type ApiClient, ApiError } from "@/api/client";
 import { addNode, NODES, readNodes, updateNodeText } from "@/canvas/doc";
+import type { OpenPage } from "@/collab/open-page";
 import {
   type AgentMessage,
   type Applier,
@@ -18,21 +19,32 @@ import {
 import { type AgentEdit, type Proposal, rollbackEdits, writeEdits } from "./edits";
 
 // A streamed answer under the test's control: `send` hands over a piece,
-// `end` finishes it.
+// `end` finishes it; the conversation's saves are kept in `saves`.
 function streamed() {
   let onLine: (line: unknown) => void = () => {};
   let finish: () => void = () => {};
+  const saves: AgentMessage[][] = [];
   const api = {
-    postLines: (_path: string, _body: unknown, callback: (line: unknown) => void) => {
+    postLines: (
+      _path: string,
+      _body: unknown,
+      callback: (line: unknown) => void,
+      signal?: AbortSignal,
+    ) => {
       onLine = callback;
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         finish = resolve;
+        signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       });
     },
-    put: async () => ({}),
+    put: async (_path: string, body: { messages: AgentMessage[] }) => {
+      saves.push(structuredClone(body.messages));
+      return { revision: saves.length };
+    },
   } as unknown as ApiClient;
   return {
     api,
+    saves,
     send: (delta: string) => onLine({ delta }),
     end: async () => {
       finish();
@@ -58,6 +70,13 @@ const lastAnswer = (pageId: string) => useAgent.getState().conversations[pageId]
 
 // Lets the promises that are due run.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// An editor's way to the page when it is not on the canvas.
+const background = { token: () => "token", style: () => ({}) };
+// An edits block adding a block named `key`.
+const block = (key: string) =>
+  `<edits>[{"op":"add","key":"${key}","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"${key}"}]</edits>\n`;
+const texts = (doc: Y.Doc | undefined) => (doc ? readNodes(doc).map((node) => node.text) : []);
 
 const proposal: Proposal = { edits: [{ op: "delete", id: "a" }], ids: {}, skipped: 0 };
 
@@ -417,10 +436,6 @@ describe("edits while the page is not on the canvas", () => {
     });
     return { docs, log };
   }
-  const background = { token: () => "token", style: () => ({}) };
-  const block = (key: string) =>
-    `<edits>[{"op":"add","key":"${key}","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"${key}"}]</edits>\n`;
-  const texts = (doc: Y.Doc | undefined) => (doc ? readNodes(doc).map((node) => node.text) : []);
 
   it("writes the blocks that closed meanwhile, in order, once the canvas is back", async () => {
     const pageId = "audit-page";
@@ -635,6 +650,180 @@ describe("edits while the page is not on the canvas", () => {
       decision: "dropped",
       error: "Правки не применены: у вас только просмотр.",
     });
+  });
+});
+
+describe("a new conversation while the agent works", () => {
+  const ask = (api: ApiClient, pageId: string) =>
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+
+  it("stops the answer, keeps what it wrote and saves it stopped before the window clears", async () => {
+    const pageId = "reset-working-page";
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("a"));
+    useAgent.getState().reset(pageId);
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+    // The request is gone: the rest of the answer never comes in.
+    send(block("b"));
+    await end();
+    unmount();
+    expect(texts(canvas)).toEqual(["a"]);
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(saves[0]?.[1]).toMatchObject({
+      decision: "applied",
+      error: "Остановлено: начат новый диалог.",
+      proposal: { edits: [{ op: "add", key: "a" }] },
+    });
+  });
+
+  it("writes nothing it had not written yet, also into a page still being opened", async () => {
+    const pageId = "reset-pending-page";
+    const doc = new Y.Doc();
+    let opened: (page: OpenPage) => void = () => {};
+    setPageOpener(
+      () =>
+        new Promise((resolve) => {
+          opened = resolve;
+        }),
+    );
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("orphan"));
+    useAgent.getState().reset(pageId);
+    let closed = false;
+    opened({ doc, flush: async () => {}, close: () => (closed = true) });
+    await end();
+    expect(readNodes(doc)).toHaveLength(0);
+    expect(closed).toBe(true);
+    expect(saves.at(-1)?.at(-1)).toMatchObject({
+      error: "Остановлено: начат новый диалог. Не применено правок: 1.",
+    });
+    expect(saves.at(-1)?.at(-1)).not.toHaveProperty("proposal");
+  });
+
+  it("stops and saves the answer a follow-up question stopped too", async () => {
+    const pageId = "reset-two-page";
+    const doc = new Y.Doc();
+    const opening: ((page: OpenPage) => void)[] = [];
+    setPageOpener(() => new Promise((resolve) => opening.push(resolve)));
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("a"));
+    // A follow-up stops the first answer; its block still waits for the page.
+    ask(api, pageId);
+    send(block("b"));
+    useAgent.getState().reset(pageId);
+    for (const open of opening) open({ doc, flush: async () => {}, close() {} });
+    await end();
+    expect(readNodes(doc)).toHaveLength(0);
+    const stopped = "Остановлено: начат новый диалог. Не применено правок: 1.";
+    expect(saves.at(-1)?.map((message) => message.error ?? message.role)).toEqual([
+      "user",
+      stopped,
+      "user",
+      stopped,
+    ]);
+  });
+
+  it("saves what went into the background, and says so when it could not", async () => {
+    const pageId = "reset-background-page";
+    const doc = new Y.Doc();
+    let refuse: (error: Error) => void = () => {};
+    setPageOpener(async () => ({
+      doc,
+      flush: () =>
+        new Promise<void>((_, reject) => {
+          refuse = reject;
+        }),
+      close() {},
+    }));
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("a"));
+    await settle();
+    useAgent.getState().reset(pageId);
+    await settle();
+    // Saved stopped at once, with the block as written…
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.at(-1)).toMatchObject({
+      decision: "applied",
+      error: "Остановлено: начат новый диалог.",
+    });
+    // …and again once the background turns out not to have saved it.
+    refuse(new Error("Страница не сохранилась"));
+    await end();
+    expect(saves).toHaveLength(2);
+    expect(saves[1]?.at(-1)).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: страница не сохранилась. Остановлено: начат новый диалог.",
+    });
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+  });
+
+  it("stops it too when another conversation is opened", async () => {
+    const pageId = "open-working-page";
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    const stream = streamed();
+    ask(stream.api, pageId);
+    stream.send(block("a"));
+    const api = {
+      ...stream.api,
+      get: async () => ({ content: [{ id: "old", role: "user", text: "Раньше" }], revision: 1 }),
+    } as unknown as ApiClient;
+    expect(await useAgent.getState().open({ api, projectId: "p", pageId, id: "other" })).toBe(true);
+    stream.send(block("b"));
+    await stream.end();
+    unmount();
+    expect(texts(canvas)).toEqual(["a"]);
+    expect(stream.saves.at(-1)?.at(-1)).toMatchObject({
+      error: "Остановлено: открыт другой диалог.",
+    });
+    expect(useAgent.getState().conversations[pageId]?.map((message) => message.text)).toEqual([
+      "Раньше",
+    ]);
+  });
+
+  it("keeps working when the conversation it works on is opened again", async () => {
+    const pageId = "reopen-working-page";
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    const stream = streamed();
+    ask(stream.api, pageId);
+    stream.send(block("a"));
+    const id = useAgent.getState().conversationIds[pageId] as string;
+    const api = { ...stream.api, get: async () => ({ content: [], revision: 1 }) };
+    expect(
+      await useAgent
+        .getState()
+        .open({ api: api as unknown as ApiClient, projectId: "p", pageId, id }),
+    ).toBe(true);
+    stream.send(block("b"));
+    await stream.end();
+    unmount();
+    expect(texts(canvas)).toEqual(["a", "b"]);
+    expect(lastAnswer(pageId)).toMatchObject({ decision: "applied", streaming: false });
+  });
+
+  it("does not save a deleted conversation again", async () => {
+    const pageId = "remove-working-page";
+    const unmount = registerApplier(pageId, docApplier(new Y.Doc()));
+    const stream = streamed();
+    ask(stream.api, pageId);
+    stream.send(block("a"));
+    const id = useAgent.getState().conversationIds[pageId] as string;
+    const api = { ...stream.api, delete: async () => {} } as unknown as ApiClient;
+    await useAgent.getState().remove({ api, projectId: "p", pageId, id });
+    await stream.end();
+    unmount();
+    expect(stream.saves).toEqual([]);
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
   });
 });
 

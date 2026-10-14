@@ -303,12 +303,23 @@ function editsQueue({
   waiting.set(pageId, (waiting.get(pageId) ?? new Set()).add(pump));
   return {
     push(block: AgentEdit[]) {
+      if (ended) return;
       blocks.push(block);
       pump();
     },
     end() {
       ended = true;
       pump();
+    },
+    // Ends the answer here: the blocks not written yet are dropped (also
+    // those waiting for the page to open in the background, which is then
+    // only closed); what went into the background is still saved. Returns
+    // how many edits were dropped.
+    cancel(): number {
+      const dropped = blocks.splice(0).reduce((count, block) => count + block.length, 0);
+      ended = true;
+      pump();
+      return dropped;
     },
   };
 }
@@ -412,6 +423,29 @@ const DECISION_NOTES: Partial<Record<Decision, string>> = {
 const MAX_SENT = 40;
 const controllers = new Map<string, AbortController>();
 const nextId = () => crypto.randomUUID();
+
+// The answers at work on each page (streaming, or still writing their edits).
+// A conversation is replaced while one works — a new one started, another
+// opened from history, this one deleted — only after the answer is stopped
+// (`abandon`): its stream is cut, its blocks not written yet are dropped
+// (also those waiting for the page to open in the background), what it
+// wrote stays on the page and in its record, and it is saved as stopped,
+// saying why (`why`; null: not saved, the conversation was deleted). So
+// nothing lands on the page after the window cleared, and what did is in
+// «История диалогов».
+interface Working {
+  conversation: string;
+  abandon(why: string | null, away: Away): void;
+}
+// The conversation as it was when it was replaced: its stopped answers are
+// finished and saved from here (`keep`: false once it was deleted).
+interface Away {
+  messages: AgentMessage[];
+  keep: boolean;
+}
+const working = new Map<string, Set<Working>>();
+const NEW_CONVERSATION = "Остановлено: начат новый диалог.";
+const OTHER_CONVERSATION = "Остановлено: открыт другой диалог.";
 // Where each page's conversation is saved to, and the pages restored already.
 const places = new Map<string, Where>();
 const restored = new Set<string>();
@@ -668,12 +702,9 @@ export const useAgent = create<AgentState>()((set, get) => {
     });
   };
 
-  // Saves the page's conversation (quietly: a failed save only costs history).
-  const save = (pageId: string) => {
-    const where = places.get(pageId);
-    const id = get().conversationIds[pageId];
-    const messages = get().conversations[pageId] ?? [];
-    if (!where || !id || messages.length === 0) return;
+  // Saves conversation `id` (quietly: a failed save only costs history).
+  const saveAs = (pageId: string, where: Where, id: string, messages: AgentMessage[]) => {
+    if (messages.length === 0) return;
     const queued = (saving.get(id) ?? Promise.resolve())
       .then(() => persist(pageId, where, id, messages))
       .catch(() => {});
@@ -681,6 +712,24 @@ export const useAgent = create<AgentState>()((set, get) => {
     void queued.finally(() => {
       if (saving.get(id) === queued) saving.delete(id);
     });
+  };
+
+  // Saves the page's conversation.
+  const save = (pageId: string) => {
+    const where = places.get(pageId);
+    const id = get().conversationIds[pageId];
+    if (where && id) saveAs(pageId, where, id, get().conversations[pageId] ?? []);
+  };
+
+  // Stops the page's answers at work before its conversation is replaced
+  // (`Working`); only those of conversation `only`, if given.
+  const abandonAll = (pageId: string, why: string | null, only?: string) => {
+    const answers = [...(working.get(pageId) ?? [])].filter(
+      (answer) => only === undefined || answer.conversation === only,
+    );
+    if (answers.length === 0) return;
+    const away: Away = { messages: get().conversations[pageId] ?? [], keep: why !== null };
+    for (const answer of answers) answer.abandon(why, away);
   };
 
   return {
@@ -707,6 +756,7 @@ export const useAgent = create<AgentState>()((set, get) => {
           conversationIds: { ...state.conversationIds, [pageId]: crypto.randomUUID() },
         }));
       }
+      const conversation = get().conversationIds[pageId] as string;
       const before = get().conversations[pageId] ?? [];
       const question: AgentMessage = {
         id: nextId(),
@@ -741,8 +791,34 @@ export const useAgent = create<AgentState>()((set, get) => {
       let notWritten: string | undefined;
       const touched = new Set<string>();
       let skipped = 0;
+      // The conversation once it was replaced on the page while the answer
+      // worked (`abandon`).
+      let away: Away | null = null;
+      let stoppedFor: string | null = null;
+      let dropped = 0;
+      let finished = false;
+      const change = (fields: (message: AgentMessage) => Partial<AgentMessage>) => {
+        if (!away) {
+          patch(pageId, answer.id, fields);
+          return;
+        }
+        away.messages = away.messages.map((message) =>
+          message.id === answer.id ? { ...message, ...fields(message) } : message,
+        );
+      };
+      const finish = () => {
+        const stopped = stoppedFor
+          ? `${stoppedFor}${dropped > 0 ? ` Не применено правок: ${dropped}.` : ""}`
+          : controller.signal.aborted
+            ? "Остановлено."
+            : failed;
+        const error = [notWritten && notApplied(notWritten), stopped].filter(Boolean).join(" ");
+        change(() => ({ streaming: false, finishedAt: Date.now(), ...(error && { error }) }));
+        if (!away) save(pageId);
+        else if (away.keep) saveAs(pageId, { api, projectId, pageId }, conversation, away.messages);
+      };
       const update = () =>
-        patch(pageId, answer.id, () => ({
+        change(() => ({
           proposal: { edits: [...edits], ids: { ...ids }, skipped },
           // Nothing written (only invalid edits so far): not applied.
           decision:
@@ -797,16 +873,29 @@ export const useAgent = create<AgentState>()((set, get) => {
         },
         // The answer is done once its edits are.
         idle: () => {
-          const stopped = controller.signal.aborted ? "Остановлено." : failed;
-          const error = [notWritten && notApplied(notWritten), stopped].filter(Boolean).join(" ");
-          patch(pageId, answer.id, () => ({
-            streaming: false,
-            finishedAt: Date.now(),
-            ...(error && { error }),
-          }));
-          save(pageId);
+          working.get(pageId)?.delete(self);
+          finished = true;
+          finish();
         },
       });
+      const self: Working = {
+        conversation,
+        abandon: (why, conversationAway) => {
+          if (away) {
+            if (why === null) away.keep = false;
+            return;
+          }
+          away = conversationAway;
+          stoppedFor = why;
+          controller.abort();
+          if (controllers.get(pageId) === controller) controllers.delete(pageId);
+          dropped = queue.cancel();
+          // Saved stopped right away; again if the background's save then
+          // changes what it wrote.
+          if (!finished) finish();
+        },
+      };
+      working.set(pageId, (working.get(pageId) ?? new Set()).add(self));
       const readClosedBlocks = () => {
         const { blocks } = parseWork(full);
         for (; read < blocks.length; read++) {
@@ -831,6 +920,8 @@ export const useAgent = create<AgentState>()((set, get) => {
           `/projects/${projectId}/pages/${pageId}/agent`,
           { messages: outgoing([...before, question]), selection },
           (line) => {
+            // Stopped: the rest is not read.
+            if (controller.signal.aborted) return;
             const event = line as {
               delta?: string;
               error?: { code?: string; message?: string; status?: number };
@@ -956,6 +1047,7 @@ export const useAgent = create<AgentState>()((set, get) => {
       if (message?.touched) appliers.get(pageId)?.show(message.touched);
     },
     reset: (pageId) => {
+      abandonAll(pageId, NEW_CONVERSATION);
       get().stop(pageId);
       restored.add(pageId);
       forgetRecords(get().conversations[pageId]);
@@ -967,12 +1059,17 @@ export const useAgent = create<AgentState>()((set, get) => {
     },
     open: async (where) => {
       const { pageId, id } = where;
+      // The one the agent works on is open already.
+      if ([...(working.get(pageId) ?? [])].some((answer) => answer.conversation === id)) {
+        return true;
+      }
       places.set(pageId, where);
       restored.add(pageId);
       try {
         const found = await where.api.get<{ content: unknown; revision?: number }>(
           `${historyPath(where.projectId)}/${id}`,
         );
+        abandonAll(pageId, OTHER_CONVERSATION);
         get().stop(pageId);
         forgetRecords(get().conversations[pageId]);
         const messages = loadedMessages(found.content);
@@ -1010,6 +1107,8 @@ export const useAgent = create<AgentState>()((set, get) => {
       await where.api.delete(`${historyPath(where.projectId)}/${where.id}`);
       revisions.delete(where.id);
       synced.delete(where.id);
+      // Its answers at work stop without saving it again.
+      abandonAll(where.pageId, null, where.id);
       if (get().conversationIds[where.pageId] === where.id) get().reset(where.pageId);
     },
   };
