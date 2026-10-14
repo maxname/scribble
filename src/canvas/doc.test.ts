@@ -143,7 +143,7 @@ describe("canvas document", () => {
     const reader = new NodeReader(doc);
     const reads: StyledNode[][] = [];
     const stop = observeNodes(doc, (transaction) => {
-      reader.forget(transaction.changedParentTypes.keys());
+      reader.forget(transaction);
       reads.push(reader.read());
     });
     const other = new Y.Doc();
@@ -177,10 +177,13 @@ describe("canvas document", () => {
           );
           break;
         case 6:
-          // Read in the middle of a transaction (the editor does so).
+          // Read in the middle of a transaction (the editor does so), also
+          // a node made in it and changed after the read.
           doc.transact(() => {
             updateNode(doc, id, { y: step });
+            addNode(doc, square, `m${step}`);
             expect(reader.read()).toEqual(readNodes(doc));
+            updateNode(doc, `m${step}`, { x: step });
             updateNodeStyle(doc, pick(), { fillStyle: "hatch" });
           });
           break;

@@ -956,7 +956,7 @@ export class CanvasEditor {
     // Both run after each transaction: observed before the history is made,
     // the nodes are fresh when it announces a new step.
     this.stopObserving = observeNodes(this.doc, (transaction) => {
-      this.reader.forget(transaction.changedParentTypes.keys());
+      this.reader.forget(transaction);
       this.sync();
     });
     this.history = new History(this.doc, {

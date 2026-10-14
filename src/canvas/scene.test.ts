@@ -40,7 +40,7 @@ describe("deriveScene", () => {
       let scene = deriveScene(reader.read());
       let scenes = 0;
       const stop = observeNodes(doc, (transaction) => {
-        reader.forget(transaction.changedParentTypes.keys());
+        reader.forget(transaction);
         scene = deriveScene(reader.read());
         scenes++;
       });
