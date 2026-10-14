@@ -551,6 +551,7 @@ export function PageCanvas({
             onAddZone={() => editorRef.current?.addZone()}
             onAddLanes={() => editorRef.current?.addLanes()}
             onDuplicateAsRef={() => editorRef.current?.duplicateAsRef()}
+            onBundle={(patch) => editorRef.current?.setBundle(patch)}
           />
         </ContextMenu>
 
@@ -832,7 +833,7 @@ export function PageCanvas({
               : undefined
           }
           bundle={
-            state.selection?.bundle && state.selection.ids.length === 1
+            state.selection?.bundle
               ? {
                   ...state.selection.bundle,
                   onChange: (patch) => editorRef.current?.setBundle(patch),

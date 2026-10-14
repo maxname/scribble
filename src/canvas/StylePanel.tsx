@@ -486,10 +486,13 @@ export interface StylePanelProps {
   mindmap?: MindmapPanelProps;
   // A flowchart's step: its kind and lane, instead of the form.
   flowStep?: FlowStepPanel;
-  // A block with several links: whether they go as a bundle.
+  // A block with several links (selected, or the one the selected lines
+  // share — `viaLines`, `block` its name): whether they go as a bundle.
   bundle?: {
     settings: { mode: "tree" | "metro"; groupBy: "contour" | "direction" } | null;
     links: number;
+    block: string;
+    viaLines: boolean;
     onChange(patch: { mode?: "tree" | "metro"; groupBy?: "contour" | "direction" } | null): void;
   };
   // A reference to a block: which, and «Отвязать».
@@ -1404,8 +1407,13 @@ export function StylePanel({
                       disabled={disabled}
                     />
                   )}
-                  {isBlock && !many && bundle && (
+                  {bundle && ((isBlock && !many) || bundle.viaLines) && (
                     <Section title="Пучок связей" aside={`${bundle.links} связ.`}>
+                      {bundle.viaLines && (
+                        <span className="text-[12px] text-muted-foreground leading-snug">
+                          Все связи блока «{bundle.block}»
+                        </span>
+                      )}
                       <Segmented
                         label="Вид пучка"
                         value={[bundle.settings?.mode ?? "apart"]}
