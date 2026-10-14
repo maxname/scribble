@@ -1,14 +1,14 @@
 // Checks uploaded images (pure): the type comes from the bytes, not from what
-// the client claims, and SVGs that could run code or load anything from
-// elsewhere are refused (icons need neither).
+// the client claims, SVGs that could run code or load anything from
+// elsewhere are refused (icons need neither), and so are pictures too big to
+// decode safely, whatever their file size (shared/image-size.ts).
+import { isPng, MAX_ASSET_BYTES, pngSize, sizeProblem, svgProblem } from "../shared/image-size.ts";
 
-export const MAX_ASSET_BYTES = 512 * 1024;
+export { MAX_ASSET_BYTES };
 
 export type AssetMime = "image/png" | "image/svg+xml";
 
 export type ImageCheck = { ok: true; mime: AssetMime } | { ok: false; reason: string };
-
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 // Things an icon never needs and a hostile SVG would use: scripts, event
 // handlers, embedded documents, javascript: URLs, and external references
@@ -32,8 +32,10 @@ export function checkImage(bytes: Uint8Array): ImageCheck {
   if (bytes.length > MAX_ASSET_BYTES) {
     return { ok: false, reason: "файл больше 512 КБ" };
   }
-  if (PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) {
-    return { ok: true, mime: "image/png" };
+  if (isPng(bytes)) {
+    const size = pngSize(bytes);
+    const problem = size ? sizeProblem(size) : "заголовок PNG повреждён";
+    return problem ? { ok: false, reason: problem } : { ok: true, mime: "image/png" };
   }
   let text: string;
   try {
@@ -51,5 +53,6 @@ export function checkImage(bytes: Uint8Array): ImageCheck {
   if (UNSAFE_SVG.some((pattern) => pattern.test(text))) {
     return { ok: false, reason: "SVG со скриптами или внешними ссылками не поддерживается" };
   }
-  return { ok: true, mime: "image/svg+xml" };
+  const problem = svgProblem(start);
+  return problem ? { ok: false, reason: problem } : { ok: true, mime: "image/svg+xml" };
 }

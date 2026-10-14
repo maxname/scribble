@@ -1,3 +1,4 @@
+import { decodeProblem, MAX_ASSET_BYTES } from "@shared/image-size";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useAuth } from "react-oidc-context";
@@ -10,10 +11,9 @@ import { addNode, type NewNode } from "@/canvas/doc";
 import { openPageDoc } from "@/collab/open-page";
 import type { Diagram } from "./model";
 
-const MAX_IMAGE_BYTES = 512 * 1024;
-
 // A picture redrawn as PNG (at most 256px on its longer side — icons show
-// at 32px). As an <img> an SVG runs no scripts and loads nothing else.
+// at 32px). As an <img> an SVG runs no scripts and loads nothing else. Only
+// pictures that `decodeProblem` lets through get here (it decodes whole).
 async function toPng(blob: Blob): Promise<Blob> {
   const url = URL.createObjectURL(blob);
   try {
@@ -68,7 +68,8 @@ export function useDiagramInsert(projectId: string) {
   // file) is reused, not uploaded again. The library takes PNG and safe SVG
   // up to 512 KB: other pictures (JPEG, GIF, WebP, big ones, SVGs it refuses)
   // go in redrawn as PNG; one that still fails is left out (its block stays
-  // without it) and counted.
+  // without it) and counted — so is one too big to decode safely or of a kind
+  // whose size cannot be read without decoding it (shared/image-size.ts).
   const uploadImages = async (
     diagrams: readonly Diagram[],
   ): Promise<{ ids: Map<string, string>; skipped: number }> => {
@@ -103,9 +104,14 @@ export function useDiagramInsert(projectId: string) {
       };
       try {
         const blob = await (await fetch(url)).blob();
+        // Too big to decode safely, or of a kind whose size is unknown.
+        if (decodeProblem(new Uint8Array(await blob.arrayBuffer()))) {
+          skipped++;
+          continue;
+        }
         const fits =
           (blob.type === "image/png" || blob.type === "image/svg+xml") &&
-          blob.size <= MAX_IMAGE_BYTES;
+          blob.size <= MAX_ASSET_BYTES;
         let id = fits ? await upload(blob).catch(() => undefined) : undefined;
         if (!id) id = await upload(await toPng(blob));
         if (id) {
