@@ -1,6 +1,7 @@
 // Browser tests (`pnpm test:browser`) against a running stack: docker compose
-// up -d, pnpm start:server and pnpm dev (or a preview on :5173). E2E_BASE_URL
-// and E2E_API_URL point elsewhere; E2E_CHANNEL=chrome uses the installed Chrome.
+// up -d, pnpm start:server and pnpm dev (or a preview on :5173). E2E_BASE_URL,
+// E2E_API_URL and E2E_COLLAB_URL (the SPA's collab WebSocket, for tests that
+// cut it) point elsewhere; E2E_CHANNEL=chrome uses the installed Chrome.
 // The "setup" project signs the test users in first (e2e/auth.setup.ts).
 // Tests tagged @layout also run at 1024×768 and 768×1024.
 

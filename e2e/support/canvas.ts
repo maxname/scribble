@@ -9,6 +9,14 @@ export interface CanvasPoint {
   y: number;
 }
 
+// Modifier keys held with a dispatched key.
+export interface Modifiers {
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}
+
 // The first open of a page also loads the editor's chunk and Pixi.
 const READY_TIMEOUT = 30_000;
 
@@ -21,6 +29,8 @@ export class CanvasPage {
   readonly tools: Locator;
   // The sidebar's «Структура страницы» list.
   readonly layers: Locator;
+  // The properties panel on the right (editors, something selected).
+  readonly panel: Locator;
   readonly page: Page;
 
   constructor(page: Page) {
@@ -29,6 +39,7 @@ export class CanvasPage {
     this.surface = this.host.locator("canvas");
     this.tools = page.getByRole("group", { name: "Инструменты" });
     this.layers = page.getByRole("list", { name: "Структура страницы" });
+    this.panel = page.getByRole("complementary", { name: "Свойства" });
   }
 
   // Mounted and synced: the status pill is gone once the document is synced,
@@ -92,9 +103,58 @@ export class CanvasPage {
     await this.drag(from, to);
   }
 
+  // F (a schema frame), then a drag from one corner to the other.
+  async drawFrame(from: CanvasPoint = { x: 0.3, y: 0.3 }, to: CanvasPoint = { x: 0.6, y: 0.65 }) {
+    await this.pickTool("f", "Фрейм");
+    await this.drag(from, to);
+  }
+
+  // A frame of another type («Последовательность», «Карта мыслей»…): the
+  // frame tool's «Новый фрейм» menu, then a drag.
+  async drawTypedFrame(type: string, from: CanvasPoint, to: CanvasPoint): Promise<void> {
+    await this.tool("Фрейм").click();
+    // The button's name is the type and its hint.
+    const name = new RegExp(`^${type.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`);
+    await this.page.getByRole("dialog").getByRole("button", { name }).click();
+    await expect(this.tool("Фрейм")).toHaveAttribute("aria-pressed", "true");
+    await this.drag(from, to);
+  }
+
+  // A key press as the browser reports it on another keyboard layout, which
+  // Playwright's keyboard cannot switch to: `key` is what the layout types,
+  // `code` the physical key («к» on KeyR on a Russian layout). Dispatched on
+  // the focused element, bubbling up to the editor's window listener.
+  async pressOnLayout(key: string, code: string, modifiers: Modifiers = {}): Promise<void> {
+    await this.page.evaluate(
+      (init) => {
+        const target = document.activeElement ?? document.body;
+        for (const type of ["keydown", "keyup"]) {
+          target.dispatchEvent(
+            new KeyboardEvent(type, { ...init, bubbles: true, cancelable: true }),
+          );
+        }
+      },
+      { key, code, ...modifiers },
+    );
+  }
+
   // A row of «Структура страницы» by its name (a node's label, else its type).
   layer(name: string): Locator {
     return this.layers.getByRole("button", { name, exact: true });
+  }
+
+  // Unfolds a frame's (or group's) row in «Структура страницы».
+  async unfoldLayer(name: string): Promise<void> {
+    await this.layers
+      .getByRole("listitem")
+      .filter({ has: this.page.getByRole("button", { name, exact: true }) })
+      .getByRole("button", { name: "Развернуть" })
+      .click();
+  }
+
+  // The canvas' status pill by its words («Нет связи · правки не сохранены»).
+  status(label: string): Locator {
+    return this.page.getByText(label, { exact: true });
   }
 
   // The outline's note for a page with nothing on it.

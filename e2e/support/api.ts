@@ -1,6 +1,7 @@
 // The REST API as a test user: arranging and checking data without the UI.
 
 import type { APIRequestContext } from "@playwright/test";
+import { strFromU8, unzipSync } from "fflate";
 import type { MemberRecord } from "../../server/db/members.ts";
 import type { PageRecord } from "../../server/db/pages.ts";
 import type { ProjectRecord } from "../../server/db/projects.ts";
@@ -9,6 +10,18 @@ import { accessToken } from "./auth.ts";
 import { API_URL, USERS, type UserName } from "./env.ts";
 
 export type { MemberRecord, PageRecord, ProjectRecord, Role };
+
+// A node as the page document stores it: flat fields (src/canvas/doc.ts).
+export interface StoredNode {
+  id: string;
+  type: string;
+  text?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  [field: string]: unknown;
+}
 
 export interface ApiResponse<T> {
   status: number;
@@ -88,6 +101,24 @@ export class ApiClient {
 
   createPage(projectId: string, name: string): Promise<PageRecord> {
     return this.call("POST", `/projects/${projectId}/pages`, { name });
+  }
+
+  // A page's nodes as the server stored them (the export's page file, in
+  // z-order). Storing follows edits after a debounce: poll for what you expect.
+  async storedNodes(projectId: string, pageId: string): Promise<StoredNode[]> {
+    const path = `/projects/${projectId}/export?page=${pageId}&icons=0&styles=0`;
+    const response = await this.request.get(`${API_URL}${path}`, {
+      headers: { Authorization: `Bearer ${await accessToken(this.user)}` },
+    });
+    if (!response.ok()) {
+      throw new ApiError(response.status(), undefined, `GET ${path} as ${this.user}`);
+    }
+    const files = unzipSync(new Uint8Array(await response.body()));
+    const page = files["pages/1.json"];
+    if (!page) {
+      throw new Error(`The export of page ${pageId} has no page file`);
+    }
+    return (JSON.parse(strFromU8(page)) as { nodes: StoredNode[] }).nodes;
   }
 
   listMembers(projectId: string): Promise<MemberRecord[]> {
