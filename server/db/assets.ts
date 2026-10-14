@@ -1,6 +1,7 @@
+import type { Pool } from "pg";
 import type { AssetMime } from "../assets.ts";
 import { StoreError } from "./errors.ts";
-import type { Db } from "./tx.ts";
+import { type Db, lockProject, withTransaction } from "./tx.ts";
 
 export interface AssetRecord {
   id: string;
@@ -50,27 +51,33 @@ export async function listAssets(db: Db, projectId: string): Promise<AssetRecord
   return rows.map(toAsset);
 }
 
-// The count check and the insert are one statement; concurrent uploads may
-// overshoot the limit by a few, which is harmless.
+// Adds the image unless the project has MAX_ASSETS already. The project lock
+// serializes concurrent uploads, so they cannot all see the last place free
+// and overshoot the limit together.
 export async function createAsset(
-  db: Db,
+  pool: Pool,
   projectId: string,
   name: string,
   mime: AssetMime,
   data: Uint8Array,
   userId: string,
 ): Promise<AssetRecord> {
-  const { rows } = await db.query<AssetRow>(
-    `insert into assets (project_id, name, mime, data, size, created_by)
-     select $1, $2, $3, $4, $5, $6
-     where (select count(*) from assets where project_id = $1) < $7
-     returning ${COLUMNS}`,
-    [projectId, name, mime, Buffer.from(data), data.length, userId, MAX_ASSETS],
-  );
-  if (!rows[0]) {
-    throw new StoreError("asset_limit", `a project can have at most ${MAX_ASSETS} images`);
-  }
-  return toAsset(rows[0]);
+  return withTransaction(pool, async (client) => {
+    if (!(await lockProject(client, projectId))) {
+      throw new StoreError("not_found", "project not found");
+    }
+    const { rows } = await client.query<AssetRow>(
+      `insert into assets (project_id, name, mime, data, size, created_by)
+       select $1, $2, $3, $4, $5, $6
+       where (select count(*) from assets where project_id = $1) < $7
+       returning ${COLUMNS}`,
+      [projectId, name, mime, Buffer.from(data), data.length, userId, MAX_ASSETS],
+    );
+    if (!rows[0]) {
+      throw new StoreError("asset_limit", `a project can have at most ${MAX_ASSETS} images`);
+    }
+    return toAsset(rows[0]);
+  });
 }
 
 export async function getAssetFile(
