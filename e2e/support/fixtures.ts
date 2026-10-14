@@ -9,6 +9,7 @@ import { AgentMock, type AgentStatus } from "./agent.ts";
 import { ApiClient, type Role } from "./api.ts";
 import { restoreSession } from "./auth.ts";
 import { storageStatePath, type UserName } from "./env.ts";
+import { type FilePage, projectFile } from "./project-file.ts";
 
 export { expect } from "@playwright/test";
 
@@ -27,6 +28,9 @@ export interface ProjectOptions {
   owner?: UserName;
   // Other test users to add, with their roles.
   members?: Partial<Record<UserName, Role>>;
+  // Its pages with their content (imported from a .scribble file built
+  // here, support/project-file.ts) instead of one empty page.
+  pages?: readonly FilePage[];
 }
 
 interface Options {
@@ -109,10 +113,13 @@ export const test = base.extend<Options & Fixtures>({
 
   createProject: async ({ apiAs }, use, testInfo) => {
     const created: TestProject[] = [];
-    await use(async ({ label = testInfo.title, owner = "dev", members = {} } = {}) => {
+    await use(async ({ label = testInfo.title, owner = "dev", members = {}, pages } = {}) => {
       const api = apiAs(owner);
       const unique = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      const project = await api.createProject(`e2e-${unique} ${label}`.trim().slice(0, 120));
+      const name = `e2e-${unique} ${label}`.trim().slice(0, 120);
+      const project = pages
+        ? await api.importProject(name, projectFile(name, pages))
+        : await api.createProject(name);
       const [first] = await api.listPages(project.id);
       const result: TestProject = {
         id: project.id,
