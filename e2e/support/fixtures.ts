@@ -1,9 +1,11 @@
 // The browser tests' `test`: Playwright's, with the page signed in as a test
 // user (`test.use({ user: "viewer" })`, null = signed out), more signed-in
-// clients (`asUser`), the REST API as a user (`api`, `apiAs`) and throwaway
-// projects (`createProject`, deleted after the test).
+// clients (`asUser`), the REST API as a user (`api`, `apiAs`), throwaway
+// projects (`createProject`, deleted after the test) and the agent played by
+// the test (`mockAgent`).
 
 import { type BrowserContext, test as base, type Page } from "@playwright/test";
+import { AgentMock, type AgentStatus } from "./agent.ts";
 import { ApiClient, type Role } from "./api.ts";
 import { restoreSession } from "./auth.ts";
 import { storageStatePath, type UserName } from "./env.ts";
@@ -42,6 +44,9 @@ interface Fixtures {
   // A project named «e2e-… <label>» with its first page, owned by `owner`
   // and shared with `members`; deleted by its owner when the test ends.
   createProject: (options?: ProjectOptions) => Promise<TestProject>;
+  // The agent on a client (default: `page`), answered by the test instead of
+  // a model (e2e/support/agent.ts); install it before the page opens.
+  mockAgent: (client?: Page, status?: AgentStatus) => Promise<AgentMock>;
 }
 
 export const test = base.extend<Options & Fixtures>({
@@ -124,5 +129,15 @@ export const test = base.extend<Options & Fixtures>({
     for (const project of created.reverse()) {
       await apiAs(project.owner).deleteProject(project.id);
     }
+  },
+
+  mockAgent: async ({ page }, use) => {
+    const mocks: AgentMock[] = [];
+    await use(async (client = page, status) => {
+      const mock = await AgentMock.install(client, status);
+      mocks.push(mock);
+      return mock;
+    });
+    await Promise.all(mocks.map((mock) => mock.close()));
   },
 });
