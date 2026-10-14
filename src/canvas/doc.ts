@@ -20,6 +20,7 @@ import { parseLegend } from "./legend";
 import { MAX_BENDS } from "./polyline";
 import { parseRich, type RichParagraph } from "./rich-text";
 import { isShapeKind, type ShapeKind } from "./shapes";
+import { parseStamp } from "./stamp";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
 
@@ -213,7 +214,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "shape" ||
     type === "frame" ||
     type === "sticker" ||
-    type === "legend"
+    type === "legend" ||
+    type === "stamp"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -234,8 +236,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     if (type === "sticker") {
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
     }
-    // A legend lies in its frame and draws its own rows.
-    if (type === "legend") {
+    // A legend and a stamp lie in their frame and draw themselves.
+    if (type === "legend" || type === "stamp") {
       return {
         id,
         type,
@@ -243,7 +245,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         y,
         width,
         height,
-        legend: parseLegend(get("legend")),
+        ...(type === "legend"
+          ? { legend: parseLegend(get("legend")) }
+          : { stamp: parseStamp(get("stamp")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

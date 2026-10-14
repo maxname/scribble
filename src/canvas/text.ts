@@ -16,7 +16,8 @@ export function textBox(node: ShapeNode): Box {
       // Its own padding, the «Агент» label and the footer (sticker.ts).
       return stickerTextBox(node, node.note ?? parseNote(null));
     case "legend":
-      // Drawn from its rows, no label of its own.
+    case "stamp":
+      // Drawn from their rows and fields, no label of their own.
       return node;
     case "rect":
     case "frame":

@@ -31,6 +31,7 @@ import {
   IconStackBackward,
   IconStackForward,
   IconStackFront,
+  IconTable,
   IconTrash,
   IconTriangle,
   IconWand,
@@ -89,6 +90,7 @@ import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-ki
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
 import type { ShapeId } from "./shapes";
+import { STAMP_STATUS_INFO, STAMP_STATUSES, type StampFields, type StampValues } from "./stamp";
 import { STICKER_COLORS, STICKER_TONES, type StickerNote, type StickerSize } from "./sticker";
 import {
   type ArrowHead,
@@ -233,6 +235,7 @@ const TITLES: Record<StyleTarget, string> = {
   line: "Линия",
   sticker: "Стикер",
   legend: "Легенда",
+  stamp: "Штамп",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -245,6 +248,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   shape: IconCategory,
   sticker: IconNote,
   legend: IconListDetails,
+  stamp: IconTable,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -320,8 +324,17 @@ export interface MetaPanel {
   onChange(patch: { replicas?: Replicas | null; badges?: BlockBadges | null }): void;
 }
 
+// A stamp's fields (stamp.ts) and what it shows (defaults, the sheet).
+export interface StampPanel {
+  fields: StampFields;
+  values: StampValues;
+  onChange(patch: Partial<Record<keyof StampFields, string | boolean | undefined>>): void;
+}
+
 export interface StylePanelProps {
   target: StyleTarget;
+  // A stamp is selected: its fields instead of the style sections.
+  stamp?: StampPanel;
   // Blocks: their replicas and badges.
   meta?: MetaPanel;
   // A port is picked: its section instead of the block's.
@@ -363,6 +376,8 @@ export interface StylePanelProps {
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
     // A schema frame without a legend: put one on it.
     onAddLegend?(): void;
+    // A frame without a stamp: put one in its corner.
+    onAddStamp?(): void;
   };
   // Selected rectangles: turn them into frames.
   onConvertToFrame?(): void;
@@ -416,6 +431,7 @@ export function StylePanel({
   legend,
   port,
   meta,
+  stamp,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
@@ -583,7 +599,8 @@ export function StylePanel({
         {sticker && <StickerSections sticker={sticker} disabled={disabled} />}
         {legend && <LegendSections legend={legend} disabled={disabled} />}
         {port && <PortSection port={port} disabled={disabled} />}
-        {!sticker && !legend && !port && (
+        {stamp && <StampSection stamp={stamp} disabled={disabled} />}
+        {!sticker && !legend && !port && !stamp && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -702,6 +719,17 @@ export function StylePanel({
                           onChange={(on) => frame.cover?.onChange(on)}
                         />
                       </div>
+                    )}
+                    {frame.onAddStamp && (
+                      <Button
+                        variant="outline"
+                        className="mt-1 w-full"
+                        disabled={disabled}
+                        onClick={frame.onAddStamp}
+                      >
+                        <Icon icon={IconTable} data-icon="inline-start" />
+                        Добавить штамп
+                      </Button>
                     )}
                     {frame.onAddLegend && (
                       <Button
@@ -1533,6 +1561,109 @@ function StrokeSample({ dash }: { dash: string }) {
 
 // A foldable section: a small heading (with an optional note or action on the
 // right) and its controls.
+function StampSection({ stamp, disabled }: { stamp: StampPanel; disabled: boolean }) {
+  const { fields, values, onChange } = stamp;
+  const id = useId();
+  return (
+    <Section
+      title="Штамп"
+      aside={values.sheet ? `лист ${values.sheet.n} из ${values.sheet.of}` : undefined}
+    >
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Вид</span>
+        <Segmented
+          label="Вид штампа"
+          className="min-w-0 flex-1"
+          value={[fields.line ? "line" : "full"]}
+          disabled={disabled}
+          onChange={([next]) => next && onChange({ line: next === "line" })}
+          items={[
+            {
+              value: "full",
+              label: "Полный — в правом нижнем углу",
+              content: <span className="text-xs">Полный</span>,
+            },
+            {
+              value: "line",
+              label: "Строка — для узких фреймов и слайдов",
+              content: <span className="text-xs">Строка</span>,
+            },
+          ]}
+        />
+      </div>
+      <CommitInput
+        label="Схема"
+        value={fields.title ?? ""}
+        placeholder={values.title || "Название фрейма"}
+        disabled={disabled}
+        onCommit={(title) => onChange({ title })}
+      />
+      <CommitInput
+        label="Проект"
+        value={fields.project ?? ""}
+        placeholder={values.project || "Проект"}
+        disabled={disabled}
+        onCommit={(project) => onChange({ project })}
+      />
+      <CommitInput
+        label="Версия"
+        value={fields.version ?? ""}
+        placeholder="1.0"
+        disabled={disabled}
+        onCommit={(version) => onChange({ version })}
+      />
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Статус</span>
+        <ChoiceSelect
+          label="Статус"
+          className="min-w-0 flex-1"
+          items={[
+            { value: "none", label: "Нет" },
+            ...STAMP_STATUSES.map((status) => ({
+              value: status,
+              label: STAMP_STATUS_INFO[status].name,
+            })),
+          ]}
+          value={fields.status ?? "none"}
+          disabled={disabled}
+          onChange={(status) => onChange({ status: status === "none" ? undefined : status })}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor={id} className="w-18 shrink-0 text-muted-foreground text-xs">
+          Дата
+        </label>
+        <Input
+          id={id}
+          type="date"
+          value={fields.date ?? ""}
+          disabled={disabled}
+          className="min-w-0 flex-1 text-[12.5px]"
+          onChange={(event) => onChange({ date: event.target.value || undefined })}
+        />
+      </div>
+      <CommitInput
+        label="Автор"
+        value={fields.author ?? ""}
+        placeholder="М. Комлев"
+        disabled={disabled}
+        onCommit={(author) => onChange({ author })}
+      />
+      <CommitInput
+        label="Согласовал"
+        value={fields.approver ?? ""}
+        placeholder="И. Козлова"
+        disabled={disabled}
+        onCommit={(approver) => onChange({ approver })}
+      />
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Пустые «Схема» и «Проект» берутся из имени фрейма и проекта; номер листа считается по
+        фреймам всех страниц.
+      </span>
+    </Section>
+  );
+}
+
 function MetaSection({ meta, disabled }: { meta: MetaPanel; disabled: boolean }) {
   const { replicas, badges, members, onChange } = meta;
   const count = replicas?.count ?? 1;

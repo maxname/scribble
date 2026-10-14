@@ -61,6 +61,7 @@ import {
   richFromPlain,
 } from "./rich-text";
 import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
+import { STAMP_STATUS_INFO, type StampStatus, type StampValues } from "./stamp";
 import {
   hasFooter,
   parseNote,
@@ -124,6 +125,9 @@ export interface DrawOptions {
   // Blocks with ports: the ones a line uses (drawn filled), and the one
   // selected.
   ports?: { used: readonly string[]; selected: string | null };
+  // Stamps: what they show (their fields, the frame's and project's names,
+  // the sheet's number).
+  stamp?: StampValues & { line: boolean };
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -144,6 +148,8 @@ const SHADOW_COLOR = 0x000000;
 const GROUND_SHADOW = 0x28211d;
 // A legend's frame (the sheet's hairline), also round port chips.
 const LEGEND_BORDER = 0xddd8d5;
+// A full stamp's width (three columns).
+const STAMP_WIDTH = 400;
 // Replicas: how far each copy behind a block steps down and right.
 const STACK_STEP = 6;
 // A port's dot, and its colour when selected (the selection violet).
@@ -270,7 +276,8 @@ export class NodeView {
   links: { box: Box; href: string }[] = [];
   // Task boxes in a sticker (world), for ticking them with a click.
   tasks: { box: Box; paragraph: number }[] = [];
-  // A legend's size for its rows (world), for the editor to fit its box to.
+  // A legend's size for its rows (world), for the editor to fit its box to;
+  // a stamp's too.
   legendSize: { width: number; height: number } | null = null;
   // Where the block's ports are (world), for picking one.
   portBoxes: { id: string; box: Box }[] = [];
@@ -318,6 +325,7 @@ export class NodeView {
     const byline = options.byline ?? "";
     const legend = options.legend ?? null;
     const ports = options.ports ?? null;
+    const stamp = options.stamp ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -327,6 +335,7 @@ export class NodeView {
       byline,
       legend,
       ports,
+      stamp,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -335,6 +344,7 @@ export class NodeView {
       this.drawLegend(node, textResolution, legend);
       this.drawPorts(node, textResolution, ports);
       this.drawMeta(node, textResolution);
+      this.drawStamp(node, textResolution, stamp);
     }
     this.drawIcons(node, image);
   }
@@ -665,7 +675,7 @@ export class NodeView {
       this.drawSticker(node);
       return;
     }
-    if (node.type === "legend") {
+    if (node.type === "legend" || node.type === "stamp") {
       for (const graphics of [
         this.shadow,
         this.fill,
@@ -681,9 +691,12 @@ export class NodeView {
       this.fill.alpha = 1;
       this.stroke.alpha = 1;
       this.fill.rect(node.x, node.y, node.width, node.height).fill(0xffffff);
-      this.stroke
-        .rect(node.x, node.y, node.width, node.height)
-        .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
+      // A stamp draws its own rules (drawStamp).
+      if (node.type === "legend") {
+        this.stroke
+          .rect(node.x, node.y, node.width, node.height)
+          .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
+      }
       return;
     }
     const { style } = node;
@@ -946,6 +959,146 @@ export class NodeView {
       words.anchor.set(0, 0.5);
       words.position.set(node.x + left + 24, cy);
     }
+  }
+
+  // A stamp: the full table (a heavy rule along its top and left — the
+  // frame's edges close it —, hairlines between the cells, small-caps
+  // labels over the values, the status as a chip) or one line under a
+  // heavy rule.
+  private drawStamp(
+    node: StyledNode,
+    resolution: number,
+    values: (StampValues & { line: boolean }) | null,
+  ): void {
+    if (node.type !== "stamp" || !values) return;
+    const ink = resolveColor("#28211d", false);
+    const muted = resolveColor("#706762", false);
+    const rules = new Graphics();
+    this.decor.addChild(rules);
+    const text = (words: string, size: number, weight: string, fill: number, upper = false) => {
+      const piece = new Text({
+        text: upper ? words.toUpperCase() : words,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: size,
+          fontWeight: weight as "400",
+          fill,
+          letterSpacing: upper ? size * 0.05 : 0,
+        }),
+      });
+      piece.resolution = resolution;
+      this.decor.addChild(piece);
+      return piece;
+    };
+    const chip = (status: StampStatus, x: number, y: number, dot: boolean) => {
+      const info = STAMP_STATUS_INFO[status];
+      const words = text(info.name, 11, "600", resolveColor(info.text, false));
+      const width = words.width + 12 + (dot ? 11 : 0);
+      rules.roundRect(x, y, width, 18, 4).fill(resolveColor(info.fill, false));
+      if (dot) rules.circle(x + 9, y + 9, 3).fill(resolveColor(info.dot, false));
+      words.position.set(x + 6 + (dot ? 11 : 0), y + (18 - words.height) / 2);
+      return width;
+    };
+    const sheet = values.sheet ? `${values.sheet.n} из ${values.sheet.of}` : "";
+    if (values.line) {
+      const height = 30;
+      let x = node.x + 12;
+      const mid = node.y + height / 2;
+      const put = (piece: Text) => {
+        piece.position.set(x, mid - piece.height / 2);
+        x += piece.width + 14;
+      };
+      put(text(values.title, 11.5, "700", ink));
+      const sub = [values.project, values.version && `v${values.version}`]
+        .filter(Boolean)
+        .join(" · ");
+      if (sub) put(text(sub, 11.5, "400", muted));
+      if (values.status) x += chip(values.status, x, mid - 9, false) + 14;
+      const tail = [values.date, values.sheet && `лист ${values.sheet.n}/${values.sheet.of}`]
+        .filter(Boolean)
+        .join(" · ");
+      const right = tail ? text(tail, 11.5, "400", muted) : null;
+      const width = Math.max(node.width, x - node.x + (right ? right.width + 12 : 0));
+      right?.position.set(node.x + width - 12 - right.width, mid - right.height / 2);
+      rules
+        .moveTo(node.x, node.y)
+        .lineTo(node.x + width, node.y)
+        .stroke({ width: 1.5, color: ink });
+      this.legendSize = { width, height };
+      return;
+    }
+    const width = STAMP_WIDTH;
+    const col = width / 3;
+    // A cell: the value under its small-caps label; returns the value's height.
+    type Cell = { label: string; span: number; value(x: number, top: number): number };
+    const plain = (words: string) => (x: number, top: number) => {
+      const value = text(words || "—", 12, "500", words ? ink : resolveColor("#a8a09b", false));
+      value.position.set(x + 10, top);
+      return value.height;
+    };
+    const rows: Cell[][] = [
+      [
+        {
+          label: "Схема",
+          span: 3,
+          value: (x, top) => {
+            const value = text(values.title || "—", 15, "600", ink);
+            value.style.wordWrap = true;
+            value.style.wordWrapWidth = width - 20;
+            value.position.set(x + 10, top);
+            return value.height;
+          },
+        },
+      ],
+      [
+        { label: "Проект", span: 2, value: plain(values.project) },
+        { label: "Версия", span: 1, value: plain(values.version) },
+      ],
+      [
+        {
+          label: "Статус",
+          span: 2,
+          value: (x, top) => {
+            if (!values.status) return plain("")(x, top);
+            chip(values.status, x + 10, top + 1, true);
+            return 19;
+          },
+        },
+        { label: "Дата", span: 1, value: plain(values.date) },
+      ],
+      [
+        { label: "Автор", span: 1, value: plain(values.author) },
+        { label: "Согласовал", span: 1, value: plain(values.approver) },
+        { label: "Лист", span: 1, value: plain(sheet) },
+      ],
+    ];
+    let y = node.y;
+    for (const row of rows) {
+      let x = node.x;
+      let height = 0;
+      for (const item of row) {
+        const head = text(item.label, 9.5, "400", muted, true);
+        head.position.set(x + 10, y + 6);
+        const valueTop = y + 6 + head.height + 2;
+        height = Math.max(height, valueTop - y + item.value(x, valueTop) + 6);
+        x += col * item.span;
+      }
+      // Hairlines: under the row, and after each of its cells.
+      rules.moveTo(node.x, y + height).lineTo(node.x + width, y + height);
+      let cx = node.x;
+      for (const item of row) {
+        cx += col * item.span;
+        rules.moveTo(cx, y).lineTo(cx, y + height);
+      }
+      rules.stroke({ width: 1, color: LEGEND_BORDER });
+      y += height;
+    }
+    rules
+      .moveTo(node.x, y)
+      .lineTo(node.x, node.y)
+      .lineTo(node.x + width, node.y)
+      .stroke({ width: 1.5, color: ink });
+    this.legendSize = { width, height: Math.ceil(y - node.y) };
   }
 
   // A block's replica counter (a dark pill at its top-right corner) and its

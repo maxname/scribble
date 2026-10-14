@@ -154,6 +154,7 @@ import {
   unionBounds,
 } from "./selection";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
+import { parseStamp, type StampFields, type StampValues, sheetNumber, stampValues } from "./stamp";
 import {
   autoHeight,
   noteByline,
@@ -239,6 +240,10 @@ export interface Selection {
   legend: { settings: LegendSettings; rows: LegendRow[] } | null;
   // The topmost selected schema frame has no legend yet.
   canAddLegend: boolean;
+  // The topmost selected frame has no stamp yet.
+  canAddStamp: boolean;
+  // The topmost selected stamp: its fields and what it shows.
+  stamp: { fields: StampFields; values: StampValues } | null;
   // A port of the selected block, picked on the canvas, and its lines.
   port: (BlockPort & { lines: string[] }) | null;
   // The topmost selected block's replicas and badges.
@@ -1816,17 +1821,111 @@ export class CanvasEditor {
     return gatherLegend(node, this.nodes, this.tree, this.presets);
   }
 
-  // A legend's box follows its rows (written once drawn, by editors); its
-  // bottom edge stays put, so one at the foot of a sheet grows upwards.
+  // A legend's (or a stamp's) box follows what it shows (written once
+  // drawn, by editors); its bottom edge stays put, so one at the foot of a
+  // sheet grows upwards — and a full stamp keeps its right edge too.
   private fitLegend(node: StyledNode & ShapeNode, view: NodeView): void {
     const size = view.legendSize;
     if (!size || this.locked) return;
     if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
+    const keepRight = node.type === "stamp" && !node.stamp?.line;
     queueMicrotask(() => {
       if (this.nodes.some((other) => other.id === node.id)) {
-        updateNode(this.doc, node.id, { ...size, y: node.y + node.height - size.height });
+        updateNode(this.doc, node.id, {
+          ...size,
+          y: node.y + node.height - size.height,
+          ...(keepRight && { x: node.x + node.width - size.width }),
+        });
       }
     });
+  }
+
+  // --- stamps ---
+
+  private projectName = "";
+  // How many sheets (top-level frames) the project's other pages have.
+  private sheetsAround = { before: 0, after: 0 };
+
+  // The project's name and the sheets on its other pages (for stamps).
+  setProjectInfo(info: { name: string; before: number; after: number }): void {
+    this.projectName = info.name;
+    this.sheetsAround = { before: info.before, after: info.after };
+    this.render();
+    this.emit();
+  }
+
+  // The frame a stamp is on, and the top-level frame (the sheet) holding it.
+  private stampSheet(node: StyledNode): { frame: StyledNode | null; sheet: StyledNode | null } {
+    const chain = ancestors(this.tree, node.id);
+    const find = (id: string | undefined) => this.nodes.find((other) => other.id === id) ?? null;
+    return { frame: find(chain[0]), sheet: find(chain.at(-1)) };
+  }
+
+  private stampValuesOf(node: StyledNode): StampValues {
+    const { frame, sheet } = this.stampSheet(node);
+    const frames = this.nodes.filter(
+      (other): other is StyledNode & ShapeNode =>
+        other.type === "frame" && !this.tree.parent.has(other.id),
+    );
+    return stampValues(node.type === "stamp" ? (node.stamp ?? {}) : {}, {
+      title: frame?.text.trim().split("\n")[0] ?? "",
+      project: this.projectName,
+      sheet: sheet
+        ? sheetNumber(sheet.id, frames, this.sheetsAround.before, this.sheetsAround.after)
+        : null,
+    });
+  }
+
+  // «Добавить штамп»: a full one in the frame's bottom-right corner (dated
+  // today, written by me, a draft).
+  addStamp(frameId: string): void {
+    const frame = this.nodes.find((node) => node.id === frameId);
+    if (frame?.type !== "frame" || this.locked) return;
+    const height = 176;
+    const id = crypto.randomUUID();
+    const today = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    this.history?.step();
+    addNode(
+      this.doc,
+      {
+        type: "stamp",
+        x: frame.x + frame.width - 400,
+        y: frame.y + frame.height - height,
+        width: 400,
+        height,
+        parent: frame.id,
+        stamp: {
+          status: "draft",
+          date: `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`,
+          ...(this.me?.name && { author: this.me.name }),
+        },
+      },
+      id,
+    );
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
+  }
+
+  // The selected stamp's fields changed (an empty one goes back to its
+  // default); «Строка» stretches it along the frame's bottom.
+  setStamp(patch: Partial<Record<keyof StampFields, string | boolean | undefined>>): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "stamp");
+    if (node?.type !== "stamp" || this.locked) return;
+    const fields = { ...(node.stamp ?? {}), ...patch } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined || value === "" || value === false) delete fields[key];
+    }
+    const { frame } = this.stampSheet(node);
+    const box =
+      patch.line !== undefined && frame?.type === "frame"
+        ? patch.line
+          ? { x: frame.x, width: frame.width }
+          : { x: frame.x + frame.width - 400, width: 400 }
+        : {};
+    this.history?.step(`stamp:${Object.keys(patch).join(",")}`);
+    updateNode(this.doc, node.id, { stamp: parseStamp(fields), ...box });
   }
 
   // «Добавить легенду» for a schema frame: wide, at its bottom left.
@@ -2460,6 +2559,15 @@ export class CanvasEditor {
               top.type === "shape"
                 ? { replicas: top.replicas ?? null, badges: top.badges ?? null }
                 : null,
+            canAddStamp:
+              top.type === "frame" &&
+              !this.nodes.some(
+                (node) => node.type === "stamp" && this.tree.parent.get(node.id) === top.id,
+              ),
+            stamp:
+              top.type === "stamp"
+                ? { fields: top.stamp ?? {}, values: this.stampValuesOf(top) }
+                : null,
             canAddLegend:
               top.type === "frame" &&
               frameTypeOf(top) === "schema" &&
@@ -2593,8 +2701,11 @@ export class CanvasEditor {
             narrow: !!node.legend?.narrow,
           },
         }),
+        ...(node.type === "stamp" && {
+          stamp: { ...this.stampValuesOf(node), line: !!node.stamp?.line },
+        }),
       });
-      if (node.type === "legend") this.fitLegend(node, view);
+      if (node.type === "legend" || node.type === "stamp") this.fitLegend(node, view);
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
@@ -2743,7 +2854,7 @@ export class CanvasEditor {
   private startEditing(id: string): void {
     const node = this.nodes.find((candidate) => candidate.id === id);
     // A legend has no words of its own: it lists the frame's.
-    if (!node || this.locked || node.type === "legend") {
+    if (!node || this.locked || node.type === "legend" || node.type === "stamp") {
       return;
     }
     this.finishEditing();
@@ -3849,6 +3960,7 @@ export class CanvasEditor {
         node.type === "line" ||
         node.type === "sticker" ||
         node.type === "legend" ||
+        node.type === "stamp" ||
         node.id === exclude
       ) {
         continue;

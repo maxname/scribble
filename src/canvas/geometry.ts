@@ -6,6 +6,7 @@ import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import type { LegendSettings } from "./legend";
 import type { ShapeKind } from "./shapes";
+import type { StampFields } from "./stamp";
 import type { StickerNote } from "./sticker";
 
 export const GRID = 16;
@@ -26,7 +27,15 @@ export interface Box {
 
 // A frame is a rectangle that holds other nodes (see frames.ts).
 // "shape": a block drawn with an outline from the shape library (`kind`).
-export type ShapeType = "rect" | "ellipse" | "triangle" | "shape" | "frame" | "sticker" | "legend";
+export type ShapeType =
+  | "rect"
+  | "ellipse"
+  | "triangle"
+  | "shape"
+  | "frame"
+  | "sticker"
+  | "legend"
+  | "stamp";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -57,6 +66,8 @@ export interface ShapeNode extends Box {
   note?: StickerNote;
   // Legends (type "legend"): wide or narrow, hidden rows… (legend.ts).
   legend?: LegendSettings;
+  // Stamps (type "stamp"): title, version, status… (stamp.ts).
+  stamp?: StampFields;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
   // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).
@@ -241,6 +252,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "frame":
     case "sticker":
     case "legend":
+    case "stamp":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&

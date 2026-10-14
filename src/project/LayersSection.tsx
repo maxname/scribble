@@ -8,6 +8,7 @@ import {
   IconListDetails,
   IconNote,
   IconSquare,
+  IconTable,
   IconTriangle,
 } from "@tabler/icons-react";
 import { cn } from "cn";
@@ -33,6 +34,7 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   line: IconLine,
   sticker: IconNote,
   legend: IconListDetails,
+  stamp: IconTable,
 };
 
 // The outline rows of the page document, derived from it on every change

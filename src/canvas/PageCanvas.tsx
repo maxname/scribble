@@ -129,6 +129,7 @@ export function PageCanvas({
   presence.current = { awareness, cursorUser };
   const pageName = usePage(projectId, pageId).data?.name;
   const members = useMembers(projectId);
+  const project = useProject(projectId).data;
   // The project's named styles: a legend lists the blocks that wear one.
   const presetData = usePresets(projectId).data;
   const presets = useMemo(
@@ -140,12 +141,29 @@ export function PageCanvas({
       })),
     [presetData],
   );
+  // For stamps: the project's name and how many sheets (top-level frames)
+  // its other pages have, from their thumbnails.
+  const projectInfo = useMemo(() => {
+    const pages = project?.pages ?? [];
+    const at = pages.findIndex((page) => page.id === pageId);
+    const count = (list: typeof pages) =>
+      list.reduce((sum, page) => sum + (page.preview?.frames?.length ?? 0), 0);
+    return {
+      name: project?.name ?? "",
+      before: at === -1 ? 0 : count(pages.slice(0, at)),
+      after: at === -1 ? 0 : count(pages.slice(at + 1)),
+    };
+  }, [project, pageId]);
+  const projectInfoRef = useRef(projectInfo);
+  projectInfoRef.current = projectInfo;
+  useEffect(() => {
+    editorRef.current?.setProjectInfo(projectInfo);
+  }, [projectInfo]);
   const presetsRef = useRef(presets);
   presetsRef.current = presets;
   useEffect(() => {
     editorRef.current?.setPresets(presets);
   }, [presets]);
-  const project = useProject(projectId).data;
   const setCover = useSetProjectCover(projectId);
   const api = useApi();
   const uploadAssets = useUploadAssets(projectId);
@@ -254,6 +272,7 @@ export function PageCanvas({
       });
       editorRef.current = editor;
       editor.setPresets(presetsRef.current);
+      editor.setProjectInfo(projectInfoRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount();
@@ -835,6 +854,12 @@ export function PageCanvas({
             state.selection?.types.every((type) => type === "frame")
               ? {
                   type: state.selection.frameType ?? "schema",
+                  onAddStamp:
+                    state.selection.canAddStamp && state.selection.ids.length === 1
+                      ? () =>
+                          state.selection &&
+                          editorRef.current?.addStamp(state.selection.ids[0] as string)
+                      : undefined,
                   onAddLegend:
                     state.selection.canAddLegend && state.selection.ids.length === 1
                       ? () =>
@@ -905,6 +930,14 @@ export function PageCanvas({
                   port: state.selection.port,
                   onChange: (patch) => editorRef.current?.setPort(patch),
                   onDelete: () => editorRef.current?.deletePort(),
+                }
+              : undefined
+          }
+          stamp={
+            state.selection?.stamp && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.stamp,
+                  onChange: (patch) => editorRef.current?.setStamp(patch),
                 }
               : undefined
           }

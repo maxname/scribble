@@ -113,6 +113,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
     case "sticker":
       return { points: stickerOutline(node), closed: true };
     case "legend":
+    case "stamp":
       return {
         points: [
           { x: node.x, y: node.y },

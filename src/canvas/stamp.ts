@@ -1,0 +1,109 @@
+// The sheet's stamp (pure, the design's sheet 11): title, project, version,
+// status, date, author, approver and the sheet's number — in the bottom-right
+// corner of a frame (a full table), or as one line for narrow frames and
+// slides. Its fields live in the stamp itself; the title and the project
+// default to the frame's and the project's names, the number is counted
+// across the project's sheets (its top-level frames, page after page).
+
+export const STAMP_STATUSES = ["draft", "review", "approved", "archived"] as const;
+export type StampStatus = (typeof STAMP_STATUSES)[number];
+
+export const STAMP_STATUS_INFO: Record<
+  StampStatus,
+  { name: string; fill: string; text: string; dot: string }
+> = {
+  draft: { name: "Черновик", fill: "#f2efed", text: "#3b3430", dot: "#a8a09b" },
+  review: { name: "На согласовании", fill: "#fcf3d2", text: "#5c4500", dot: "#d2ae3c" },
+  approved: { name: "Согласовано", fill: "#e3f2ea", text: "#14532d", dot: "#2f8f5b" },
+  archived: { name: "В архиве", fill: "#e6eefb", text: "#1e3a6e", dot: "#7fa0da" },
+};
+
+export interface StampFields {
+  // One line instead of the full table.
+  line?: true;
+  title?: string;
+  project?: string;
+  version?: string;
+  status?: StampStatus;
+  // yyyy-mm-dd.
+  date?: string;
+  author?: string;
+  approver?: string;
+}
+
+export const STAMP_TEXT_FIELDS = ["title", "project", "version", "author", "approver"] as const;
+
+const text = (value: unknown, max: number) =>
+  typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+
+export function parseStamp(value: unknown): StampFields {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const fields: StampFields = {};
+  if (raw.line === true) fields.line = true;
+  for (const key of STAMP_TEXT_FIELDS) {
+    const field = text(raw[key], key === "title" ? 160 : 80);
+    if (field) fields[key] = field;
+  }
+  if ((STAMP_STATUSES as readonly unknown[]).includes(raw.status)) {
+    fields.status = raw.status as StampStatus;
+  }
+  if (typeof raw.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)) fields.date = raw.date;
+  return fields;
+}
+
+// «13.10.2026».
+export function stampDate(iso: string | undefined): string {
+  if (!iso) return "";
+  const [year, month, day] = iso.split("-");
+  return `${day}.${month}.${year}`;
+}
+
+export interface SheetNumber {
+  n: number;
+  of: number;
+}
+
+// The number of the sheet a frame is: the frames of earlier pages, then this
+// page's frames in reading order (top to bottom, left to right), out of all
+// of them. `frames`: this page's top-level frames; `before`, `after`: how
+// many sheets the other pages have.
+export function sheetNumber(
+  frameId: string,
+  frames: readonly { id: string; x: number; y: number }[],
+  before: number,
+  after: number,
+): SheetNumber | null {
+  const sorted = [...frames].sort((a, b) => a.y - b.y || a.x - b.x);
+  const index = sorted.findIndex((frame) => frame.id === frameId);
+  if (index === -1) return null;
+  return { n: before + index + 1, of: before + sorted.length + after };
+}
+
+export interface StampValues {
+  title: string;
+  project: string;
+  version: string;
+  status: StampStatus | null;
+  date: string;
+  author: string;
+  approver: string;
+  sheet: SheetNumber | null;
+}
+
+// What the stamp shows: its fields, the frame's and project's names where
+// it has none.
+export function stampValues(
+  fields: StampFields,
+  defaults: { title: string; project: string; sheet: SheetNumber | null },
+): StampValues {
+  return {
+    title: fields.title ?? defaults.title,
+    project: fields.project ?? defaults.project,
+    version: fields.version ?? "",
+    status: fields.status ?? null,
+    date: stampDate(fields.date),
+    author: fields.author ?? "",
+    approver: fields.approver ?? "",
+    sheet: defaults.sheet,
+  };
+}
