@@ -52,7 +52,7 @@ export const FRAME_TYPE_INFO: Record<FrameType, FrameTypeInfo> = {
     hint: "шаги, решения, дорожки",
     tint: { bg: "#fdebdd", fg: "#7c3a0e" },
     icon: "M12 3l5 5-5 5-5-5zM12 13v4M9 17h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1z",
-    ready: false,
+    ready: true,
   },
   er: {
     id: "er",

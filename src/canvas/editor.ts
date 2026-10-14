@@ -91,6 +91,15 @@ import {
   tableHeight,
   tableRelations,
 } from "./er";
+import {
+  decisionLabel,
+  FLOW_INFO,
+  FLOW_KINDS,
+  FLOW_LINK,
+  type FlowKind,
+  flowStyle,
+  isFlowKind,
+} from "./flow";
 import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./frame-types";
 import {
   ancestors,
@@ -335,6 +344,9 @@ export interface Selection {
   // The topmost selected data-model frame, or a table in one: its tables can
   // be laid out by their relations.
   canLayoutTables: boolean;
+  // The topmost selected step of a flowchart: its kind and the lanes of its
+  // frame (the one it is in, by its centre).
+  flowStep: { kind: FlowKind; lanes: string[]; lane: number | null } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -2157,6 +2169,85 @@ export class CanvasEditor {
     updateNode(this.doc, node.id, { callout: next });
   }
 
+  // --- flowcharts ---
+
+  // The top-level frame the sheet type comes from.
+  private lastSheetFrame: string | null = null;
+
+  private flowLanes(frameId: string): (StyledNode & ShapeNode) | null {
+    const inside = descendants(this.tree, [frameId]);
+    const lanes = this.nodes.find((node) => node.type === "lanes" && inside.has(node.id));
+    return lanes?.type === "lanes" ? lanes : null;
+  }
+
+  private flowStepInfo(node: StyledNode): Selection["flowStep"] {
+    if (node.type !== "shape" || !isFlowKind(node.kind)) return null;
+    const frame = ancestors(this.tree, node.id).at(-1);
+    const top = frame ? this.nodes.find((other) => other.id === frame) : undefined;
+    if (top?.type !== "frame" || frameTypeOf(top) !== "flow") return null;
+    const lanes = this.flowLanes(top.id);
+    const settings = lanes?.lanes ?? parseLanes(null);
+    return {
+      kind: node.kind,
+      lanes: lanes ? settings.items.map((lane, i) => lane.title || `Дорожка ${i + 1}`) : [],
+      lane: lanes ? (this.laneMembersOf(lanes).get(node.id) ?? null) : null,
+    };
+  }
+
+  // A step's kind changed: its form, size kept, in the new kind's tone.
+  setFlowKind(kind: FlowKind): void {
+    const node = this.selectedNode();
+    if (node?.type !== "shape" || this.locked) return;
+    this.history?.step();
+    this.doc.transact(() => {
+      writeNodeFields(this.doc, node.id, { type: "shape", kind });
+      updateNodeStyle(this.doc, node.id, flowStyle(kind));
+    });
+  }
+
+  // A step moved into a lane (its centre to the lane's middle across it).
+  moveToLane(index: number): void {
+    const node = this.selectedNode();
+    if (!node || node.type === "line" || this.locked) return;
+    const frame = ancestors(this.tree, node.id).at(-1);
+    const lanes = frame ? this.flowLanes(frame) : null;
+    if (!lanes) return;
+    const settings = lanes.lanes ?? parseLanes(null);
+    const lane = laneBoxes(lanes, settings)[index];
+    if (!lane) return;
+    const box = nodeBounds(node);
+    const dx = settings.vertical ? lane.body.x + lane.body.width / 2 - (box.x + box.width / 2) : 0;
+    const dy = settings.vertical
+      ? 0
+      : lane.body.y + lane.body.height / 2 - (box.y + box.height / 2);
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const moved of this.withContent([node.id])) {
+        updateNode(this.doc, moved.id, withoutIdentity(translateNode(moved, snap(dx), snap(dy))));
+      }
+    });
+  }
+
+  // «Дорожка» on a flowchart: one more lane, or the first lanes across the
+  // frame.
+  addFlowLane(): void {
+    const frameId =
+      (this.selectedIds[0] && ancestors(this.tree, this.selectedIds[0]).at(-1)) ??
+      this.selectedNodes().find((node) => node.type === "frame")?.id ??
+      this.lastSheetFrame;
+    const frame = frameId ? this.nodes.find((node) => node.id === frameId) : undefined;
+    if (frame?.type !== "frame" || this.locked) return;
+    const lanes = this.flowLanes(frame.id);
+    this.tool = "select";
+    if (lanes) {
+      this.selectedIds = [lanes.id];
+      this.addLane();
+      return;
+    }
+    this.selectedIds = [frame.id];
+    this.addLanes();
+  }
+
   // --- data models ---
 
   private selectedRelation: { table: string; column: string } | null = null;
@@ -3593,6 +3684,7 @@ export class CanvasEditor {
                 : null,
             zone: top.type === "zone" ? this.zoneInfo(top) : null,
             table: top.type === "table" ? this.tableInfo(top) : null,
+            flowStep: this.flowStepInfo(top),
             canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
@@ -4155,6 +4247,7 @@ export class CanvasEditor {
     const chain = [first, ...ancestors(this.tree, first)];
     const top = this.nodes.find((node) => node.id === chain.at(-1));
     this.lastSheet = top?.type === "frame" ? frameTypeOf(top) : "schema";
+    this.lastSheetFrame = top?.type === "frame" ? top.id : null;
     return this.lastSheet;
   }
 
@@ -5530,7 +5623,7 @@ export class CanvasEditor {
         y2: end.y,
         startBinding: this.bindingFor(draw.startBinding),
         endBinding: this.bindingFor(draw.endBinding),
-        style,
+        style: this.sheetType() === "flow" ? { ...style, ...FLOW_LINK } : style,
         text: "",
       };
     }
@@ -5576,12 +5669,21 @@ export class CanvasEditor {
       // A click puts the shape at its usual size; a drag draws its box.
       const a = snapPoint(draw.start);
       const b = snapPoint(draw.current);
-      const [width, height] = shapeInfo(this.shapeKind).size;
+      const flow =
+        isFlowKind(this.shapeKind) && this.sheetType() === "flow" ? this.shapeKind : null;
+      const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(this.shapeKind).size;
       const box =
         a.x === b.x && a.y === b.y
           ? { x: a.x, y: a.y, width, height }
           : boxFromDrag(draw.start, draw.current, { square: this.shiftDown });
-      return { id: "draft", type: "shape", kind: this.shapeKind, ...box, style, text: "" };
+      return {
+        id: "draft",
+        type: "shape",
+        kind: this.shapeKind,
+        ...box,
+        style: flow ? { ...style, ...flowStyle(flow) } : style,
+        text: "",
+      };
     }
     return {
       id: "draft",
@@ -6261,6 +6363,22 @@ export class CanvasEditor {
           .find(Boolean);
         if (protocol) drafted.text = protocol;
       }
+      // A decision's ways out are «да», then «нет».
+      const from = drafted.type === "line" ? drafted.startBinding?.nodeId : undefined;
+      const decision = from ? this.nodes.find((node) => node.id === from) : undefined;
+      if (
+        drafted.type === "line" &&
+        !drafted.text &&
+        decision?.type === "shape" &&
+        decision.kind === "decision"
+      ) {
+        const label = decisionLabel(
+          this.nodes.flatMap((node) =>
+            node.type === "line" && node.startBinding?.nodeId === decision.id ? [node.text] : [],
+          ),
+        );
+        if (label) drafted.text = label;
+      }
       // A shape or frame drawn inside a frame goes into it.
       const into =
         drafted.type === "line" || drafted.type === "sticker"
@@ -6279,8 +6397,11 @@ export class CanvasEditor {
         this.selectedIds = [addNode(this.doc, node)];
       });
       this.tool = "select"; // like Figma: back to selection after drawing
-      // A new sticker is written straight away.
-      if (node.type === "sticker") {
+      // A new sticker, or a flowchart's step, is written straight away.
+      if (
+        node.type === "sticker" ||
+        (node.type === "shape" && isFlowKind(node.kind) && this.sheetType() === "flow")
+      ) {
         this.startEditing(this.selectedIds[0] as string);
       }
     }
@@ -6507,7 +6628,17 @@ export class CanvasEditor {
       this.startEditing(single.id);
       return;
     }
-    const key = TOOL_KEYS[event.key.toLowerCase()];
+    const letter = event.key.toLowerCase();
+    // On a flowchart P is a step and D a decision.
+    const flowKey =
+      this.sheetType() === "flow" && !event.repeat
+        ? FLOW_KINDS.find((kind) => FLOW_INFO[kind].key === letter)
+        : undefined;
+    if (flowKey) {
+      this.setTool("shape", flowKey);
+      return;
+    }
+    const key = TOOL_KEYS[letter];
     // On a data model T is the table.
     const tool = key === "triangle" && this.sheetType() === "er" ? "table" : key;
     if (tool && !event.repeat) {

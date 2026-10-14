@@ -99,6 +99,7 @@ import {
 } from "./callout";
 import { DEFAULT_SHOWN, type TableSettings, visibleColumns } from "./er";
 import { FrameTypeIcon } from "./FrameTypeMenu";
+import { FLOW_INFO, FLOW_KINDS, type FlowKind } from "./flow";
 import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
 import type { CanvasNode, Side } from "./geometry";
 import type { LanesSettings } from "./lanes";
@@ -418,6 +419,15 @@ export interface TablePanel {
   onLayout?(): void;
 }
 
+// A flowchart's step (flow.ts): its kind and lane.
+export interface FlowStepPanel {
+  kind: FlowKind;
+  lanes: readonly string[];
+  lane: number | null;
+  onKind(kind: FlowKind): void;
+  onLane(index: number): void;
+}
+
 // Swimlanes (lanes.ts).
 export interface LanesPanel {
   settings: LanesSettings;
@@ -461,6 +471,8 @@ export interface StylePanelProps {
   lanes?: LanesPanel;
   // A table is selected: its sections instead of the style ones.
   table?: TablePanel;
+  // A flowchart's step: its kind and lane, instead of the form.
+  flowStep?: FlowStepPanel;
   // A reference to a block: which, and «Отвязать».
   refBlock?: RefPanel;
   // A line or a block: its step number.
@@ -580,6 +592,7 @@ export function StylePanel({
   zone,
   lanes,
   table,
+  flowStep,
   refBlock,
   sheetLink,
 }: StylePanelProps) {
@@ -765,7 +778,8 @@ export function StylePanel({
           !lanes &&
           !table && (
             <>
-              {form && !group && (
+              {flowStep && <FlowStepSection step={flowStep} disabled={disabled} />}
+              {form && !group && !flowStep && (
                 <div className="px-3 pb-3">
                   <ShapeFormField value={form.value} disabled={disabled} onChange={form.onChange} />
                 </div>
@@ -1873,6 +1887,51 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
         </Section>
       )}
     </>
+  );
+}
+
+function FlowStepSection({ step, disabled }: { step: FlowStepPanel; disabled: boolean }) {
+  return (
+    <Section title="Шаг" aside={FLOW_INFO[step.kind].name}>
+      <div className="grid grid-cols-4 gap-1">
+        {FLOW_KINDS.map((kind) => (
+          <Tooltip key={kind}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={FLOW_INFO[kind].name}
+                  aria-pressed={step.kind === kind}
+                  disabled={disabled}
+                  onClick={() => step.onKind(kind)}
+                  className="flex h-9 items-center justify-center rounded-md border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
+                />
+              }
+            >
+              <ShapeGlyph id={kind} width={30} height={20} />
+            </TooltipTrigger>
+            <TooltipContent>{FLOW_INFO[kind].name}</TooltipContent>
+          </Tooltip>
+        ))}
+      </div>
+      {step.lanes.length > 0 && (
+        <ChoiceSelect
+          label="Дорожка"
+          showLabel
+          items={[
+            ...(step.lane === null ? [{ value: "none", label: "Вне дорожек" }] : []),
+            ...step.lanes.map((title, i) => ({ value: String(i), label: title })),
+          ]}
+          value={step.lane === null ? "none" : String(step.lane)}
+          disabled={disabled}
+          onChange={(value) => value !== "none" && step.onLane(Number(value))}
+        />
+      )}
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Ответственного ставят в «Экземпляры и метки» ниже. Выход из решения подписывается «да»,
+        затем «нет».
+      </span>
+    </Section>
   );
 }
 

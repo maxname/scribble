@@ -3,6 +3,7 @@ import {
   IconArrowForwardUp,
   IconCircle,
   IconFrame,
+  IconLayoutRows,
   IconLine,
   IconLock,
   IconNote,
@@ -69,11 +70,12 @@ import { DeleteUsedDialog } from "./DeleteUsedDialog";
 import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
 import { FrameTypeList } from "./FrameTypeMenu";
+import { FLOW_INFO, FLOW_KINDS, type FlowKind, isFlowKind } from "./flow";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
-import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
+import { SHAPE_DRAG_TYPE, ShapeGlyph } from "./ShapeGlyph";
 import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
 import { type ShapeId, shapeInfo } from "./shapes";
@@ -114,6 +116,9 @@ const ER_TOOLS: typeof TOOLS = [
   { tool: "table", label: "Таблица", shortcut: "T", icon: IconTableColumn },
   ...TOOLS.slice(5),
 ];
+
+// A flowchart's tools: its steps instead of the basic shapes.
+const FLOW_TOOLS: typeof TOOLS = [...TOOLS.slice(0, 2), ...TOOLS.slice(5)];
 
 const ZOOM_STEP = 1.25;
 
@@ -681,15 +686,26 @@ export function PageCanvas({
           <ToggleGroup
             aria-label="Инструменты"
             spacing={0.5}
-            value={[state.tool]}
+            value={[
+              state.sheetType === "flow" && state.tool === "shape" && isFlowKind(state.shapeKind)
+                ? `flow:${state.shapeKind}`
+                : state.tool,
+            ]}
             onValueChange={(value: string[]) => {
-              const tool = value[0] as Tool | undefined;
-              if (tool) {
-                editorRef.current?.setTool(tool);
+              const picked = value[0];
+              if (picked?.startsWith("flow:")) {
+                editorRef.current?.setTool("shape", picked.slice(5) as FlowKind);
+              } else if (picked) {
+                editorRef.current?.setTool(picked as Tool);
               }
             }}
           >
-            {(state.sheetType === "er" ? ER_TOOLS : TOOLS).map(({ tool, label, shortcut, icon }) =>
+            {(state.sheetType === "er"
+              ? ER_TOOLS
+              : state.sheetType === "flow"
+                ? FLOW_TOOLS
+                : TOOLS
+            ).map(({ tool, label, shortcut, icon }) =>
               tool === "frame" ? (
                 // The frame tool asks for the frame's type.
                 <Popover key={tool} open={frameMenu} onOpenChange={setFrameMenu}>
@@ -744,7 +760,46 @@ export function PageCanvas({
                 </Tooltip>
               ),
             )}
+            {state.sheetType === "flow" &&
+              FLOW_KINDS.map((kind) => (
+                <Tooltip key={kind}>
+                  <TooltipTrigger
+                    render={
+                      <ToggleGroupItem
+                        value={`flow:${kind}`}
+                        aria-label={FLOW_INFO[kind].name}
+                        className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
+                        disabled={locked}
+                      />
+                    }
+                  >
+                    <ShapeGlyph id={kind} width={20} height={14} mono />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {FLOW_INFO[kind].name}
+                    {FLOW_INFO[kind].key && <Kbd>{FLOW_INFO[kind].key?.toUpperCase()}</Kbd>}
+                  </TooltipContent>
+                </Tooltip>
+              ))}
           </ToggleGroup>
+          {state.sheetType === "flow" && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Дорожка"
+                    disabled={locked}
+                    onClick={() => editorRef.current?.addFlowLane()}
+                  />
+                }
+              >
+                <Icon icon={IconLayoutRows} />
+              </TooltipTrigger>
+              <TooltipContent side="top">Дорожка</TooltipContent>
+            </Tooltip>
+          )}
           <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
           <ShapeLibraryButton
             open={libraryOpen}
@@ -1001,6 +1056,15 @@ export function PageCanvas({
                   ...state.selection.sheetLink,
                   line: state.selection.types[0] === "line",
                   onChange: (link) => editorRef.current?.setSheetLink(link),
+                }
+              : undefined
+          }
+          flowStep={
+            state.selection?.flowStep && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.flowStep,
+                  onKind: (kind) => editorRef.current?.setFlowKind(kind),
+                  onLane: (index) => editorRef.current?.moveToLane(index),
                 }
               : undefined
           }
