@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addNode, readNodes, updateNode, updateNodeRich, updateNodeText } from "@/canvas/doc";
+import {
+  addNode,
+  readNodes,
+  updateNode,
+  updateNodeRich,
+  updateNodeText,
+  writeNodeFields,
+} from "@/canvas/doc";
 import {
   describeProposal,
   type Proposal,
@@ -295,6 +302,79 @@ describe("rollbackEdits", () => {
     expect(result.left).toEqual(records);
   });
 
+  it("keeps a new block a reference copy refers to since, naming the copy", () => {
+    const doc = new Y.Doc();
+    const { records } = writeEdits(
+      doc,
+      [{ op: "add", key: "s", type: "rect", x: 0, y: 0, width: 96, height: 96, text: "Source" }],
+      { s: "source-id" },
+    );
+    // «Дублировать как ссылку».
+    addNode(
+      doc,
+      { type: "rect", x: 192, y: 0, width: 96, height: 96, ref: "source-id", text: "Source" },
+      "copy",
+    );
+    const result = rollbackEdits(doc, records);
+    expect(byId(doc).has("source-id")).toBe(true);
+    expect(result.conflicts).toEqual([
+      { index: 0, id: "source-id", name: "Source", reason: "used", by: "ссылка «Source»" },
+    ]);
+    expect(result.left).toEqual(records);
+    // Once the copy is made local («Отвязать»), the block goes.
+    writeNodeFields(doc, "copy", { ref: null });
+    expect(rollbackEdits(doc, result.left).reverted).toEqual([0]);
+    expect(byId(doc).has("source-id")).toBe(false);
+  });
+
+  it("keeps a new block or frame a participant or a link to a sheet uses since", () => {
+    const doc = new Y.Doc();
+    const { records } = writeEdits(
+      doc,
+      [
+        { op: "add", key: "b", type: "rect", x: 0, y: 0, width: 96, height: 96, text: "Bank" },
+        { op: "add", key: "f", type: "frame", x: 0, y: 160, width: 400, height: 200, text: "PROD" },
+      ],
+      { b: "bank-id", f: "frame-id" },
+    );
+    addNode(
+      doc,
+      {
+        type: "sequence",
+        x: 600,
+        y: 0,
+        width: 400,
+        height: 300,
+        sequence: {
+          participants: [{ id: "p1", name: "Банк", kind: "service", tone: "blue", ref: "bank-id" }],
+          items: [],
+        },
+      },
+      "seq",
+    );
+    addNode(
+      doc,
+      {
+        type: "rect",
+        x: 600,
+        y: 400,
+        width: 96,
+        height: 96,
+        text: "Кнопка",
+        link: { page: "page-id", frame: "frame-id" },
+      },
+      "button",
+    );
+    const result = rollbackEdits(doc, records);
+    expect(byId(doc).has("bank-id")).toBe(true);
+    expect(byId(doc).has("frame-id")).toBe(true);
+    expect(result.reverted).toEqual([]);
+    expect(result.conflicts).toEqual([
+      { index: 1, id: "frame-id", name: "PROD", reason: "used", by: "ссылка на лист из «Кнопка»" },
+      { index: 0, id: "bank-id", name: "Bank", reason: "used", by: "участник «Банк»" },
+    ]);
+  });
+
   it("keeps a new block changed since", () => {
     const doc = page();
     const { records } = writeEdits(
@@ -373,6 +453,26 @@ describe("rollbackNote", () => {
     ).toBe(
       "Откатил 1 из 4 · «Nginx», «API» не тронул: их изменили после ответа · «БД» оставил: к нему привязали другие элементы",
     );
+    // Who uses it, when something refers to it.
+    expect(
+      rollbackNote({
+        tried: 2,
+        reverted: 0,
+        conflicts: [
+          { name: "Source", reason: "used", by: "ссылка «Source»" },
+          { name: "БД", reason: "used" },
+        ],
+      }),
+    ).toBe(
+      "Откатил 0 из 2 · «Source», «БД» оставил: их используют ссылка «Source» и другие элементы",
+    );
+    expect(
+      rollbackNote({
+        tried: 1,
+        reverted: 0,
+        conflicts: [{ name: "PROD", reason: "used", by: "ссылка на лист из «Кнопка»" }],
+      }),
+    ).toBe("Откатил 0 из 1 · «PROD» оставил: его использует ссылка на лист из «Кнопка»");
   });
 });
 

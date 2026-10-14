@@ -855,7 +855,11 @@ export const useAgent = create<AgentState>()((set, get) => {
             lastRollback: {
               tried: picked.length,
               reverted: result.reverted.length,
-              conflicts: result.conflicts.map(({ name, reason }) => ({ name, reason })),
+              conflicts: result.conflicts.map(({ name, reason, by }) => ({
+                name,
+                reason,
+                ...(by && { by }),
+              })),
             },
           }));
           save(pageId);

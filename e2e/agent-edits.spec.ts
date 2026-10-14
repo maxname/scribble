@@ -234,6 +234,55 @@ test("rolling back leaves a new block something was attached to since, until it 
     .toEqual(["API"]);
 });
 
+test("rolling back leaves a new block a reference copy shows, and names the copy (audit R2-C2)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const agent = await mockAgent();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+
+  const box = { x: 128, y: 128, width: 160, height: 64 };
+  const chat = new AgentWindow(page);
+  await chat.open();
+  agent.reply(
+    agentAnswer({
+      plan: ["Добавлю Redis"],
+      blocks: [[{ op: "add", key: "r", type: "rect", text: "Redis", ...box }]],
+      words: "Добавил Redis.",
+    }),
+  );
+  await chat.ask("Добавь кэш");
+  await expect(chat.text("Готово · 1 правка")).toBeVisible();
+  await expect(canvas.layer("Redis")).toBeVisible();
+
+  // The user duplicates it as a reference (right-click → «Дублировать как ссылку»).
+  const centre = await canvas.world({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  await page.mouse.click(centre.x, centre.y, { button: "right" });
+  await page.getByRole("menuitem", { name: "Дублировать как ссылку" }).click();
+  await expect(canvas.layer("Redis")).toHaveCount(2);
+  await expect
+    .poll(
+      async () =>
+        (await api.storedNodes(project.id, project.pageId)).filter((node) => node.ref).length,
+      STORED,
+    )
+    .toBe(1);
+
+  // «Откатить всё» leaves Redis (the copy shows it) and says what uses it.
+  await chat.button("Откатить всё").click();
+  await expect(
+    chat.text("Откатил 0 из 1 · «Redis» оставил: его использует ссылка «Redis»"),
+  ).toBeVisible();
+  await expect(canvas.layer("Redis")).toHaveCount(2);
+  await expect
+    .poll(async () => texts(await api.storedNodes(project.id, project.pageId)), STORED)
+    .toEqual(["Redis", "Redis"]);
+});
+
 test("rolling an answer back keeps what the user changed since, and ⌘Z brings the answer back", async ({
   page,
   api,
