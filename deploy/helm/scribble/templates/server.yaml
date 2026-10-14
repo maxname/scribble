@@ -44,6 +44,10 @@ spec:
             - { name: CORS_ORIGINS, value: {{ trimSuffix "/" .Values.publicUrl | quote }} }
             - { name: OIDC_ISSUER, value: {{ .Values.oidc.issuer | quote }} }
             - { name: OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }} }
+            {{- with .Values.server.workers }}
+            - { name: WORKER_HEAP_MB, value: {{ .heapMb | int64 | quote }} }
+            - { name: MAX_CONCURRENT_PROJECT_FILES, value: {{ .maxConcurrent | int64 | quote }} }
+            {{- end }}
             {{- if .Values.postgresql.enabled }}
             - { name: POSTGRES_HOST, value: {{ include "scribble.postgresql.fullname" . | quote }} }
             - { name: POSTGRES_PORT, value: "5432" }

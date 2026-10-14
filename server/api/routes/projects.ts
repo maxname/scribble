@@ -5,9 +5,9 @@ import { MAX_PROJECT_FILE_BYTES, projectFileName } from "../../../shared/project
 import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
 import { StoreError } from "../../db/errors.ts";
 import { ImportCancelled } from "../../db/import.ts";
-import { claimExportSlot, packProjectFile } from "../../export.ts";
-import { claimImportSlot, unpackProjectFile } from "../../import.ts";
-import { WorkerLimitError } from "../../worker.ts";
+import { packProjectFile } from "../../export.ts";
+import { unpackProjectFile } from "../../import.ts";
+import { DEFAULT_WORKERS, slots, type WorkerConfig, WorkerLimitError } from "../../worker.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
 import { HttpError, notFound } from "../errors.ts";
 import { parseInput } from "../validate.ts";
@@ -21,7 +21,14 @@ function queryId(value: string): string {
   return result.data;
 }
 
-export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: RouteDeps) {
+export function registerProjectRoutes(
+  app: Hono<Env>,
+  { store, notifier, workers = DEFAULT_WORKERS }: RouteDeps & { workers?: WorkerConfig },
+) {
+  // Imports and exports of project files share the process's memory: only
+  // so many of them, whichever they are, run at once (server/worker.ts).
+  const claimWorker = slots(workers.maxConcurrent);
+
   app.get("/api/me", (c) => c.json(c.get("user")));
 
   app.get("/api/projects", async (c) => c.json(await store.listProjects(c.get("user").id)));
@@ -65,8 +72,8 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
   // main thread and within bounds (a broken one is a plain 400, one that
   // unpacks too big a 413); then the import runs in one transaction and the
   // response streams its progress as NDJSON lines, ending with the project
-  // or an error. Closing the request cancels and rolls back. Only a couple
-  // of imports run at once per process; the next one gets a 429.
+  // or an error. Closing the request cancels and rolls back. Only so many
+  // imports and exports run at once per process; the next one gets a 429.
   app.post(
     "/api/projects/import",
     bodyLimit({
@@ -77,13 +84,19 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
     }),
     async (c) => {
       const user = c.get("user");
-      const release = claimImportSlot();
+      const release = claimWorker();
       if (!release) {
-        throw new HttpError(429, "busy", "too many project imports at once, try again later");
+        throw new HttpError(
+          429,
+          "busy",
+          "too many project imports and exports at once, try again later",
+        );
       }
       let streaming = false;
       try {
-        const file = await unpackProjectFile(new Uint8Array(await c.req.arrayBuffer()));
+        const file = await unpackProjectFile(new Uint8Array(await c.req.arrayBuffer()), {
+          heapMb: workers.heapMb,
+        });
         const name = parseInput(nameBodySchema, {
           name: c.req.query("name") ?? file.manifest.project.name,
         }).name;
@@ -132,16 +145,20 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
 
   // The .scribble file. ?page=<id> exports one page; ?icons=0 / ?styles=0
   // leave the icons / project styles out. The file is built off the main
-  // thread, within bounds (past them a 503); only a couple of exports run at
-  // once per process, the next one gets a 429.
+  // thread, within bounds (past them a 503); only so many imports and
+  // exports run at once per process, the next one gets a 429.
   app.get("/api/projects/:pid/export", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "project:export");
     const page = c.req.query("page");
     const pageId = page === undefined ? undefined : queryId(page);
-    const release = claimExportSlot();
+    const release = claimWorker();
     if (!release) {
-      throw new HttpError(429, "busy", "too many project exports at once, try again later");
+      throw new HttpError(
+        429,
+        "busy",
+        "too many project imports and exports at once, try again later",
+      );
     }
     try {
       const data = await store.loadExport(projectId, {
@@ -153,14 +170,16 @@ export function registerProjectRoutes(app: Hono<Env>, { store, notifier }: Route
         throw notFound(page === undefined ? "project" : "page");
       }
       const name = projectFileName(data.name);
-      const file = await packProjectFile(data).catch((error: unknown) => {
-        if (!(error instanceof WorkerLimitError)) throw error;
-        throw new HttpError(
-          503,
-          "export_too_large",
-          `the project file took too much ${error.limit} to build`,
-        );
-      });
+      const file = await packProjectFile(data, { heapMb: workers.heapMb }).catch(
+        (error: unknown) => {
+          if (!(error instanceof WorkerLimitError)) throw error;
+          throw new HttpError(
+            503,
+            "export_too_large",
+            `the project file took too much ${error.limit} to build`,
+          );
+        },
+      );
       return c.body(file as Uint8Array<ArrayBuffer>, 200, {
         "content-type": "application/zip",
         "content-disposition": `attachment; filename="project.scribble"; filename*=UTF-8''${encodeURIComponent(name)}`,

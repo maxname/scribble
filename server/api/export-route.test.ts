@@ -1,7 +1,8 @@
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
-import type { StoredExport } from "../export.ts";
+import { buildProjectFile, type StoredExport } from "../export.ts";
 import { nodesState } from "../page-doc.ts";
+import type { WorkerConfig } from "../worker.ts";
 import { createApp } from "./app.ts";
 import type { ApiStore } from "./store.ts";
 
@@ -21,23 +22,37 @@ const stored = (): StoredExport => ({
   colors: [],
 });
 
-function setup(loadExport: ApiStore["loadExport"]) {
+function setup(
+  loadExport: ApiStore["loadExport"],
+  workers?: WorkerConfig,
+  importProject: ApiStore["importProject"] = async () => {
+    throw new Error("not expected");
+  },
+) {
   const store = {
     upsertUser: async () => {},
     getProjectRole: async () => "viewer",
     loadExport: vi.fn(loadExport),
+    importProject,
   } as unknown as ApiStore & { loadExport: ReturnType<typeof vi.fn> };
   const app = createApp({
     verifyToken: async () => ({ id: "alice", name: "alice", email: "alice@scribble.test" }),
     store,
     notifier: { closeDocuments: vi.fn() },
     corsOrigins: [],
+    ...(workers && { workers }),
   });
   const get = (query = "") =>
     app.request(`/api/projects/${PID}/export${query}`, {
       headers: { Authorization: "Bearer good" },
     });
-  return { get, store };
+  const post = (body: Uint8Array) =>
+    app.request("/api/projects/import", {
+      method: "POST",
+      headers: { Authorization: "Bearer good", "Content-Type": "application/zip" },
+      body: body as Uint8Array<ArrayBuffer>,
+    });
+  return { get, post, store };
 }
 
 async function errorOf(response: Response) {
@@ -65,15 +80,19 @@ describe("GET /api/projects/:pid/export", () => {
     });
   });
 
-  it("runs two exports at a time and turns the next one away", async () => {
+  it("runs as many exports at a time as configured and turns the next one away", async () => {
     let finish = () => {};
     const held = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    const { get, store } = setup(async () => {
-      await held;
-      return stored();
-    });
+    let found = true;
+    const { get, store } = setup(
+      async () => {
+        await held;
+        return found ? stored() : null;
+      },
+      { heapMb: 256, maxConcurrent: 2 },
+    );
     const first = get();
     const second = get();
     await vi.waitFor(() => expect(store.loadExport).toHaveBeenCalledTimes(2));
@@ -87,10 +106,48 @@ describe("GET /api/projects/:pid/export", () => {
     expect((await first).status).toBe(200);
     expect((await second).status).toBe(200);
     // Finished ones, and ones that found nothing, leave their place free.
-    const { get: missing } = setup(async () => null);
-    expect((await missing()).status).toBe(404);
-    expect((await missing()).status).toBe(404);
-    const next = await get();
-    expect(next.status).toBe(200);
+    found = false;
+    expect((await get()).status).toBe(404);
+    expect((await get()).status).toBe(404);
+    found = true;
+    expect((await get()).status).toBe(200);
   });
+
+  it("shares one place with imports by default", async () => {
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { get, post, store } = setup(async () => {
+      await held;
+      return stored();
+    });
+    const first = get();
+    await vi.waitFor(() => expect(store.loadExport).toHaveBeenCalledTimes(1));
+    // Neither another export nor an import while it runs.
+    expect(await errorOf(await get())).toBe("busy");
+    const file = buildProjectFile({ ...stored(), pages: [{ name: "P", nodes: [] }] });
+    const refused = await post(file);
+    expect(refused.status).toBe(429);
+    expect(await errorOf(refused)).toBe("busy");
+    finish();
+    expect((await first).status).toBe(200);
+    expect((await get()).status).toBe(200);
+  });
+
+  it("builds the file in a worker with the configured heap, a project that needs more is too large", async () => {
+    // ~10 MB of nodes do not fit in a 16 MB heap.
+    const nodes = Array.from({ length: 20_000 }, (_, i) => ({
+      id: `n${i}`,
+      type: "rect",
+      text: "x".repeat(500),
+    }));
+    const { get } = setup(
+      async () => ({ ...stored(), pages: [{ name: "P", state: nodesState(nodes) }] }),
+      { heapMb: 16, maxConcurrent: 1 },
+    );
+    const response = await get();
+    expect(response.status).toBe(503);
+    expect(await errorOf(response)).toBe("export_too_large");
+  }, 60_000);
 });

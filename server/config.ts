@@ -1,5 +1,6 @@
 import { type AgentLimits, DEFAULT_AGENT_LIMITS } from "./agent/limits.ts";
 import { MAX_OUTPUT_TOKENS } from "./agent/llm.ts";
+import { DEFAULT_WORKERS, type WorkerConfig } from "./worker.ts";
 
 export interface ServerConfig {
   host: string;
@@ -10,6 +11,8 @@ export interface ServerConfig {
   api: { host: string; port: number; corsOrigins: string[] };
   // The editor's agent, off (null) until the administrator gives it a key.
   agent: AgentConfig | null;
+  // Project file imports and exports: each worker's heap, how many at once.
+  workers: WorkerConfig;
 }
 
 export const AGENT_PROVIDERS = ["anthropic", "openai"] as const;
@@ -52,6 +55,24 @@ function parseCount(value: string | undefined, fallback: number, name: string): 
   const count = Number(text);
   if (!/^\d+$/.test(text) || !Number.isSafeInteger(count)) {
     throw new Error(`${name} must be a whole number ≥ 0 (0: no limit), got "${value}"`);
+  }
+  return count;
+}
+
+// A whole number ≥ `min`.
+function parseAtLeast(
+  value: string | undefined,
+  fallback: number,
+  name: string,
+  min: number,
+): number {
+  const text = value?.trim();
+  if (!text) {
+    return fallback;
+  }
+  const count = Number(text);
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(count) || count < min) {
+    throw new Error(`${name} must be a whole number of at least ${min}, got "${value}"`);
   }
   return count;
 }
@@ -131,6 +152,30 @@ function parseDailyTokens(value: string | undefined): number {
   return tokens;
 }
 
+// Far smaller worker heaps may abort the whole process, not just the worker,
+// when a big page meets the limit.
+export const MIN_WORKER_HEAP_MB = 128;
+
+// WORKER_HEAP_MB: each project file import or export worker's JS heap;
+// MAX_CONCURRENT_PROJECT_FILES: imports and exports at once per process
+// (they share its memory). Sized in server/worker.ts (DEFAULT_WORKERS).
+function loadWorkers(env: Env): WorkerConfig {
+  return {
+    heapMb: parseAtLeast(
+      env.WORKER_HEAP_MB,
+      DEFAULT_WORKERS.heapMb,
+      "WORKER_HEAP_MB",
+      MIN_WORKER_HEAP_MB,
+    ),
+    maxConcurrent: parseAtLeast(
+      env.MAX_CONCURRENT_PROJECT_FILES,
+      DEFAULT_WORKERS.maxConcurrent,
+      "MAX_CONCURRENT_PROJECT_FILES",
+      1,
+    ),
+  };
+}
+
 // Defaults match docker-compose.yml, so `pnpm dev:server` works out of the box.
 export function loadConfig(env: Env): ServerConfig {
   const pgUser = encodeURIComponent(env.POSTGRES_USER ?? "scribble");
@@ -159,5 +204,6 @@ export function loadConfig(env: Env): ServerConfig {
       corsOrigins: parseList(env.CORS_ORIGINS, ["http://localhost:5173", "http://127.0.0.1:5173"]),
     },
     agent: loadAgent(env),
+    workers: loadWorkers(env),
   };
 }

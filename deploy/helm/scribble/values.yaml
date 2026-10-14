@@ -32,6 +32,19 @@ server:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 768Mi }
+  # Project file imports and exports run in worker threads beside the
+  # server. At the file bounds (32 MB pages) one takes up to ~650 MB of the
+  # pod's memory: its heap plus the bytes it reads and writes, which live
+  # outside the heap. The defaults fit `limits.memory` above (one at a
+  # time); give the pod ~700 Mi more for each extra one.
+  workers:
+    # Each worker's JS heap: 256 MB builds any page and reads up to four
+    # full ones (128 MB of pages); bigger imports are refused as too large,
+    # bigger exports as too large to build (export them by page). At least 128.
+    heapMb: 256
+    # Imports and exports at once per server pod, together; the next one is
+    # asked to try again in a minute.
+    maxConcurrent: 1
   # Extra environment variables (name/value pairs or valueFrom).
   extraEnv: []
   podAnnotations: {}
