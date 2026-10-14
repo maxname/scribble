@@ -266,6 +266,23 @@ describe("answers' edits", () => {
     expect(readNodes(doc).map((node) => node.text)).toEqual(["A"]);
   });
 
+  it("counts a block of invalid edits only as skipped, nothing applied", async () => {
+    const pageId = "invalid-page";
+    const doc = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(doc));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
+    send('<edits>[{"op":"add","key":"a","type":"rect","text":"Кэш"}]</edits>');
+    await end();
+    unmount();
+    const answer = lastAnswer(pageId);
+    expect(answer?.proposal).toMatchObject({ edits: [], skipped: 1 });
+    expect(answer?.decision).toBe("dropped");
+    expect(readNodes(doc)).toEqual([]);
+  });
+
   it("rolls back what nobody changed since and tells what it left", async () => {
     const pageId = "rollback-page";
     const doc = new Y.Doc();

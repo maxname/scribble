@@ -706,10 +706,11 @@ export const useAgent = create<AgentState>()((set, get) => {
       const update = () =>
         patch(pageId, answer.id, () => ({
           proposal: { edits: [...edits], ids: { ...ids }, skipped },
+          // Nothing written (only invalid edits so far): not applied.
           decision:
-            unwritten.length === 0
+            edits.length > 0 && unwritten.length === 0
               ? "applied"
-              : unwritten.length < edits.length
+              : unwritten.length > 0 && unwritten.length < edits.length
                 ? "partial"
                 : "dropped",
           ...(unwritten.length > 0 &&
@@ -760,7 +761,11 @@ export const useAgent = create<AgentState>()((set, get) => {
           const block = blocks[read];
           if (!block?.edits) return;
           skipped += block.skipped;
-          if (block.edits.length === 0) continue;
+          if (block.edits.length === 0) {
+            // A block of invalid edits only: the card still says so.
+            if (block.skipped > 0) update();
+            continue;
+          }
           for (const edit of block.edits) {
             if ((edit.op === "add" || edit.op === "connect") && edit.key && !ids[edit.key]) {
               ids[edit.key] = crypto.randomUUID();

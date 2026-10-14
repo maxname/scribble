@@ -186,7 +186,7 @@ export function ResultCard({
             Откатил(а) {message.rollback.by} в {time.format(new Date(message.rollback.at))}
           </div>
         )}
-        {canEdit && !message.streaming && (
+        {canEdit && !message.streaming && count > 0 && (
           <div className="mt-1 flex justify-end gap-1.5 border-t px-0.5 pt-1.5">
             {live && message.touched && message.touched.length > 0 && (
               <Button variant="ghost" onClick={() => show(pageId, message.id)}>

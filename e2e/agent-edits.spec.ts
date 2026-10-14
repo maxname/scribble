@@ -381,17 +381,9 @@ test("a block added and renamed in one edits block is stored renamed; edits on m
     .toEqual(["Кэш"]);
 });
 
-// BUG (C4, honest counts): edits that fail validation are counted as skipped
-// only when their block has a valid edit too. A block whose every edit is
-// invalid (here an `add` without its box; a block that is not JSON is the
-// same) is dropped silently: `readClosedBlocks` in src/agent/agent-store.ts
-// adds `block.skipped` to its count and `continue`s past the empty block, and
-// the proposal (with that count) is only made when a block is written. The
-// answer then reads «Добавил кэш.» with no card, no «Пропущено правок: 1» and
-// no «Только анализ, схему не менял» (the plan hides it), though nothing was
-// applied. A skip for a missing element in the same position is counted
-// (the test above).
-test.fixme("a block whose only edit is invalid is counted as skipped", async ({
+// A block whose every edit is invalid (here an `add` without its box) still
+// gets its card: nothing applied, the skipped edit counted.
+test("a block whose only edit is invalid is counted as skipped", async ({
   page,
   createProject,
   mockAgent,
@@ -411,6 +403,7 @@ test.fixme("a block whose only edit is invalid is counted as skipped", async ({
   await chat.ask("Добавь кэш");
   await expect(chat.text("Добавил кэш.")).toBeVisible();
   await expect(chat.text("Пропущено правок: 1")).toBeVisible();
+  await expect(chat.text("Не применялось")).toBeVisible();
   await expect(canvas.emptyNote).toBeVisible();
 });
 
