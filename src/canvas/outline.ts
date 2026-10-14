@@ -120,6 +120,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
     case "stamp":
     case "steps":
     case "callout":
+    case "sequence":
       return {
         points: [
           { x: node.x, y: node.y },

@@ -23,6 +23,7 @@ import { parseLegend } from "./legend";
 import { MAX_BENDS } from "./polyline";
 import { parseRef } from "./refs";
 import { parseRich, type RichParagraph } from "./rich-text";
+import { parseSequence } from "./sequence";
 import { isShapeKind, type ShapeKind } from "./shapes";
 import { parseLineSheetLink, parseSheetLink } from "./sheet-links";
 import { parseStamp } from "./stamp";
@@ -233,7 +234,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "callout" ||
     type === "zone" ||
     type === "lanes" ||
-    type === "table"
+    type === "table" ||
+    type === "sequence"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -265,7 +267,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       type === "callout" ||
       type === "zone" ||
       type === "lanes" ||
-      type === "table"
+      type === "table" ||
+      type === "sequence"
     ) {
       return {
         id,
@@ -281,6 +284,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "zone" && { zone: parseZone(get("zone")) }),
         ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
         ...(type === "table" && { table: parseTable(get("table")) }),
+        ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

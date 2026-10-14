@@ -1,17 +1,21 @@
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
+  IconArrowRight,
+  IconBracketsContain,
   IconCircle,
   IconFrame,
   IconLayoutRows,
   IconLine,
   IconLock,
   IconNote,
+  IconNotes,
   IconPhotoDown,
   IconPointer,
   IconSquare,
   IconTableColumn,
   IconTriangle,
+  IconUserPlus,
   IconZoomIn,
   IconZoomOut,
 } from "@tabler/icons-react";
@@ -75,6 +79,7 @@ import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
+import { SequenceText } from "./SequenceText";
 import { SHAPE_DRAG_TYPE, ShapeGlyph } from "./ShapeGlyph";
 import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
@@ -116,6 +121,24 @@ const ER_TOOLS: typeof TOOLS = [
   { tool: "table", label: "Таблица", shortcut: "T", icon: IconTableColumn },
   ...TOOLS.slice(5),
 ];
+
+// A sequence diagram's tools: actions on the diagram of the sheet.
+const SEQUENCE_ACTIONS = [
+  { key: "P", label: "Участник", icon: IconUserPlus, run: (e: CanvasEditor) => e.addParticipant() },
+  {
+    key: "M",
+    label: "Сообщение",
+    icon: IconArrowRight,
+    run: (e: CanvasEditor) => e.addSeqMessage(),
+  },
+  {
+    key: "G",
+    label: "Фрагмент",
+    icon: IconBracketsContain,
+    run: (e: CanvasEditor) => e.wrapSeq("alt"),
+  },
+  { key: "N", label: "Заметка", icon: IconNotes, run: (e: CanvasEditor) => e.addSeqNote() },
+] as const;
 
 // A flowchart's tools: its steps instead of the basic shapes.
 const FLOW_TOOLS: typeof TOOLS = [...TOOLS.slice(0, 2), ...TOOLS.slice(5)];
@@ -245,6 +268,8 @@ export function PageCanvas({
   };
   const initial = useRef({ locked, dark, defaultStyle });
   initial.current = { locked, dark, defaultStyle };
+  // The scenario's text beside a selected sequence diagram.
+  const [sequenceText, setSequenceText] = useState(false);
   const [state, setState] = useState<EditorState>({
     tool: "select",
     shapeKind: "database",
@@ -581,6 +606,29 @@ export function PageCanvas({
           />
         </ContextMenu>
 
+        {sequenceText && state.selection?.sequence && state.selection.ids.length === 1 && (
+          <SequenceText
+            key={state.selection.ids[0]}
+            text={state.selection.sequence.text}
+            lines={state.selection.sequence.lines}
+            picked={
+              state.selection.sequence.item?.id ?? state.selection.sequence.participant?.id ?? null
+            }
+            readOnly={locked}
+            onChange={(text) => editorRef.current?.setSequenceText(text) ?? []}
+            onImport={(text) => editorRef.current?.importPlantUml(text) ?? []}
+            onPick={(id) => {
+              const sequence = state.selection?.sequence;
+              if (!id || !sequence) return;
+              editorRef.current?.selectSeq(
+                sequence.settings.participants.some((p) => p.id === id)
+                  ? { participant: id }
+                  : { item: id },
+              );
+            }}
+            onClose={() => setSequenceText(false)}
+          />
+        )}
         {state.deleteUsed && (
           <DeleteUsedDialog
             ask={state.deleteUsed}
@@ -702,7 +750,7 @@ export function PageCanvas({
           >
             {(state.sheetType === "er"
               ? ER_TOOLS
-              : state.sheetType === "flow"
+              : state.sheetType === "flow" || state.sheetType === "sequence"
                 ? FLOW_TOOLS
                 : TOOLS
             ).map(({ tool, label, shortcut, icon }) =>
@@ -782,6 +830,27 @@ export function PageCanvas({
                 </Tooltip>
               ))}
           </ToggleGroup>
+          {state.sheetType === "sequence" &&
+            SEQUENCE_ACTIONS.map((action) => (
+              <Tooltip key={action.key}>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={action.label}
+                      disabled={locked}
+                      onClick={() => editorRef.current && action.run(editorRef.current)}
+                    />
+                  }
+                >
+                  <Icon icon={action.icon} />
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {action.label} <Kbd>{action.key}</Kbd>
+                </TooltipContent>
+              </Tooltip>
+            ))}
           {state.sheetType === "flow" && (
             <Tooltip>
               <TooltipTrigger
@@ -1065,6 +1134,31 @@ export function PageCanvas({
                   ...state.selection.flowStep,
                   onKind: (kind) => editorRef.current?.setFlowKind(kind),
                   onLane: (index) => editorRef.current?.moveToLane(index),
+                }
+              : undefined
+          }
+          sequence={
+            state.selection?.sequence && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.sequence,
+                  textOpen: sequenceText,
+                  onText: setSequenceText,
+                  onPick: (pick) => editorRef.current?.selectSeq(pick),
+                  onAddParticipant: () => editorRef.current?.addParticipant(),
+                  onAddMessage: () => editorRef.current?.addSeqMessage(),
+                  onAddNote: () => editorRef.current?.addSeqNote(),
+                  onAddDivider: () => editorRef.current?.addSeqDivider(),
+                  onWrap: (op) => editorRef.current?.wrapSeq(op),
+                  onAddElse: () => editorRef.current?.addSeqElse(),
+                  onItem: (id, patch) => editorRef.current?.setSeqItem(id, patch),
+                  onParticipant: (id, patch) => editorRef.current?.setParticipant(id, patch),
+                  onMove: (id, by) => editorRef.current?.moveSeq(id, by),
+                  onRemove: (id) => editorRef.current?.removeSeq(id),
+                  onNumbered: (numbered) => editorRef.current?.setSeqNumbered(numbered),
+                  onShowBlock: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
                 }
               : undefined
           }

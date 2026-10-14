@@ -23,6 +23,7 @@ export function textBox(node: ShapeNode): Box {
     case "stamp":
     case "steps":
     case "table":
+    case "sequence":
       // Drawn from their rows and fields, no label of their own.
       return node;
     case "rect":

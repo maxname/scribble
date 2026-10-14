@@ -61,7 +61,9 @@ export interface Referrer {
   id: string;
   // The block (or sheet) it refers to.
   target: string;
-  kind: "ref" | "sheet";
+  kind: "ref" | "sheet" | "participant";
+  // A sequence diagram's participant standing for the block.
+  participant?: string;
   // The outermost frame holding it (the sheet), if any.
   frame: string | null;
   name: string;
@@ -95,6 +97,20 @@ export function referrersOf(
         name: firstLine(node.text),
       });
     }
+    if (node.type === "sequence") {
+      for (const participant of node.sequence?.participants ?? []) {
+        if (participant.ref && targets.has(participant.ref)) {
+          result.push({
+            id: node.id,
+            target: participant.ref,
+            kind: "participant",
+            participant: participant.id,
+            frame: sheet(node.id),
+            name: participant.name,
+          });
+        }
+      }
+    }
     const link = node.link;
     if (link && targets.has(link.frame) && (pageId === null || link.page === pageId)) {
       result.push({
@@ -112,10 +128,12 @@ export function referrersOf(
 // «Оплата заказа · ссылка «Airflow»», «Лист 2 · переход на лист».
 export function referrerLabel(referrer: Referrer, line: boolean): string {
   const what =
-    referrer.kind === "ref"
-      ? `ссылка «${referrer.name || "блок"}»`
-      : line
-        ? "переход на лист"
-        : `ссылка на лист${referrer.name ? ` из «${referrer.name}»` : ""}`;
+    referrer.kind === "participant"
+      ? `участник «${referrer.name}»`
+      : referrer.kind === "ref"
+        ? `ссылка «${referrer.name || "блок"}»`
+        : line
+          ? "переход на лист"
+          : `ссылка на лист${referrer.name ? ` из «${referrer.name}»` : ""}`;
   return referrer.frame ? `${referrer.frame} · ${what}` : what;
 }

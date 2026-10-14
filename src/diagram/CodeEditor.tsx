@@ -8,10 +8,10 @@ const RULES: Record<Exclude<DiagramFormat, "drawio">, [RegExp, string][]> = {
   mermaid: [
     [/%%.*$/, "text-muted-foreground italic"],
     [
-      /\b(flowchart|graph|subgraph|end|classDef|class|style|direction|linkStyle)\b|\b(TB|TD|BT|LR|RL)\b/,
+      /\b(flowchart|graph|subgraph|end|classDef|class|style|direction|linkStyle|sequenceDiagram|participant|actor|as|autonumber|Note|over|alt|else|opt|loop|par|and)\b|\b(TB|TD|BT|LR|RL)\b/,
       "font-medium text-primary",
     ],
-    [/<?(?:--|==|-\.)[-=.]*[>ox]?|\|[^|]*\|/, "font-medium text-primary"],
+    [/-+>>|-+\)|<?(?:--|==|-\.)[-=.]*[>ox]?|\|[^|]*\|/, "font-medium text-primary"],
     [/\[\(|\)\]|\(\(|\)\)|\{\{|\}\}|\(\[|\]\)|\[\[|\]\]|[[\](){}]/, "text-muted-foreground"],
     [/"[^"]*"/, "text-[#1e3a6e]"],
   ],
@@ -64,12 +64,19 @@ export function CodeEditor({
   onChange,
   format,
   errorLines,
+  activeLine,
+  onCaretLine,
 }: {
   value: string;
   onChange(value: string): void;
   format: Exclude<DiagramFormat, "drawio">;
   errorLines: ReadonlySet<number>;
+  // A line to tint (what is picked on the canvas), and where the caret goes.
+  activeLine?: number;
+  onCaretLine?(line: number): void;
 }) {
+  const caret = (area: HTMLTextAreaElement) =>
+    onCaretLine?.(area.value.slice(0, area.selectionStart).split("\n").length);
   const shown = useRef<HTMLDivElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
   const lines = value.split("\n");
@@ -105,6 +112,7 @@ export function CodeEditor({
               key={i}
               className={cn(
                 "px-3",
+                activeLine === i + 1 && "bg-primary/10",
                 errorLines.has(i + 1) &&
                   "bg-destructive/8 underline decoration-destructive decoration-wavy",
               )}
@@ -119,6 +127,8 @@ export function CodeEditor({
           spellCheck={false}
           wrap="off"
           onChange={(event) => onChange(event.target.value)}
+          onClick={(event) => caret(event.currentTarget)}
+          onKeyUp={(event) => caret(event.currentTarget)}
           onScroll={(event) => {
             const { scrollTop, scrollLeft } = event.currentTarget;
             if (shown.current) {

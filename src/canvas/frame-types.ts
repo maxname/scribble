@@ -36,7 +36,7 @@ export const FRAME_TYPE_INFO: Record<FrameType, FrameTypeInfo> = {
     hint: "участники и сообщения по порядку",
     tint: { bg: "#eee7fb", fg: "#4c1d95" },
     icon: "M4 3h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM16 3h4a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 7v14M18 7v14M6 12h10.5M15 10.5l2 1.5-2 1.5",
-    ready: false,
+    ready: true,
   },
   mindmap: {
     id: "mindmap",

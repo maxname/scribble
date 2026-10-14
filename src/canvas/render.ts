@@ -68,6 +68,7 @@ import {
   TABLE_RADIUS,
   ZONE_RADIUS,
 } from "./outline";
+import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
   CODE_SCALE,
   layoutRich,
@@ -75,6 +76,7 @@ import {
   type RichParagraph,
   richFromPlain,
 } from "./rich-text";
+import { layoutSequence, parseSequence } from "./sequence";
 import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
 import { jumpDirection } from "./sheet-links";
 import { STAMP_STATUS_INFO, type StampStatus, type StampValues } from "./stamp";
@@ -161,6 +163,9 @@ export interface DrawOptions {
   // Tables: the relations from their foreign keys, and the columns to
   // highlight (a selected relation's two ends).
   table?: { relations: readonly Relation[]; highlight: readonly string[] };
+  // Sequence diagrams: participants' names from their blocks, and what is
+  // picked in it.
+  sequence?: { names: Readonly<Record<string, string>>; selection: SequenceSelection | null };
   // Swimlanes: the lane picked on the canvas (a violet frame and its
   // height handle).
   lanes?: { selected: number | null };
@@ -375,6 +380,7 @@ export class NodeView {
     const locks = options.locks ?? null;
     const selectedLane = options.lanes?.selected ?? null;
     const tableExtras = options.table ?? null;
+    const sequenceExtras = options.sequence ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -392,6 +398,7 @@ export class NodeView {
       locks,
       selectedLane,
       tableExtras,
+      sequenceExtras,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -409,6 +416,23 @@ export class NodeView {
       this.drawZoneTag(node, textResolution);
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
+      if (node.type === "sequence") {
+        const settings = node.sequence ?? parseSequence(null);
+        const names = sequenceExtras?.names ?? {};
+        const named = {
+          ...settings,
+          participants: settings.participants.map((p) =>
+            names[p.id] ? { ...p, name: names[p.id] as string } : p,
+          ),
+        };
+        drawSequence(
+          this.decor,
+          layoutSequence(named, node),
+          textResolution,
+          sequenceExtras?.selection ?? null,
+          fillGradient,
+        );
+      }
       this.drawLocks(node, textResolution, locks);
     }
     this.drawIcons(node, image);
@@ -503,7 +527,8 @@ export class NodeView {
       node.type === "frame" ||
       node.type === "zone" ||
       node.type === "lanes" ||
-      node.type === "table"
+      node.type === "table" ||
+      node.type === "sequence"
     ) {
       this.label.visible = false;
       return;
@@ -764,7 +789,12 @@ export class NodeView {
       this.drawTableBox(node);
       return;
     }
-    if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
+    if (
+      node.type === "legend" ||
+      node.type === "stamp" ||
+      node.type === "steps" ||
+      node.type === "sequence"
+    ) {
       for (const graphics of [
         this.shadow,
         this.fill,

@@ -204,6 +204,35 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
+import {
+  type FragmentOp,
+  insertIndex,
+  itemSpan,
+  layoutSequence,
+  lifelineAt,
+  MAX_PARTICIPANTS,
+  type MessageKind,
+  moveItem,
+  nextTone,
+  type Participant,
+  type ParticipantKind,
+  parseSequence,
+  removeItem,
+  removeParticipant,
+  type SeqItem,
+  type SeqTone,
+  type SequenceLayout,
+  type SequenceSettings,
+  sequenceHit,
+  wrapItem,
+} from "./sequence";
+import {
+  aliases,
+  parseMermaidSequence,
+  plantUmlToMermaid,
+  type TextError,
+  toMermaid,
+} from "./sequence-text";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import {
@@ -347,6 +376,17 @@ export interface Selection {
   // The topmost selected step of a flowchart: its kind and the lanes of its
   // frame (the one it is in, by its centre).
   flowStep: { kind: FlowKind; lanes: string[]; lane: number | null } | null;
+  // The topmost selected sequence diagram: its scenario (names from the
+  // participants' blocks), what is picked in it, the blocks a participant
+  // may stand for and the scenario as Mermaid with each item's line.
+  sequence: {
+    settings: SequenceSettings;
+    item: SeqItem | null;
+    participant: Participant | null;
+    blocks: { id: string; name: string }[];
+    text: string;
+    lines: Record<string, number>;
+  } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -543,6 +583,16 @@ const CORNER_HANDLES: readonly BoxHandle[] = ["nw", "ne", "se", "sw"];
 const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
   node.type === "sticker" ? CORNER_HANDLES : BOX_HANDLES;
 
+// A participant's kind from the block it stands for.
+function participantKindOf(block: StyledNode): ParticipantKind {
+  const kind = block.type === "shape" ? block.kind : undefined;
+  if (kind === "user" || kind === "users") return "actor";
+  if (kind === "database" || kind === "storage" || kind === "cache") return "database";
+  if (kind === "queue") return "queue";
+  if (kind === "cloud" || kind === "internet") return "external";
+  return "service";
+}
+
 const TOOL_KEYS: Record<string, Tool> = {
   v: "select",
   r: "rect",
@@ -586,6 +636,15 @@ type Interaction =
       guides?: GuideSnap | null;
     }
   | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // Pulling a new message from a lifeline of the selected sequence diagram.
+  | {
+      kind: "seqMessage";
+      pointerId: number;
+      id: string;
+      from: string;
+      start: Point;
+      current: Point;
+    }
   // Pulling a lane's far edge: the lanes after it move with their blocks.
   | {
       kind: "lane";
@@ -1632,7 +1691,26 @@ export class CanvasEditor {
     this.doc.transact(() => {
       for (const referrer of referrers) {
         const target = this.nodes.find((node) => node.id === referrer.target);
-        if (referrer.kind === "ref") {
+        if (referrer.kind === "participant") {
+          const diagram = this.nodes.find((node) => node.id === referrer.id);
+          if (diagram?.type !== "sequence" || !referrer.participant) continue;
+          // Read again: an earlier referrer may have changed the diagram.
+          const settings = parseSequence(
+            this.doc.getMap<Y.Map<unknown>>("nodes").get(diagram.id)?.get("sequence"),
+          );
+          const next =
+            mode === "everywhere"
+              ? removeParticipant(settings, referrer.participant)
+              : {
+                  ...settings,
+                  participants: settings.participants.map((p) => {
+                    if (p.id !== referrer.participant) return p;
+                    const { ref: _ref, ...own } = p;
+                    return { ...own, name: target ? layerName(target) : p.name };
+                  }),
+                };
+          updateNode(this.doc, diagram.id, { sequence: next });
+        } else if (referrer.kind === "ref") {
           if (mode === "everywhere") deleted.add(referrer.id);
           else if (target) writeNodeFields(this.doc, referrer.id, localCopy(target));
         } else if (mode === "everywhere") {
@@ -2167,6 +2245,450 @@ export class CanvasEditor {
     if (patch.target === null) delete next.target;
     this.history?.step(`callout:${Object.keys(patch).join(",")}`);
     updateNode(this.doc, node.id, { callout: next });
+  }
+
+  // --- sequence diagrams ---
+
+  private selectedSeq: { nodeId: string; item?: string; participant?: string } | null = null;
+
+  // Participants standing for blocks take the blocks' names.
+  private seqNames(node: StyledNode): Record<string, string> {
+    const names: Record<string, string> = {};
+    if (node.type !== "sequence") return names;
+    for (const participant of node.sequence?.participants ?? []) {
+      const block = participant.ref ? this.plusBlock(participant.ref) : null;
+      if (block) names[participant.id] = layerName(block);
+    }
+    return names;
+  }
+
+  private namedSequence(node: StyledNode & ShapeNode): SequenceSettings {
+    const settings = node.sequence ?? parseSequence(null);
+    const names = this.seqNames(node);
+    return {
+      ...settings,
+      participants: settings.participants.map((p) =>
+        names[p.id] ? { ...p, name: names[p.id] as string } : p,
+      ),
+    };
+  }
+
+  private seqLayout(node: StyledNode & ShapeNode): SequenceLayout {
+    return layoutSequence(this.namedSequence(node), node);
+  }
+
+  private sequenceInfo(node: StyledNode & ShapeNode): Selection["sequence"] {
+    const settings = this.namedSequence(node);
+    const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq : null;
+    const { text, lines } = toMermaid(settings);
+    return {
+      settings,
+      item: settings.items.find((item) => item.id === picked?.item) ?? null,
+      participant: settings.participants.find((p) => p.id === picked?.participant) ?? null,
+      blocks: this.nodes.flatMap((other) =>
+        this.plusBlock(other.id) ? [{ id: other.id, name: layerName(other) }] : [],
+      ),
+      text,
+      lines: Object.fromEntries(lines),
+    };
+  }
+
+  // A diagram's size follows its scenario.
+  private fitSequence(node: StyledNode & ShapeNode): void {
+    if (this.locked) return;
+    const layout = this.seqLayout(node);
+    if (Math.abs(layout.width - node.width) < 1 && Math.abs(layout.height - node.height) < 1)
+      return;
+    queueMicrotask(() => {
+      if (!this.nodes.some((other) => other.id === node.id)) return;
+      updateNode(this.doc, node.id, { width: layout.width, height: layout.height });
+      this.growFrame(node, layout);
+    });
+  }
+
+  // A diagram's frame grows to keep it inside when the scenario grows (it
+  // never shrinks by itself).
+  private growFrame(node: StyledNode & ShapeNode, layout: { width: number; height: number }): void {
+    const frame = this.nodes.find((other) => other.id === this.tree.parent.get(node.id));
+    if (frame?.type !== "frame") return;
+    const right = snap(node.x + layout.width + 32);
+    const bottom = snap(node.y + layout.height + 32);
+    if (right > frame.x + frame.width || bottom > frame.y + frame.height) {
+      updateNode(this.doc, frame.id, {
+        width: Math.max(frame.width, right - frame.x),
+        height: Math.max(frame.height, bottom - frame.y),
+      });
+    }
+  }
+
+  // The sequence diagram the toolbar works on: the selected one, the one in
+  // the selected (or last) sequence frame — made when there is none.
+  private ensureSequence(): (StyledNode & ShapeNode) | null {
+    if (this.locked) return null;
+    const selected = this.selectedNodes().find((node) => node.type === "sequence");
+    if (selected?.type === "sequence") return selected;
+    const first = this.selectedIds[0];
+    const frameId =
+      (first && [first, ...ancestors(this.tree, first)].at(-1)) ?? this.lastSheetFrame;
+    const frame = frameId ? this.nodes.find((node) => node.id === frameId) : undefined;
+    if (frame?.type !== "frame") return null;
+    const inside = descendants(this.tree, [frame.id]);
+    const found = this.nodes.find((node) => node.type === "sequence" && inside.has(node.id));
+    if (found?.type === "sequence") return found;
+    const id = this.addSequence(frame);
+    const node = this.nodes.find((other) => other.id === id);
+    return node?.type === "sequence" ? node : null;
+  }
+
+  // A new diagram in a frame: two participants and a call between them.
+  private addSequence(frame: StyledNode & ShapeNode): string {
+    const ids = [crypto.randomUUID(), crypto.randomUUID()];
+    const sequence: SequenceSettings = {
+      participants: [
+        { id: ids[0] as string, name: "Клиент", kind: "actor", tone: "orange" },
+        { id: ids[1] as string, name: "Сервис", kind: "service", tone: "blue" },
+      ],
+      items: [
+        {
+          type: "message",
+          id: crypto.randomUUID(),
+          from: ids[0] as string,
+          to: ids[1] as string,
+          text: "запрос()",
+          kind: "sync",
+        },
+        {
+          type: "message",
+          id: crypto.randomUUID(),
+          from: ids[1] as string,
+          to: ids[0] as string,
+          text: "ответ",
+          kind: "reply",
+        },
+      ],
+    };
+    const at = snapPoint({ x: frame.x + 32, y: frame.y + 48 });
+    const layout = layoutSequence(sequence, at);
+    const id = addNode(this.doc, {
+      type: "sequence",
+      ...at,
+      width: layout.width,
+      height: layout.height,
+      parent: frame.id,
+      sequence,
+      text: "Последовательность",
+    });
+    this.sync();
+    return id;
+  }
+
+  private writeSequence(
+    node: StyledNode & ShapeNode,
+    settings: SequenceSettings,
+    mergeKey?: string,
+  ): void {
+    const next = parseSequence(settings);
+    const layout = layoutSequence(next, node);
+    this.history?.step(mergeKey);
+    this.doc.transact(() => {
+      updateNode(this.doc, node.id, { sequence: next, width: layout.width, height: layout.height });
+      this.growFrame(node, layout);
+    });
+  }
+
+  private pickSeq(nodeId: string, pick: { item?: string; participant?: string } | null): void {
+    this.selectedIds = [nodeId];
+    this.selectedSeq = pick ? { nodeId, ...pick } : null;
+    this.render();
+    this.emit();
+  }
+
+  // The panel or the text picks an item or a participant (null: nothing).
+  selectSeq(pick: { item?: string; participant?: string } | null): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node) this.pickSeq(node.id, pick);
+  }
+
+  // Where new items go: after the picked one, else at the end.
+  private seqInsertAt(settings: SequenceSettings, node: StyledNode): number {
+    const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq.item : undefined;
+    const index = settings.items.findIndex((item) => item.id === picked);
+    if (index === -1) return settings.items.length;
+    return itemSpan(settings.items, index)[1] + 1;
+  }
+
+  addParticipant(): void {
+    const node = this.ensureSequence();
+    if (!node) return;
+    const settings = node.sequence ?? parseSequence(null);
+    if (settings.participants.length >= MAX_PARTICIPANTS) return;
+    const id = crypto.randomUUID();
+    this.writeSequence(node, {
+      ...settings,
+      participants: [
+        ...settings.participants,
+        {
+          id,
+          name: `Участник ${settings.participants.length + 1}`,
+          kind: "service",
+          tone: nextTone(settings.participants),
+        },
+      ],
+    });
+    this.tool = "select";
+    this.pickSeq(node.id, { participant: id });
+  }
+
+  addSeqMessage(from?: string, to?: string, at?: number): void {
+    const node = this.ensureSequence();
+    if (!node) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const people = settings.participants;
+    if (people.length === 0) return;
+    const picked = settings.items.find((item) => item.id === this.selectedSeq?.item);
+    const sender = from ?? (picked?.type === "message" ? picked.to : (people[0] as Participant).id);
+    const index = people.findIndex((p) => p.id === sender);
+    const receiver = to ?? (people[index + 1] ?? people[index - 1] ?? people[0])?.id ?? sender;
+    const id = crypto.randomUUID();
+    const position = at ?? this.seqInsertAt(settings, node);
+    const items = [...settings.items];
+    items.splice(position, 0, {
+      type: "message",
+      id,
+      from: sender,
+      to: receiver,
+      text: sender === receiver ? "шаг()" : "вызов()",
+      kind: "sync",
+    });
+    this.writeSequence(node, { ...settings, items });
+    this.tool = "select";
+    this.pickSeq(node.id, { item: id });
+  }
+
+  addSeqNote(): void {
+    const node = this.ensureSequence();
+    if (!node) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const picked = settings.items.find((item) => item.id === this.selectedSeq?.item);
+    const over =
+      this.selectedSeq?.participant ??
+      (picked?.type === "message" ? picked.to : settings.participants[0]?.id);
+    if (!over) return;
+    const id = crypto.randomUUID();
+    const items = [...settings.items];
+    items.splice(this.seqInsertAt(settings, node), 0, { type: "note", id, over, text: "Заметка" });
+    this.writeSequence(node, { ...settings, items });
+    this.tool = "select";
+    this.pickSeq(node.id, { item: id });
+  }
+
+  addSeqDivider(): void {
+    const node = this.ensureSequence();
+    if (!node) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const id = crypto.randomUUID();
+    const items = [...settings.items];
+    items.splice(this.seqInsertAt(settings, node), 0, { type: "divider", id, text: "пауза" });
+    this.writeSequence(node, { ...settings, items });
+    this.pickSeq(node.id, { item: id });
+  }
+
+  // «Фрагмент»: the picked item (or the last message) wrapped in one.
+  wrapSeq(op: FragmentOp): void {
+    const node = this.ensureSequence();
+    if (!node) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const target =
+      settings.items.find((item) => item.id === this.selectedSeq?.item) ??
+      [...settings.items].reverse().find((item) => item.type === "message");
+    if (!target || target.type === "else" || target.type === "end") return;
+    const start = crypto.randomUUID();
+    this.writeSequence(node, {
+      ...settings,
+      items: wrapItem(settings.items, target.id, op, { start, end: crypto.randomUUID() }),
+    });
+    this.tool = "select";
+    this.pickSeq(node.id, { item: start });
+  }
+
+  // «Иначе» for the picked alt or par: a split before its end.
+  addSeqElse(): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const index = settings.items.findIndex((item) => item.id === this.selectedSeq?.item);
+    if (settings.items[index]?.type !== "start") return;
+    const [, end] = itemSpan(settings.items, index);
+    const items = [...settings.items];
+    const id = crypto.randomUUID();
+    items.splice(end, 0, { type: "else", id, text: "иначе" });
+    this.writeSequence(node, { ...settings, items });
+    this.pickSeq(node.id, { item: id });
+  }
+
+  setSeqItem(
+    id: string,
+    patch: {
+      text?: string;
+      kind?: MessageKind;
+      from?: string;
+      to?: string;
+      op?: FragmentOp;
+      over?: string;
+    },
+  ): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const items = settings.items.map((item) => {
+      if (item.id !== id) return item;
+      const next = { ...item } as Record<string, unknown>;
+      for (const [key, value] of Object.entries(patch)) {
+        if (value !== undefined && key in next) next[key] = value;
+      }
+      return next as unknown as SeqItem;
+    });
+    this.writeSequence(node, { ...settings, items }, `seq:${id}:${Object.keys(patch).join(",")}`);
+  }
+
+  setParticipant(
+    id: string,
+    patch: {
+      name?: string;
+      caption?: string;
+      kind?: ParticipantKind;
+      tone?: SeqTone;
+      ref?: string | null;
+    },
+  ): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const participants = settings.participants.map((p) => {
+      if (p.id !== id) return p;
+      const next: Participant = { ...p };
+      if (patch.name !== undefined) next.name = patch.name;
+      if (patch.caption !== undefined) {
+        if (patch.caption.trim()) next.caption = patch.caption;
+        else delete next.caption;
+      }
+      if (patch.kind) next.kind = patch.kind;
+      if (patch.tone) next.tone = patch.tone;
+      if (patch.ref === null) {
+        // Unlinked: the block's name stays as its own.
+        const block = p.ref ? this.plusBlock(p.ref) : null;
+        if (block) next.name = layerName(block);
+        delete next.ref;
+      } else if (patch.ref) {
+        const block = this.plusBlock(patch.ref);
+        next.ref = patch.ref;
+        if (block) {
+          next.name = layerName(block);
+          next.kind = participantKindOf(block);
+        }
+      }
+      return next;
+    });
+    this.writeSequence(
+      node,
+      { ...settings, participants },
+      `participant:${id}:${Object.keys(patch).join(",")}`,
+    );
+  }
+
+  moveSeq(id: string, by: -1 | 1): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const participant = settings.participants.findIndex((p) => p.id === id);
+    if (participant !== -1) {
+      const other = participant + by;
+      if (other < 0 || other >= settings.participants.length) return;
+      const participants = [...settings.participants];
+      [participants[participant], participants[other]] = [
+        participants[other] as Participant,
+        participants[participant] as Participant,
+      ];
+      this.writeSequence(node, { ...settings, participants });
+      return;
+    }
+    const items = moveItem(settings.items, id, by);
+    if (items) this.writeSequence(node, { ...settings, items });
+  }
+
+  removeSeq(id: string): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const next = settings.participants.some((p) => p.id === id)
+      ? removeParticipant(settings, id)
+      : { ...settings, items: removeItem(settings.items, id) };
+    this.writeSequence(node, next);
+    this.pickSeq(node.id, null);
+  }
+
+  setSeqNumbered(numbered: boolean): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const { numbered: _numbered, ...settings } = node.sequence ?? parseSequence(null);
+    this.writeSequence(node, numbered ? settings : { ...settings, numbered: false });
+  }
+
+  // The text beside the diagram changed: read back when it has no errors
+  // (the errors are returned for the editor to mark).
+  setSequenceText(text: string): TextError[] {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return [];
+    const parsed = parseMermaidSequence(text, this.namedSequence(node));
+    if (parsed.errors.length > 0) return parsed.errors;
+    this.writeSequence(node, parsed.settings, "seq:text");
+    return [];
+  }
+
+  // PlantUML pasted into the import: replaces the scenario.
+  importPlantUml(text: string): TextError[] {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return [];
+    const { text: mermaid, kinds } = plantUmlToMermaid(text);
+    const parsed = parseMermaidSequence(mermaid, { participants: [], items: [] });
+    if (parsed.errors.length > 0) return parsed.errors;
+    const names = aliases(parsed.settings.participants);
+    const participants = parsed.settings.participants.map((p) => ({
+      ...p,
+      kind: kinds.get((names.get(p.id) ?? "").toLowerCase()) ?? p.kind,
+    }));
+    this.writeSequence(node, { ...parsed.settings, participants });
+    return [];
+  }
+
+  // What a press in a sequence diagram reaches: an item or a head (in any
+  // diagram), or a lifeline of the selected one.
+  private seqAt(
+    world: Point,
+  ):
+    | { node: StyledNode & ShapeNode; pick: { item?: string; participant?: string } }
+    | { node: StyledNode & ShapeNode; lifeline: string }
+    | null {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      if (node.type !== "sequence" || this.agentLocked(node.id)) continue;
+      if (
+        world.x < node.x ||
+        world.x > node.x + node.width ||
+        world.y < node.y ||
+        world.y > node.y + node.height
+      ) {
+        continue;
+      }
+      const layout = this.seqLayout(node);
+      const hit = sequenceHit(layout, world);
+      if (hit) return { node, pick: hit };
+      const selected = this.selectedIds.length === 1 && this.selectedIds[0] === node.id;
+      const lifeline = selected ? lifelineAt(layout, world, 8 / this.camera.zoom) : null;
+      if (lifeline) return { node, lifeline };
+      return null;
+    }
+    return null;
   }
 
   // --- flowcharts ---
@@ -3685,6 +4207,7 @@ export class CanvasEditor {
             zone: top.type === "zone" ? this.zoneInfo(top) : null,
             table: top.type === "table" ? this.tableInfo(top) : null,
             flowStep: this.flowStepInfo(top),
+            sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
@@ -3895,6 +4418,15 @@ export class CanvasEditor {
               : [],
           },
         }),
+        ...(node.type === "sequence" && {
+          sequence: {
+            names: this.seqNames(node),
+            selection:
+              this.selectedSeq?.nodeId === node.id && this.selectedIds.includes(node.id)
+                ? this.selectedSeq
+                : null,
+          },
+        }),
         ...(node.type === "lanes" && {
           lanes: {
             selected:
@@ -3906,6 +4438,7 @@ export class CanvasEditor {
       });
       if (node.type === "callout") this.fitCallout(node, view);
       if (node.type === "table") this.fitTable(node);
+      if (node.type === "sequence") this.fitSequence(node);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
         this.fitLegend(node, view);
       }
@@ -4065,7 +4598,8 @@ export class CanvasEditor {
       node.type === "steps" ||
       node.type === "zone" ||
       node.type === "lanes" ||
-      node.type === "table"
+      node.type === "table" ||
+      node.type === "sequence"
     ) {
       return;
     }
@@ -4980,6 +5514,23 @@ export class CanvasEditor {
 
   private renderSelection(): void {
     this.overlay.clear();
+    const pulling = this.interaction;
+    if (pulling.kind === "seqMessage") {
+      const node = this.nodes.find((other) => other.id === pulling.id);
+      const from =
+        node?.type === "sequence"
+          ? this.seqLayout(node).participants.find((p) => p.participant.id === pulling.from)
+          : undefined;
+      if (from) {
+        const a = worldToScreen(this.camera, { x: from.x, y: pulling.start.y });
+        const b = worldToScreen(this.camera, { x: pulling.current.x, y: pulling.start.y });
+        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1.5, color: this.ring });
+        const dir = Math.sign(b.x - a.x) || 1;
+        this.overlay
+          .poly([b.x, b.y, b.x - 9 * dir, b.y - 4.5, b.x - 9 * dir, b.y + 4.5])
+          .fill(this.ring);
+      }
+    }
     this.renderGuides();
     this.renderPlus();
     this.renderAddPort();
@@ -5864,6 +6415,11 @@ export class CanvasEditor {
     const laneEdge = this.tool === "select" && !this.spaceDown ? this.laneEdgeAt(world) : null;
     const pickedLane = this.selectedLane;
     this.selectedLane = null;
+    // In the selected sequence diagram: an item or a head picks it, a press
+    // on a lifeline elsewhere pulls a new message.
+    const seq =
+      this.tool === "select" && !this.spaceDown && !this.locked ? this.seqAt(world) : null;
+    if (!seq || !("pick" in seq)) this.selectedSeq = null;
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -5884,6 +6440,22 @@ export class CanvasEditor {
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
       return;
+    } else if (seq && "pick" in seq && event.button === 0) {
+      this.selectedIds = [seq.node.id];
+      this.selectedSeq = { nodeId: seq.node.id, ...seq.pick };
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      this.render();
+      this.emit();
+      return;
+    } else if (seq && "lifeline" in seq && event.button === 0) {
+      this.interaction = {
+        kind: "seqMessage",
+        pointerId: event.pointerId,
+        id: seq.node.id,
+        from: seq.lifeline,
+        start: world,
+        current: world,
+      };
     } else if (laneEdge && event.button === 0) {
       // A selected lanes' lane edge: pull it.
       const { node, index } = laneEdge;
@@ -6223,6 +6795,11 @@ export class CanvasEditor {
         updateNode(this.doc, line.id, { channels: { ...line.channels, [axis]: t } });
         return;
       }
+      case "seqMessage": {
+        interaction.current = world;
+        this.render();
+        return;
+      }
       case "lane": {
         const { original, index } = interaction;
         const settings = original.lanes ?? parseLanes(null);
@@ -6347,6 +6924,23 @@ export class CanvasEditor {
     if (interaction.kind === "move" && interaction.target !== undefined) {
       this.dropInto(interaction.target);
     }
+    if (interaction.kind === "seqMessage" && event.type === "pointerup") {
+      const node = this.nodes.find((other) => other.id === interaction.id);
+      const world = screenToWorld(this.camera, this.localPoint(event));
+      this.cancelInteraction();
+      if (node?.type === "sequence") {
+        const layout = this.seqLayout(node);
+        const moved = Math.hypot(world.x - interaction.start.x, world.y - interaction.start.y);
+        const to = lifelineAt(layout, world, 60) ?? (moved < 8 ? null : interaction.from);
+        if (to) {
+          this.selectedIds = [node.id];
+          this.addSeqMessage(interaction.from, to, insertIndex(layout, interaction.start.y));
+        }
+      }
+      this.render();
+      this.emit();
+      return;
+    }
     if (interaction.kind === "plus" && event.type === "pointerup") {
       this.cancelInteraction();
       this.continueFrom(interaction.id, interaction.side);
@@ -6397,6 +6991,11 @@ export class CanvasEditor {
         this.selectedIds = [addNode(this.doc, node)];
       });
       this.tool = "select"; // like Figma: back to selection after drawing
+      // A new sequence frame starts with a diagram in it.
+      const made = this.nodes.find((other) => other.id === this.selectedIds[0]);
+      if (made?.type === "frame" && frameTypeOf(made) === "sequence") {
+        this.addSequence(made);
+      }
       // A new sticker, or a flowchart's step, is written straight away.
       if (
         node.type === "sticker" ||
@@ -6618,8 +7217,11 @@ export class CanvasEditor {
     }
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
+      const picked = this.selectedSeq;
       if (this.selectedPort) this.deletePort();
-      else this.deleteSelection();
+      else if (picked && (picked.item || picked.participant)) {
+        this.removeSeq((picked.item ?? picked.participant) as string);
+      } else this.deleteSelection();
       return;
     }
     const single = this.selectedNode();
@@ -6637,6 +7239,19 @@ export class CanvasEditor {
     if (flowKey) {
       this.setTool("shape", flowKey);
       return;
+    }
+    // On a sequence diagram: P a participant, M a message, G a fragment, N a note.
+    if (this.sheetType() === "sequence" && !event.repeat) {
+      const action = {
+        p: () => this.addParticipant(),
+        m: () => this.addSeqMessage(),
+        g: () => this.wrapSeq("alt"),
+        n: () => this.addSeqNote(),
+      }[letter];
+      if (action) {
+        action();
+        return;
+      }
     }
     const key = TOOL_KEYS[letter];
     // On a data model T is the table.

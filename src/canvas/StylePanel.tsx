@@ -3,6 +3,7 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconArrowsHorizontal,
+  IconArrowsLeftRight,
   IconArrowsVertical,
   IconArrowUp,
   IconCategory,
@@ -105,6 +106,7 @@ import type { CanvasNode, Side } from "./geometry";
 import type { LanesSettings } from "./lanes";
 import type { LegendRow, LegendSettings } from "./legend";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
+import { type SequencePanelProps, SequenceSections } from "./SequencePanel";
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
 import type { ShapeId } from "./shapes";
@@ -260,6 +262,7 @@ const TITLES: Record<StyleTarget, string> = {
   zone: "Зона безопасности",
   lanes: "Дорожки",
   table: "Таблица",
+  sequence: "Последовательность",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -278,6 +281,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   zone: IconShield,
   lanes: IconLayoutRows,
   table: IconTableColumn,
+  sequence: IconArrowsLeftRight,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -471,6 +475,8 @@ export interface StylePanelProps {
   lanes?: LanesPanel;
   // A table is selected: its sections instead of the style ones.
   table?: TablePanel;
+  // A sequence diagram is selected: its sections instead of the style ones.
+  sequence?: SequencePanelProps;
   // A flowchart's step: its kind and lane, instead of the form.
   flowStep?: FlowStepPanel;
   // A reference to a block: which, and «Отвязать».
@@ -592,6 +598,7 @@ export function StylePanel({
   zone,
   lanes,
   table,
+  sequence,
   flowStep,
   refBlock,
   sheetLink,
@@ -768,6 +775,7 @@ export function StylePanel({
         {zone && <ZoneSection zone={zone} disabled={disabled} />}
         {lanes && <LanesSection lanes={lanes} disabled={disabled} />}
         {table && <TableSections key={table.id} table={table} disabled={disabled} />}
+        {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
         {!sticker &&
           !legend &&
           !port &&
@@ -776,7 +784,8 @@ export function StylePanel({
           !callout &&
           !zone &&
           !lanes &&
-          !table && (
+          !table &&
+          !sequence && (
             <>
               {flowStep && <FlowStepSection step={flowStep} disabled={disabled} />}
               {form && !group && !flowStep && (
@@ -2148,7 +2157,7 @@ function TableSections({ table, disabled }: { table: TablePanel; disabled: boole
 }
 
 // A one-line field written when it loses focus or on Enter.
-function TextField({
+export function TextField({
   label,
   value,
   placeholder,
@@ -3136,7 +3145,7 @@ function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disable
   );
 }
 
-function Section({
+export function Section({
   title,
   aside,
   children,
@@ -3442,7 +3451,7 @@ function AlignMarker({ column }: { column: number }) {
   );
 }
 
-function SwitchRow({
+export function SwitchRow({
   label,
   hint,
   checked,
@@ -3510,7 +3519,10 @@ function SliderRow({
   );
 }
 
-function ChoiceSelect<T extends string, I extends { value: T; label: string; short?: string }>({
+export function ChoiceSelect<
+  T extends string,
+  I extends { value: T; label: string; short?: string },
+>({
   label,
   showLabel = false,
   items,
