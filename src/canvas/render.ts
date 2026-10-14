@@ -53,6 +53,7 @@ import {
   offsetPolyline,
   PATTERN_SPACING,
   roundedPolyline,
+  ZONE_RADIUS,
 } from "./outline";
 import {
   CODE_SCALE,
@@ -87,6 +88,7 @@ import {
   resolveTextColor,
   toCss,
 } from "./style";
+import { parsePath } from "./svg-path";
 import {
   blockOrigin,
   iconBoxes,
@@ -97,6 +99,7 @@ import {
   pointAlongPath,
   underlineSegments,
 } from "./text";
+import { parseZone, ZONE_INFO } from "./zone";
 
 // Font faces a label may use. Canvas text does not trigger font loading, so
 // the editor loads these explicitly and redraws once they are ready.
@@ -141,6 +144,8 @@ export interface DrawOptions {
   footnotes?: readonly string[];
   // A link to another sheet: «Лист 3 · Дашборды», or the sheet is gone.
   sheetLink?: { label: string; broken: boolean };
+  // Lines: locks where they cross a security zone's boundary.
+  locks?: readonly { x: number; y: number; label: string }[];
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -347,6 +352,7 @@ export class NodeView {
     const callout = options.callout ?? null;
     const footnotes = options.footnotes ?? null;
     const sheetLink = options.sheetLink ?? null;
+    const locks = options.locks ?? null;
     const labelKey = JSON.stringify([
       node,
       dark,
@@ -361,6 +367,7 @@ export class NodeView {
       callout,
       footnotes,
       sheetLink,
+      locks,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -375,6 +382,8 @@ export class NodeView {
       this.drawCalloutDecor(node, textResolution, callout);
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
+      this.drawZoneTag(node, textResolution);
+      this.drawLocks(node, textResolution, locks);
     }
     this.drawIcons(node, image);
   }
@@ -460,8 +469,9 @@ export class NodeView {
     this.clearRich();
     this.labelRect = null;
     this.labelPatch = null;
-    // A frame's text is its name, drawn above it by the editor (screen size).
-    if (node.text.trim() === "" || hidden || node.type === "frame") {
+    // A frame's text is its name, drawn above it by the editor (screen size);
+    // a zone's is on its tag (drawZoneTag).
+    if (node.text.trim() === "" || hidden || node.type === "frame" || node.type === "zone") {
       this.label.visible = false;
       return;
     }
@@ -707,6 +717,10 @@ export class NodeView {
     }
     if (node.type === "callout") {
       this.drawCalloutBox(node);
+      return;
+    }
+    if (node.type === "zone") {
+      this.drawZone(node);
       return;
     }
     if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
@@ -992,6 +1006,99 @@ export class NodeView {
       const words = text(byline, 11, "400", 0.75);
       words.anchor.set(0, 0.5);
       words.position.set(node.x + left + 24, cy);
+    }
+  }
+
+  // A security zone: its kind's tint inside a dashed boundary.
+  private drawZone(node: StyledNode & ShapeNode): void {
+    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
+      graphics.clear();
+    }
+    this.shadow.visible = false;
+    this.pattern.mask = null;
+    this.patternMask.visible = false;
+    this.fill.alpha = 1;
+    this.stroke.alpha = 1;
+    const info = ZONE_INFO[(node.zone ?? parseZone(null)).kind];
+    const outline = nodeOutline(node, ZONE_RADIUS);
+    this.fill.poly(flat(outline.points)).fill(resolveColor(info.fill, false));
+    for (const dash of dashSegments(outline, [5, 4])) {
+      this.stroke.poly(flat(dash), false);
+    }
+    this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
+  }
+
+  // A zone's tag over its top-left edge: its icon and name.
+  private drawZoneTag(node: StyledNode, resolution: number): void {
+    if (node.type !== "zone") return;
+    const info = ZONE_INFO[(node.zone ?? parseZone(null)).kind];
+    const color = resolveColor(info.text, false);
+    const text = new Text({
+      text: node.text.trim().split("\n")[0] || info.name,
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: 11,
+        fontWeight: "600",
+        fill: color,
+      }),
+    });
+    text.resolution = resolution;
+    const x = node.x + 12;
+    const y = node.y - 11;
+    const width = text.width + 16 + 17;
+    const g = new Graphics()
+      .roundRect(x, y, width, 20, 5)
+      .fill(0xffffff)
+      .stroke({ width: 1, color: resolveColor(info.border, false), alignment: 1 });
+    const scale = 12 / 24;
+    for (const path of parsePath(info.icon)) {
+      g.poly(
+        path.points.flatMap((p) => [x + 8 + p.x * scale, y + 4 + p.y * scale]),
+        path.closed,
+      );
+    }
+    g.stroke({ width: 1.1, color, join: "round", cap: "round" });
+    text.position.set(x + 25, y + (20 - text.height) / 2);
+    this.decor.addChild(g, text);
+  }
+
+  // Locks where a line crosses a zone's boundary: a white pill with a
+  // green ring, a padlock and the protocol.
+  private drawLocks(
+    node: StyledNode,
+    resolution: number,
+    locks: readonly { x: number; y: number; label: string }[] | null,
+  ): void {
+    if (node.type !== "line" || !locks?.length) return;
+    const green = resolveColor("#2f8f5b", false);
+    const dark = resolveColor("#14532d", false);
+    for (const lock of locks) {
+      const text = new Text({
+        text: lock.label,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.mono,
+          fontSize: 9.5,
+          fontWeight: "600",
+          fill: dark,
+        }),
+      });
+      text.resolution = resolution;
+      const width = text.width + 23;
+      const x = lock.x - width / 2;
+      const y = lock.y - 9;
+      const g = new Graphics()
+        .roundRect(x, y, width, 18, 9)
+        .fill(0xffffff)
+        .stroke({ width: 1, color: green, alignment: 1 });
+      // The padlock: a body and its shackle.
+      g.roundRect(x + 6.5, y + 8.5, 7, 5, 1)
+        .moveTo(x + 8, y + 8.5)
+        .lineTo(x + 8, y + 7)
+        .arc(x + 10, y + 7, 2, Math.PI, 0)
+        .lineTo(x + 12, y + 8.5)
+        .stroke({ width: 1.2, color: dark, cap: "round" });
+      text.position.set(x + 17, y + (18 - text.height) / 2);
+      this.decor.addChild(g, text);
     }
   }
 

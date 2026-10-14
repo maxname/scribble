@@ -98,6 +98,8 @@ export function ellipsePoints(box: Box): Point[] {
 
 // Frames are sheets with a light, fixed rounding (their radius is not edited).
 export const FRAME_RADIUS = 3;
+// Security zones' corners.
+export const ZONE_RADIUS = 10;
 
 export function nodeOutline(node: CanvasNode, radius: number): Outline {
   switch (node.type) {
@@ -126,7 +128,8 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
         closed: true,
       };
     case "rect":
-    case "frame": {
+    case "frame":
+    case "zone": {
       const right = node.x + node.width;
       const bottom = node.y + node.height;
       const corners = [
@@ -136,7 +139,10 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
         { x: node.x, y: bottom },
       ];
       return {
-        points: roundedPolygon(corners, node.type === "frame" ? FRAME_RADIUS : radius),
+        points: roundedPolygon(
+          corners,
+          node.type === "frame" ? FRAME_RADIUS : node.type === "zone" ? ZONE_RADIUS : radius,
+        ),
         closed: true,
       };
     }

@@ -11,6 +11,7 @@ import type { LineSheetLink, SheetLink } from "./sheet-links";
 import type { StampFields } from "./stamp";
 import type { StepsSettings } from "./steps";
 import type { StickerNote } from "./sticker";
+import type { ZoneSettings } from "./zone";
 
 export const GRID = 16;
 // Size of a shape created by a click (no drag).
@@ -40,7 +41,8 @@ export type ShapeType =
   | "legend"
   | "stamp"
   | "steps"
-  | "callout";
+  | "callout"
+  | "zone";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -77,6 +79,8 @@ export interface ShapeNode extends Box {
   steps?: StepsSettings;
   // Callouts (type "callout"): kind, block, footnote… (callout.ts).
   callout?: CalloutSettings;
+  // Security zones (type "zone"): kind, locks (zone.ts); `text` is the name.
+  zone?: ZoneSettings;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).
@@ -278,6 +282,24 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
         p.y >= node.y - tolerance &&
         p.y <= node.y + node.height + tolerance
       );
+    case "zone": {
+      // A zone is picked by its boundary or its tag: inside, a press
+      // reaches the blocks or starts a marquee.
+      const band = tolerance + 6;
+      const inside =
+        p.x >= node.x - band &&
+        p.x <= node.x + node.width + band &&
+        p.y >= node.y - band &&
+        p.y <= node.y + node.height + band;
+      const deep =
+        p.x > node.x + band &&
+        p.x < node.x + node.width - band &&
+        p.y > node.y + band &&
+        p.y < node.y + node.height - band;
+      const tag =
+        p.y >= node.y - 11 && p.y <= node.y + 9 && p.x >= node.x + 12 && p.x <= node.x + 172;
+      return (inside && !deep) || tag;
+    }
     case "ellipse": {
       const rx = node.width / 2 + tolerance;
       const ry = node.height / 2 + tolerance;

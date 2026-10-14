@@ -560,6 +560,7 @@ export function PageCanvas({
             onDuplicate={() => editorRef.current?.duplicateSelection()}
             onArrange={(op) => editorRef.current?.arrangeSelection(op)}
             onDelete={() => editorRef.current?.deleteSelection()}
+            onAddZone={() => editorRef.current?.addZone()}
           />
         </ContextMenu>
 
@@ -877,6 +878,10 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addStamp(state.selection.ids[0] as string)
                       : undefined,
+                  onAddZone:
+                    state.selection.ids.length === 1
+                      ? () => editorRef.current?.addZone()
+                      : undefined,
                   onAddLegend:
                     state.selection.canAddLegend && state.selection.ids.length === 1
                       ? () =>
@@ -953,6 +958,19 @@ export function PageCanvas({
                   ...state.selection.sheetLink,
                   line: state.selection.types[0] === "line",
                   onChange: (link) => editorRef.current?.setSheetLink(link),
+                }
+              : undefined
+          }
+          zone={
+            state.selection?.zone && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.zone,
+                  name: state.selection.text,
+                  onChange: (patch) => editorRef.current?.setZone(patch),
+                  onShow: (ids) => {
+                    editorRef.current?.selectIds(ids);
+                    editorRef.current?.reveal(ids);
+                  },
                 }
               : undefined
           }

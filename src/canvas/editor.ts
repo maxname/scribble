@@ -215,6 +215,15 @@ import {
   worldToScreen,
   zoomAt,
 } from "./viewport";
+import {
+  boundaryCrossings,
+  lockLabel,
+  parseZone,
+  ZONE_INFO,
+  ZONE_KINDS,
+  type ZoneKind,
+  type ZoneSettings,
+} from "./zone";
 
 export type Tool = "select" | ShapeType | "line";
 
@@ -273,6 +282,15 @@ export interface Selection {
   sheetLink: { value: LineSheetLink | SheetLink | null; sheets: SheetRef[] } | null;
   // The topmost selected callout: its settings and the block it is about.
   callout: { settings: CalloutSettings; target: { id: string; name: string } | null } | null;
+  // The topmost selected security zone: its settings, the blocks inside
+  // (by their centres) and how many lines cross its boundary.
+  zone: {
+    settings: ZoneSettings;
+    inside: { id: string; name: string }[];
+    crossings: number;
+  } | null;
+  // The topmost selected frame or blocks can get a security zone.
+  canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
   stamp: { fields: StampFields; values: StampValues } | null;
   // A port of the selected block, picked on the canvas, and its lines.
@@ -2048,6 +2066,126 @@ export class CanvasEditor {
     updateNode(this.doc, node.id, { callout: next });
   }
 
+  // --- security zones ---
+
+  // Where lines cross the boundaries of zones with locks on: a lock per
+  // crossing, labelled with the line's protocol.
+  private zoneLocks(): Map<string, { x: number; y: number; label: string }[]> {
+    const locks = new Map<string, { x: number; y: number; label: string }[]>();
+    const zones = this.nodes.filter(
+      (node): node is StyledNode & ShapeNode => node.type === "zone" && node.zone?.locks !== false,
+    );
+    if (zones.length === 0) return locks;
+    for (const node of this.nodes) {
+      if (node.type !== "line") continue;
+      const path = [{ x: node.x1, y: node.y1 }, ...(node.points ?? []), { x: node.x2, y: node.y2 }];
+      const protocol = [node.startBinding, node.endBinding]
+        .map((binding) => {
+          if (!binding?.port) return undefined;
+          const shape = this.nodes.find((other) => other.id === binding.nodeId);
+          return shape?.type === "line"
+            ? undefined
+            : shape?.ports?.find((port) => port.id === binding.port)?.protocol;
+        })
+        .find(Boolean);
+      const label = lockLabel(node.text, protocol);
+      const points = zones.flatMap((zone) => boundaryCrossings(path, zone));
+      if (points.length > 0) {
+        locks.set(
+          node.id,
+          points.map((point) => ({ ...point, label })),
+        );
+      }
+    }
+    return locks;
+  }
+
+  private zoneInfo(zone: StyledNode & ShapeNode): Selection["zone"] {
+    const inside = this.nodes
+      .filter((node) => {
+        if (!this.plusBlock(node.id) || node.type === "line") return false;
+        const box = nodeBounds(node);
+        const cx = box.x + box.width / 2;
+        const cy = box.y + box.height / 2;
+        return cx > zone.x && cx < zone.x + zone.width && cy > zone.y && cy < zone.y + zone.height;
+      })
+      .map((node) => ({ id: node.id, name: node.text.trim().split("\n")[0] || "Без названия" }));
+    let crossings = 0;
+    for (const node of this.nodes) {
+      if (node.type !== "line") continue;
+      const path = [{ x: node.x1, y: node.y1 }, ...(node.points ?? []), { x: node.x2, y: node.y2 }];
+      if (boundaryCrossings(path, zone).length > 0) crossings++;
+    }
+    return { settings: zone.zone ?? parseZone(null), inside, crossings };
+  }
+
+  // «Добавить зону безопасности»: round the selected blocks (32px out), or
+  // in the selected frame; behind everything on its level.
+  addZone(): void {
+    if (this.locked) return;
+    const selected = this.selectedNodes();
+    const frame = selected.length === 1 && selected[0]?.type === "frame" ? selected[0] : null;
+    let box: Box;
+    let parent: string | undefined;
+    if (frame) {
+      box = { x: frame.x + 48, y: frame.y + 64, width: 480, height: 320 };
+      parent = frame.id;
+    } else {
+      const blocks = selected.filter((node) => this.plusBlock(node.id));
+      if (blocks.length === 0) return;
+      const bounds = unionBounds(blocks.map(nodeBounds));
+      if (!bounds) return;
+      box = {
+        x: bounds.x - 32,
+        y: bounds.y - 48,
+        width: bounds.width + 64,
+        height: bounds.height + 80,
+      };
+      parent = this.tree.parent.get(blocks[0]?.id as string);
+    }
+    const id = crypto.randomUUID();
+    const start = snapPoint(box);
+    const end = snapPoint({ x: box.x + box.width, y: box.y + box.height });
+    this.history?.step();
+    addNode(
+      this.doc,
+      {
+        type: "zone",
+        ...start,
+        width: Math.max(GRID * 4, end.x - start.x),
+        height: Math.max(GRID * 4, end.y - start.y),
+        ...(parent && { parent }),
+        zone: { kind: "internal" },
+        text: ZONE_INFO.internal.name,
+      },
+      id,
+    );
+    setOrder(this.doc, [
+      id,
+      ...readNodes(this.doc).flatMap((node) => (node.id === id ? [] : [node.id])),
+    ]);
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
+  }
+
+  // The selected zone's kind, locks or name changed. Its name follows the
+  // kind while it is a kind's name.
+  setZone(patch: { kind?: ZoneKind; locks?: boolean; name?: string }): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "zone");
+    if (node?.type !== "zone" || this.locked) return;
+    const current = node.zone ?? parseZone(null);
+    const next: ZoneSettings = { kind: patch.kind ?? current.kind };
+    if ((patch.locks ?? current.locks !== false) === false) next.locks = false;
+    this.history?.step(`zone:${Object.keys(patch).join(",")}`);
+    updateNode(this.doc, node.id, { zone: next });
+    const named = ZONE_KINDS.some((kind) => ZONE_INFO[kind].name === node.text.trim());
+    const name =
+      patch.name ??
+      (patch.kind && (named || !node.text.trim()) ? ZONE_INFO[patch.kind].name : null);
+    if (name !== null) updateNodeText(this.doc, node.id, name.replace(/\s*\n\s*/g, " "));
+  }
+
   // --- steps ---
 
   // The steps on the frame a node is in (or on the page).
@@ -2881,6 +3019,9 @@ export class CanvasEditor {
               top.type === "steps"
                 ? stepRows(top.steps ?? {}, frameSteps(top, this.nodes, this.tree))
                 : null,
+            zone: top.type === "zone" ? this.zoneInfo(top) : null,
+            canAddZone:
+              top.type === "frame" || this.selectedNodes().every((node) => this.plusBlock(node.id)),
             canAddStamp:
               top.type === "frame" &&
               !this.nodes.some(
@@ -2987,6 +3128,7 @@ export class CanvasEditor {
       const sheet = sheets.find((ref) => ref.frameId === link.frame);
       return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
     };
+    const locks = this.zoneLocks();
     // Ports with a line on them (drawn filled).
     const usedPorts = new Map<string, string[]>();
     for (const node of this.nodes) {
@@ -3044,6 +3186,7 @@ export class CanvasEditor {
         }),
         ...(footnotes.byBlock.has(node.id) && { footnotes: footnotes.byBlock.get(node.id) }),
         ...(node.link && { sheetLink: sheetOf(node.link) }),
+        ...(locks.has(node.id) && { locks: locks.get(node.id) }),
       });
       if (node.type === "callout") this.fitCallout(node, view);
       if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
@@ -3202,7 +3345,8 @@ export class CanvasEditor {
       this.locked ||
       node.type === "legend" ||
       node.type === "stamp" ||
-      node.type === "steps"
+      node.type === "steps" ||
+      node.type === "zone"
     ) {
       return;
     }
@@ -4312,6 +4456,7 @@ export class CanvasEditor {
         node.type === "stamp" ||
         node.type === "steps" ||
         node.type === "callout" ||
+        node.type === "zone" ||
         node.id === exclude
       ) {
         continue;

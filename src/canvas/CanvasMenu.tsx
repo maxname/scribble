@@ -1,4 +1,10 @@
-import { IconCopy, IconStackBackward, IconStackForward, IconTrash } from "@tabler/icons-react";
+import {
+  IconCopy,
+  IconShield,
+  IconStackBackward,
+  IconStackForward,
+  IconTrash,
+} from "@tabler/icons-react";
 import { IconGroup, IconUngroup } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import {
@@ -19,6 +25,7 @@ export function CanvasMenu({
   onDuplicate,
   onArrange,
   onDelete,
+  onAddZone,
 }: {
   selection: Selection | null;
   onGroup(): void;
@@ -26,6 +33,7 @@ export function CanvasMenu({
   onDuplicate(): void;
   onArrange(op: ArrangeOp): void;
   onDelete(): void;
+  onAddZone(): void;
 }) {
   const none = !selection;
   return (
@@ -55,6 +63,13 @@ export function CanvasMenu({
         <Icon icon={IconStackBackward} />
         На задний план
         <ContextMenuShortcut>⌥⌘[</ContextMenuShortcut>
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={!selection?.canAddZone || selection.types.includes("zone")}
+        onClick={onAddZone}
+      >
+        <Icon icon={IconShield} />
+        Обвести зоной безопасности
       </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem variant="destructive" disabled={none} onClick={onDelete}>

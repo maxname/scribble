@@ -9,6 +9,7 @@ import {
   IconListNumbers,
   IconMessage2,
   IconNote,
+  IconShield,
   IconSquare,
   IconTable,
   IconTriangle,
@@ -39,6 +40,7 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   stamp: IconTable,
   steps: IconListNumbers,
   callout: IconMessage2,
+  zone: IconShield,
 };
 
 // The outline rows of the page document, derived from it on every change

@@ -26,6 +26,7 @@ import { parseStamp } from "./stamp";
 import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
+import { parseZone } from "./zone";
 
 // Page document layout (shared by everyone on the page):
 //   nodes: Y.Map<id, Y.Map<field, value>>  one Y.Map per shape, so concurrent
@@ -226,7 +227,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "legend" ||
     type === "stamp" ||
     type === "steps" ||
-    type === "callout"
+    type === "callout" ||
+    type === "zone"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -250,7 +252,13 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
     }
     // A legend and a stamp lie in their frame and draw themselves.
-    if (type === "legend" || type === "stamp" || type === "steps" || type === "callout") {
+    if (
+      type === "legend" ||
+      type === "stamp" ||
+      type === "steps" ||
+      type === "callout" ||
+      type === "zone"
+    ) {
       return {
         id,
         type,
@@ -262,6 +270,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "stamp" && { stamp: parseStamp(get("stamp")) }),
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
+        ...(type === "zone" && { zone: parseZone(get("zone")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }

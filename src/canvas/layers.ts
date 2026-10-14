@@ -38,6 +38,7 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   stamp: "Штамп",
   steps: "Описание шагов",
   callout: "Выноска",
+  zone: "Зона",
 };
 
 // A node's name: the first line of its label, else its type.

@@ -27,6 +27,7 @@ import {
   IconMessage2,
   IconNote,
   IconPlus,
+  IconShield,
   IconSquare,
   IconSquarePlus,
   IconStackBack,
@@ -132,6 +133,7 @@ import {
   type VerticalAlign,
 } from "./style";
 import { iconCell } from "./text";
+import { ZONE_INFO, ZONE_KINDS, type ZoneKind, type ZoneSettings } from "./zone";
 
 // What the panel edits: the selected node's type, or "any" for the defaults
 // of new nodes when nothing is selected.
@@ -248,6 +250,7 @@ const TITLES: Record<StyleTarget, string> = {
   stamp: "Штамп",
   steps: "Описание шагов",
   callout: "Выноска",
+  zone: "Зона безопасности",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -263,6 +266,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   stamp: IconTable,
   steps: IconListNumbers,
   callout: IconMessage2,
+  zone: IconShield,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -368,6 +372,16 @@ export interface CalloutPanel {
   onShowTarget(id: string): void;
 }
 
+// A security zone (zone.ts).
+export interface ZonePanel {
+  settings: ZoneSettings;
+  name: string;
+  inside: readonly { id: string; name: string }[];
+  crossings: number;
+  onChange(patch: { kind?: ZoneKind; locks?: boolean; name?: string }): void;
+  onShow(ids: string[]): void;
+}
+
 // A line's or block's link to another sheet (sheet-links.ts).
 export interface SheetLinkPanel {
   value: { page: string; frame: string; end?: "start" | "end" } | null;
@@ -382,6 +396,8 @@ export interface StylePanelProps {
   sheetLink?: SheetLinkPanel;
   // A callout is selected: its sections instead of the style ones.
   callout?: CalloutPanel;
+  // A security zone is selected: its section instead of the style ones.
+  zone?: ZonePanel;
   // A line or a block: its step number.
   stepField?: StepPanel;
   // A step list is selected: its words instead of the style sections.
@@ -429,6 +445,8 @@ export interface StylePanelProps {
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
     // A schema frame without a legend: put one on it.
     onAddLegend?(): void;
+    // A security zone in the frame.
+    onAddZone?(): void;
     // A frame without a stamp: put one in its corner.
     onAddStamp?(): void;
     // A frame with steps and no list of them: put one under its content.
@@ -490,6 +508,7 @@ export function StylePanel({
   stepField,
   stepsList,
   callout,
+  zone,
   sheetLink,
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
@@ -661,7 +680,8 @@ export function StylePanel({
         {stamp && <StampSection stamp={stamp} disabled={disabled} />}
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
         {callout && <CalloutSection callout={callout} disabled={disabled} />}
-        {!sticker && !legend && !port && !stamp && !stepsList && !callout && (
+        {zone && <ZoneSection zone={zone} disabled={disabled} />}
+        {!sticker && !legend && !port && !stamp && !stepsList && !callout && !zone && (
           <>
             {form && !group && (
               <div className="px-3 pb-3">
@@ -801,6 +821,17 @@ export function StylePanel({
                       >
                         <Icon icon={IconTable} data-icon="inline-start" />
                         Добавить штамп
+                      </Button>
+                    )}
+                    {frame.onAddZone && (
+                      <Button
+                        variant="outline"
+                        className="mt-1 w-full"
+                        disabled={disabled}
+                        onClick={frame.onAddZone}
+                      >
+                        <Icon icon={IconShield} data-icon="inline-start" />
+                        Добавить зону безопасности
                       </Button>
                     )}
                     {frame.onAddLegend && (
@@ -1728,6 +1759,87 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
         </Section>
       )}
     </>
+  );
+}
+
+function ZoneSection({ zone, disabled }: { zone: ZonePanel; disabled: boolean }) {
+  const { settings, onChange } = zone;
+  const [name, setName] = useState(zone.name);
+  useEffect(() => setName(zone.name), [zone.name]);
+  return (
+    <Section title="Зона безопасности" aside={ZONE_INFO[settings.kind].short}>
+      <div className="grid grid-cols-3 gap-1">
+        {ZONE_KINDS.map((kind) => (
+          <button
+            key={kind}
+            type="button"
+            aria-pressed={settings.kind === kind}
+            disabled={disabled}
+            onClick={() => onChange({ kind })}
+            className="flex h-8 items-center justify-center rounded-md border border-dashed px-1 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-solid aria-pressed:ring-2 aria-pressed:ring-ring/30"
+            style={{
+              background: ZONE_INFO[kind].fill,
+              borderColor: ZONE_INFO[kind].border,
+              color: ZONE_INFO[kind].text,
+            }}
+          >
+            <span className="truncate">{ZONE_INFO[kind].short}</span>
+          </button>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Название</span>
+        <Input
+          aria-label="Название зоны"
+          className="min-w-0 flex-1"
+          value={name}
+          disabled={disabled}
+          onChange={(event) => setName(event.target.value)}
+          onBlur={() => name !== zone.name && onChange({ name })}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+        />
+      </div>
+      <SwitchRow
+        label="Замки на пересечениях"
+        checked={settings.locks !== false}
+        disabled={disabled}
+        onChange={(locks) => onChange({ locks })}
+      />
+      <span className="text-[11.5px] text-muted-foreground leading-snug">
+        Где связь пересекает границу, на ней замок с протоколом из подписи или порта (TLS, mTLS).
+        Пересекают границу: {zone.crossings}.
+      </span>
+      <div className="flex flex-col gap-1">
+        <span className="text-muted-foreground text-xs">
+          Что внутри{zone.inside.length > 0 && ` · ${zone.inside.length}`}
+        </span>
+        {zone.inside.length === 0 ? (
+          <span className="text-[11.5px] text-muted-foreground">
+            Пусто: блок внутри, если внутри его центр.
+          </span>
+        ) : (
+          <div className="flex flex-wrap gap-1">
+            {zone.inside.slice(0, 12).map((block) => (
+              <button
+                key={block.id}
+                type="button"
+                className="max-w-full truncate rounded-md border bg-card px-1.5 py-0.5 text-[12px] hover:bg-muted"
+                onClick={() => zone.onShow([block.id])}
+              >
+                {block.name}
+              </button>
+            ))}
+            {zone.inside.length > 12 && (
+              <span className="px-1 text-[12px] text-muted-foreground">
+                ещё {zone.inside.length - 12}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </Section>
   );
 }
 
