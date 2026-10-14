@@ -18,6 +18,7 @@ import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { backfillPreviews } from "./db/previews.ts";
+import type { DocumentRef } from "./documents.ts";
 import { runMigrations } from "./migrate.ts";
 import { documentNodes, stateNodes } from "./page-doc.ts";
 import { documentPreview } from "./preview.ts";
@@ -41,10 +42,8 @@ void backfillPreviews(pool).then(
 
 const verifyToken = createTokenVerifier(config.oidc);
 const documents = createDocumentStore(pool);
-const collab = createCollabHooks({
-  verifyToken,
-  getDocumentAccess: (ref, userId) => getDocumentAccess(pool, ref, userId),
-});
+const documentAccess = (ref: DocumentRef, userId: string) => getDocumentAccess(pool, ref, userId);
+const collab = createCollabHooks({ verifyToken, getDocumentAccess: documentAccess });
 
 const redis = new Redis({
   host: config.redis.host,
@@ -84,8 +83,12 @@ const collabServer = new Server<CollabContext>({
 });
 await collabServer.listen();
 // A connection ends with its token: beforeHandleMessage closes those that
-// send, the sweep those that only listen.
-const stopSessionSweep = startSessionSweep(collabServer.hocuspocus);
+// send, the sweep those that only listen. Every few minutes the sweep also
+// looks up each connection's access again, in case a revocation from another
+// instance was lost on the way (Redis pub/sub keeps nothing).
+const stopSessionSweep = startSessionSweep(collabServer.hocuspocus, {
+  getDocumentAccess: documentAccess,
+});
 
 // After deletes and permission changes: this instance closes its connections
 // right away, the other instances when the message reaches them over Redis.

@@ -8,11 +8,14 @@ import {
   closeDocumentSockets,
   closeExpiredSessions,
   createCollabHooks,
+  recheckAccess,
   startSessionSweep,
   TOKEN_EXPIRED,
 } from "./collab.ts";
 import type { DocumentAccess } from "./db/access.ts";
 import { DocumentSizes, pendingBytes } from "./document-size.ts";
+import type { DocumentRef } from "./documents.ts";
+import type { Role } from "./permissions.ts";
 
 const ID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 const PROJECT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -626,6 +629,95 @@ describe("startSessionSweep", () => {
     stop();
     vi.advanceTimersByTime(5000);
     expect(connection.webSocket.close).toHaveBeenCalledOnce();
+  });
+
+  it("checks every connection's access again every so often, when given the lookup", async () => {
+    vi.useFakeTimers();
+    const connection = {
+      webSocket: socket(),
+      readOnly: false,
+      context: { user, role: "editor" as const, session: { expiresAt: EXPIRES + 3_600_000 } },
+    };
+    const hocuspocus = {
+      documents: new Map([[`page:${ID}`, { getConnections: () => [connection] }]]),
+    };
+    let access: DocumentAccess | null = { role: "editor", projectId: PROJECT, deleted: false };
+    const getDocumentAccess = vi.fn(async () => access);
+    const stop = startSessionSweep(hocuspocus, {
+      intervalMs: 1000,
+      accessRecheckMs: 60_000,
+      now: () => EXPIRES,
+      warn: () => {},
+      getDocumentAccess,
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getDocumentAccess).toHaveBeenCalledOnce();
+    expect(connection.webSocket.close).not.toHaveBeenCalled();
+    // The membership went, and the message saying so never came.
+    access = null;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connection.webSocket.close).toHaveBeenCalledWith(
+      ACCESS_CHANGED.code,
+      ACCESS_CHANGED.reason,
+    );
+
+    stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(getDocumentAccess).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("recheckAccess", () => {
+  const PAGE_A = `page:${ID}`;
+  const COMPONENT = "component:6c1e7a2b-3d4f-4a5b-9c8d-7e6f5a4b3c2d";
+  const viewer: AuthUser = { id: "u2", name: "viewer", email: "viewer@scribble.test" };
+  const connection = (who: AuthUser, role: Role, readOnly: boolean) => ({
+    webSocket: socket(),
+    readOnly,
+    context: { user: who, role, session: { expiresAt: EXPIRES } },
+  });
+
+  it("closes the sockets of connections that lost access or whose rights changed, one lookup per document and user", async () => {
+    const same = connection(user, "editor", false);
+    const sameTab = connection(user, "editor", false);
+    const promoted = connection(viewer, "viewer", true);
+    const deletedComponent = connection(user, "editor", false);
+    const removed = connection(viewer, "viewer", true);
+    const hocuspocus = {
+      documents: new Map([
+        [PAGE_A, { getConnections: () => [same, sameTab, promoted] }],
+        [COMPONENT, { getConnections: () => [deletedComponent, removed] }],
+        ["page:not-a-uuid", { getConnections: () => [connection(user, "editor", false)] }],
+      ]),
+    };
+    // The viewer became an editor of the page and left the project the
+    // component is in; the component was deleted (read-only from now on).
+    const getDocumentAccess = vi.fn(
+      async (ref: DocumentRef, userId: string): Promise<DocumentAccess | null> => {
+        if (ref.kind === "page") return { role: "editor", projectId: PROJECT, deleted: false };
+        return userId === user.id ? { role: "editor", projectId: PROJECT, deleted: true } : null;
+      },
+    );
+
+    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn: () => {} })).toBe(3);
+    expect(getDocumentAccess).toHaveBeenCalledTimes(4);
+    for (const kept of [same, sameTab]) expect(kept.webSocket.close).not.toHaveBeenCalled();
+    for (const gone of [promoted, deletedComponent, removed]) {
+      expect(gone.webSocket.close).toHaveBeenCalledWith(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
+    }
+  });
+
+  it("closes nothing when the lookup fails (the database is down)", async () => {
+    const kept = connection(user, "editor", false);
+    const hocuspocus = { documents: new Map([[PAGE_A, { getConnections: () => [kept] }]]) };
+    const warn = vi.fn();
+    const getDocumentAccess = async () => {
+      throw new Error("connection refused");
+    };
+    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn })).toBe(0);
+    expect(kept.webSocket.close).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("connection refused"));
   });
 });
 

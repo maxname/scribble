@@ -19,6 +19,8 @@ import { canWriteDocument, type Role } from "./permissions.ts";
 export const SESSION_GRACE_MS = 30_000;
 // How often connections that never send are checked for an expired token.
 export const SESSION_SWEEP_MS = 30_000;
+// How often every connection's access is looked up again (recheckAccess).
+export const ACCESS_RECHECK_MS = 5 * 60_000;
 // How often a document stored over the warning size is logged at most.
 export const DOCUMENT_WARN_EVERY_MS = 10 * 60_000;
 
@@ -121,7 +123,8 @@ interface CollabDocuments {
     {
       getConnections(): Array<{
         webSocket: CollabSocket;
-        context?: { session?: CollabSession } | null;
+        readOnly?: boolean;
+        context?: Partial<CollabContext> | null;
       }>;
     }
   >;
@@ -236,29 +239,111 @@ export function closeExpiredSessions(
   return sockets.size;
 }
 
-// Runs closeExpiredSessions periodically; returns the function that stops it.
+// Looks up the access of every open connection again and closes the sockets
+// of those that lost it, or whose role (or a component's deletion) changed
+// what they may do, so they reconnect and are authorized as they are now.
+// After a delete or a permission change the REST API closes them right away
+// and tells the other instances over Redis (collab-notifier.ts); pub/sub keeps
+// nothing for an instance that missed the message, and token sync only checks
+// again when the token is renewed. One lookup per document and user; a failed
+// lookup (the database is down) closes nothing.
+export async function recheckAccess(
+  hocuspocus: CollabDocuments,
+  {
+    getDocumentAccess,
+    warn = console.warn,
+  }: {
+    getDocumentAccess: CollabDeps["getDocumentAccess"];
+    warn?: (message: string) => void;
+  },
+): Promise<number> {
+  const sockets = new Set<CollabSocket>();
+  for (const [name, document] of hocuspocus.documents) {
+    const ref = parseDocumentName(name);
+    if (!ref) continue;
+    const byUser = new Map<string, ReturnType<typeof document.getConnections>>();
+    for (const connection of document.getConnections()) {
+      const userId = connection.context?.user?.id;
+      if (userId === undefined) continue;
+      byUser.set(userId, [...(byUser.get(userId) ?? []), connection]);
+    }
+    for (const [userId, connections] of byUser) {
+      let access: DocumentAccess | null;
+      try {
+        access = await getDocumentAccess(ref, userId);
+      } catch (error) {
+        warn(`could not check collab access to "${name}": ${String(error)}`);
+        continue;
+      }
+      for (const connection of connections) {
+        const writable = access && canWriteDocument(access.role, ref.kind, access);
+        if (
+          !access ||
+          access.role !== connection.context?.role ||
+          (connection.readOnly !== undefined && writable === connection.readOnly)
+        ) {
+          sockets.add(connection.webSocket);
+        }
+      }
+    }
+  }
+  for (const socket of sockets) {
+    socket.close(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
+  }
+  return sockets.size;
+}
+
+// Runs closeExpiredSessions periodically and, given the lookup, recheckAccess
+// less often; returns the function that stops them.
 export function startSessionSweep(
   hocuspocus: CollabDocuments,
   {
     intervalMs = SESSION_SWEEP_MS,
     graceMs = SESSION_GRACE_MS,
+    accessRecheckMs = ACCESS_RECHECK_MS,
+    getDocumentAccess,
     now = Date.now,
     warn = console.warn,
   }: {
     intervalMs?: number;
     graceMs?: number;
+    accessRecheckMs?: number;
+    getDocumentAccess?: CollabDeps["getDocumentAccess"];
     now?: () => number;
     warn?: (message: string) => void;
   } = {},
 ): () => void {
-  const timer = setInterval(() => {
-    const closed = closeExpiredSessions(hocuspocus, { now: now(), graceMs });
-    if (closed > 0) {
-      warn(`closed ${closed} collab connection(s) with an expired token`);
-    }
-  }, intervalMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
+  const timers = [
+    setInterval(() => {
+      const closed = closeExpiredSessions(hocuspocus, { now: now(), graceMs });
+      if (closed > 0) {
+        warn(`closed ${closed} collab connection(s) with an expired token`);
+      }
+    }, intervalMs),
+  ];
+  if (getDocumentAccess) {
+    let checking = false;
+    timers.push(
+      setInterval(() => {
+        if (checking) return;
+        checking = true;
+        recheckAccess(hocuspocus, { getDocumentAccess, warn })
+          .then(
+            (closed) => {
+              if (closed > 0) warn(`closed ${closed} collab connection(s) whose access changed`);
+            },
+            (error: unknown) => warn(`collab access check failed: ${String(error)}`),
+          )
+          .finally(() => {
+            checking = false;
+          });
+      }, accessRecheckMs),
+    );
+  }
+  for (const timer of timers) timer.unref?.();
+  return () => {
+    for (const timer of timers) clearInterval(timer);
+  };
 }
 
 export function createCollabHooks({

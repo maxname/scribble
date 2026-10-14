@@ -10,11 +10,14 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createTokenVerifier } from "./auth.ts";
 import {
+  ACCESS_CHANGED,
   type CollabContext,
   closeExpiredSessions,
   createCollabHooks,
+  recheckAccess,
   TOKEN_EXPIRED,
 } from "./collab.ts";
+import type { DocumentAccess } from "./db/access.ts";
 
 const issuer = "http://localhost:8080/realms/scribble";
 const clientId = "scribble-web";
@@ -63,9 +66,14 @@ async function setup(firstToken = 60) {
   cleanup.push(() => vi.restoreAllMocks());
 
   const clock = { now: Date.now() };
+  // The user's access to the page as the database has it now.
+  const access: { current: DocumentAccess | null } = {
+    current: { role: "editor", projectId: PROJECT, deleted: false },
+  };
+  const getDocumentAccess = async () => access.current;
   const collab = createCollabHooks({
     verifyToken: createTokenVerifier({ issuer, clientId, getKey: async () => keys.publicKey }),
-    getDocumentAccess: async () => ({ role: "editor", projectId: PROJECT, deleted: false }),
+    getDocumentAccess,
     warn: () => {},
     now: () => clock.now,
     graceMs: GRACE,
@@ -137,6 +145,9 @@ async function setup(firstToken = 60) {
     closes,
     accepted,
     session,
+    access,
+    getDocumentAccess,
+    denied: () => denied,
     synced: () => synced,
     setToken: (next: string) => {
       current = next;
@@ -184,6 +195,24 @@ describe("collab sessions end with their token", () => {
     clock.now += 60_000 + GRACE + 1;
     expect(closeExpiredSessions(server.hocuspocus, { now: clock.now, graceMs: GRACE })).toBe(1);
     await waitFor(() => closes.includes(TOKEN_EXPIRED.code), "the socket to close");
+  });
+
+  // The REST API closes the sockets right away and tells the other instances
+  // over Redis; a message lost there is made up for by the periodic check.
+  it("closes a connection whose access went without a word at the next access check", async () => {
+    const { server, access, getDocumentAccess, nodes, closes, accepted, denied } = await setup();
+    expect(await recheckAccess(server.hocuspocus, { getDocumentAccess })).toBe(0);
+    nodes.set("member", 1);
+    await waitFor(() => accepted("member"), "a write while a member");
+
+    access.current = null;
+    expect(await recheckAccess(server.hocuspocus, { getDocumentAccess })).toBe(1);
+    await waitFor(() => closes.includes(ACCESS_CHANGED.code), "the socket to close");
+    // It reconnects and is turned away; nothing it writes gets in.
+    await waitFor(denied, "the provider to be turned away");
+    nodes.set("removed", 1);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(accepted("removed")).toBe(false);
   });
 
   // What useCollabDoc does when a renewed token arrives after the provider was
