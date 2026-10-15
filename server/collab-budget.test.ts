@@ -363,6 +363,29 @@ describe("changes accepted by different replicas, merged", () => {
     expect(a.size()).toBeLessThanOrEqual(1200);
   });
 
+  // The audit's probe (round 4, R4-S1): A's change is stored, so its
+  // reservation is dropped — the stored size holds it. B has not merged it:
+  // refused at first, B's copy is measured and the total re-based on it
+  // before B asks again, which must not forget A's change.
+  it("keeps a stored change counted when a replica that has not merged it re-bases", async () => {
+    const store = memoryBudgetStore();
+    const [a, b] = [replica(store), replica(store)];
+    await Promise.all([a.load(), b.load()]);
+    await a.handle(ua);
+    a.hooks.documentStored(a.doc, NAME, a.size());
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(b.handle(ub)).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+    expect(b.closes).toEqual([[DOCUMENT_TOO_LARGE.code, DOCUMENT_TOO_LARGE.reason]]);
+    expect(b.doc.getMap("nodes").has("b")).toBe(false);
+    b.relay(ua);
+    expect(b.size()).toBe(a.size());
+    expect(a.size()).toBeLessThanOrEqual(1200);
+    // Once B has merged it, B's stores re-base the total as A's do.
+    b.hooks.documentStored(b.doc, NAME, b.size());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await store.rebase(NAME, b.size(), stateVector(b.doc))).toBe(b.size());
+  });
+
   it("keeps what another replica accepted counted, whichever replica stores first", async () => {
     const store = memoryBudgetStore();
     const [a, b] = [replica(store), replica(store)];

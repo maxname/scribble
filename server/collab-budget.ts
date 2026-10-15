@@ -11,17 +11,24 @@ import { MAX_UNSHARED_GROWTH_BYTES } from "../shared/collab-limits.ts";
 // Redis), and accepts it only when the total stays within the limit.
 //
 // The total is the document's size as last stored (or measured) by a
-// replica, plus the reservations that state does not hold yet. A
-// reservation carries the Yjs clocks its change reaches (each client's end,
-// from the update); a replica storing the document sends its state vector
-// along with the size, and the reservations it covers — every client's
-// clock reached — are dropped: they are in that size. The others, changes
-// accepted elsewhere and not merged here yet (or still in flight), stay
-// counted. So stores in any order, by any replica, keep the total an upper
-// bound of the merged document, however slowly Redis relays changes — up to
-// RESERVATION_MAX_AGE_MS: a reservation no store has covered by then (a
-// change refused after its reservation, one waiting for missing changes,
-// one that never reached a storing replica) is dropped.
+// replica — the base —, plus the reservations that state does not hold yet.
+// A reservation carries the Yjs clocks its change reaches (each client's
+// end, from the update); a replica storing the document sends its state
+// vector along with the size, and the reservations it covers — every
+// client's clock reached — are dropped: they are in that size. The others,
+// changes accepted elsewhere and not merged here yet (or still in flight),
+// stay counted. What a base holds of the dropped ones is remembered by their
+// clocks (each client's highest): a copy that lacks some of it (a stale
+// replica, which has not merged a change another one stored) lowers
+// nothing — its size does not hold that change, whose reservation is gone —;
+// the total stays (raised to that copy's size and the reservations it does
+// not cover, when that is more). So stores in any order, by any replica, keep
+// the total an upper bound of the merged document, however slowly Redis
+// relays changes — up to RESERVATION_MAX_AGE_MS: a reservation no store has
+// covered by then (a change refused after its reservation, one waiting for
+// missing changes, one that never reached a storing replica) is dropped,
+// and so are a base's clocks that old (a replica that has not merged a
+// stored change by then lost it on the way).
 //
 // A change is counted by what it may add to the document as stored, read
 // from the change and the replica's copy before it is applied
@@ -49,10 +56,12 @@ import { MAX_UNSHARED_GROWTH_BYTES } from "../shared/collab-limits.ts";
 // nobody edits for that long has been merged everywhere: its next
 // reservation starts again from the size of the replica's copy.
 export const BUDGET_TTL_MS = 10 * 60_000;
-// How long a reservation no store has covered stays counted.
+// How long a reservation no store has covered stays counted, and how long a
+// base remembers the clocks of those it covered.
 export const RESERVATION_MAX_AGE_MS = 5 * 60_000;
-// Reservations kept apart per document; past that, new ones are counted
-// together until they age out (covering cannot drop them then).
+// Reservations (and clients a base remembers) kept apart per document; past
+// that, new reservations are counted together until they age out (covering
+// cannot drop them then).
 export const MAX_RESERVATIONS = 5_000;
 // A call to the budget that takes longer counts as Redis unavailable.
 export const BUDGET_TIMEOUT_MS = 500;
@@ -85,8 +94,9 @@ export interface BudgetStore {
   // limit; returns whether it did and the total.
   reserve(name: string, reservation: Reservation): Promise<{ granted: boolean; total: number }>;
   // The document as a replica holds it: `bytes` (exact when stored) with
-  // `stateVector`. The total becomes that plus the reservations it does not
-  // cover; returns it.
+  // `stateVector`. When that state has what the base holds, the total
+  // becomes that plus the reservations it does not cover (the base from
+  // then on); else (a stale copy) it is never lowered. Returns it.
   rebase(name: string, bytes: number, stateVector: Clocks): Promise<number>;
 }
 
@@ -117,22 +127,28 @@ export function memoryBudgetStore({
     at: number;
     clocks: Clocks;
   }
-  const documents = new Map<
-    string,
-    { total: number; entries: Map<string, Entry>; until: number }
-  >();
-  const live = (name: string) => {
+  interface Document {
+    total: number;
+    entries: Map<string, Entry>;
+    // What the base holds of the reservations it dropped: client → the
+    // clock reached, and when.
+    held: Map<number, { clock: number; at: number }>;
+    until: number;
+  }
+  const documents = new Map<string, Document>();
+  const live = (name: string, total: number) => {
     const document = documents.get(name);
-    if (document && document.until <= now()) documents.delete(name);
-    return documents.get(name);
+    if (document && document.until > now()) return document;
+    const fresh: Document = { total, entries: new Map(), held: new Map(), until: 0 };
+    documents.set(name, fresh);
+    return fresh;
   };
   return {
     async reserve(name, { bytes, clocks, base, limit, id, forced }) {
-      const document = live(name) ?? { total: base, entries: new Map<string, Entry>(), until: 0 };
-      documents.set(name, document);
+      const document = live(name, base);
       const at = now();
       const note = (key: string, size: number, reached: Clocks) => {
-        if (document.entries.size >= maxReservations) {
+        if (document.entries.size + document.held.size >= maxReservations) {
           const was = document.entries.get("overflow")?.bytes ?? 0;
           document.entries.set("overflow", { bytes: was + size, at, clocks: new Map() });
         } else {
@@ -155,16 +171,41 @@ export function memoryBudgetStore({
       return { granted, total: document.total };
     },
     async rebase(name, bytes, stateVector) {
-      const document = live(name) ?? { total: bytes, entries: new Map<string, Entry>(), until: 0 };
-      documents.set(name, document);
+      const document = live(name, bytes);
       const at = now();
-      document.total = bytes;
-      for (const [key, entry] of document.entries) {
-        const keep =
-          at - entry.at <= maxAgeMs &&
-          !covered(entry.clocks, (client) => stateVector.get(client) ?? 0);
-        if (keep) document.total += entry.bytes;
-        else document.entries.delete(key);
+      const aged = (since: number) => at - since > maxAgeMs;
+      const has = (client: number) => stateVector.get(client) ?? 0;
+      let stale = false;
+      for (const [client, held] of document.held) {
+        if (aged(held.at)) document.held.delete(client);
+        else if (has(client) < held.clock) stale = true;
+      }
+      if (stale) {
+        let lacks = bytes;
+        for (const [key, entry] of document.entries) {
+          if (aged(entry.at)) {
+            document.entries.delete(key);
+            document.total -= entry.bytes;
+          } else if (!covered(entry.clocks, has)) {
+            lacks += entry.bytes;
+          }
+        }
+        document.total = Math.max(document.total, lacks);
+      } else {
+        document.total = bytes;
+        for (const [key, entry] of document.entries) {
+          if (aged(entry.at)) {
+            document.entries.delete(key);
+          } else if (covered(entry.clocks, has)) {
+            document.entries.delete(key);
+            for (const [client, clock] of entry.clocks) {
+              const was = document.held.get(client)?.clock ?? 0;
+              document.held.set(client, { clock: Math.max(was, clock), at });
+            }
+          } else {
+            document.total += entry.bytes;
+          }
+        }
       }
       document.until = at + ttlMs;
       return document.total;
@@ -172,9 +213,11 @@ export function memoryBudgetStore({
   };
 }
 
-// A document's hash in Redis: `total` and one field per reservation,
-// `e:<id>` = "<bytes> <ms> <client> <clock> …" (Redis' own clock, so
-// replicas' clocks do not matter).
+// A document's hash in Redis: `total`, one field per reservation, `e:<id>` =
+// "<bytes> <ms> <client> <clock> …", and one per client the base holds
+// changes of whose reservations it dropped, `b:<client>` = "0 <ms> <client>
+// <clock>" (Redis' own clock, so replicas' clocks do not matter; the same
+// shape, so the clients both name are read alike).
 const RESERVE = `
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
@@ -219,28 +262,70 @@ local has = {}
 for client, clock in string.gmatch(ARGV[2], '(%d+) (%d+)') do
   has[client] = tonumber(clock)
 end
-local total = tonumber(ARGV[1])
+local bytes = tonumber(ARGV[1])
 local maxAge = tonumber(ARGV[4])
 local fields = redis.call('HGETALL', key)
+local function covered(clocks)
+  if clocks == '' then return false end
+  for client, clock in string.gmatch(clocks, '(%d+) (%d+)') do
+    if (has[client] or 0) < tonumber(clock) then return false end
+  end
+  return true
+end
+-- What the base holds: a copy that lacks some of it is stale.
+local held = {}
+local stale = false
 for i = 1, #fields, 2 do
   local field = fields[i]
-  if string.sub(field, 1, 2) == 'e:' then
-    local bytes, at, clocks = string.match(fields[i + 1], '^(%d+) (%d+)(.*)$')
-    local keep = bytes ~= nil and now - tonumber(at) <= maxAge
-    if keep and clocks ~= '' then
-      keep = false
-      for client, clock in string.gmatch(clocks, '(%d+) (%d+)') do
-        if (has[client] or 0) < tonumber(clock) then
-          keep = true
-          break
-        end
+  if string.sub(field, 1, 2) == 'b:' then
+    local at, client, clock = string.match(fields[i + 1], '^%d+ (%d+) (%d+) (%d+)$')
+    if at == nil or now - tonumber(at) > maxAge then
+      redis.call('HDEL', key, field)
+    else
+      held[client] = tonumber(clock)
+      if (has[client] or 0) < held[client] then stale = true end
+    end
+  end
+end
+local total
+if stale then
+  -- Lowers nothing: raised to the copy and the reservations it lacks.
+  total = tonumber(redis.call('HGET', key, 'total') or bytes)
+  local lacks = bytes
+  for i = 1, #fields, 2 do
+    local field = fields[i]
+    if string.sub(field, 1, 2) == 'e:' then
+      local size, at, clocks = string.match(fields[i + 1], '^(%d+) (%d+)(.*)$')
+      if size == nil or now - tonumber(at) > maxAge then
+        redis.call('HDEL', key, field)
+        total = total - (tonumber(size) or 0)
+      elseif not covered(clocks) then
+        lacks = lacks + tonumber(size)
       end
     end
-    if keep then
-      total = total + tonumber(bytes)
-    else
-      redis.call('HDEL', key, field)
+  end
+  if lacks > total then total = lacks end
+else
+  total = bytes
+  local reached = {}
+  for i = 1, #fields, 2 do
+    local field = fields[i]
+    if string.sub(field, 1, 2) == 'e:' then
+      local size, at, clocks = string.match(fields[i + 1], '^(%d+) (%d+)(.*)$')
+      if size == nil or now - tonumber(at) > maxAge then
+        redis.call('HDEL', key, field)
+      elseif covered(clocks) then
+        redis.call('HDEL', key, field)
+        for client, clock in string.gmatch(clocks, '(%d+) (%d+)') do
+          reached[client] = math.max(reached[client] or 0, held[client] or 0, tonumber(clock))
+        end
+      else
+        total = total + tonumber(size)
+      end
     end
+  end
+  for client, clock in pairs(reached) do
+    redis.call('HSET', key, 'b:' .. client, '0 ' .. now .. ' ' .. client .. ' ' .. clock)
   end
 end
 redis.call('HSET', key, 'total', total)
@@ -301,8 +386,10 @@ export function redisBudgetStore(
     },
     async rebase(name, bytes, stateVector) {
       const key = prefix + name;
-      // Only the clients the reservations name are looked up: a document's
-      // state vector has one per editing session ever.
+      // Only the clients the reservations and the base name are looked up:
+      // a document's state vector has one per editing session ever. (One
+      // named by a field written meanwhile counts as not reached: covering
+      // nothing, the copy is taken for stale.)
       const named = new Set<number>();
       for (const value of await redis.hvals(key)) {
         const parts = value.split(" ");
