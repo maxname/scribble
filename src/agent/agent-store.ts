@@ -373,8 +373,9 @@ interface AgentState {
   // Writes an answer's edits into the page again (after a rollback or reload).
   reapply(pageId: string, messageId: string): void;
   show(pageId: string, messageId: string): void;
-  // Opens a saved conversation (false: it is gone).
-  open(where: Where & { id: string }): Promise<boolean>;
+  // Opens a saved conversation (false: it is gone or could not be read;
+  // null: something else was chosen on the page meanwhile, so it was not).
+  open(where: Where & { id: string }): Promise<boolean | null>;
   // Once per page and tab: the latest saved conversation, when nothing is open.
   restore(where: Where): Promise<void>;
   remove(where: Where & { id: string }): Promise<void>;
@@ -455,6 +456,21 @@ const OTHER_CONVERSATION = "Остановлено: открыт другой д
 // Where each page's conversation is saved to, and the pages restored already.
 const places = new Map<string, Where>();
 const restored = new Set<string>();
+
+// What the user last asked each page's window for: every choice — a
+// conversation opened, a new one started, a question asked, the one asked
+// for deleted — takes the next turn, with the conversation it is about (null:
+// a new one). An open reads the conversation first (after this tab's save of
+// it); once another choice came meanwhile, it gives up: it stops no answer,
+// changes nothing and says nothing (whatever its read brought or how it
+// failed).
+const choices = new Map<string, { turn: number; id: string | null }>();
+const choose = (pageId: string, id: string | null) => {
+  const turn = (choices.get(pageId)?.turn ?? 0) + 1;
+  choices.set(pageId, { turn, id });
+  return turn;
+};
+const turnOf = (pageId: string) => choices.get(pageId)?.turn ?? 0;
 
 // Conversations are the project's (listed, read, deleted there) and saved
 // from their page.
@@ -757,6 +773,22 @@ export const useAgent = create<AgentState>()((set, get) => {
     for (const answer of answers) answer.abandon(why, away);
   };
 
+  // Clears the page's window for a new conversation, stopping its answers at
+  // work first (as `reset`, without being a choice of its own).
+  const clear = (pageId: string) => {
+    abandonAll(pageId, NEW_CONVERSATION);
+    get().stop(pageId);
+    restored.add(pageId);
+    forgetRecords(get().conversations[pageId]);
+    const replaced = get().conversationIds[pageId];
+    set((state) => {
+      const { [pageId]: _, ...rest } = state.conversations;
+      const { [pageId]: __, ...ids } = state.conversationIds;
+      return { conversations: rest, conversationIds: ids };
+    });
+    forget(replaced);
+  };
+
   return {
     conversations: {},
     conversationIds: {},
@@ -782,6 +814,8 @@ export const useAgent = create<AgentState>()((set, get) => {
         }));
       }
       const conversation = get().conversationIds[pageId] as string;
+      // Asked here: a conversation still being opened does not replace it.
+      choose(pageId, conversation);
       const before = get().conversations[pageId] ?? [];
       const question: AgentMessage = {
         id: nextId(),
@@ -1079,44 +1113,36 @@ export const useAgent = create<AgentState>()((set, get) => {
       if (message?.touched) appliers.get(pageId)?.show(message.touched);
     },
     reset: (pageId) => {
-      abandonAll(pageId, NEW_CONVERSATION);
-      get().stop(pageId);
-      restored.add(pageId);
-      forgetRecords(get().conversations[pageId]);
-      const replaced = get().conversationIds[pageId];
-      set((state) => {
-        const { [pageId]: _, ...rest } = state.conversations;
-        const { [pageId]: __, ...ids } = state.conversationIds;
-        return { conversations: rest, conversationIds: ids };
-      });
-      forget(replaced);
+      choose(pageId, null);
+      clear(pageId);
     },
     open: async (where) => {
       const { pageId, id } = where;
+      const turn = choose(pageId, id);
+      // Nothing else chosen on the page since.
+      const wanted = () => turnOf(pageId) === turn;
       // Its answers on the page: at work on it there, or stopped when it was
       // replaced and still finishing (`away`).
       const answers = [...(working.get(pageId) ?? [])].filter(
         (answer) => answer.conversation === id,
       );
-      // Open already, the agent at work on it.
-      const atWork = () =>
-        get().conversationIds[pageId] === id &&
-        [...(working.get(pageId) ?? [])].some(
-          (answer) => answer.conversation === id && !answer.away(),
-        );
-      if (atWork()) return true;
+      // Open already, the agent at work on it: it goes on.
+      if (get().conversationIds[pageId] === id && answers.some((answer) => !answer.away())) {
+        return true;
+      }
       places.set(pageId, where);
       restored.add(pageId);
       try {
         // What this tab is still saving of it (a stopped answer saves itself
         // so) is read back with it.
         await saving.get(id);
+        if (!wanted()) return null;
         const base = synced.get(id) ?? new Map<string, string>();
         const found = await where.api.get<{ content: unknown; revision?: number }>(
           `${historyPath(where.projectId)}/${id}`,
         );
-        // Picked twice: opened meanwhile, and the agent is at work on it.
-        if (atWork()) return true;
+        // Something else was chosen meanwhile: it stays, what came is dropped.
+        if (!wanted()) return null;
         abandonAll(pageId, OTHER_CONVERSATION, (answer) => answer.conversation !== id);
         get().stop(pageId);
         forgetRecords(get().conversations[pageId]);
@@ -1141,7 +1167,7 @@ export const useAgent = create<AgentState>()((set, get) => {
         for (const answer of answers) answer.resume();
         return true;
       } catch {
-        return false;
+        return wanted() ? false : null;
       }
     },
     restore: async (where) => {
@@ -1149,14 +1175,15 @@ export const useAgent = create<AgentState>()((set, get) => {
       if (restored.has(pageId) || get().conversations[pageId]?.length) return;
       restored.add(pageId);
       places.set(pageId, where);
+      const turn = turnOf(pageId);
       try {
         // My latest conversation on this page.
         const list = await where.api.get<SavedConversation[]>(
           `${historyPath(where.projectId)}?page=${pageId}&mine=1`,
         );
         const latest = list[0];
-        // Asked something meanwhile: that conversation stays.
-        if (latest && !get().conversations[pageId]?.length) {
+        // Chosen something meanwhile (asked, opened another): that stays.
+        if (latest && turnOf(pageId) === turn) {
           await get().open({ ...where, id: latest.id });
         }
       } catch {
@@ -1164,12 +1191,18 @@ export const useAgent = create<AgentState>()((set, get) => {
       }
     },
     remove: async (where) => {
-      await where.api.delete(`${historyPath(where.projectId)}/${where.id}`);
-      revisions.delete(where.id);
-      synced.delete(where.id);
+      const { pageId, id } = where;
+      // The page's window was last asked for it (to open or to go on with):
+      // no longer, as after «Новый диалог».
+      if (choices.get(pageId)?.id === id) choose(pageId, null);
+      await where.api.delete(`${historyPath(where.projectId)}/${id}`);
+      revisions.delete(id);
+      synced.delete(id);
       // Its answers at work stop without saving it again.
-      abandonAll(where.pageId, null, (answer) => answer.conversation === where.id);
-      if (get().conversationIds[where.pageId] === where.id) get().reset(where.pageId);
+      abandonAll(pageId, null, (answer) => answer.conversation === id);
+      // Still shown: the window clears (a conversation chosen since and still
+      // being read opens as it comes).
+      if (get().conversationIds[pageId] === id) clear(pageId);
     },
   };
 });
