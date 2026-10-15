@@ -34,14 +34,17 @@ import { MAX_UNSHARED_GROWTH_BYTES } from "../shared/collab-limits.ts";
 // from the change and the replica's copy before it is applied
 // (update-growth.ts: its structs, the runs it splits, the ranges it adds to
 // the delete set — deletions included —, what it makes wait), what it frees
-// left out: another replica may free the same at the same time.
+// left out, also when it frees more than it adds on the replica's copy (a
+// long value made short): another replica may free the same at the same
+// time, and merged it is freed once. What a change frees lowers the total
+// when a store re-bases it on a state that has the change.
 //
 // What is left out of the total, by design:
-// - a change that frees more than it adds on the replica's copy (deleting
-//   elements, a long value made short) is not refused, so a full document
-//   can be cleaned up; what it adds is added to the total whatever the
-//   limit (like growth accepted without the budget, below). A deletion
-//   alone reaches no clocks: its part stays counted until it ages out;
+// - a deletion alone (no structs) that frees more than it adds on the
+//   replica's copy is not refused, so a full document can be cleaned up;
+//   what it adds (runs in the delete set, splits) is added to the total
+//   whatever the limit (like growth accepted without the budget, below).
+//   It reaches no clocks: its part stays counted until it ages out;
 // - a fresh client's (empty) handshake, and deletions of what is deleted
 //   already (a reconnecting client's sync step), add nothing;
 // - while Redis is unavailable a replica checks only its own copy and
@@ -439,7 +442,7 @@ export interface SharedBudget {
   // state vector is read at once, with `bytes`.
   rebase(document: Y.Doc, name: string, bytes: number): Promise<void>;
   // Growth no reservation stands for (changes that waited, applied now; what
-  // a change that frees more adds): added to the total whatever the limit.
+  // a deletion that frees more adds): added to the total whatever the limit.
   grew(document: Y.Doc, name: string, bytes: number, clocks: Clocks, base: number): void;
 }
 

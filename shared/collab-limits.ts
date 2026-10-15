@@ -18,9 +18,12 @@ export const MAX_COLLAB_MESSAGE_BYTES = 16 * 1024 * 1024;
 // this — on any replica, nor all replicas' changes together once merged
 // (MAX_UNSHARED_GROWTH_BYTES) —, counted by what applying it may add
 // (server/update-growth.ts: deletions that split runs grow a document too);
-// a change that frees more than it adds always goes through, so a page that
-// is full can be cleaned up. The same bound as a page in a project file
-// (MAX_PAGE_FILE_BYTES).
+// a deletion that frees more than it adds always goes through, so a page
+// that is full can be cleaned up. A change that also adds something has
+// what it adds counted against the replicas' shared total whatever it frees
+// (others may free the same; what is freed counts once stored), so on a full
+// page it goes through once deletions made room. The same bound as a page
+// in a project file (MAX_PAGE_FILE_BYTES).
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 
 // Changes a document holds without having applied them: Yjs keeps an update

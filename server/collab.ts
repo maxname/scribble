@@ -475,7 +475,9 @@ export function createCollabHooks({
   // what it holds (applied and waiting) by the estimate, then measured again
   // (at most every few seconds) in case deletions made room, plus what the
   // message may add less what it frees. A message that frees more than it
-  // adds always passes, so a full document can be cleaned up; so does one
+  // adds always passes here, on this copy (outgrowsMerged then counts what
+  // it adds unless it only deletes), so a full document can be cleaned up;
+  // so does one
   // that adds nothing (a fresh client's sync step 2, deletions of what is
   // deleted already). What waits for changes the server does not have may
   // never be applied: when the message fits without it, it is dropped to
@@ -499,18 +501,24 @@ export function createCollabHooks({
 
   // Whether the message would grow the document past its limit as the
   // replicas merge it: what a change may add is reserved in the total they
-  // share first (collab-budget.ts) — what it frees left out, another
-  // replica may free the same meanwhile. A change that frees more than it
-  // adds on this copy is not refused (see outgrows); what it adds is added
-  // to the total whatever the limit. When the total says no, it may still
-  // count what deletions here removed since it was last re-based (at the
-  // last store): this copy is measured again (at most every few seconds),
-  // the total re-based on it, and the change asked for once more.
+  // share first (collab-budget.ts), whatever it frees — other replicas may
+  // free the same meanwhile, each counting it as room for what they add,
+  // while merged it is freed once. What is freed lowers the total when a
+  // store (or the re-base below) measures a state that has it. A deletion
+  // alone (no structs: what it adds is runs in the delete set and the splits
+  // they cause) that frees more than it adds on this copy is not refused
+  // (see outgrows), so a full document can be cleaned up; what it adds is
+  // added to the total whatever the limit. When the total says no, it may
+  // still count what deletions here removed since it was last re-based (at
+  // the last store): this copy is measured again (at most every few
+  // seconds), the total re-based on it, and the change asked for once more.
   async function outgrowsMerged(data: MessageData, growth: UpdateGrowth): Promise<boolean> {
     if (!shared || growth.adds <= 0) return false;
     const { document, documentName } = data;
     const change = { bytes: growth.adds, clocks: growth.clocks };
-    if (growth.adds <= growth.frees) {
+    // Structs reach clocks; a deletion alone reaches none.
+    const deletionOnly = growth.clocks.size === 0;
+    if (deletionOnly && growth.adds <= growth.frees) {
       shared.grew(document, documentName, change.bytes, change.clocks, sizes.estimate(document));
       return false;
     }

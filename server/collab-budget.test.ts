@@ -11,6 +11,7 @@ import {
 } from "./collab-budget.ts";
 import { budgetContract } from "./collab-budget-contract.ts";
 import { DocumentSizes } from "./document-size.ts";
+import { updateGrowth } from "./update-growth.ts";
 
 const NAME = "page:3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 const PROJECT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -432,6 +433,70 @@ describe("changes accepted by different replicas, merged", () => {
     a.relay(Y.encodeStateAsUpdate(b.doc));
     b.relay(Y.encodeStateAsUpdate(a.doc));
     expect(a.size()).toBe(b.size());
+    expect(a.size()).toBeLessThanOrEqual(1200);
+  });
+
+  // The audit's probe (round 4, R4-S4): two replicas each delete the same
+  // value and add one of their own. On each copy the change frees more than
+  // it adds; merged, the value is freed once and both additions stay.
+  it("counts what a change adds whatever it frees: one freed value is no room for two", async () => {
+    const content = "o".repeat(1000);
+    const store = memoryBudgetStore();
+    const [a, b] = [replica(store, { content }), replica(store, { content })];
+    await Promise.all([a.load(), b.load()]);
+    a.hooks.documentStored(a.doc, NAME, a.size());
+    b.hooks.documentStored(b.doc, NAME, b.size());
+    await new Promise((resolve) => setImmediate(resolve));
+    const replace = (copy: Y.Doc, key: string) =>
+      edit(copy, (nodes) => {
+        copy.transact(() => {
+          nodes.delete("old");
+          nodes.set(key, "y".repeat(700));
+        });
+      });
+    const [one, two] = [replace(a.client(), "a"), replace(b.client(), "b")];
+    for (const [copy, update] of [
+      [a, one],
+      [b, two],
+    ] as const) {
+      const { adds, frees } = updateGrowth(copy.doc, update);
+      expect(adds).toBeLessThan(frees);
+      await copy.handle(update).catch(() => {});
+    }
+    expect(b.closes).toEqual([[DOCUMENT_TOO_LARGE.code, DOCUMENT_TOO_LARGE.reason]]);
+    a.relay(Y.encodeStateAsUpdate(b.doc));
+    b.relay(Y.encodeStateAsUpdate(a.doc));
+    expect(a.size()).toBe(b.size());
+    expect(a.size()).toBeLessThanOrEqual(1200);
+  });
+
+  it("cleans a full document up by deletions, which make room for changes once measured", async () => {
+    const content = "o".repeat(1000);
+    const store = memoryBudgetStore();
+    const a = replica(store, { content });
+    await a.load();
+    a.hooks.documentStored(a.doc, NAME, a.size());
+    await new Promise((resolve) => setImmediate(resolve));
+    const editor = a.client();
+    // Replacing the value would leave the document smaller, but what it adds
+    // is counted before what it frees is (another replica may free it too).
+    await expect(
+      a.handle(
+        edit(editor, (nodes) => {
+          editor.transact(() => {
+            nodes.delete("old");
+            nodes.set("a", "y".repeat(700));
+          });
+        }),
+      ),
+    ).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+    // A deletion alone always passes.
+    const cleaner = a.client();
+    await a.handle(edit(cleaner, (nodes) => nodes.delete("old")));
+    expect(a.doc.getMap("nodes").has("old")).toBe(false);
+    await a.handle(edit(cleaner, (nodes) => nodes.set("a", "y".repeat(700))));
+    expect(a.doc.getMap("nodes").get("a")).toBe("y".repeat(700));
+    expect(a.closes).toEqual([[DOCUMENT_TOO_LARGE.code, DOCUMENT_TOO_LARGE.reason]]);
     expect(a.size()).toBeLessThanOrEqual(1200);
   });
 
