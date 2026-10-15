@@ -235,6 +235,10 @@ async function measure(page: Page, font: string, words: string[]): Promise<numbe
   return page.evaluate(
     async ({ font, words }) => {
       await document.fonts.load(font);
+      // A face just loaded may reach a canvas a frame later: measured before,
+      // the words come out in the fallback font.
+      await document.fonts.ready;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
       const context = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
       context.font = font;
       return words.map((text) => context.measureText(text).width);
@@ -284,18 +288,29 @@ const CASES: Case[] = [
     }),
     async nodes(page) {
       const words = "Жирный текст";
-      const [semibold = 0, ...pieces] = await measure(page, `600 14px ${SANS}`, [
-        words,
-        "Жирный",
-        " ",
-        "текст",
-      ]);
-      const [bold = 0] = await measure(page, `700 14px ${SANS}`, [words]);
-      const fits = Math.max(
-        semibold,
-        pieces.reduce((sum, w) => sum + w, 0),
-      );
-      expect(bold - fits, "bold must be wider than semibold").toBeGreaterThan(0.6);
+      // Measured again until the face has reached the canvas (until then
+      // both weights measure alike, in the fallback font).
+      let fits = 0;
+      let bold = 0;
+      await expect
+        .poll(
+          async () => {
+            const [semibold = 0, ...pieces] = await measure(page, `600 14px ${SANS}`, [
+              words,
+              "Жирный",
+              " ",
+              "текст",
+            ]);
+            [bold = 0] = await measure(page, `700 14px ${SANS}`, [words]);
+            fits = Math.max(
+              semibold,
+              pieces.reduce((sum, w) => sum + w, 0),
+            );
+            return bold - fits;
+          },
+          { message: "bold must be wider than semibold" },
+        )
+        .toBeGreaterThan(0.6);
       const width = 16 + fits + (bold - fits) / 2;
       return [
         {
