@@ -5,9 +5,11 @@ import {
   MAX_COLLAB_MESSAGE_BYTES,
   MAX_DOCUMENT_BYTES,
   MAX_PENDING_BYTES,
+  MAX_UNSHARED_GROWTH_BYTES,
   UPDATE_TOO_LARGE,
 } from "../shared/collab-limits.ts";
 import type { AuthUser, VerifiedToken } from "./auth.ts";
+import { addsStructs, type BudgetStore, sharedBudget } from "./collab-budget.ts";
 import type { DocumentAccess } from "./db/access.ts";
 import { DocumentSizes, dropPending, pendingBytes } from "./document-size.ts";
 import { type DocumentRef, parseDocumentName } from "./documents.ts";
@@ -58,6 +60,10 @@ export interface CollabDeps {
   maxPendingBytes?: number;
   warnDocumentBytes?: number;
   sizes?: DocumentSizes;
+  // The size budget shared by the server's replicas (collab-budget.ts; Redis
+  // in production). Without it only this replica's copy is bounded.
+  budget?: BudgetStore;
+  maxUnsharedBytes?: number;
 }
 
 interface CollabSocket {
@@ -357,8 +363,15 @@ export function createCollabHooks({
   maxPendingBytes = MAX_PENDING_BYTES,
   warnDocumentBytes = DOCUMENT_WARN_BYTES,
   sizes = new DocumentSizes({ now }),
+  budget,
+  maxUnsharedBytes = MAX_UNSHARED_GROWTH_BYTES,
 }: CollabDeps) {
+  const shared =
+    budget && sharedBudget({ store: budget, limit: maxDocumentBytes, maxUnsharedBytes, warn, now });
   const warned = new WeakMap<Y.Doc, number>();
+  // What each document held without having applied it after its last
+  // transaction (or drop), to tell when some of it was applied at last.
+  const waitingSeen = new WeakMap<Y.Doc, number>();
   // Connections closed after a message of theirs was applied: what they sent
   // after it is still queued in Hocuspocus and is refused unread.
   const closed = new WeakMap<object, CloseEvent>();
@@ -366,6 +379,13 @@ export function createCollabHooks({
   // connection's message (beforeHandleMessage), to tell in
   // afterHandleMessage whether that message added to it.
   const waitingBefore = new WeakMap<object, number>();
+
+  // Forgets what the document holds without having applied it (dropPending).
+  function drop(document: Y.Doc): number {
+    const bytes = dropPending(document);
+    waitingSeen.set(document, 0);
+    return bytes;
+  }
 
   // Refuses the message: Hocuspocus drops it (and the ones queued after it)
   // and the socket is closed with `close`.
@@ -392,12 +412,32 @@ export function createCollabHooks({
     if (onlyDeletes(document, update)) return false;
     const waiting = pendingBytes(document);
     if (waiting === 0 || !fits(sizes.settle(document) - waiting)) return true;
-    dropPending(document);
+    drop(document);
     warn(
       `dropped ${megabytes(waiting)} of changes waiting for missing ones in "${data.documentName}" ` +
         `to make room for a change (at most ${megabytes(maxDocumentBytes)})`,
     );
     return false;
+  }
+
+  // Whether the message would grow the document past its limit as the
+  // replicas merge it: a change that adds anything is reserved in the
+  // total they share first (collab-budget.ts). When the total says no, it
+  // may still count what deletions here removed since it was last re-based
+  // (at the last store): this copy is measured again (at most every few
+  // seconds), the total re-based on it, and the change asked for once more.
+  async function outgrowsMerged(data: MessageData): Promise<boolean> {
+    if (!shared) return false;
+    const update = syncUpdateOf(data.update);
+    if (!update || !addsStructs(update)) return false;
+    const { document, documentName } = data;
+    if (await shared.reserve(document, documentName, update, sizes.estimate(document))) {
+      return false;
+    }
+    const held = sizes.settle(document);
+    if (held + update.byteLength > maxDocumentBytes) return true;
+    await shared.rebase(document, documentName, held);
+    return !(await shared.reserve(document, documentName, update, held));
   }
 
   // Why the document holds too much without having applied it: more than
@@ -483,7 +523,8 @@ export function createCollabHooks({
     //   reconnects with its current token and is authenticated again;
     // - when it is over the message limit, or when it would grow the
     //   document past the document limit (shared/collab-limits.ts) — counting
-    //   what the document holds without having applied it. Then the
+    //   what the document holds without having applied it, and, given the
+    //   shared budget, what other replicas accepted (outgrowsMerged). Then the
     //   provider would send the same change again on reconnect (in its sync
     //   step 2) and be refused again: the client recognizes these codes and
     //   starts over from the server's copy instead (src/collab/refusal.ts);
@@ -508,6 +549,13 @@ export function createCollabHooks({
       if (!data.connection.readOnly && outgrows(data)) {
         refuse(data, DOCUMENT_TOO_LARGE, `document would grow past ${megabytes(maxDocumentBytes)}`);
       }
+      if (!data.connection.readOnly && (await outgrowsMerged(data))) {
+        refuse(
+          data,
+          DOCUMENT_TOO_LARGE,
+          `document would grow past ${megabytes(maxDocumentBytes)} with changes on other replicas`,
+        );
+      }
       waitingBefore.set(data.connection, pendingBytes(data.document));
     },
 
@@ -524,7 +572,7 @@ export function createCollabHooks({
       waitingBefore.delete(data.connection);
       const why = overheld(data.document);
       if (!why) return;
-      const dropped = dropPending(data.document);
+      const dropped = drop(data.document);
       if (dropped <= before) {
         warn(`dropped changes waiting in "${data.documentName}": ${why}`);
         return;
@@ -541,24 +589,40 @@ export function createCollabHooks({
     // nobody to close, what waits is dropped (the instance that sent it
     // still has the rest and sends it again with its next sync). A client's
     // message is left to afterHandleMessage, which closes that connection.
+    // Given the shared budget, what waited and is applied at last (in any
+    // transaction) is added to the total: its reservation may have aged out
+    // meanwhile (collab-budget.ts).
     async afterLoadDocument({ document, documentName }: LoadData): Promise<void> {
       const bound = () => {
         const why = overheld(document);
         if (!why) return;
-        dropPending(document);
+        drop(document);
         warn(`dropped changes waiting in "${documentName}": ${why}`);
       };
       bound();
+      waitingSeen.set(document, pendingBytes(document));
       document.on("afterTransaction", (transaction: Y.Transaction) => {
+        const before = waitingSeen.get(document) ?? 0;
+        const waiting = pendingBytes(document);
+        waitingSeen.set(document, waiting);
+        if (shared && waiting < before) {
+          const clocks = new Map<number, number>();
+          for (const [client, clock] of transaction.afterState) {
+            if (transaction.beforeState.get(client) !== clock) clocks.set(client, clock);
+          }
+          shared.grew(document, documentName, before - waiting, clocks, sizes.estimate(document));
+        }
         if (!fromConnection(transaction.origin)) bound();
       });
     },
 
-    // Called with every state stored (index.ts): its size is the document's
-    // exact size from now on; one over the warning size is logged (at most
-    // every DOCUMENT_WARN_EVERY_MS per document).
+    // Called with every state stored (index.ts), synchronously after it was
+    // encoded: its size is the document's exact size from now on, and the
+    // shared total is re-based on it; one over the warning size is logged
+    // (at most every DOCUMENT_WARN_EVERY_MS per document).
     documentStored(document: Y.Doc, documentName: string, bytes: number): void {
       sizes.set(document, bytes);
+      void shared?.rebase(document, documentName, bytes);
       if (bytes <= warnDocumentBytes) return;
       const last = warned.get(document);
       if (last !== undefined && now() - last < DOCUMENT_WARN_EVERY_MS) return;

@@ -14,6 +14,7 @@ import {
   createCollabHooks,
   startSessionSweep,
 } from "./collab.ts";
+import { redisBudgetStore } from "./collab-budget.ts";
 import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
@@ -43,12 +44,18 @@ void backfillPreviews(pool).then(
 const verifyToken = createTokenVerifier(config.oidc);
 const documents = createDocumentStore(pool);
 const documentAccess = (ref: DocumentRef, userId: string) => getDocumentAccess(pool, ref, userId);
-const collab = createCollabHooks({ verifyToken, getDocumentAccess: documentAccess });
 
 const redis = new Redis({
   host: config.redis.host,
   port: config.redis.port,
   ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
+});
+// A document's size limit holds across the replicas: growing changes are
+// reserved in a total they share in Redis before they are accepted.
+const collab = createCollabHooks({
+  verifyToken,
+  getDocumentAccess: documentAccess,
+  budget: redisBudgetStore(redis.pub),
 });
 const collabServer = new Server<CollabContext>({
   address: config.host,
@@ -56,7 +63,8 @@ const collabServer = new Server<CollabContext>({
   stopOnSignals: false, // shutdown below closes both listeners and the pool
   // Messages over the limit are cut off by the WebSocket server itself;
   // beforeHandleMessage refuses those and changes that would make a
-  // document too large (shared/collab-limits.ts); afterHandleMessage and,
+  // document too large (shared/collab-limits.ts), here or merged with the
+  // other replicas' (the shared budget); afterHandleMessage and,
   // for changes from other instances, afterLoadDocument bound what waits
   // for missing changes.
   websocketOptions: COLLAB_WEBSOCKET_OPTIONS,
