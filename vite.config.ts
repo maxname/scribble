@@ -7,10 +7,21 @@ import { configDefaults, defineConfig } from "vitest/config";
 // `pnpm test:db`, which sets DB_TESTS=1.
 const dbTests = process.env.DB_TESTS === "1";
 // e2e/ holds Playwright's browser tests (`pnpm test:browser`), not Vitest's.
-const exclude = [...configDefaults.exclude, "e2e/**"];
+// Not this project's own: agents' git worktrees (.claude/worktrees, copies of
+// the repo) and audit material in output/.
+const elsewhere = [".claude/**", "output/**"];
+const exclude = [...configDefaults.exclude, "e2e/**", ...elsewhere];
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // A change there (another checkout, a test report) must not reload the app.
+  server: {
+    watch: {
+      ignored: [...elsewhere, "test-results/**", "playwright-report/**"].map(
+        (glob) => `**/${glob}`,
+      ),
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
