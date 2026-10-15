@@ -1,18 +1,20 @@
 // Starting to edit a label without typing, and leaving it, moves nothing on
 // screen: the field typing the words takes their place exactly — a block's
-// text (plain, translucent, bold, inline code, lists, a long word), a line's
-// label, a frame's name, a mind map's centre and short branches on both
-// sides — at 50, 100 and 200 % (editor.ts positionTextarea,
-// MindEditInput.tsx, label-layout.ts). The canvas draws the words with Pixi,
-// out of the DOM, so they are compared on screen: the words as drawn
+// text (plain, translucent, bold, inline code, lists, a ticked task with a
+// highlight, a long word), a line's label, a frame's name, a mind map's
+// centre and short branches on both sides — at 50, 100 and 200 % (editor.ts
+// positionTextarea, MindEditInput.tsx, label-layout.ts). The canvas draws
+// the words with Pixi, out of the DOM, so they are compared on screen: the
+// words as drawn
 // («view»), the field over them («field»), and the field with its words made
 // clear («blank»: what is left). Each one's ink — where it differs from the
 // blank — must take the same box within a pixel (two below 100 %) and weigh
 // about the same, the field itself paints nothing and takes the label's
 // metrics (checked on it), and after leaving the canvas draws what it did.
-// Then: translucent words keep their colour through typing and formatting, a
-// frame's name longer than its frame is renamed within it, and an editor
-// taken down mid-edit goes cleanly.
+// Then: translucent words keep their colour through typing and formatting,
+// words in a clear colour stay hidden, a ticked task keeps its highlight and
+// box while edited, a frame's name longer than its frame is renamed within
+// it, and an editor taken down mid-edit goes cleanly.
 
 import type { Locator, Page, WebSocketRoute } from "@playwright/test";
 import { DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
@@ -371,6 +373,26 @@ const CASES: Case[] = [
         { list: "bullet", runs: [{ text: "Второй" }] },
         { list: "number", runs: [{ text: "Шаг один" }] },
         { list: "number", runs: [{ text: "Шаг два" }] },
+      ],
+    },
+  ),
+  // A ticked task with a highlight and code, one to do under it: the field
+  // fades the ticked words and their strike as the canvas does, not their
+  // highlight, code patch or box (these stay in «blank», so a fainter one
+  // in the field would weigh in the view's ink).
+  blockCase(
+    "a ticked task with a highlight",
+    { width: 192, height: 96 },
+    {
+      textAlign: "left",
+      text: "Задача и код\nСледующая",
+      rich: [
+        {
+          list: "check",
+          done: true,
+          runs: [{ text: "Задача", bg: "#fcf3d2" }, { text: " и " }, { text: "код", code: true }],
+        },
+        { list: "check", runs: [{ text: "Следующая" }] },
       ],
     },
   ),
@@ -852,6 +874,145 @@ test("words in a clear colour stay hidden through typing, formatting, undo and r
     await expect(none).toHaveAttribute("aria-pressed", "true");
     await leave();
     expect(await stored("marked")).toEqual({ text: "Жёлтый фон", rich: undefined });
+  } finally {
+    await api.deleteProject(projectId);
+  }
+});
+
+// Spots of screenshots of one part of the screen compared: for each box
+// (px in the shots), its average colour in the first shot and how far the
+// others' pixels are from the first's there (the largest channel difference).
+function spots(page: Page, shots: string[], boxes: Record<string, Box>) {
+  return page.evaluate(
+    async ({ shots, boxes }) => {
+      const images = await Promise.all(
+        shots.map(async (data) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${data}`;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const context = canvas.getContext("2d") as CanvasRenderingContext2D;
+          context.drawImage(image, 0, 0);
+          return context.getImageData(0, 0, image.width, image.height);
+        }),
+      );
+      const [first, ...others] = images as [ImageData, ...ImageData[]];
+      const result: Record<string, { colour: number[]; apart: number }> = {};
+      for (const [name, box] of Object.entries(boxes)) {
+        const sum = [0, 0, 0];
+        let count = 0;
+        let apart = 0;
+        for (let y = Math.round(box.y); y < Math.round(box.y + box.height); y++) {
+          for (let x = Math.round(box.x); x < Math.round(box.x + box.width); x++) {
+            const i = (y * first.width + x) * 4;
+            for (let c = 0; c < 3; c++) {
+              const value = first.data[i + c] ?? 0;
+              sum[c] = (sum[c] ?? 0) + value;
+              for (const other of others) {
+                apart = Math.max(apart, Math.abs((other.data[i + c] ?? 0) - value));
+              }
+            }
+            count++;
+          }
+        }
+        result[name] = { colour: sum.map((value) => Math.round(value / count)), apart };
+      }
+      return result;
+    },
+    { shots, boxes },
+  );
+}
+
+// A ticked task (here with a strong highlight) while it is edited: its words
+// and their strike fade as on the canvas, its highlight and its box do not —
+// they stay as they are drawn, before and after (the field faded the whole
+// item). Compared where no letters are: the highlight above the words (in
+// small letters with no ascenders), the box's middle.
+test("a ticked task keeps its highlight and box while edited", async ({ page, api }) => {
+  const block = { x: 0, y: 64, width: 256, height: 96 };
+  const fontSize = 14;
+  const projectId = await api.importPages("e2e text parity: ticked task", [
+    {
+      name: "Текст",
+      nodes: [
+        {
+          id: "block",
+          type: "rect",
+          ...block,
+          fillStyle: "solid",
+          textAlign: "left",
+          text: "задача и код",
+          rich: [
+            {
+              list: "check",
+              done: true,
+              runs: [
+                { text: "задача", bg: "#facc15" },
+                { text: " и " },
+                { text: "код", code: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  try {
+    const [first] = await api.listPages(projectId);
+    const canvas = await openPage(page, projectId, first?.id);
+    await page.evaluate(() => document.fonts.ready);
+    const host = (await canvas.host.boundingBox()) as Box;
+    const empty = { x: host.x + 12, y: host.y + host.height - 12 };
+    const corner = await canvas.world({ x: block.x, y: block.y });
+    const area = { ...corner, width: block.width, height: block.height };
+    const take = async () =>
+      (await page.screenshot({ clip: area, caret: "hide", animations: "disabled" })).toString(
+        "base64",
+      );
+    await page.mouse.move(empty.x, empty.y);
+    await page.waitForTimeout(400);
+    const view = await take();
+
+    const centre = await canvas.world({
+      x: block.x + block.width / 2,
+      y: block.y + block.height / 2,
+    });
+    await page.mouse.dblclick(centre.x, centre.y);
+    await page.mouse.move(empty.x, empty.y);
+    const field = page.getByRole("textbox", { name: "Текст блока" });
+    await expect(field).toBeFocused();
+    const mark = (await field.locator("span").first().boundingBox()) as Box;
+    const item = (await field.locator("li").first().boundingBox()) as Box;
+    const edited = await take();
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveCount(0);
+    await page.mouse.click(empty.x, empty.y);
+    await page.waitForTimeout(100);
+    const after = await take();
+
+    // The box: 0.95 em, 1.4 em left of the words, centred on the line.
+    const box = 0.95 * fontSize;
+    const found = await spots(page, [view, edited, after], {
+      highlight: {
+        x: mark.x - area.x + 2,
+        y: mark.y - area.y + 2,
+        width: mark.width - 4,
+        height: 3,
+      },
+      box: {
+        x: item.x - area.x - 1.4 * fontSize + box / 2 - 2,
+        y: item.y - area.y + (fontSize * 1.25) / 2 - 2,
+        width: 4,
+        height: 4,
+      },
+    });
+    // What is compared: the highlight's yellow, the box's ink (#28211d).
+    expect(found.highlight?.colour).toEqual([250, 204, 21]);
+    expect(Math.max(...(found.box?.colour ?? [255]))).toBeLessThan(48);
+    expect(found.highlight?.apart, "the highlight while edited").toBeLessThanOrEqual(2);
+    expect(found.box?.apart, "the box while edited").toBeLessThanOrEqual(8);
   } finally {
     await api.deleteProject(projectId);
   }
