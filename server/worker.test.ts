@@ -4,8 +4,28 @@ import { liveWorkers, runWorker, WorkerCancelled } from "./worker.ts";
 // A worker that never answers.
 const SPIN = new URL("data:text/javascript,for(;;){}");
 const LIMITS = { timeoutMs: 30_000, heapMb: 64 };
+// A worker that answers and ends at once (as the import's does).
+const ANSWERS = new URL(
+  `data:text/javascript,${encodeURIComponent(
+    'import { parentPort } from "node:worker_threads"; parentPort.postMessage(42);',
+  )}`,
+);
+
+// Keeps this thread busy, so the worker's answer and its exit arrive together.
+function busy(ms: number) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    // Spinning.
+  }
+}
 
 describe("runWorker", () => {
+  it("takes a worker's answer that arrives together with its exit", async () => {
+    const answer = runWorker<number>(ANSWERS, null, [], LIMITS);
+    busy(500);
+    await expect(answer).resolves.toBe(42);
+  });
+
   it("ends the worker as soon as the request is gone, and settles once it is", async () => {
     const abort = new AbortController();
     const run = runWorker(SPIN, null, [], { ...LIMITS, signal: abort.signal });

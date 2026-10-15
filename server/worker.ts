@@ -146,7 +146,12 @@ export function runWorker<T>(
     worker.once("error", (error: Error & { code?: string }) =>
       fail(error.code === "ERR_WORKER_OUT_OF_MEMORY" ? new WorkerLimitError("memory") : error),
     );
-    worker.once("exit", (code) => fail(new Error(`worker stopped (exit code ${code})`)));
+    // Node hands over a worker's last messages right before its exit, in the
+    // same turn: what `talk` makes of them settles in later microtasks, so the
+    // exit counts as a failure only after those (it is a no-op once settled).
+    worker.once("exit", (code) =>
+      setImmediate(() => fail(new Error(`worker stopped (exit code ${code})`))),
+    );
     const channel: WorkerChannel = {
       post(message, list = []) {
         if (done) throw new WorkerGone();

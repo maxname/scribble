@@ -454,7 +454,13 @@ describe("changes that wait for missing ones, with the real provider", () => {
       content: LIMIT + 1024,
     });
     const crafted = client(url, { startOver: true });
-    await waitFor(() => crafted.synced() && crafted.nodes().has("old"), "the first sync");
+    // Keeps the page open on the server while the refused client starts
+    // over (with no connection left the server unloads it).
+    const observer = client(url, { startOver: true });
+    await waitFor(
+      () => crafted.synced() && crafted.nodes().has("old") && observer.synced(),
+      "the first sync",
+    );
     const full = holds();
 
     for (let i = 0; i < 4; i++) crafted.send(unknownDeletions(4000));
