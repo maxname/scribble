@@ -4,9 +4,7 @@ import * as Y from "yjs";
 import { DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
 import { type CollabContext, createCollabHooks } from "./collab.ts";
 import {
-  addsStructs,
   type BudgetStore,
-  clocksOf,
   memoryBudgetStore,
   redisBudgetStore,
   sharedBudget,
@@ -87,24 +85,11 @@ describe("redisBudgetStore", () => {
   });
 });
 
-describe("update helpers", () => {
-  it("tells changes that add something from deletions and empty handshakes", () => {
-    const doc = new Y.Doc();
-    const added = change("a", 10, doc);
-    expect(addsStructs(added)).toBe(true);
-    const before = Y.encodeStateVector(doc);
-    doc.getMap("nodes").delete("a");
-    expect(addsStructs(Y.encodeStateAsUpdate(doc, before))).toBe(false);
-    expect(addsStructs(Y.encodeStateAsUpdate(new Y.Doc()))).toBe(false);
-  });
-
-  it("reads the clocks a change reaches", () => {
-    const doc = new Y.Doc();
-    expect(clocksOf(change("a", 10, doc))).toEqual(new Map([[doc.clientID, 1]]));
-    expect(clocksOf(change("b", 10, doc))).toEqual(new Map([[doc.clientID, 2]]));
-    expect(clocksOf(new Uint8Array([9, 9, 9]))).toEqual(new Map());
-  });
-});
+// A change as the hooks count it: here, its update's size (the bound of
+// update-growth.ts is tested there), and the clocks it reaches.
+function counted(update: Uint8Array) {
+  return { bytes: update.byteLength, clocks: Y.parseUpdateMeta(update).to };
+}
 
 describe("sharedBudget", () => {
   function setup(store: BudgetStore, timeoutMs = 50) {
@@ -146,7 +131,7 @@ describe("sharedBudget", () => {
     const source = new Y.Doc();
     const update = change("a", 500, source);
     const document = new Y.Doc();
-    expect(await budget.reserve(document, NAME, update, 100)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(update), 100)).toBe(true);
     expect(store.reserve).toHaveBeenCalledWith(NAME, {
       bytes: update.byteLength,
       clocks: new Map([[source.clientID, 1]]),
@@ -154,7 +139,9 @@ describe("sharedBudget", () => {
       limit: 1000,
       id: "here:1",
     });
-    expect(await budget.reserve(document, NAME, change("b", 500, source), 100)).toBe(false);
+    expect(await budget.reserve(document, NAME, counted(change("b", 500, source)), 100)).toBe(
+      false,
+    );
   });
 
   it("re-bases with the copy's state vector, read with its size", async () => {
@@ -176,11 +163,11 @@ describe("sharedBudget", () => {
     const document = new Y.Doc();
     const source = new Y.Doc();
     const first = change("a", 150, source);
-    expect(await budget.reserve(document, NAME, first, 0)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(first), 0)).toBe(true);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("redis is down"));
-    expect(await budget.reserve(document, NAME, change("b", 100, source), 0)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(change("b", 100, source)), 0)).toBe(true);
     // Past the allowance: refused, without asking the store again meanwhile.
-    expect(await budget.reserve(document, NAME, change("c", 100, source), 0)).toBe(false);
+    expect(await budget.reserve(document, NAME, counted(change("c", 100, source)), 0)).toBe(false);
     expect(store.reserve).toHaveBeenCalledOnce();
     await budget.rebase(document, NAME, 10);
     expect(store.rebase).not.toHaveBeenCalled();
@@ -188,11 +175,11 @@ describe("sharedBudget", () => {
     // Back: the next reservation adds what was accepted without it.
     state.down = false;
     clock.now += 5000;
-    expect(await budget.reserve(document, NAME, change("d", 10, source), 0)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(change("d", 10, source)), 0)).toBe(true);
     const sent = store.reserve.mock.calls[1]?.[1];
     expect(sent?.forced?.bytes).toBeGreaterThan(250);
     expect(sent?.forced?.clocks).toEqual(new Map([[source.clientID, 2]]));
-    expect(await budget.reserve(document, NAME, change("e", 10, source), 0)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(change("e", 10, source)), 0)).toBe(true);
     expect(store.reserve.mock.calls[2]?.[1].forced).toBeUndefined();
   });
 
@@ -200,13 +187,19 @@ describe("sharedBudget", () => {
     const { store, state } = flaky();
     const { budget, clock } = setup(store);
     const document = new Y.Doc();
-    expect(await budget.reserve(document, NAME, change("a", 150, new Y.Doc()), 0)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(change("a", 150, new Y.Doc())), 0)).toBe(
+      true,
+    );
     clock.now += 5000;
     // Still down: the debt is kept, and it counts against the allowance.
-    expect(await budget.reserve(document, NAME, change("b", 150, new Y.Doc()), 0)).toBe(false);
+    expect(await budget.reserve(document, NAME, counted(change("b", 150, new Y.Doc())), 0)).toBe(
+      false,
+    );
     clock.now += 5000;
     state.down = false;
-    expect(await budget.reserve(document, NAME, change("c", 10, new Y.Doc()), 0)).toBe(true);
+    expect(await budget.reserve(document, NAME, counted(change("c", 10, new Y.Doc())), 0)).toBe(
+      true,
+    );
     expect(store.reserve.mock.calls.at(-1)?.[1].forced?.bytes).toBeGreaterThan(150);
   });
 
@@ -216,7 +209,7 @@ describe("sharedBudget", () => {
       rebase: () => new Promise<never>(() => {}),
     };
     const { budget, warn } = setup(never, 20);
-    expect(await budget.reserve(new Y.Doc(), NAME, change("a", 100), 0)).toBe(true);
+    expect(await budget.reserve(new Y.Doc(), NAME, counted(change("a", 100)), 0)).toBe(true);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("no answer in 20 ms"));
   });
 
@@ -241,7 +234,7 @@ describe("sharedBudget", () => {
 // Replicas of one document: each has its own copy and these hooks, and they
 // share a budget store (Redis in production). Messages are handled as
 // Hocuspocus handles them: checked, applied, checked again.
-function replica(store: BudgetStore | undefined, { limit = 1200, content = "" } = {}) {
+function replica(store: BudgetStore | undefined, { limit = 1200, content = "", text = 0 } = {}) {
   const closes: Array<[number, string]> = [];
   const hooks = createCollabHooks({
     verifyToken: async () => ({ user, expiresAt: Date.now() + 60_000 }),
@@ -256,7 +249,7 @@ function replica(store: BudgetStore | undefined, { limit = 1200, content = "" } 
   });
   const doc = new Y.Doc();
   // What it was loaded with (all replicas load the same stored state).
-  if (content) Y.applyUpdate(doc, stored(content));
+  if (content || text) Y.applyUpdate(doc, stored(content, text));
   const connection = {
     readOnly: false,
     webSocket: { close: (code: number, reason: string) => closes.push([code, reason]) },
@@ -302,13 +295,16 @@ function edit(copy: Y.Doc, change: (nodes: Y.Map<unknown>) => void): Uint8Array 
 const stateVector = (doc: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 
 const storedStates = new Map<string, Uint8Array>();
-function stored(content: string): Uint8Array {
-  let state = storedStates.get(content);
+// A page as stored: a long value, and a text of `text` characters.
+function stored(content: string, text = 0): Uint8Array {
+  const key = `${text} ${content}`;
+  let state = storedStates.get(key);
   if (!state) {
     const doc = new Y.Doc();
-    doc.getMap("nodes").set("old", content);
+    if (content) doc.getMap("nodes").set("old", content);
+    if (text) doc.getText("t").insert(0, "d".repeat(text));
     state = Y.encodeStateAsUpdate(doc);
-    storedStates.set(content, state);
+    storedStates.set(key, state);
   }
   return state;
 }
@@ -384,7 +380,7 @@ describe("changes accepted by different replicas, merged", () => {
     expect(await store.rebase(NAME, b.size(), stateVector(b.doc))).toBe(b.size());
   });
 
-  it("lets deletions and a fresh client's handshake through a full total, reserving nothing", async () => {
+  it("lets deletions that free room and a fresh client's handshake through a full total", async () => {
     const memory = memoryBudgetStore();
     const store = { reserve: vi.fn(memory.reserve), rebase: vi.fn(memory.rebase) };
     const content = "o".repeat(400);
@@ -396,9 +392,15 @@ describe("changes accepted by different replicas, merged", () => {
     const editor = b.client();
     await b.handle(edit(editor, (nodes) => nodes.delete("old")));
     await b.handle(Y.encodeStateAsUpdate(new Y.Doc()));
-    expect(store.reserve).toHaveBeenCalledOnce();
     expect(b.closes).toEqual([]);
     expect(b.doc.getMap("nodes").has("old")).toBe(false);
+    // What the deletion adds (its run in the delete set) is added to the
+    // total whatever the limit; the handshake adds nothing.
+    await vi.waitFor(() => expect(store.reserve).toHaveBeenCalledTimes(2));
+    expect(store.reserve.mock.calls[1]?.[1]).toMatchObject({
+      bytes: 0,
+      forced: { bytes: expect.any(Number) },
+    });
 
     // The deletion made room: measured, B's copy re-bases the total, which
     // keeps A's change, not merged here yet.
@@ -408,6 +410,38 @@ describe("changes accepted by different replicas, merged", () => {
     b.relay(Y.encodeStateAsUpdate(a.doc));
     expect(a.size()).toBe(b.size());
     expect(a.size()).toBeLessThanOrEqual(1200);
+  });
+
+  // Round 3 follow-up: deletions were never reserved, but Yjs encodes a
+  // document larger after deletions that split runs.
+  it("reserves what deletions that split runs add, refused when the merged document has no room", async () => {
+    const limit = 6000;
+    const deleteEveryOther = (copy: Y.Doc) => {
+      const before = Y.encodeStateVector(copy);
+      copy.transact(() => {
+        for (let i = 0; i < 150; i++) copy.getText("t").delete(i, 1);
+      });
+      return Y.encodeStateAsUpdate(copy, before);
+    };
+    // Without the shared budget, each copy has room and the merged one not.
+    const [x, y] = [
+      replica(undefined, { limit, text: 300 }),
+      replica(undefined, { limit, text: 300 }),
+    ];
+    await Promise.all([x.load(), y.load()]);
+    await x.handle(change("a", 3500));
+    await y.handle(deleteEveryOther(y.client()));
+    y.relay(Y.encodeStateAsUpdate(x.doc));
+    expect(y.size()).toBeGreaterThan(limit);
+
+    const store = memoryBudgetStore();
+    const [a, b] = [replica(store, { limit, text: 300 }), replica(store, { limit, text: 300 })];
+    await Promise.all([a.load(), b.load()]);
+    await a.handle(change("a", 3500));
+    await expect(b.handle(deleteEveryOther(b.client()))).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+    expect(b.doc.getText("t").length).toBe(300);
+    b.relay(Y.encodeStateAsUpdate(a.doc));
+    expect(b.size()).toBeLessThanOrEqual(limit);
   });
 
   it("leaves read-only connections to Hocuspocus, which drops their changes", async () => {

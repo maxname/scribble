@@ -17,7 +17,30 @@ describe("loadConfig", () => {
       agent: null,
       workers: { heapMb: 256, maxConcurrent: 1, maxExportMb: 256 },
       maxProjectsPerUser: 1000,
+      collab: { accessRecheckMs: 5 * 60_000, accessStaleMs: 15 * 60_000 },
     });
+  });
+
+  it("checks collab access as often, and lets it go unconfirmed as long, as the administrator says", () => {
+    expect(
+      loadConfig({ COLLAB_ACCESS_RECHECK_MINUTES: " 2 ", COLLAB_ACCESS_STALE_MINUTES: "60" })
+        .collab,
+    ).toEqual({ accessRecheckMs: 2 * 60_000, accessStaleMs: 60 * 60_000 });
+    for (const bad of ["0", "-1", "1.5", "five", "1441"]) {
+      expect(() => loadConfig({ COLLAB_ACCESS_RECHECK_MINUTES: bad })).toThrow(
+        /COLLAB_ACCESS_RECHECK_MINUTES/,
+      );
+      expect(() => loadConfig({ COLLAB_ACCESS_STALE_MINUTES: bad })).toThrow(
+        /COLLAB_ACCESS_STALE_MINUTES/,
+      );
+    }
+    // A failed check must not close a connection confirmed by the one before.
+    expect(() =>
+      loadConfig({ COLLAB_ACCESS_RECHECK_MINUTES: "15", COLLAB_ACCESS_STALE_MINUTES: "15" }),
+    ).toThrow(/COLLAB_ACCESS_STALE_MINUTES must be longer than COLLAB_ACCESS_RECHECK_MINUTES/);
+    expect(() => loadConfig({ COLLAB_ACCESS_RECHECK_MINUTES: "20" })).toThrow(
+      /COLLAB_ACCESS_STALE_MINUTES/,
+    );
   });
 
   it("caps the projects a user may own as the administrator says (0: no limit)", () => {

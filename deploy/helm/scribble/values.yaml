@@ -53,6 +53,15 @@ server:
   # Projects a user may own (created or imported; 0 = no limit): bounds what
   # one account stores (the agent's daily budgets are per user as well).
   maxProjectsPerUser: 1000
+  # Collab access: each connection's access is looked up again every
+  # `accessRecheckMinutes` (a revocation lost on its way to another replica
+  # takes effect then). While the database does not answer, a connection
+  # whose access went unconfirmed for `accessStaleMinutes` is closed and has
+  # to authenticate again (clients try again until the database answers).
+  # Whole minutes, 1 to 1440; the second longer than the first.
+  collab:
+    accessRecheckMinutes: 5
+    accessStaleMinutes: 15
   # Extra environment variables (name/value pairs or valueFrom).
   extraEnv: []
   podAnnotations: {}

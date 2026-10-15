@@ -23,16 +23,20 @@ import { MAX_UNSHARED_GROWTH_BYTES } from "../shared/collab-limits.ts";
 // change refused after its reservation, one waiting for missing changes,
 // one that never reached a storing replica) is dropped.
 //
+// A change is counted by what it may add to the document as stored, read
+// from the change and the replica's copy before it is applied
+// (update-growth.ts: its structs, the runs it splits, the ranges it adds to
+// the delete set — deletions included —, what it makes wait), what it frees
+// left out: another replica may free the same at the same time.
+//
 // What is left out of the total, by design:
-// - deletions and a fresh client's (empty) handshake are not reserved, so a
-//   full document can be cleaned up. Yjs encodes a document larger after a
-//   deletion that splits a run (a text's every other character deleted:
-//   about ten times the deletion's size; the pages' own maps of elements
-//   do not split); the next store counts it;
-// - the total counts a change by its update's size; merged, a change that
-//   splits a run adds a struct header (crafted text edits: up to about a
-//   fifth more; the pages' own maps and z-order arrays: less than the sum);
-//   the next store re-bases the total on the exact size;
+// - a change that frees more than it adds on the replica's copy (deleting
+//   elements, a long value made short) is not refused, so a full document
+//   can be cleaned up; what it adds is added to the total whatever the
+//   limit (like growth accepted without the budget, below). A deletion
+//   alone reaches no clocks: its part stays counted until it ages out;
+// - a fresh client's (empty) handshake, and deletions of what is deleted
+//   already (a reconnecting client's sync step), add nothing;
 // - while Redis is unavailable a replica checks only its own copy and
 //   accepts at most MAX_UNSHARED_GROWTH_BYTES of growth per document
 //   without the budget (refusing more), added to the total with its next
@@ -316,22 +320,6 @@ export function redisBudgetStore(
   };
 }
 
-// The clocks an update reaches; empty when it cannot be read.
-export function clocksOf(update: Uint8Array): Map<number, number> {
-  try {
-    return Y.parseUpdateMeta(update).to;
-  } catch {
-    return new Map();
-  }
-}
-
-// Whether an update adds anything: in Yjs' update format it starts with the
-// number of clients it has structs of; deletions only (and an empty
-// handshake) have none.
-export function addsStructs(update: Uint8Array): boolean {
-  return update.byteLength > 0 && update[0] !== 0;
-}
-
 function mergeClocks(into: Map<number, number>, clocks: Clocks) {
   for (const [client, clock] of clocks) {
     into.set(client, Math.max(into.get(client) ?? 0, clock));
@@ -350,14 +338,21 @@ export interface SharedBudgetOptions {
   replica?: string;
 }
 
+// A change as the budget counts it: what it may add (update-growth.ts), and
+// the clocks it reaches.
+export interface Growth {
+  bytes: number;
+  clocks: Clocks;
+}
+
 export interface SharedBudget {
   // Before a growing change is applied: whether it may be.
-  reserve(document: Y.Doc, name: string, update: Uint8Array, base: number): Promise<boolean>;
+  reserve(document: Y.Doc, name: string, change: Growth, base: number): Promise<boolean>;
   // The document as this replica holds it now (stored, or measured): the
   // state vector is read at once, with `bytes`.
   rebase(document: Y.Doc, name: string, bytes: number): Promise<void>;
-  // Growth no reservation stands for any more (changes that waited, applied
-  // now): added to the total whatever the limit.
+  // Growth no reservation stands for (changes that waited, applied now; what
+  // a change that frees more adds): added to the total whatever the limit.
   grew(document: Y.Doc, name: string, bytes: number, clocks: Clocks, base: number): void;
 }
 
@@ -443,9 +438,7 @@ export function sharedBudget({
   }
 
   return {
-    async reserve(document, name, update, base) {
-      const clocks = clocksOf(update);
-      const bytes = update.byteLength;
+    async reserve(document, name, { bytes, clocks }, base) {
       if (now() < downUntil) return withoutBudget(document, name, bytes, clocks);
       try {
         return (await send(document, name, { bytes, clocks, base })).granted;
