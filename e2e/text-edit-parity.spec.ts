@@ -220,12 +220,14 @@ function mindCase(title: string, item: string, weight: string, side?: 1 | -1): C
   };
 }
 
-// The words' width in a font, as the canvas measures them.
+// The words' width in a font, as the canvas measures them: unhinted
+// (render.ts unhintCanvasText), with the faces for their letters loaded.
 async function measure(page: Page, font: string, words: string[]): Promise<number[]> {
   return page.evaluate(
     async ({ font, words }) => {
-      await document.fonts.load(font);
+      await document.fonts.load(font, words.join(""));
       const context = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+      context.textRendering = "geometricPrecision";
       context.font = font;
       return words.map((text) => context.measureText(text).width);
     },

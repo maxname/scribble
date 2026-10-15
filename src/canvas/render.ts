@@ -9,6 +9,7 @@ import "@fontsource/ibm-plex-serif/600-italic.css";
 import "@fontsource-variable/ibm-plex-sans/standard-italic.css";
 import {
   BlurFilter,
+  CanvasPool,
   CanvasTextMetrics,
   Container,
   FillGradient,
@@ -46,7 +47,7 @@ import {
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
-import { lineLabelPatch } from "./label-layout";
+import { lineLabelPatch, TEXT_RENDERING } from "./label-layout";
 import { LANE_COLORS, laneBoxes, parseLanes } from "./lanes";
 import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
@@ -299,36 +300,91 @@ export function labelLayout(node: StyledNode): {
   return plainLabelLayout(node);
 }
 
-let cssMeasure: CanvasRenderingContext2D | null = null;
-const baselineShifts = new Map<string, number>();
+let unhinted = false;
 
-// How far below the browser's baseline the canvas puts it, for words in
-// `style` shown at `zoom` in a line box of the same height (screen px). Both
-// centre the words in the line box, but the canvas by the glyphs it measures
-// (Pixi measureFont), the browser by the font's own ascent and descent,
-// rounded to whole px at the size shown: a field over a label moves down by
-// this to put its words on the label's baseline.
-export function baselineShift(style: TextStyle, zoom: number): number {
-  const shown = style.clone();
-  shown.fontSize = style.fontSize * zoom;
-  const font = fontStringFromTextStyle(shown);
-  let shift = baselineShifts.get(font);
-  if (shift === undefined) {
-    cssMeasure ??= document.createElement("canvas").getContext("2d");
-    if (!cssMeasure) return 0;
-    cssMeasure.font = font;
-    const css = cssMeasure.measureText("M");
-    const glyphs = CanvasTextMetrics.measureFont(font);
-    shift =
-      (glyphs.ascent - glyphs.descent) / 2 -
-      (css.fontBoundingBoxAscent - css.fontBoundingBoxDescent) / 2;
+// Words are measured and drawn on the canvas unhinted, as the fields editing
+// them lay them out: glyph advances keep their fractions. Hinted, Linux
+// rounds them to whole px at the size the words are set in — the canvas'
+// at the label's own size, a field's at its size on screen — so at any zoom
+// but 100 % a label and its field had lines of other widths, wrapped
+// elsewhere (macOS never hints: nothing changes there). Pixi has no setting
+// for it: its measuring context and the pooled canvases it draws words on
+// get it. Before any words are measured (Pixi keeps what it measured).
+export function unhintCanvasText(): void {
+  if (unhinted) return;
+  unhinted = true;
+  CanvasTextMetrics._context.textRendering = TEXT_RENDERING;
+  CanvasTextMetrics.clearMetrics();
+  const take = CanvasPool.getOptimalCanvasAndContext.bind(CanvasPool);
+  CanvasPool.getOptimalCanvasAndContext = (...args) => {
+    const taken = take(...args);
+    taken.context.textRendering = TEXT_RENDERING;
+    return taken;
+  };
+}
+
+// The kind of field editing a label: a box of lines (a textarea, the
+// formatted text's editable) or a one-line input (a mind map node's).
+export type LabelField = "box" | "input";
+
+const domBaselines = new Map<string, number>();
+
+// Where the browser puts the baseline of words in `font` (CSS, at the size
+// shown) in a field of `kind` whose lines are `lineHeight` px tall (an input
+// as tall as one), from its top, laid out as the fields are. Measured — a
+// zero-size box beside them sits on their baseline — as it depends on how
+// the platform rounds the font's ascent and descent at that size (Linux
+// moves a pixel from one to the other, more so unhinted), on the leading
+// above the words being floored to whole px, and an input does not keep a
+// line height below the font's own (it centres its words in that).
+function domBaseline(font: string, lineHeight: number, kind: LabelField): number {
+  const key = `${kind}/${font}/${lineHeight}`;
+  let baseline = domBaselines.get(key);
+  if (baseline === undefined) {
+    const line = document.createElement("div");
+    line.style.cssText =
+      "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre";
+    const field = kind === "input" ? document.createElement("input") : line;
+    if (field instanceof HTMLInputElement) {
+      field.value = "M";
+      field.style.cssText = "margin:0;padding:0;border:0;vertical-align:baseline";
+      field.style.height = `${lineHeight}px`;
+      line.append(field);
+    }
+    field.style.font = font;
+    field.style.lineHeight = `${lineHeight}px`;
+    field.style.textRendering = TEXT_RENDERING;
+    const mark = document.createElement("span");
+    mark.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+    line.append(mark);
+    document.body.append(line);
+    baseline = mark.getBoundingClientRect().bottom - field.getBoundingClientRect().top;
+    line.remove();
     // Kept once the fonts are in (until then the fallback font is measured).
     if (document.fonts.status === "loaded") {
-      if (baselineShifts.size > 500) baselineShifts.clear();
-      baselineShifts.set(font, shift);
+      if (domBaselines.size > 500) domBaselines.clear();
+      domBaselines.set(key, baseline);
     }
   }
-  return shift;
+  return baseline;
+}
+
+// How far below the browser's baseline the canvas puts it, for words in
+// `style` shown at `zoom` (screen px) in a field of `kind` whose lines are as
+// tall as theirs (the font's glyph height when they have no line height): a
+// field over a label moves down by this to put its words on the label's
+// baseline. The canvas centres the glyphs it measures (Pixi measureFont, at
+// the label's own size) in the line box, scaled with the view; the browser
+// places the baseline by the font's ascent and descent, rounded at the size
+// shown (`domBaseline`).
+export function baselineShift(style: TextStyle, zoom: number, kind: LabelField = "box"): number {
+  const glyphs = CanvasTextMetrics.measureFont(fontStringFromTextStyle(style));
+  const height = glyphs.ascent + glyphs.descent;
+  const line = style.lineHeight || height;
+  const canvas = Math.max(0, (line - height) / 2) + glyphs.ascent;
+  const shown = style.clone();
+  shown.fontSize = style.fontSize * zoom;
+  return canvas * zoom - domBaseline(fontStringFromTextStyle(shown), line * zoom, kind);
 }
 
 export interface DrawOptions {
