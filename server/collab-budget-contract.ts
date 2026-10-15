@@ -99,6 +99,43 @@ export function budgetContract(make: (options: BudgetStoreOptions) => BudgetHarn
     expect(await store.rebase(name, 380, clocks({ 1: 9, 2: 3 }))).toBe(1000);
   });
 
+  // Round 4 (R4-S1): once a store covered a change, its reservation is gone —
+  // the stored size holds it. A copy that has not merged that change must not
+  // replace the total with its smaller size.
+  it("keeps what a stored state holds when a copy that lacks some of it re-bases", async () => {
+    const { store } = make(options);
+    const name = page();
+    await store.reserve(name, reservation(723, { 1: 1 }, { base: 2 }));
+    expect(await store.rebase(name, 725, clocks({ 1: 1 }))).toBe(725);
+    // Stale: without client 1's change. The total stays, and so the change
+    // that would pass the limit merged with it is refused.
+    expect(await store.rebase(name, 2, clocks())).toBe(725);
+    expect((await store.reserve(name, reservation(723, { 2: 1 }))).granted).toBe(false);
+    // Once it has merged it, it re-bases as any copy.
+    expect(await store.rebase(name, 700, clocks({ 1: 1 }))).toBe(700);
+  });
+
+  it("keeps a stale copy's own reservations: the stored state does not hold them", async () => {
+    const { store } = make(options);
+    const name = page();
+    await store.reserve(name, reservation(300, { 1: 1 }, { base: 10 }));
+    await store.reserve(name, reservation(300, { 2: 1 }));
+    // Stored by the copy that has the first change only.
+    expect(await store.rebase(name, 310, clocks({ 1: 1 }))).toBe(610);
+    // Stored by the copy that has the second only: nothing is dropped.
+    expect(await store.rebase(name, 310, clocks({ 2: 1 }))).toBe(610);
+    expect(await store.rebase(name, 600, clocks({ 1: 1, 2: 1 }))).toBe(600);
+  });
+
+  it("raises the total to what a stale copy holds, with what it lacks of the reservations", async () => {
+    const { store } = make(options);
+    const name = page();
+    await store.reserve(name, reservation(100, { 1: 1 }, { base: 10 }));
+    expect(await store.rebase(name, 110, clocks({ 1: 1 }))).toBe(110);
+    await store.reserve(name, reservation(50, { 3: 1 }));
+    expect(await store.rebase(name, 400, clocks({ 2: 5 }))).toBe(450);
+  });
+
   it("starts from a stored size when nothing was reserved yet", async () => {
     const { store } = make(options);
     const name = page();
@@ -117,6 +154,17 @@ export function budgetContract(make: (options: BudgetStoreOptions) => BudgetHarn
     expect(await store.rebase(name, 50, clocks())).toBe(450);
     await advance(MAX_AGE_MS + 200);
     expect(await store.rebase(name, 50, clocks())).toBe(50);
+  });
+
+  it("remembers what a stored state holds as long as it keeps reservations", async () => {
+    const { store, advance } = make(options);
+    const name = page();
+    await store.reserve(name, reservation(300, { 1: 1 }));
+    expect(await store.rebase(name, 300, clocks({ 1: 1 }))).toBe(300);
+    expect(await store.rebase(name, 5, clocks())).toBe(300);
+    // Past that, a copy that has not merged a change by then is a lost relay.
+    await advance(MAX_AGE_MS + 200);
+    expect(await store.rebase(name, 5, clocks())).toBe(5);
   });
 
   it("forgets a document's total once it was not used for its time to live", async () => {

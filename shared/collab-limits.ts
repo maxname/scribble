@@ -18,9 +18,12 @@ export const MAX_COLLAB_MESSAGE_BYTES = 16 * 1024 * 1024;
 // this — on any replica, nor all replicas' changes together once merged
 // (MAX_UNSHARED_GROWTH_BYTES) —, counted by what applying it may add
 // (server/update-growth.ts: deletions that split runs grow a document too);
-// a change that frees more than it adds always goes through, so a page that
-// is full can be cleaned up. The same bound as a page in a project file
-// (MAX_PAGE_FILE_BYTES).
+// a deletion that frees more than it adds always goes through, so a page
+// that is full can be cleaned up. A change that also adds something has
+// what it adds counted against the replicas' shared total whatever it frees
+// (others may free the same; what is freed counts once stored), so on a full
+// page it goes through once deletions made room. The same bound as a page
+// in a project file (MAX_PAGE_FILE_BYTES).
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 
 // Changes a document holds without having applied them: Yjs keeps an update
@@ -39,8 +42,12 @@ export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
 // it: each growing change is reserved first in a total they share in Redis
 // (server/collab-budget.ts). While Redis is unavailable a replica can only
 // check its own copy; it then accepts at most this much growth per document
-// (refusing more), so with N replicas a document can end up at most
-// (N − 1) × this over the limit once their copies merge.
+// (refusing more) until Redis answers again and it hands that over — kept by
+// the document's name, so unloading and loading the page again does not
+// renew it, and a replica that has not reached Redis since it started
+// accepts none (a restart does not renew it either). So with N replicas a
+// document can end up at most (N − 1) × this over the limit once their
+// copies merge after an outage.
 export const MAX_UNSHARED_GROWTH_BYTES = 4 * 1024 * 1024;
 
 // Stored documents above this are logged as a warning.
