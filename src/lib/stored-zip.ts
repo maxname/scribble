@@ -1,17 +1,27 @@
-// A ZIP archive of stored (uncompressed) files, built a file at a time
-// without blocking the page: each file's checksum is worked out a slice at a
-// time between turns of the event loop, and the archive is a Blob of the
+// A ZIP archive of stored (uncompressed) files, written a file at a time to
+// a sink without blocking the page: in memory (`memorySink`: a Blob of the
 // added Blobs and their headers, so its bytes are never copied together in
-// JavaScript. For files compressed already (PNG: deflating them again saves
-// next to nothing). The layout is fflate's `zipSync` with `level: 0`: sizes
-// and checksums in the local headers, UTF-8 names flagged; no ZIP64 (≤ 4 GB,
-// ≤ 65535 files).
+// JavaScript) or straight to a file (download.ts `fileSink`: each file goes
+// to disk as it comes, so only the one being added is held). Each file's
+// checksum is worked out from slices of its Blob between turns of the event
+// loop (a slice at a time is read, never the whole file), before anything of
+// it is written — so the local headers carry the real sizes and checksum: no
+// data descriptors (which stored entries cannot well have: some readers,
+// Java's ZipInputStream among them, refuse them) and no seeking back. For
+// files compressed already (PNG: deflating them again saves next to
+// nothing). The layout is fflate's `zipSync` with `level: 0`, UTF-8 names
+// flagged; no ZIP64 (≤ 4 GB, ≤ 65535 files).
 
 import { pacer } from "./tasks";
 
-// Bytes checksummed per step (a few ms).
-const SLICE = 1024 * 1024;
-const LIMIT = 0xffffffff;
+// Bytes checksummed per step (a few ms): the most of a file read at once.
+export const CRC_SLICE = 1024 * 1024;
+// The largest archive without ZIP64 (offsets and sizes are 32-bit).
+export const ZIP_MAX_BYTES = 0xffffffff;
+const MAX_FILES = 0xffff;
+const LOCAL_HEADER = 30;
+const CENTRAL_RECORD = 46;
+const END_RECORD = 22;
 
 const TABLE = (() => {
   const table = new Int32Array(256);
@@ -34,6 +44,65 @@ export function crc32(bytes: Uint8Array, crc = 0): number {
   return ~c >>> 0;
 }
 
+// CRC-32 of a Blob, read `CRC_SLICE` bytes at a time with turns for the event
+// loop between. Throws the signal's reason when it aborts meanwhile.
+export async function blobCrc32(data: Blob, signal?: AbortSignal): Promise<number> {
+  const pace = pacer(signal);
+  let crc = 0;
+  for (let at = 0; at < data.size; at += CRC_SLICE) {
+    await pace();
+    crc = crc32(new Uint8Array(await data.slice(at, at + CRC_SLICE).arrayBuffer()), crc);
+  }
+  signal?.throwIfAborted();
+  return crc;
+}
+
+// Where an archive's bytes go, in order.
+export interface ZipSink<T> {
+  // Appends a part (called one at a time).
+  write(part: Uint8Array<ArrayBuffer> | Blob): Promise<void>;
+  // The archive is whole: what it was written to.
+  close(): Promise<T>;
+  // Drops what was written, leaving nothing behind; writes after it are
+  // dropped or refused. Calling it again does nothing.
+  abort(): Promise<void>;
+}
+
+// In memory: the archive is a Blob of the written parts (kept, not copied).
+export function memorySink(): ZipSink<Blob> {
+  let parts: BlobPart[] = [];
+  let open = true;
+  return {
+    write: async (part) => {
+      if (open) parts.push(part);
+    },
+    close: async () => {
+      const archive = new Blob(parts, { type: "application/zip" });
+      parts = [];
+      open = false;
+      return archive;
+    },
+    abort: async () => {
+      parts = [];
+      open = false;
+    },
+  };
+}
+
+// The archive would grow past `limit` bytes (`bytes` with the file that did
+// not go in). Nothing of that file is written.
+export class ArchiveTooLarge extends Error {
+  readonly limit: number;
+  readonly bytes: number;
+
+  constructor(limit: number, bytes: number) {
+    super(`The archive would take ${bytes} bytes, more than ${limit}`);
+    this.name = "ArchiveTooLarge";
+    this.limit = limit;
+    this.bytes = bytes;
+  }
+}
+
 // The time as MS-DOS writes it: [time, date].
 function dosStamp(at: Date): [number, number] {
   const year = Math.min(Math.max(at.getFullYear(), 1980), 2107);
@@ -51,84 +120,102 @@ interface Entry {
   offset: number;
 }
 
-export class StoredZip {
-  private parts: BlobPart[] = [];
-  private entries: Entry[] = [];
-  private offset = 0;
-  private readonly stamp: [number, number];
+export interface StoredZipOptions {
+  // The files' time (default: now).
+  at?: Date;
+  // The most bytes the whole archive may take (ZIP_MAX_BYTES at most).
+  limit?: number;
+}
 
-  constructor(at = new Date()) {
+export class StoredZip<T> {
+  private readonly sink: ZipSink<T>;
+  private readonly stamp: [number, number];
+  private readonly limit: number;
+  private entries: Entry[] = [];
+  // Bytes written so far, and what the central directory will add.
+  private offset = 0;
+  private directory = END_RECORD;
+  private aborting: Promise<void> | null = null;
+
+  constructor(sink: ZipSink<T>, { at = new Date(), limit = ZIP_MAX_BYTES }: StoredZipOptions = {}) {
+    this.sink = sink;
     this.stamp = dosStamp(at);
+    this.limit = Math.min(limit, ZIP_MAX_BYTES);
   }
 
   get count(): number {
     return this.entries.length;
   }
 
-  // Adds `data` as `name` ("folder/file.png"). Throws the signal's reason
-  // when it aborts meanwhile (nothing is added then).
+  // The archive's size if it were finished now.
+  get size(): number {
+    return this.offset + this.directory;
+  }
+
+  // Adds `data` as `name` ("folder/file.png"): checksummed first, then its
+  // header and the data written. Throws ArchiveTooLarge when the archive
+  // would pass its limit, the signal's reason when it aborts meanwhile
+  // (nothing of the file is written then).
   async add(name: string, data: Blob, signal?: AbortSignal): Promise<void> {
-    const bytes = new Uint8Array(await data.arrayBuffer());
-    const pace = pacer(signal);
-    let crc = 0;
-    for (let at = 0; at < bytes.length; at += SLICE) {
-      await pace();
-      crc = crc32(bytes.subarray(at, at + SLICE), crc);
-    }
-    signal?.throwIfAborted();
     const encoded = new TextEncoder().encode(name);
-    if (this.entries.length >= 0xffff || this.offset + 30 + encoded.length + bytes.length > LIMIT) {
-      throw new Error("Архив получается больше 4 ГБ");
+    if (this.entries.length >= MAX_FILES) {
+      throw new Error("В архиве больше 65 535 файлов");
     }
+    const grown = this.size + LOCAL_HEADER + CENTRAL_RECORD + 2 * encoded.length + data.size;
+    if (grown > this.limit) {
+      throw new ArchiveTooLarge(this.limit, grown);
+    }
+    const crc = await blobCrc32(data, signal);
     const entry: Entry = {
       name: encoded,
       // Bit 11: the name is UTF-8.
       flags: encoded.length === name.length ? 0 : 0x800,
       crc,
-      size: bytes.length,
+      size: data.size,
       offset: this.offset,
     };
-    const header = new Uint8Array(30 + encoded.length);
+    const header = new Uint8Array(LOCAL_HEADER + encoded.length);
     const view = new DataView(header.buffer);
     view.setUint32(0, 0x04034b50, true);
     this.writeCommon(view, 4, entry);
-    header.set(encoded, 30);
-    this.parts.push(header, data);
+    header.set(encoded, LOCAL_HEADER);
+    await this.sink.write(header);
+    await this.sink.write(data);
     this.entries.push(entry);
     this.offset += header.length + entry.size;
+    this.directory += CENTRAL_RECORD + encoded.length;
   }
 
-  // The archive. The added files are its now: this one starts empty again.
-  finish(): Blob {
-    const directory = this.entries.map((entry) => {
-      const record = new Uint8Array(46 + entry.name.length);
-      const view = new DataView(record.buffer);
-      view.setUint32(0, 0x02014b50, true);
-      view.setUint16(4, 20, true); // made by: version 2.0, MS-DOS
-      this.writeCommon(view, 6, entry);
+  // Writes the central directory and closes the sink: the archive.
+  async finish(): Promise<T> {
+    const directory = new Uint8Array(this.directory);
+    const view = new DataView(directory.buffer);
+    let at = 0;
+    for (const entry of this.entries) {
+      view.setUint32(at, 0x02014b50, true);
+      view.setUint16(at + 4, 20, true); // made by: version 2.0, MS-DOS
+      this.writeCommon(view, at + 6, entry);
       // Comment length, disk, attributes: none.
-      view.setUint32(42, entry.offset, true);
-      record.set(entry.name, 46);
-      return record;
-    });
-    const size = directory.reduce((sum, record) => sum + record.length, 0);
-    const end = new Uint8Array(22);
-    const view = new DataView(end.buffer);
-    view.setUint32(0, 0x06054b50, true);
-    view.setUint16(8, this.entries.length, true);
-    view.setUint16(10, this.entries.length, true);
-    view.setUint32(12, size, true);
-    view.setUint32(16, this.offset, true);
-    const archive = new Blob([...this.parts, ...directory, end], { type: "application/zip" });
-    this.clear();
-    return archive;
+      view.setUint32(at + 42, entry.offset, true);
+      directory.set(entry.name, at + CENTRAL_RECORD);
+      at += CENTRAL_RECORD + entry.name.length;
+    }
+    view.setUint32(at, 0x06054b50, true);
+    view.setUint16(at + 8, this.entries.length, true);
+    view.setUint16(at + 10, this.entries.length, true);
+    view.setUint32(at + 12, at, true);
+    view.setUint32(at + 16, this.offset, true);
+    this.entries = [];
+    await this.sink.write(directory);
+    return this.sink.close();
   }
 
-  // Drops what was added (a cancelled archive leaves nothing behind).
-  clear(): void {
-    this.parts = [];
+  // Drops the archive: nothing it wrote is left behind (once; calling it
+  // again waits for that).
+  abort(): Promise<void> {
     this.entries = [];
-    this.offset = 0;
+    this.aborting ??= this.sink.abort();
+    return this.aborting;
   }
 
   // From «version needed» to «extra field length»: the same in a local
