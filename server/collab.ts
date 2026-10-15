@@ -1,4 +1,5 @@
 import type * as Y from "yjs";
+import { ACCESS_CHANGED, ACCESS_UNVERIFIED, TOKEN_EXPIRED } from "../shared/collab-access.ts";
 import {
   DOCUMENT_TOO_LARGE,
   DOCUMENT_WARN_BYTES,
@@ -117,15 +118,12 @@ interface LoadData {
   document: Y.Doc;
 }
 
-export const ACCESS_CHANGED = { code: 4403, reason: "access changed" } as const;
-// Access that could not be confirmed for too long (ACCESS_STALE_MS). Not a
-// refusal (src/collab/refusal.ts): the provider reconnects and
-// authenticates again, which succeeds once the database answers.
-export const ACCESS_UNVERIFIED = { code: 4503, reason: "access not verified" } as const;
-// Hocuspocus' own code for authentication problems. Like any close, it makes
-// the provider reconnect, and the reconnect authenticates with the current
-// (renewed) token.
-export const TOKEN_EXPIRED = { code: 4401, reason: "token expired" } as const;
+// How connections are turned away (shared/collab-access.ts). Access that
+// could not be confirmed (ACCESS_UNVERIFIED: at authentication, token sync,
+// or for ACCESS_STALE_MS) is not a refusal: the client authenticates again,
+// later each time, which succeeds once the database answers
+// (src/collab/access-retry.ts).
+export { ACCESS_CHANGED, ACCESS_UNVERIFIED, TOKEN_EXPIRED };
 
 type CloseEvent = { readonly code: number; readonly reason: string };
 
