@@ -1,5 +1,6 @@
 import { type AgentLimits, DEFAULT_AGENT_LIMITS } from "./agent/limits.ts";
 import { MAX_OUTPUT_TOKENS } from "./agent/llm.ts";
+import { ACCESS_RECHECK_MS, ACCESS_STALE_MS } from "./collab.ts";
 import { DEFAULT_MAX_OWNED_PROJECTS } from "./db/projects.ts";
 import { DEFAULT_WORKERS, type WorkerConfig } from "./worker.ts";
 
@@ -16,6 +17,15 @@ export interface ServerConfig {
   workers: WorkerConfig;
   // Projects a user may own (0: no limit).
   maxProjectsPerUser: number;
+  collab: CollabConfig;
+}
+
+// How often every collab connection's access is looked up again, and how
+// long it may go unconfirmed while those lookups fail (the database does not
+// answer) before it is closed and has to authenticate again (collab.ts).
+export interface CollabConfig {
+  accessRecheckMs: number;
+  accessStaleMs: number;
 }
 
 export const AGENT_PROVIDERS = ["anthropic", "openai"] as const;
@@ -196,6 +206,43 @@ function loadWorkers(env: Env): WorkerConfig {
   };
 }
 
+// At most a day: timers cannot wait much longer (Node runs those over about
+// 24 days at once), and a revocation takes effect within the two together.
+export const MAX_COLLAB_ACCESS_MINUTES = 24 * 60;
+
+// COLLAB_ACCESS_RECHECK_MINUTES: how often each connection's access is
+// looked up again (ACCESS_RECHECK_MS, 5); COLLAB_ACCESS_STALE_MINUTES: how
+// long it may go unconfirmed while those lookups fail (ACCESS_STALE_MS, 15),
+// longer than the first, so that a failed check never closes a connection
+// the one before confirmed. Whole minutes, 1 to a day.
+function loadCollab(env: Env): CollabConfig {
+  const minutes = (value: string | undefined, fallbackMs: number, name: string) => {
+    const count = parseAtLeast(value, fallbackMs / 60_000, name, 1);
+    if (count > MAX_COLLAB_ACCESS_MINUTES) {
+      throw new Error(
+        `${name} must be a whole number of minutes from 1 to ${MAX_COLLAB_ACCESS_MINUTES}, got "${value}"`,
+      );
+    }
+    return count * 60_000;
+  };
+  const accessRecheckMs = minutes(
+    env.COLLAB_ACCESS_RECHECK_MINUTES,
+    ACCESS_RECHECK_MS,
+    "COLLAB_ACCESS_RECHECK_MINUTES",
+  );
+  const accessStaleMs = minutes(
+    env.COLLAB_ACCESS_STALE_MINUTES,
+    ACCESS_STALE_MS,
+    "COLLAB_ACCESS_STALE_MINUTES",
+  );
+  if (accessStaleMs <= accessRecheckMs) {
+    throw new Error(
+      `COLLAB_ACCESS_STALE_MINUTES must be longer than COLLAB_ACCESS_RECHECK_MINUTES (${accessRecheckMs / 60_000}), got ${accessStaleMs / 60_000}: a check that fails would close connections the one before confirmed`,
+    );
+  }
+  return { accessRecheckMs, accessStaleMs };
+}
+
 // Defaults match docker-compose.yml, so `pnpm dev:server` works out of the box.
 export function loadConfig(env: Env): ServerConfig {
   const pgUser = encodeURIComponent(env.POSTGRES_USER ?? "scribble");
@@ -230,5 +277,6 @@ export function loadConfig(env: Env): ServerConfig {
       DEFAULT_MAX_OWNED_PROJECTS,
       "MAX_PROJECTS_PER_USER",
     ),
+    collab: loadCollab(env),
   };
 }

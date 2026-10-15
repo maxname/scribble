@@ -56,6 +56,7 @@ const collab = createCollabHooks({
   verifyToken,
   getDocumentAccess: documentAccess,
   budget: redisBudgetStore(redis.pub),
+  accessStaleMs: config.collab.accessStaleMs,
 });
 const collabServer = new Server<CollabContext>({
   address: config.host,
@@ -91,14 +92,21 @@ const collabServer = new Server<CollabContext>({
 });
 await collabServer.listen();
 // A connection ends with its token: beforeHandleMessage closes those that
-// send, the sweep those that only listen. Every few minutes the sweep also
-// looks up each connection's access again, in case a revocation from another
-// instance was lost on the way (Redis pub/sub keeps nothing); while the
-// database fails, connections whose access was not confirmed for
-// ACCESS_STALE_MS (15 min) are closed and have to authenticate again.
+// send, the sweep those that only listen. Every few minutes
+// (COLLAB_ACCESS_RECHECK_MINUTES, 5) the sweep also looks up each
+// connection's access again, in case a revocation from another instance was
+// lost on the way (Redis pub/sub keeps nothing); while the database fails,
+// connections whose access was not confirmed for
+// COLLAB_ACCESS_STALE_MINUTES (15) are closed and have to authenticate again.
 const stopSessionSweep = startSessionSweep(collabServer.hocuspocus, {
   getDocumentAccess: documentAccess,
+  accessRecheckMs: config.collab.accessRecheckMs,
+  accessStaleMs: config.collab.accessStaleMs,
 });
+console.log(
+  `collab access: looked up again every ${config.collab.accessRecheckMs / 60_000} min, ` +
+    `unconfirmed for at most ${config.collab.accessStaleMs / 60_000} min while the database fails`,
+);
 
 // After deletes and permission changes: this instance closes its connections
 // right away, the other instances when the message reaches them over Redis.
