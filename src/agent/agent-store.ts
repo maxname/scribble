@@ -432,10 +432,16 @@ const nextId = () => crypto.randomUUID();
 // wrote stays on the page and in its record, and it is saved as stopped,
 // saying why (`why`; null: not saved, the conversation was deleted). So
 // nothing lands on the page after the window cleared, and what did is in
-// «История диалогов».
+// «История диалогов». Opened from there while the stopped answer still
+// finishes (its page still opening or saving in the background), the
+// conversation takes it back (`resume`): what it still changes goes there.
 interface Working {
   conversation: string;
+  // The conversation as it was replaced while the answer worked on it
+  // (null: it is the page's).
+  away(): Away | null;
   abandon(why: string | null, away: Away): void;
+  resume(): void;
 }
 // The conversation as it was when it was replaced: its stopped answers are
 // finished and saved from here (`keep`: false once it was deleted).
@@ -739,11 +745,13 @@ export const useAgent = create<AgentState>()((set, get) => {
   };
 
   // Stops the page's answers at work before its conversation is replaced
-  // (`Working`); only those of conversation `only`, if given.
-  const abandonAll = (pageId: string, why: string | null, only?: string) => {
-    const answers = [...(working.get(pageId) ?? [])].filter(
-      (answer) => only === undefined || answer.conversation === only,
-    );
+  // (`Working`); only those `which` picks, if given.
+  const abandonAll = (
+    pageId: string,
+    why: string | null,
+    which: (answer: Working) => boolean = () => true,
+  ) => {
+    const answers = [...(working.get(pageId) ?? [])].filter(which);
     if (answers.length === 0) return;
     const away: Away = { messages: get().conversations[pageId] ?? [], keep: why !== null };
     for (const answer of answers) answer.abandon(why, away);
@@ -898,19 +906,25 @@ export const useAgent = create<AgentState>()((set, get) => {
       });
       const self: Working = {
         conversation,
+        away: () => away,
         abandon: (why, conversationAway) => {
           if (away) {
             if (why === null) away.keep = false;
             return;
           }
           away = conversationAway;
-          stoppedFor = why;
+          // Stopped already (its conversation was opened again since): it
+          // stays as it was stopped.
+          stoppedFor ??= why;
           controller.abort();
           if (controllers.get(pageId) === controller) controllers.delete(pageId);
-          dropped = queue.cancel();
+          dropped += queue.cancel();
           // Saved stopped right away; again if the background's save then
           // changes what it wrote.
           if (!finished) finish();
+        },
+        resume: () => {
+          away = null;
         },
       };
       working.set(pageId, (working.get(pageId) ?? new Set()).add(self));
@@ -1079,28 +1093,52 @@ export const useAgent = create<AgentState>()((set, get) => {
     },
     open: async (where) => {
       const { pageId, id } = where;
-      // The one the agent works on is open already.
-      if ([...(working.get(pageId) ?? [])].some((answer) => answer.conversation === id)) {
-        return true;
-      }
+      // Its answers on the page: at work on it there, or stopped when it was
+      // replaced and still finishing (`away`).
+      const answers = [...(working.get(pageId) ?? [])].filter(
+        (answer) => answer.conversation === id,
+      );
+      // Open already, the agent at work on it.
+      const atWork = () =>
+        get().conversationIds[pageId] === id &&
+        [...(working.get(pageId) ?? [])].some(
+          (answer) => answer.conversation === id && !answer.away(),
+        );
+      if (atWork()) return true;
       places.set(pageId, where);
       restored.add(pageId);
       try {
+        // What this tab is still saving of it (a stopped answer saves itself
+        // so) is read back with it.
+        await saving.get(id);
+        const base = synced.get(id) ?? new Map<string, string>();
         const found = await where.api.get<{ content: unknown; revision?: number }>(
           `${historyPath(where.projectId)}/${id}`,
         );
-        abandonAll(pageId, OTHER_CONVERSATION);
+        // Picked twice: opened meanwhile, and the agent is at work on it.
+        if (atWork()) return true;
+        abandonAll(pageId, OTHER_CONVERSATION, (answer) => answer.conversation !== id);
         get().stop(pageId);
         forgetRecords(get().conversations[pageId]);
-        const messages = loadedMessages(found.content);
+        const loaded = loadedMessages(found.content);
+        // What its stopped answers changed since it was saved (or what did not
+        // get saved) goes on top, as on a save that meets a newer version.
+        const left = answers.map((answer) => answer.away()).find((away) => away !== null);
+        const messages = left
+          ? rebaseMessages(left.messages, loaded, base).map((message) => ({
+              ...message,
+              restored: true,
+            }))
+          : loaded;
         revisions.set(id, found.revision ?? 0);
-        synced.set(id, asSaved(messages));
+        synced.set(id, asSaved(loaded));
         const replaced = get().conversationIds[pageId];
         set((state) => ({
           conversations: { ...state.conversations, [pageId]: messages },
           conversationIds: { ...state.conversationIds, [pageId]: id },
         }));
         forget(replaced);
+        for (const answer of answers) answer.resume();
         return true;
       } catch {
         return false;
@@ -1130,7 +1168,7 @@ export const useAgent = create<AgentState>()((set, get) => {
       revisions.delete(where.id);
       synced.delete(where.id);
       // Its answers at work stop without saving it again.
-      abandonAll(where.pageId, null, where.id);
+      abandonAll(where.pageId, null, (answer) => answer.conversation === where.id);
       if (get().conversationIds[where.pageId] === where.id) get().reset(where.pageId);
     },
   };

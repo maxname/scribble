@@ -177,11 +177,13 @@ export class CollabSocket {
 
 // Every collab socket of a page as it opens: `next(name)` is the next one to
 // open for a document (`page:<id>`), known by its first message; with
-// `holdUpdates` its updates are held from the start.
+// `holdUpdates` its updates are held from the start, with `holdIncoming` the
+// server's messages (so the document does not open until released).
 export class CollabSockets {
   private readonly waiting: {
     name: string;
     holdUpdates: boolean;
+    holdIncoming: boolean;
     found: (socket: CollabSocket) => void;
   }[] = [];
 
@@ -191,8 +193,8 @@ export class CollabSockets {
     return sockets;
   }
 
-  next(name: string, { holdUpdates = false } = {}): Promise<CollabSocket> {
-    return new Promise((found) => this.waiting.push({ name, holdUpdates, found }));
+  next(name: string, { holdUpdates = false, holdIncoming = false } = {}): Promise<CollabSocket> {
+    return new Promise((found) => this.waiting.push({ name, holdUpdates, holdIncoming, found }));
   }
 
   private connect(route: WebSocketRoute): void {
@@ -204,6 +206,7 @@ export class CollabSockets {
         const at = this.waiting.findIndex((wait) => wait.name === socket.name);
         const wait = at >= 0 ? this.waiting.splice(at, 1)[0] : undefined;
         if (wait?.holdUpdates) socket.holdUpdates();
+        if (wait?.holdIncoming) socket.holdIncoming();
         wait?.found(socket);
       }
       socket.toServer(message);
