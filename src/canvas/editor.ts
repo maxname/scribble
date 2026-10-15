@@ -181,6 +181,7 @@ import {
   FRAME_LABEL_SIZE,
   frameIconRoom,
   frameLabelPlace,
+  frameNameFieldWidth,
   MIND_TEXT,
   mindTextPlace,
 } from "./label-layout";
@@ -641,8 +642,6 @@ function parseAgent(value: unknown): AgentPresence | null {
 // label-layout.ts `frameLabelPlace`; the field renaming one takes this too).
 const frameLabelStyle = (fontWeight: "500" | "600", fill: number) =>
   new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: FRAME_LABEL_SIZE, fontWeight, fill });
-// Room for the caret after a frame's name being renamed (screen px).
-const FRAME_NAME_CARET = 4;
 // How close (screen px) a dragged block's edge or centre must come to a
 // neighbour's to line up with it.
 const GUIDE_REACH = 6;
@@ -5450,6 +5449,8 @@ export class CanvasEditor {
     this.emit();
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    // A frame's name longer than its room: the caret at its end in view.
+    if (oneLine) textarea.scrollLeft = textarea.scrollWidth;
   }
 
   // A block's label: formatted text in a contenteditable element, read back
@@ -5690,7 +5691,9 @@ export class CanvasEditor {
 
   // A frame's name being renamed: where its label is drawn (renderFrameLabels
   // — after the type icon, which stays), in its font, as tall as it and as
-  // wide as the words with room for the caret; the field paints nothing.
+  // wide as the words with room for the caret, within the room the drawn
+  // name has (longer words scroll in it, the caret kept in view by the
+  // browser); the field paints nothing.
   private positionFrameName(field: HTMLElement, frame: StyledNode & ShapeNode): void {
     const label = this.frameLabelTexts.get(frame.id);
     const style = label?.style ?? frameLabelStyle("600", this.ring);
@@ -5702,7 +5705,7 @@ export class CanvasEditor {
     Object.assign(field.style, {
       left: `${place.x}px`,
       top: `${place.y + baselineShift(style, 1)}px`,
-      width: `${Math.ceil(width) + FRAME_NAME_CARET}px`,
+      width: `${frameNameFieldWidth(place, width)}px`,
       height: `${height}px`,
       fontFamily: FONT_STACKS.sans,
       fontSize: `${FRAME_LABEL_SIZE}px`,

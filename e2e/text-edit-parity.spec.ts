@@ -9,8 +9,8 @@
 // left). Each one's ink — where it differs from the blank — must take the
 // same box within a pixel (two below 100 %), the field itself paints
 // nothing and takes the label's metrics (checked on it), and after leaving
-// the canvas draws what it did. Then: an editor taken down mid-edit goes
-// cleanly.
+// the canvas draws what it did. Then: a frame's name longer than its frame
+// is renamed within it, and an editor taken down mid-edit goes cleanly.
 
 import type { Locator, Page, WebSocketRoute } from "@playwright/test";
 import { DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
@@ -587,6 +587,134 @@ for (const item of CASES) {
     }
   });
 }
+
+// A frame's name far longer than the frame: drawn cut with an ellipsis to the
+// frame's width (after its type icon), it is renamed in a field no wider than
+// that, which scrolls to keep the caret in view (editor.ts positionFrameName,
+// label-layout.ts frameNameFieldWidth) — so the next frame's name stays
+// clear — and holds the whole name, not the ellipsis.
+test("a long frame name is renamed within its frame's width, scrolling", async ({ page, api }) => {
+  test.setTimeout(90_000);
+  const name = "Очень длинное название фрейма для общей схемы";
+  const narrow = { x: 64, y: 128, width: 120, height: 160 };
+  const next = { x: 208, y: 128, width: 224, height: 160 };
+  const nodes: StoredNode[] = [
+    { id: "narrow", type: "frame", text: name, ...narrow },
+    { id: "next", type: "frame", text: "Соседний фрейм", ...next },
+  ];
+  await page.goto("/");
+  const projectId = await api.importPages("e2e text parity: long frame name", [
+    { name: "Текст", nodes },
+  ]);
+  try {
+    const [first] = await api.listPages(projectId);
+    const canvas = await openPage(page, projectId, first?.id);
+    await page.evaluate(() => document.fonts.ready);
+    const host = (await canvas.host.boundingBox()) as Box;
+    const empty = { x: host.x + 12, y: host.y + host.height - 12 };
+    const field = page.locator("textarea[aria-label='Текст фигуры']");
+    // The name's line over a frame's top-left corner (screen px in the canvas).
+    const nameRegion = (corner: Point, width: number): Box => ({
+      x: corner.x - 2,
+      y: corner.y - 24,
+      width: width + 4,
+      height: 21,
+    });
+    const scroll = () =>
+      field.evaluate((el) => {
+        const area = el as HTMLTextAreaElement;
+        return {
+          left: area.scrollLeft,
+          max: area.scrollWidth - area.clientWidth,
+          caret: area.selectionStart,
+          length: area.value.length,
+        };
+      });
+    let view = START;
+    for (const zoom of ZOOMS) {
+      await canvas.waitReady();
+      if (zoom !== view.zoom) {
+        view = await zoomBy(page, host, view, screen(view, narrow), zoom / view.zoom);
+      }
+      const corner = screen(view, narrow);
+      const width = narrow.width * view.zoom;
+      const own = nameRegion(corner, width);
+      const theirs = nameRegion(screen(view, next), 200);
+      // Picked by its name, then renamed.
+      await page.mouse.click(host.x + corner.x + 4, host.y + corner.y - 10);
+      await page.mouse.move(empty.x, empty.y);
+      await page.waitForTimeout(400);
+      const viewShot = await shot(page, host, own);
+      const theirView = await shot(page, host, theirs);
+      await page.keyboard.press("Enter");
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue(name);
+
+      // Within the room the drawn name has: after the icon, to the frame's
+      // right edge (the next frame's name starts further on).
+      const box = (await field.boundingBox()) as Box;
+      const iconRoom = width >= 64 ? 18 : 0;
+      const where = `at ${zoom * 100}%: field [${box.x - host.x}, ${box.x - host.x + box.width}], frame [${corner.x}, ${corner.x + width}]`;
+      expect(box.x - host.x, where).toBeCloseTo(corner.x + iconRoom, 0);
+      expect(box.x - host.x + box.width, where).toBeLessThanOrEqual(corner.x + width + 0.5);
+      // The caret at the end, in view; Home and End scroll to either end.
+      const start = await scroll();
+      test.info().annotations.push({
+        type: "rename",
+        description: `${where}, scrolled ${start.left} of ${start.max}`,
+      });
+      expect(start.max, where).toBeGreaterThan(0);
+      expect(start.caret).toBe(start.length);
+      expect(start.left, where).toBeGreaterThanOrEqual(start.max - 1);
+      await page.keyboard.press("Home");
+      await expect.poll(scroll).toMatchObject({ left: 0, caret: 0 });
+      await page.keyboard.press("End");
+      await expect.poll(async () => (await scroll()).left).toBeGreaterThanOrEqual(start.max - 1);
+      // The next frame's name is not covered.
+      const theirEdit = await shot(page, host, theirs);
+
+      await page.keyboard.press("Escape");
+      await expect(field).toHaveCount(0);
+      await page.waitForTimeout(100);
+      const afterShot = await shot(page, host, own);
+      const covered = await inks(page, {
+        view: theirView,
+        field: theirEdit,
+        blank: theirEdit,
+        after: theirEdit,
+      });
+      expect(covered.changed, `the next frame's name while renaming ${where}`).toBe(0);
+      const restored = await inks(page, {
+        view: viewShot,
+        field: afterShot,
+        blank: afterShot,
+        after: afterShot,
+      });
+      expect(restored.changed, `leaving renaming draws the same ${where}`).toBe(0);
+    }
+
+    // Typing past the room keeps the caret in view; the whole name is kept.
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    const before = await scroll();
+    await page.keyboard.type(" и ещё");
+    await expect
+      .poll(async () => {
+        const after = await scroll();
+        return after.left > before.left && after.left >= after.max - 1;
+      })
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(async () => {
+        const stored = await api.storedNodes(projectId, first?.id as string);
+        return stored.find((node) => node.id === "narrow")?.text;
+      })
+      .toBe(`${name} и ещё`);
+  } finally {
+    await api.deleteProject(projectId);
+  }
+});
 
 // The page loaded anew while a block's text is being edited (the server
 // refused a change: the canvas drops its copy of the document and its
