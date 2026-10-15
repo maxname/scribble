@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { exportBytes, packProjectFile } from "./export.ts";
+import { exportBytes, exportLimits, packProjectFile } from "./export.ts";
 import { nodesState } from "./page-doc.ts";
 import { memoryExport } from "./testing.ts";
 import { liveWorkers } from "./worker.ts";
@@ -62,7 +62,8 @@ describe("packProjectFile's memory", () => {
 
     const heapMb = 128;
     const stop = peakMemory();
-    const file = await packProjectFile(plan, source, { heapMb });
+    // Within its limits (more than the default 256 MB).
+    const file = await packProjectFile(plan, source, { heapMb, limits: exportLimits(512) });
     const peak = stop();
     const fileBytes = file.reduce((sum, chunk) => sum + chunk.length, 0);
     expect(fileBytes).toBeGreaterThan(40 * MB);

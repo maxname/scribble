@@ -5,7 +5,7 @@ import { MAX_PROJECT_FILE_BYTES, projectFileName } from "../../../shared/project
 import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
 import { StoreError } from "../../db/errors.ts";
 import { ImportCancelled } from "../../db/import.ts";
-import { exportBytes, packProjectFile } from "../../export.ts";
+import { ExportLimitError, exportBytes, exportLimits, packProjectFile } from "../../export.ts";
 import { unpackProjectFile } from "../../import.ts";
 import { DEFAULT_WORKERS, slots, type WorkerConfig, WorkerLimitError } from "../../worker.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
@@ -26,6 +26,27 @@ function queryId(value: string): string {
 const cancelled = () => new HttpError(400, "cancelled", "the request was cancelled");
 
 const MB = 1024 * 1024;
+
+// An export that passed MAX_EXPORT_MB while it ran (export.ts): what it read
+// as `bytes` (at least that much) against `limit`, as when its sizes are
+// summed up first; a file past its own bound is reported without sizes (the
+// client words those as pages and icons).
+function exportLimitReached(error: ExportLimitError, maxExportMb: number): HttpError {
+  if (error.part === "file") {
+    return new HttpError(
+      409,
+      "export_limit",
+      `the project file would be more than ${Math.floor(error.limit / MB)} MB`,
+      { fileLimit: error.limit, fileBytes: error.bytes },
+    );
+  }
+  return new HttpError(
+    409,
+    "export_limit",
+    `the export would read at least ${Math.ceil(error.bytes / MB)} MB of pages and icons, more than ${maxExportMb} MB`,
+    { limit: error.limit, bytes: error.bytes },
+  );
+}
 
 // How long a built export may take to be sent before it is dropped (a
 // client that stopped reading would hold its place for good): 256 MB at
@@ -218,7 +239,11 @@ export function registerProjectRoutes(
   // pages and icons read a piece at a time, within bounds (past them a 503);
   // only so many imports and exports run at once per process (the next one
   // gets a 429), each keeping its place until its file is sent. Closing the
-  // request ends the worker and frees the place at once.
+  // request ends the worker and frees the place at once. What is read and
+  // built is held to MAX_EXPORT_MB again as it goes (the project may have
+  // grown since it was summed up): past it, the worker is ended, the place
+  // freed and the answer is the same 409 — always before the response
+  // starts, as the file is sent only once it is complete.
   app.get("/api/projects/:pid/export", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "project:export");
@@ -232,14 +257,14 @@ export function registerProjectRoutes(
     if (!plan) {
       throw notFound(page === undefined ? "project" : "page");
     }
+    const limits = exportLimits(workers.maxExportMb);
     const bytes = exportBytes(plan);
-    const limit = workers.maxExportMb * MB;
-    if (bytes > limit) {
+    if (bytes > limits.read) {
       throw new HttpError(
         409,
         "export_limit",
         `the export would read ${Math.ceil(bytes / MB)} MB of pages and icons, more than ${workers.maxExportMb} MB`,
-        { limit, bytes },
+        { limit: limits.read, bytes },
       );
     }
     // HEAD (answered by GET handlers, the body dropped unread): whether it
@@ -259,9 +284,11 @@ export function registerProjectRoutes(
     let sending = false;
     try {
       const file = await packProjectFile(plan, store.exportSource(projectId), {
+        limits,
         heapMb: workers.heapMb,
         signal,
       }).catch((error: unknown) => {
+        if (error instanceof ExportLimitError) throw exportLimitReached(error, workers.maxExportMb);
         if (!(error instanceof WorkerLimitError)) throw error;
         throw new HttpError(
           503,
