@@ -211,7 +211,8 @@ export function registerAgentRoutes(
         clearTimeout(timeout);
         // The charge replaces the reservation, whatever the ending (an
         // error, the client gone, the time up). When settling fails, the
-        // reservation stays counted.
+        // reservation stays counted — unless the script ran before the reply
+        // was lost (a replay of it then changes nothing; limits.ts).
         const charged = charge(usage, reserved);
         const spent = `input=${usage.input ?? "?"} output=${usage.output ?? "?"}`;
         if ((usage.input ?? 0) > input || (usage.input ?? 0) + (usage.output ?? 0) > reserved) {
@@ -224,7 +225,10 @@ export function registerAgentRoutes(
         await slot
           .settle(charged.tokens)
           .catch((error: unknown) =>
-            console.warn("agent usage not settled, its reservation stays counted", error),
+            console.warn(
+              "agent usage settlement unconfirmed: its reservation stays counted unless Redis ran it",
+              error,
+            ),
           );
         console.info(
           `agent request: project=${projectId} user=${user.id} provider=${agent.provider} model=${agent.model} ${spent} reserved=${reserved} charged=${charged.tokens}${charged.known ? "" : " (usage unknown: reservation kept)"}`,
