@@ -76,6 +76,18 @@ export function frameLabelPlace(corner: Point, width: number, textHeight: number
   };
 }
 
+// Room for the caret after a frame's name being renamed (screen px).
+export const FRAME_NAME_CARET = 4;
+
+// The field renaming a frame (screen px wide): as wide as its words
+// (`textWidth`) with room for the caret after them, but no wider than the
+// room the drawn name has, so it never reaches the next frame's name — longer
+// words scroll in it (the drawn name is cut with an ellipsis there instead).
+export function frameNameFieldWidth(place: FrameLabelPlace, textWidth: number): number {
+  const room = Math.max(Math.floor(place.room), FRAME_NAME_CARET);
+  return Math.min(Math.ceil(textWidth) + FRAME_NAME_CARET, room);
+}
+
 // --- mind map nodes ---
 
 // The words of a mind map node by level (world px): white on the dark

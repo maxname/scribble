@@ -103,6 +103,17 @@ export function cssColorToHex(value: string | null | undefined): string | null {
   return `#${hex(r as number)}${hex(g as number)}${hex(b as number)}${alpha < 1 ? hex(alpha * 255) : ""}`;
 }
 
+// Whether two #rrggbb[aa] colours are the same: the browser writes a
+// translucent colour's alpha as a rounded fraction ("0.25"), so a step of
+// alpha either way is the same colour.
+export function sameColor(a: string, b: string): boolean {
+  const alpha = (hex: string) => (hex.length === 9 ? Number.parseInt(hex.slice(7), 16) : 255);
+  return (
+    a.slice(0, 7).toLowerCase() === b.slice(0, 7).toLowerCase() &&
+    Math.abs(alpha(a) - alpha(b)) <= 1
+  );
+}
+
 const BLOCKS = new Set([
   "div",
   "p",
@@ -158,8 +169,9 @@ function elementMarks(
     if (size === baseSize) delete next.size;
     else next.size = size;
   }
-  // The label's own colour is no mark (the «Обычный» swatch sets it).
-  if (next.color && next.color === base.toLowerCase()) delete next.color;
+  // The label's own colour is no mark (the «Обычный» swatch sets it, the
+  // browser copies it onto pieces it rewraps), translucent or not.
+  if (next.color && sameColor(next.color, base)) delete next.color;
   return next;
 }
 
@@ -181,7 +193,8 @@ function endsLine(el: Node, root: HTMLElement): boolean {
 }
 
 // Paragraphs from the editable element; `base` is the label's colour (as
-// #rrggbb) and `baseSize` its font size, neither stored as a mark.
+// #rrggbb, #rrggbbaa when translucent: style.ts textColorCss) and `baseSize`
+// its font size, neither stored as a mark.
 export function richFromDom(root: HTMLElement, base: string, baseSize: number): RichParagraph[] {
   const paragraphs: RichParagraph[] = [{ runs: [] }];
   let current = paragraphs[0] as RichParagraph;

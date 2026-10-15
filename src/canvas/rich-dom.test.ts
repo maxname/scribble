@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { cssColorToHex, richToHtml } from "./rich-dom";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { cssColorToHex, richFromDom, richToHtml, sameColor } from "./rich-dom";
 
 describe("richToHtml", () => {
   it("writes lines as divs and list items in lists, escaping text", () => {
@@ -49,5 +49,134 @@ describe("task lists", () => {
     ];
     const html = richToHtml(paragraphs);
     expect(html).toBe("<ul data-check><li data-done>Схема</li><li>Сети</li></ul>");
+  });
+});
+
+// Just enough of the DOM for richFromDom (the tests run without a browser):
+// elements with inline styles and attributes, text nodes, linked both ways.
+interface FakeNode {
+  nodeType: number;
+  nodeValue: string | null;
+  tagName?: string;
+  style?: Record<string, string>;
+  getAttribute?(name: string): string | null;
+  hasAttribute?(name: string): boolean;
+  childNodes: FakeNode[];
+  parentNode: FakeNode | null;
+  nextSibling: FakeNode | null;
+}
+
+const STYLE_KEYS = [
+  "fontWeight",
+  "fontStyle",
+  "textDecorationLine",
+  "textDecoration",
+  "color",
+  "backgroundColor",
+  "fontSize",
+  "marginBottom",
+];
+
+function h(
+  tag: string,
+  props: { style?: Record<string, string>; [attribute: string]: unknown },
+  ...children: (FakeNode | string)[]
+): FakeNode {
+  const { style = {}, ...attributes } = props;
+  const el: FakeNode = {
+    nodeType: 1,
+    nodeValue: null,
+    tagName: tag.toUpperCase(),
+    style: { ...Object.fromEntries(STYLE_KEYS.map((key) => [key, ""])), ...style },
+    getAttribute: (name) => (attributes[name] as string | undefined) ?? null,
+    hasAttribute: (name) => name in attributes,
+    childNodes: [],
+    parentNode: null,
+    nextSibling: null,
+  };
+  el.childNodes = children.map((child) =>
+    typeof child === "string"
+      ? { nodeType: 3, nodeValue: child, childNodes: [], parentNode: null, nextSibling: null }
+      : child,
+  );
+  for (const [i, child] of el.childNodes.entries()) {
+    child.parentNode = el;
+    child.nextSibling = el.childNodes[i + 1] ?? null;
+  }
+  return el;
+}
+
+const read = (root: FakeNode, base: string) =>
+  richFromDom(root as unknown as HTMLElement, base, 14);
+
+describe("richFromDom with a translucent label colour", () => {
+  beforeAll(() => {
+    vi.stubGlobal("Node", { ELEMENT_NODE: 1, TEXT_NODE: 3 });
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // The editable's colour: #28211d40 (alpha 64/255), as the browser writes it.
+  const base = "#28211d40";
+  const browsers = "rgba(40, 33, 29, 0.25)";
+
+  it("takes the label's colour the browser copies onto pieces for no mark", () => {
+    const root = h(
+      "div",
+      {},
+      h("div", {}, h("span", { style: { color: browsers } }, "Полу"), "прозрачный"),
+      // «Обычный» over a coloured piece: the label's colour as a <font>.
+      h("div", {}, h("font", { color: browsers }, h("b", {}, "текст"))),
+    );
+    expect(read(root, base)).toEqual([
+      { runs: [{ text: "Полупрозрачный" }] },
+      { runs: [{ text: "текст", b: true }] },
+    ]);
+  });
+
+  it("does not tell an alpha a step off the label's from it", () => {
+    const root = h("div", {}, h("span", { style: { color: "rgba(40, 33, 29, 0.255)" } }, "Текст"));
+    expect(read(root, base)).toEqual([{ runs: [{ text: "Текст" }] }]);
+  });
+
+  it("keeps colours of the words' own, the label's opaque colour too", () => {
+    const root = h(
+      "div",
+      {},
+      h("span", { style: { color: "rgb(29, 78, 216)" } }, "синий"),
+      " ",
+      h("span", { style: { color: "rgb(40, 33, 29)" } }, "плотный"),
+      " ",
+      h("span", { style: { color: "rgba(29, 78, 216, 0.5)" } }, "полусиний"),
+    );
+    expect(read(root, base)).toEqual([
+      {
+        runs: [
+          { text: "синий", color: "#1d4ed8" },
+          { text: " " },
+          { text: "плотный", color: "#28211d" },
+          { text: " " },
+          { text: "полусиний", color: "#1d4ed880" },
+        ],
+      },
+    ]);
+  });
+
+  it("still takes an opaque label's colour for no mark", () => {
+    const root = h("div", {}, h("span", { style: { color: "rgb(40, 33, 29)" } }, "Текст"));
+    expect(read(root, "#28211d")).toEqual([{ runs: [{ text: "Текст" }] }]);
+    expect(read(root, base)).toEqual([{ runs: [{ text: "Текст", color: "#28211d" }] }]);
+  });
+});
+
+describe("sameColor", () => {
+  it("compares colours with their alpha, a rounding step apart alike", () => {
+    expect(sameColor("#28211d40", "#28211D40")).toBe(true);
+    expect(sameColor("#28211d41", "#28211d40")).toBe(true);
+    expect(sameColor("#28211d", "#28211dff")).toBe(true);
+    expect(sameColor("#28211d", "#28211d40")).toBe(false);
+    expect(sameColor("#28211d42", "#28211d40")).toBe(false);
+    expect(sameColor("#28211e40", "#28211d40")).toBe(false);
   });
 });

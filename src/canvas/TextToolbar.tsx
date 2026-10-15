@@ -30,6 +30,7 @@ import {
   linkAt,
   paragraphAfter,
   paragraphElements,
+  sameColor,
   selectedParagraphs,
   setFontSize,
   setParagraphAfter,
@@ -38,7 +39,7 @@ import {
 } from "./rich-dom";
 import { hrefFromInput } from "./rich-text";
 import { STICKER_TONES, type StickerColor } from "./sticker";
-import { FONT_SIZES, normalizeHex, PALETTE, resolveTextColor, toCss } from "./style";
+import { FONT_SIZES, normalizeHex, PALETTE, textColorCss } from "./style";
 import { useParagraphState } from "./text-editing";
 
 export const NONE: ActiveMarks = {
@@ -166,7 +167,7 @@ export function TextToolbar({
     setMarks(activeMarks(root));
     setSize(fontSizeAt(root, editor.editingFontSize()));
     const style = editor.editingStyle();
-    const base = toCss(resolveTextColor(style, false));
+    const base = textColorCss(style);
     const query = (name: string) => {
       try {
         return cssColorToHex(document.queryCommandValue(name));
@@ -177,7 +178,7 @@ export function TextToolbar({
     const text = query("foreColor");
     // Chrome answers the highlight as backColor.
     setColors({
-      text: text && text !== base ? text : null,
+      text: text && !sameColor(text, base) ? text : null,
       highlight: query("hiliteColor") ?? query("backColor"),
     });
     const all = paragraphElements(root);
@@ -301,7 +302,7 @@ export function TextToolbar({
             run(() =>
               toggleChecklist(
                 element,
-                toCss(resolveTextColor(editor.editingStyle(), false)),
+                textColorCss(editor.editingStyle()),
                 editor.editingFontSize(),
               ),
             ),
@@ -422,7 +423,7 @@ export function TextToolbar({
               title="Цвет текста"
               section="Текст палитры"
               swatches={TEXT_SWATCHES}
-              base={toCss(resolveTextColor(editor.editingStyle(), false))}
+              base={textColorCss(editor.editingStyle())}
               value={colors.text}
               trigger={
                 <span className="flex flex-col items-center leading-none">
@@ -430,8 +431,7 @@ export function TextToolbar({
                   <span
                     className="mt-px h-0.75 w-3.5 rounded-[1px]"
                     style={{
-                      background:
-                        colors.text ?? toCss(resolveTextColor(editor.editingStyle(), false)),
+                      background: colors.text ?? textColorCss(editor.editingStyle()),
                     }}
                   />
                 </span>
@@ -443,7 +443,7 @@ export function TextToolbar({
                   document.execCommand(
                     "foreColor",
                     false,
-                    value ?? toCss(resolveTextColor(editor.editingStyle(), false)),
+                    value ?? textColorCss(editor.editingStyle()),
                   );
                 })
               }
@@ -665,9 +665,7 @@ function StickerTools({
         label="Список задач"
         keys="⇧⌘9"
         active={marks.check}
-        onClick={() =>
-          run(() => toggleChecklist(element, toCss(resolveTextColor(style, false)), style.fontSize))
-        }
+        onClick={() => run(() => toggleChecklist(element, textColorCss(style), style.fontSize))}
       >
         <Icon icon={IconSquareCheck} className="size-3.75" />
       </Tool>
