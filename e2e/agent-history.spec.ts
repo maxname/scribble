@@ -2,7 +2,9 @@
 // server knows, not what the client claims; a save based on an old revision
 // is refused; «История диалогов» shows the server's author; an answer stopped
 // by a new conversation is there, saying so (audit R2-C4), also while it
-// still finishes in the background (audit R3-N1).
+// still finishes in the background (audit R3-N1); of two conversations
+// picked there, the one picked last opens, however their reads come back
+// (audit R4-N1).
 
 import type { Page, Response } from "@playwright/test";
 import { AgentWindow, agentAnswer, editsBlock } from "./support/agent.ts";
@@ -399,4 +401,86 @@ test("the conversation the agent is at work on, opened from the history, keeps i
   await expect(chat.text("Добавил два блока.")).toBeVisible();
   await expect(chat.text("Готово · 2 правки")).toBeVisible();
   await expect(chat.button("Откатить всё")).toBeVisible();
+});
+
+test("of two conversations picked in the history, the one picked last opens, even when the first one's read comes back later (audit R4-N1)", async ({
+  page,
+  apiAs,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject({ members: { editor: "editor" } });
+  // Two conversations a member had on the page (not mine: neither opens by
+  // itself when the window does).
+  const editor = apiAs("editor");
+  const saved = async (question: string, answer: string) => {
+    const id = crypto.randomUUID();
+    await editor.call(
+      "PUT",
+      `/projects/${project.id}/pages/${project.pageId}/agent/conversations/${id}`,
+      {
+        title: "",
+        revision: 0,
+        messages: [
+          { id: crypto.randomUUID(), role: "user", text: question },
+          { id: crypto.randomUUID(), role: "assistant", text: answer },
+        ],
+      },
+    );
+    return id;
+  };
+  const first = await saved("Что делает Nginx?", "Это прокси перед API.");
+  await saved("Где лежат данные?", "В Postgres за API.");
+
+  // The first one's read is held until the second one is open.
+  const isFirstRead = (url: URL) => url.pathname.endsWith(`/agent/conversations/${first}`);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(isFirstRead, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await held;
+    await route.continue();
+  });
+  const agent = await mockAgent();
+  await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  const pick = async (title: RegExp) => {
+    await chat.button("История диалогов").click();
+    await chat.window.getByRole("button", { name: title }).click();
+  };
+
+  // The first one is picked (and read slowly), then the second one: it opens.
+  const firstRead = page.waitForRequest(
+    (request) => request.method() === "GET" && isFirstRead(new URL(request.url())),
+  );
+  await pick(/Что делает Nginx\?/);
+  await firstRead;
+  await pick(/Где лежат данные\?/);
+  await expect(chat.text("В Postgres за API.")).toBeVisible();
+
+  // The first one's read comes back: the second one stays.
+  const late = page.waitForResponse(
+    (response) => response.request().method() === "GET" && isFirstRead(new URL(response.url())),
+  );
+  release();
+  const response = await late;
+  expect(response.status()).toBe(200);
+  await response.finished();
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  await expect(chat.text("В Postgres за API.")).toBeVisible();
+  await expect(chat.text("Это прокси перед API.")).toHaveCount(0);
+
+  // Asked on, it goes on with the second one.
+  agent.reply("Да, в одной базе.");
+  await chat.ask("Все данные там?");
+  await expect(chat.text("Да, в одной базе.")).toBeVisible();
+  expect(agent.questions.at(-1)?.messages.map((message) => message.text)).toEqual([
+    "Где лежат данные?",
+    "В Postgres за API.",
+    "Все данные там?",
+  ]);
+  await expect(chat.text("Что делает Nginx?")).toHaveCount(0);
 });
