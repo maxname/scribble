@@ -1,7 +1,13 @@
 import { projectFileName } from "@shared/project-file";
-import { IconAlertTriangle, IconDownload, IconFileZip, IconPhoto } from "@tabler/icons-react";
+import {
+  IconAlertTriangle,
+  IconDownload,
+  IconFileZip,
+  IconInfoCircle,
+  IconPhoto,
+} from "@tabler/icons-react";
 import { cn } from "cn";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
@@ -48,6 +54,12 @@ export { formatBytes };
 
 type Kind = "file" | "png";
 
+// What a running export is doing: drawing the pictures (or fetching the
+// project file); stopping — «Остановить» pressed, what was written being
+// dropped and the picture in flight finishing; saving — the archive is
+// whole and being put in its file, too late to stop.
+type Phase = "working" | "stopping" | "saving";
+
 const ZIP_FILE = { description: "ZIP-архив", mime: "application/zip", extension: ".zip" };
 
 const isAbortError = (error: unknown) =>
@@ -83,11 +95,13 @@ export function ExportDialog({
   // The pictures' scale, remembered in this browser (the canvas' «PNG» too).
   const scale = useExportPrefs((prefs) => prefs.scale);
   const setScale = useExportPrefs((prefs) => prefs.setScale);
-  // What is being exported right now.
+  // What is being exported right now, and how far it is.
   const [running, setRunning] = useState<Kind | null>(null);
+  const [phase, setPhase] = useState<Phase | null>(null);
   const busy = running !== null;
   const [progress, setProgress] = useState<ArchiveProgress | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const savingHint = useId();
 
   // A fresh dialog each time it opens.
   useEffect(() => {
@@ -149,26 +163,35 @@ export function ExportDialog({
     chosen.reduce((sum, page) => sum + page.bytes, 0) * 0.35 +
     (icons ? (summary.data?.icons.bytes ?? 0) : 0);
 
+  // «Остановить» (closing the dialog too): the pictures stop — «Отменяется…»
+  // while what was written is dropped (a file picked to be replaced keeps
+  // what it had) and the picture being drawn finishes, then the dialog is as
+  // before —, a project file's request is cancelled (the server ends its
+  // worker); nothing is downloaded. Once the archive's file is being saved
+  // it is too late: the export goes on to its end and says how it went.
+  const stop = () => {
+    setPhase((current) => (current === "working" ? "stopping" : current));
+    abort.current?.abort();
+  };
+
   const close = (next: boolean) => {
-    if (!next) {
-      abort.current?.abort();
-    }
+    if (!next && abort.current) stop();
     onOpenChange(next);
   };
 
-  // «Остановить»: the pictures stop at once (buildPngArchive rejects), a
-  // project file's request is cancelled (the server ends its worker), the
-  // dialog is as before, nothing is downloaded and a file being written is
-  // removed.
-  const stop = () => abort.current?.abort();
-
   // The PNG archive: in Chromium straight into the file the user picks (asked
-  // first, while the click still counts; cancelled, nothing happens), so only
-  // the picture being added is held; elsewhere — or when the browser refuses
-  // to ask — built in memory within ARCHIVE_MEMORY_LIMIT and downloaded. The
-  // name it is saved as.
-  const savePictures = async (signal: AbortSignal): Promise<string> => {
-    const file = await pickSaveFile(fileName, ZIP_FILE);
+  // first, while the click still counts), so only the picture being added is
+  // held; elsewhere — or when the browser refuses to ask — built in memory
+  // within ARCHIVE_MEMORY_LIMIT and downloaded. What to say when it is done;
+  // null when «Save as» was cancelled (nothing happens).
+  const savePictures = async (signal: AbortSignal): Promise<string | null> => {
+    let file: FileSystemFileHandle | null;
+    try {
+      file = await pickSaveFile(fileName, ZIP_FILE);
+    } catch (error) {
+      if (isAbortError(error)) return null;
+      throw error;
+    }
     // The picker refused after all: the memory's limit applies.
     const tooBig = file ? null : archiveTooLargeText(archiveBytes, { toFile: false, scale });
     if (tooBig) throw new Error(tooBig);
@@ -184,15 +207,17 @@ export function ExportDialog({
         ),
       ),
       token: () => tokenRef.current,
-      loadAsset: (id: string) => api.getBlob(`/projects/${project.id}/assets/${id}`),
+      // Stopped: the icons still loading are dropped.
+      loadAsset: (id: string) => api.getBlob(`/projects/${project.id}/assets/${id}`, signal),
       onProgress: (next: ArchiveProgress) => {
         if (!signal.aborted) setProgress(next);
       },
+      onSaving: () => setPhase("saving"),
       signal,
     };
     if (file) {
       await buildPngArchive({ ...options, sink: await fileSink(file) });
-      return file.name;
+      return `Сохранено: ${file.name}`;
     }
     const archive = await buildPngArchive({
       ...options,
@@ -200,47 +225,66 @@ export function ExportDialog({
       limit: ARCHIVE_MEMORY_LIMIT,
     });
     download(archive, fileName);
-    return fileName;
+    return `Готово: ${fileName}`;
+  };
+
+  // The project file, downloaded. Stopped or closed: the request goes, and
+  // the server ends its worker.
+  const saveProjectFile = async (signal: AbortSignal): Promise<string> => {
+    const params = new URLSearchParams();
+    if (scope === "page" && current) params.set("page", current.id);
+    if (!icons) params.set("icons", "0");
+    if (!styles) params.set("styles", "0");
+    const query = params.size > 0 ? `?${params}` : "";
+    download(await api.getBlob(`/projects/${project.id}/export${query}`, signal), fileName);
+    return `Готово: ${fileName}`;
   };
 
   const run = async () => {
-    setRunning(kind);
     const controller = new AbortController();
     abort.current = controller;
+    setRunning(kind);
+    setPhase("working");
     try {
-      let saved = fileName;
-      if (kind === "file") {
-        const params = new URLSearchParams();
-        if (scope === "page" && current) params.set("page", current.id);
-        if (!icons) params.set("icons", "0");
-        if (!styles) params.set("styles", "0");
-        const query = params.size > 0 ? `?${params}` : "";
-        // Stopped or closed: the request goes, and the server ends its worker.
-        const blob = await api.getBlob(`/projects/${project.id}/export${query}`, controller.signal);
-        download(blob, fileName);
-      } else {
-        saved = await savePictures(controller.signal);
-      }
-      toast.success(`Готово: ${saved}`);
+      const done =
+        kind === "file"
+          ? await saveProjectFile(controller.signal)
+          : await savePictures(controller.signal);
+      // «Save as» cancelled: the dialog is as before, quietly.
+      if (done === null) return;
+      toast.success(done);
       onOpenChange(false);
     } catch (error) {
-      // Stopped, or «Save as» cancelled: the dialog is as before, quietly.
-      const quiet = controller.signal.aborted || isAbortError(error);
-      if (!quiet && error instanceof ArchiveTooLarge) {
+      // Stopped (or the dialog closed) before it was done: the dialog is as
+      // before, quietly. A PNG archive stopped too late — while its file was
+      // being saved — went on: it is done, or it failed and says so.
+      const stopped =
+        controller.signal.aborted && (kind === "file" || error === controller.signal.reason);
+      if (!stopped && error instanceof ArchiveTooLarge) {
         toast.error("Не удалось экспортировать проект", {
           description: archiveOutgrewText(error, scale),
         });
-      } else if (!quiet) {
+      } else if (!stopped) {
         toastError(error, "Не удалось экспортировать проект");
       }
     } finally {
       if (abort.current === controller) {
         setRunning(null);
+        setPhase(null);
         setProgress(null);
         abort.current = null;
       }
     }
   };
+
+  // What the footer says while the export runs (null: the file's name and
+  // size, as before it).
+  const status =
+    phase === "stopping"
+      ? "Отменяется…"
+      : phase === "saving"
+        ? "Сохраняю файл…"
+        : progress && progressLabel(progress);
 
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -381,25 +425,37 @@ export function ExportDialog({
             {tooLarge}
           </p>
         )}
+        {/* Saving the archive's file: why «Остановить» no longer works. */}
+        {phase === "saving" && (
+          <p
+            id={savingHint}
+            className="mx-5 mt-4 flex items-start gap-1.5 text-muted-foreground text-xs leading-snug"
+          >
+            <Icon icon={IconInfoCircle} className="mt-px size-3.5 shrink-0" />
+            Архив собран и сохраняется в файл — остановить уже нельзя.
+          </p>
+        )}
         <DialogFooter
           className={cn(
             "mx-0 mb-0 flex-row items-center gap-2 bg-transparent px-5 py-3 sm:justify-start",
-            tooLarge ? "mt-1" : "mt-4",
+            tooLarge || phase === "saving" ? "mt-1" : "mt-4",
           )}
         >
           <span className="flex min-w-0 flex-1 gap-1 whitespace-nowrap font-mono text-muted-foreground text-xs">
-            {progress ? (
+            {status ? (
               <span className="flex min-w-0 flex-1 flex-col gap-1.5">
                 {/* Sans: the whole «Страница 2 из 5 · фрейм 3 из 8» fits. */}
                 <span className="truncate font-sans tabular-nums" aria-live="polite">
-                  {progressLabel(progress)}
+                  {status}
                 </span>
-                <progress
-                  aria-label="Готовность архива"
-                  max={1}
-                  value={progressShare(progress)}
-                  className="h-1 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary [&::-webkit-progress-value]:transition-[width]"
-                />
+                {phase !== "stopping" && progress && (
+                  <progress
+                    aria-label="Готовность архива"
+                    max={1}
+                    value={phase === "saving" ? 1 : progressShare(progress)}
+                    className="h-1 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary [&::-webkit-progress-value]:transition-[width]"
+                  />
+                )}
               </span>
             ) : (
               <>
@@ -412,7 +468,12 @@ export function ExportDialog({
             )}
           </span>
           {running ? (
-            <Button variant="outline" onClick={stop}>
+            <Button
+              variant="outline"
+              disabled={phase !== "working"}
+              aria-describedby={phase === "saving" ? savingHint : undefined}
+              onClick={stop}
+            >
               Остановить
             </Button>
           ) : (

@@ -290,7 +290,7 @@ describe("archivePages", () => {
     ]);
   });
 
-  it("stops at once when aborted, dropping what was written, closing the page after the picture in flight", async () => {
+  it("drops what was written at once when stopped, and settles once the picture in flight is done and its page closed", async () => {
     const controller = new AbortController();
     const inFlight = deferred<Blob>();
     const log: string[] = [];
@@ -309,30 +309,50 @@ describe("archivePages", () => {
         close: () => log.push(`close ${page.name}`),
       }),
     );
+    let settled = false;
     const archive = archivePages({
       pages: PAGES,
       sink: fileLikeSink(log),
       open,
       onProgress: (step) => progress.push(step),
       signal: controller.signal,
+    }).finally(() => {
+      settled = true;
     });
     await vi.waitFor(() => expect(log).toContain("draw 2"));
     controller.abort();
-    await expect(archive).rejects.toMatchObject({ name: "AbortError" });
-    // What was written is dropped at once (a file being written goes); the
-    // picture in flight is not interrupted, the page is closed after it.
+    // What was written is dropped at once; the picture in flight is not
+    // interrupted, and the archive is not over until it is.
     const first = [header("Схема/Первый.png"), data("1")];
-    expect(log).toEqual(["draw 1", ...first, "draw 2", "abort"]);
-    inFlight.resolve(picture("2"));
-    await vi.waitFor(() =>
-      expect(log).toEqual(["draw 1", ...first, "draw 2", "abort", "close Схема"]),
-    );
+    await vi.waitFor(() => expect(log).toEqual(["draw 1", ...first, "draw 2", "abort"]));
     await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
+    inFlight.resolve(picture("2"));
+    await expect(archive).rejects.toBe(controller.signal.reason);
+    expect(log).toEqual(["draw 1", ...first, "draw 2", "abort", "close Схема"]);
     expect(open).toHaveBeenCalledTimes(1);
     expect(progress).toHaveLength(2);
   });
 
-  it("closes a page that opens after it was aborted, drawing nothing", async () => {
+  it("hands the signal to the page being opened", async () => {
+    const controller = new AbortController();
+    const sink = fileLikeSink([]);
+    const open = vi.fn(
+      (_page: ArchivePage, signal?: AbortSignal) =>
+        new Promise<OpenedPage>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const archive = archivePages({ pages: PAGES, sink, open, signal: controller.signal });
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    expect(open).toHaveBeenCalledWith(PAGES[0], controller.signal);
+    controller.abort();
+    // The opening stops with it: over at once.
+    await expect(archive).rejects.toBe(controller.signal.reason);
+    expect(sink.abort).toHaveBeenCalled();
+  });
+
+  it("closes a page that opens after it was stopped, drawing nothing", async () => {
     const controller = new AbortController();
     const opening = deferred<OpenedPage>();
     const draw = vi.fn(async () => picture("x"));
@@ -341,16 +361,46 @@ describe("archivePages", () => {
     const archive = archivePages({
       pages: PAGES,
       sink,
+      // Opens whatever the signal says.
       open: () => opening.promise,
       signal: controller.signal,
     });
     await new Promise((resolve) => setTimeout(resolve, 5));
     controller.abort();
-    await expect(archive).rejects.toMatchObject({ name: "AbortError" });
-    expect(sink.abort).toHaveBeenCalled();
+    await vi.waitFor(() => expect(sink.abort).toHaveBeenCalled());
     opening.resolve({ frames: [{ id: "1", name: "Фрейм" }], draw, close });
-    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    await expect(archive).rejects.toBe(controller.signal.reason);
+    expect(close).toHaveBeenCalledTimes(1);
     expect(draw).not.toHaveBeenCalled();
+  });
+
+  it("rejects with the stop whichever step noticed it", async () => {
+    const controller = new AbortController();
+    const log: string[] = [];
+    const writing = deferred<void>();
+    let dropped = false;
+    // A file being written: a write in flight when it is dropped fails.
+    const sink: ZipSink<Blob> = {
+      write: async (part) => {
+        log.push(`write ${part instanceof Blob ? part.size : part.length}`);
+        if (log.length === 2) await writing.promise;
+        if (dropped) throw new TypeError("The stream was aborted");
+      },
+      close: async () => new Blob([]),
+      abort: async () => {
+        dropped = true;
+      },
+    };
+    const archive = archivePages({
+      pages: PAGES,
+      sink,
+      open: fakePages({ Схема: ["API"] }).open,
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(log).toHaveLength(2));
+    controller.abort();
+    writing.resolve();
+    await expect(archive).rejects.toBe(controller.signal.reason);
   });
 
   it("drops what it wrote when aborted before it started", async () => {
@@ -382,5 +432,96 @@ describe("archivePages", () => {
     await expect(archive).rejects.toThrow("Страница не загрузилась");
     expect(close).toHaveBeenCalledTimes(1);
     expect(sink.abort).toHaveBeenCalledTimes(1);
+  });
+
+  // Saving is the sink's close (a file being written is put in place): a
+  // stop before it drops the archive, a stop during it cannot undo it.
+  describe("saved", () => {
+    // A sink whose close waits until `closed` settles.
+    function closingSink(log: string[], closed: Promise<void>) {
+      const sink = fileLikeSink(log);
+      const close = sink.close;
+      sink.close = async () => {
+        const archive = await close();
+        await closed;
+        log.push("closed");
+        return archive;
+      };
+      return sink;
+    }
+
+    it("says when it starts, and resolves with the archive though stopped meanwhile", async () => {
+      const controller = new AbortController();
+      const log: string[] = [];
+      const closed = deferred<void>();
+      const onSaving = vi.fn(() => log.push("saving"));
+      const archive = archivePages({
+        pages: PAGES,
+        sink: closingSink(log, closed.promise),
+        open: fakePages({ Схема: ["API"] }, log).open,
+        signal: controller.signal,
+        onSaving,
+      });
+      await vi.waitFor(() => expect(log).toContain("close"));
+      expect(log.slice(-3)).toEqual([expect.stringMatching(/^write \d+$/), "saving", "close"]);
+      controller.abort();
+      closed.resolve();
+      expect(Object.keys(await files(await archive))).toEqual([
+        "Схема/API.png",
+        "Без фреймов/Без фреймов.png",
+      ]);
+      expect(onSaving).toHaveBeenCalledTimes(1);
+      // Never dropped.
+      expect(log).not.toContain("abort");
+    });
+
+    it("rejects with the failure, not as stopped, when the save fails after a stop", async () => {
+      const controller = new AbortController();
+      const log: string[] = [];
+      const failure = new DOMException("Aborted due to a failed check", "AbortError");
+      const closed = deferred<void>();
+      const sink = closingSink(
+        log,
+        closed.promise.then(() => Promise.reject(failure)),
+      );
+      const archive = archivePages({
+        pages: PAGES,
+        sink,
+        open: fakePages({}).open,
+        signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(log).toContain("close"));
+      controller.abort();
+      closed.resolve();
+      await expect(archive).rejects.toBe(failure);
+    });
+
+    it("is not reached when stopped while the directory is written", async () => {
+      const controller = new AbortController();
+      const log: string[] = [];
+      const sink = fileLikeSink(log);
+      const write = sink.write;
+      // The directory: the last write, after the pictures' 4.
+      const directory = deferred<void>();
+      sink.write = async (part) => {
+        await write(part);
+        if (log.filter((line) => line.startsWith("write")).length === 5) await directory.promise;
+      };
+      const onSaving = vi.fn();
+      const archive = archivePages({
+        pages: PAGES,
+        sink,
+        open: fakePages({ Схема: ["API"] }).open,
+        signal: controller.signal,
+        onSaving,
+      });
+      await vi.waitFor(() => expect(log).toHaveLength(5));
+      controller.abort();
+      directory.resolve();
+      await expect(archive).rejects.toBe(controller.signal.reason);
+      expect(log.at(-1)).toBe("abort");
+      expect(log).not.toContain("close");
+      expect(onSaving).not.toHaveBeenCalled();
+    });
   });
 });

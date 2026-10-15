@@ -61,30 +61,37 @@ export async function blobCrc32(data: Blob, signal?: AbortSignal): Promise<numbe
 export interface ZipSink<T> {
   // Appends a part (called one at a time).
   write(part: Uint8Array<ArrayBuffer> | Blob): Promise<void>;
-  // The archive is whole: what it was written to.
+  // The archive is whole: saves it — the commit (a file being written is put
+  // in place) — and gives what it was written to. Refused after abort.
   close(): Promise<T>;
-  // Drops what was written, leaving nothing behind; writes after it are
-  // dropped or refused. Calling it again does nothing.
+  // Before close: drops what was written (a file picked to be replaced
+  // keeps what it had); writes and close after it are dropped or refused.
+  // Once close has started it cannot undo it: it waits for close to end.
+  // Calling it again does nothing.
   abort(): Promise<void>;
 }
 
 // In memory: the archive is a Blob of the written parts (kept, not copied).
 export function memorySink(): ZipSink<Blob> {
   let parts: BlobPart[] = [];
-  let open = true;
+  let state: "open" | "closed" | "dropped" = "open";
   return {
     write: async (part) => {
-      if (open) parts.push(part);
+      if (state === "open") parts.push(part);
     },
     close: async () => {
+      if (state === "dropped") {
+        throw new DOMException("The archive was stopped", "InvalidStateError");
+      }
       const archive = new Blob(parts, { type: "application/zip" });
       parts = [];
-      open = false;
+      state = "closed";
       return archive;
     },
     abort: async () => {
+      if (state !== "open") return;
       parts = [];
-      open = false;
+      state = "dropped";
     },
   };
 }
@@ -186,8 +193,13 @@ export class StoredZip<T> {
     this.directory += CENTRAL_RECORD + encoded.length;
   }
 
-  // Writes the central directory and closes the sink: the archive.
-  async finish(): Promise<T> {
+  // Writes the central directory and closes the sink: the archive. Throws
+  // the signal's reason when it aborts before the sink's close (nothing is
+  // saved then). The close is the commit: `onSaving` is called as it starts,
+  // and from then on the signal no longer counts — the archive is saved, or
+  // the close fails.
+  async finish(signal?: AbortSignal, onSaving?: () => void): Promise<T> {
+    signal?.throwIfAborted();
     const directory = new Uint8Array(this.directory);
     const view = new DataView(directory.buffer);
     let at = 0;
@@ -207,11 +219,15 @@ export class StoredZip<T> {
     view.setUint32(at + 16, this.offset, true);
     this.entries = [];
     await this.sink.write(directory);
+    signal?.throwIfAborted();
+    onSaving?.();
     return this.sink.close();
   }
 
-  // Drops the archive: nothing it wrote is left behind (once; calling it
-  // again waits for that).
+  // Drops the archive before it is saved: nothing it wrote is kept (a file
+  // picked to be replaced keeps what it had). Once finish has started the
+  // sink's close it cannot: it waits for the close (the sink's abort). Once;
+  // calling it again waits for that.
   abort(): Promise<void> {
     this.entries = [];
     this.aborting ??= this.sink.abort();

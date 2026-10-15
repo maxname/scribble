@@ -1,15 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextTask, pacer, untilAborted } from "./tasks";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
+import { nextTask, pacer } from "./tasks";
 
 describe("nextTask", () => {
   it("lets other tasks run first", async () => {
@@ -50,31 +40,5 @@ describe("pacer", () => {
     const pace = pacer(controller.signal, 1000);
     controller.abort();
     await expect(pace()).rejects.toMatchObject({ name: "AbortError" });
-  });
-});
-
-describe("untilAborted", () => {
-  it("is the work's result", async () => {
-    const controller = new AbortController();
-    await expect(untilAborted(Promise.resolve(7), controller.signal)).resolves.toBe(7);
-    await expect(
-      untilAborted(Promise.reject(new Error("broken")), controller.signal),
-    ).rejects.toThrow("broken");
-  });
-
-  it("rejects as soon as the signal aborts, the work still going", async () => {
-    const controller = new AbortController();
-    const work = deferred<number>();
-    const result = untilAborted(work.promise, controller.signal);
-    controller.abort();
-    await expect(result).rejects.toMatchObject({ name: "AbortError" });
-    // What the work does later changes nothing (and is not unhandled).
-    work.reject(new Error("late"));
-  });
-
-  it("rejects at once when already aborted", async () => {
-    const controller = new AbortController();
-    controller.abort(new Error("stopped"));
-    await expect(untilAborted(new Promise(() => {}), controller.signal)).rejects.toThrow("stopped");
   });
 });

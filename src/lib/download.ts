@@ -63,60 +63,39 @@ export async function pickSaveFile(
   }
 }
 
-// Removes the file where the browser can (Chromium; not in TypeScript's DOM
-// types); else, or when it fails, the file stays.
-async function remove(file: FileSystemFileHandle): Promise<void> {
-  const removable = file as FileSystemFileHandle & { remove?: () => Promise<void> };
-  await removable.remove?.().catch(() => {});
-}
-
-// The picker makes the file (empty) as soon as it is picked: removed when
-// nothing went into it. A file that was there before keeps what it had.
-async function removeIfEmpty(file: FileSystemFileHandle): Promise<void> {
-  const empty = await file.getFile().then(
-    (content) => content.size === 0,
-    () => false,
-  );
-  if (empty) await remove(file);
-}
+const dropped = () => new DOMException("The archive was stopped", "InvalidStateError");
 
 // Writes into `file` (from pickSaveFile) as the parts come, holding only the
 // one being written. Chromium writes to a swap file («name.crswap») and puts
-// it in place on close; abort drops the swap file and removes the empty file
-// the picker made, so a stopped or failed archive leaves nothing behind —
-// stopped while it is being put in place, the finished file is removed.
+// it in place on close: the close is the commit. A stop before it (abort)
+// drops the swap file, so a file picked to be replaced keeps what it had.
+// Once the close has started a stop cannot undo it: abort waits for the
+// close, and the new file is there (or, when the close fails, the old one).
+//
+// The picked file itself is never removed — not on a stop, not on a
+// failure: the user chose it, it may have been there before (an empty file
+// too), and nothing says reliably whether the picker made it. So a stop
+// before the close may leave behind the empty file the picker made.
 export async function fileSink(file: FileSystemFileHandle): Promise<ZipSink<void>> {
-  let writable: FileSystemWritableFileStream;
-  try {
-    writable = await file.createWritable();
-  } catch (error) {
-    await removeIfEmpty(file);
-    throw error;
-  }
+  const writable = await file.createWritable();
   let closing: Promise<void> | null = null;
   let aborted = false;
   return {
-    write: (part) => writable.write(part),
+    write: (part) => (aborted || closing ? Promise.reject(dropped()) : writable.write(part)),
     close: () => {
-      closing = writable.close();
+      if (aborted) return Promise.reject(dropped());
+      closing ??= writable.close();
       return closing;
     },
     abort: async () => {
+      if (closing) {
+        // Too late: it is being (or was) put in place.
+        await closing.catch(() => {});
+        return;
+      }
       if (aborted) return;
       aborted = true;
-      if (closing) {
-        const closed = await closing.then(
-          () => true,
-          () => false,
-        );
-        if (closed) {
-          await remove(file);
-          return;
-        }
-      } else {
-        await writable.abort().catch(() => {});
-      }
-      await removeIfEmpty(file);
+      await writable.abort().catch(() => {});
     },
   };
 }

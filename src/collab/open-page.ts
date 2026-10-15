@@ -14,8 +14,14 @@ export interface OpenPage {
 }
 
 // A page document opened away from the canvas (the PNG archive reads pages,
-// the diagram import writes a new one); resolves once it is in.
-export function openPageDoc(id: string, token: () => string): Promise<OpenPage> {
+// the diagram import writes a new one); resolves once it is in. `signal`
+// stops it while it is still opening (closed, rejects with its reason).
+export function openPageDoc(
+  id: string,
+  token: () => string,
+  signal?: AbortSignal,
+): Promise<OpenPage> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const doc = new Y.Doc();
   let closed = false;
   let refused: CollabRefusal | null = null;
@@ -30,13 +36,23 @@ export function openPageDoc(id: string, token: () => string): Promise<OpenPage> 
       provider.destroy();
       doc.destroy();
     };
+    // Opened, refused or given up: the signal no longer counts.
+    const settled = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    };
+    const stop = () => {
+      settled();
+      close();
+      reject(signal?.reason);
+    };
     const provider = new HocuspocusProvider({
       url: COLLAB_URL,
       name: `page:${id}`,
       document: doc,
       token,
       onSynced: () => {
-        clearTimeout(timer);
+        settled();
         resolve({
           doc,
           flush: () =>
@@ -62,7 +78,7 @@ export function openPageDoc(id: string, token: () => string): Promise<OpenPage> 
         });
       },
       onAuthenticationFailed: () => {
-        clearTimeout(timer);
+        settled();
         close();
         reject(new Error("Нет доступа к странице"));
       },
@@ -77,8 +93,10 @@ export function openPageDoc(id: string, token: () => string): Promise<OpenPage> 
       },
     });
     const timer = setTimeout(() => {
+      settled();
       close();
       reject(new Error("Страница не загрузилась"));
     }, SYNC_TIMEOUT);
+    signal?.addEventListener("abort", stop, { once: true });
   });
 }

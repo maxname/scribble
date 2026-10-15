@@ -197,8 +197,24 @@ describe("StoredZip", () => {
     expect(zip.count).toBe(1);
     await zip.abort();
     expect(zip.count).toBe(0);
-    // The memory sink holds nothing more and takes nothing after it.
+    // The memory sink holds nothing more, takes nothing after it and makes
+    // no archive.
     await sink.write(strToU8("late"));
-    expect((await sink.close()).size).toBe(0);
+    await expect(sink.close()).rejects.toMatchObject({ name: "InvalidStateError" });
+  });
+
+  it("saves only when not stopped before the close, and says when the close starts", async () => {
+    const controller = new AbortController();
+    const { sink, log } = recordingSink();
+    const zip = new StoredZip(sink);
+    await zip.add("a.png", new Blob([strToU8("a")]));
+    controller.abort();
+    await expect(zip.finish(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(log).not.toContain("close");
+
+    const saved = recordingSink();
+    const onSaving = vi.fn(() => saved.log.push("saving"));
+    await new StoredZip(saved.sink).finish(new AbortController().signal, onSaving);
+    expect(saved.log).toEqual(["write 22", "saving", "close"]);
   });
 });
