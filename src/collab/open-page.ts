@@ -1,5 +1,6 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
+import { type BudgetRetry, budgetRetry } from "./budget-retry";
 import { COLLAB_URL } from "./config";
 import { type CollabRefusal, collabRefusal, REFUSAL_REASONS } from "./refusal";
 
@@ -8,7 +9,9 @@ const SYNC_TIMEOUT = 20_000;
 export interface OpenPage {
   doc: Y.Doc;
   // Resolves once everything written has reached the server; fails when it
-  // does not in time or the server refuses it as too large.
+  // does not in time or the server refuses it as too large. A change whose
+  // size the server cannot check for now is sent again meanwhile, later
+  // each time (budget-retry.ts).
   flush(): Promise<void>;
   close(): void;
 }
@@ -29,10 +32,14 @@ export function openPageDoc(
     new Error(`Страница не сохранилась: ${REFUSAL_REASONS[refusal]}.`);
   // The flush waiting for the server, if any.
   let failFlush: ((error: Error) => void) | null = null;
+  let again: BudgetRetry | undefined;
+  // The server could not check the size of what was written (yet).
+  let unverified = false;
   return new Promise((resolve, reject) => {
     const close = () => {
       if (closed) return;
       closed = true;
+      again?.stop();
       provider.destroy();
       doc.destroy();
     };
@@ -68,14 +75,33 @@ export function openPageDoc(
                 else done();
               };
               const check = () => {
-                if (!provider.hasUnsyncedChanges) finish();
+                if (provider.hasUnsyncedChanges) return;
+                unverified = false;
+                again?.saved();
+                finish();
               };
               failFlush = finish;
               provider.on("unsyncedChanges", check);
-              giveUp = setTimeout(() => finish(new Error("Страница не сохранилась")), SYNC_TIMEOUT);
+              giveUp = setTimeout(
+                () =>
+                  finish(
+                    new Error(
+                      unverified
+                        ? "Страница не сохранилась: сервер сейчас не может проверить её размер. Попробуйте позже."
+                        : "Страница не сохранилась",
+                    ),
+                  ),
+                SYNC_TIMEOUT,
+              );
             }),
           close,
         });
+      },
+      // What was written could not be checked against the size limit for
+      // now: kept, and sent again later.
+      onDisconnect: ({ event }) => {
+        again ??= budgetRetry(provider.configuration.websocketProvider);
+        if (again.disconnected(event.code)) unverified = true;
       },
       onAuthenticationFailed: () => {
         settled();

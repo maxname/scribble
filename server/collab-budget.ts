@@ -49,7 +49,8 @@ import { MAX_UNSHARED_GROWTH_BYTES } from "../shared/collab-limits.ts";
 //   already (a reconnecting client's sync step), add nothing;
 // - while Redis is unavailable a replica checks only its own copy and
 //   accepts at most MAX_UNSHARED_GROWTH_BYTES of growth per document
-//   without the budget (refusing more) — owed by document name, so a page
+//   without the budget (refusing more for now — "unavailable", which the
+//   client sends again later, not "over") — owed by document name, so a page
 //   loaded again has no new allowance, and none at all before the replica
 //   has reached Redis since it started (what it accepted before a restart
 //   is not known) —, added to the total as soon as Redis answers again.
@@ -446,9 +447,16 @@ export interface Growth {
   clocks: Clocks;
 }
 
+// What the budget says to a growing change: it may be applied ("granted");
+// the document as the replicas merge it would pass the limit ("over"); or
+// the total does not answer and this replica may accept no more growth
+// without it ("unavailable": the change may well fit — it is refused for
+// now, and its client sends it again later).
+export type BudgetVerdict = "granted" | "over" | "unavailable";
+
 export interface SharedBudget {
   // Before a growing change is applied: whether it may be.
-  reserve(name: string, change: Growth, base: number): Promise<boolean>;
+  reserve(name: string, change: Growth, base: number): Promise<BudgetVerdict>;
   // The document as this replica holds it now (stored, or measured): the
   // state vector is read at once, with `bytes`.
   rebase(document: Y.Doc, name: string, bytes: number): Promise<void>;
@@ -475,7 +483,9 @@ interface Debt {
 // handed over: with that document's next reservation, and for every
 // document as soon as the store answers again. A replica that has not
 // reached the store since it started (it asks at once) accepts no growth
-// without it: what it accepted before a restart is not known.
+// without it: what it accepted before a restart is not known. Growth it does
+// not accept without the store is "unavailable", not "over": the change is
+// refused for now and comes again (BUDGET_UNAVAILABLE).
 export function sharedBudget({
   store,
   limit,
@@ -521,24 +531,24 @@ export function sharedBudget({
     owed.set(name, debt);
   }
 
-  function withoutBudget(name: string, bytes: number, clocks: Clocks, base: number): boolean {
+  function withoutBudget(name: string, bytes: number, clocks: Clocks, base: number): BudgetVerdict {
     if (!reached) {
       warn(
-        `refused a change to "${name}": the shared size budget is unavailable and this replica ` +
-          "has not reached it since it started",
+        `refused a change to "${name}" for now: the shared size budget is unavailable and this ` +
+          "replica has not reached it since it started",
       );
-      return false;
+      return "unavailable";
     }
     const debt = (owed.get(name)?.bytes ?? 0) + (sending.get(name) ?? 0);
     if (debt + bytes > maxUnsharedBytes) {
       warn(
-        `refused a change to "${name}" while the shared size budget is unavailable: ` +
+        `refused a change to "${name}" for now while the shared size budget is unavailable: ` +
           `${debt} bytes accepted without it already (at most ${maxUnsharedBytes})`,
       );
-      return false;
+      return "unavailable";
     }
     owe(name, bytes, clocks, base);
-    return true;
+    return "granted";
   }
 
   // The store answered: what other documents owe is handed over, one after
@@ -600,7 +610,7 @@ export function sharedBudget({
     async reserve(name, { bytes, clocks }, base) {
       if (now() < downUntil) return withoutBudget(name, bytes, clocks, base);
       try {
-        return (await send(name, { bytes, clocks, base })).granted;
+        return (await send(name, { bytes, clocks, base })).granted ? "granted" : "over";
       } catch (error) {
         unavailable(error);
         return withoutBudget(name, bytes, clocks, base);
