@@ -78,6 +78,8 @@ interface Case {
   leave: "Escape" | "Enter";
   // The field's own checks at a zoom.
   check?(field: Locator, view: View): Promise<void>;
+  // How far the words' edges may move here (default EDGES).
+  edges?: number;
 }
 
 const screen = (view: View, p: Point): Point => ({
@@ -220,12 +222,14 @@ function mindCase(title: string, item: string, weight: string, side?: 1 | -1): C
   };
 }
 
-// The words' width in a font, as the canvas measures them.
+// The words' width in a font, as the canvas measures them: unhinted
+// (render.ts unhintCanvasText), with the faces for their letters loaded.
 async function measure(page: Page, font: string, words: string[]): Promise<number[]> {
   return page.evaluate(
     async ({ font, words }) => {
-      await document.fonts.load(font);
+      await document.fonts.load(font, words.join(""));
       const context = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+      context.textRendering = "geometricPrecision";
       context.font = font;
       return words.map((text) => context.measureText(text).width);
     },
@@ -285,38 +289,46 @@ const CASES: Case[] = [
     focus: { x: BLOCK.x + 56, y: BLOCK.y + 32 },
     at: { x: BLOCK.x + 56, y: BLOCK.y + 32 },
   },
-  blockCase(
-    "inline code",
-    { width: 192, height: 96 },
-    {
-      text: "Сначала fetch(), затем json() и render() в конце",
-      rich: [
-        {
-          runs: [
-            { text: "Сначала " },
-            { text: "fetch()", code: true },
-            { text: ", затем " },
-            { text: "json()", code: true },
-            { text: " и " },
-            { text: "render()", code: true },
-            { text: " в конце" },
-          ],
-        },
-      ],
-    },
-    async (field, view) => {
-      // The patch reaches past the words without taking room.
-      const code = await field
-        .locator("code")
-        .first()
-        .evaluate((el) => {
-          const css = getComputedStyle(el);
-          return [css.paddingLeft, css.marginLeft].map((value) => Number.parseFloat(value));
-        });
-      expect(code[0]).toBeCloseTo(2 * view.zoom, 3);
-      expect((code[0] ?? 0) + (code[1] ?? 0)).toBeCloseTo(0, 3);
-    },
-  ),
+  {
+    // The second line starts with «j» in the mono face, its tail a hairline
+    // 3 px long: the field draws it in full ink, the canvas from a texture
+    // between pixels a shade softer, under INK (at 100 %: on Linux all of
+    // it, on macOS 2 px), so the edge goes that far though every letter
+    // takes the same columns.
+    ...blockCase(
+      "inline code",
+      { width: 192, height: 96 },
+      {
+        text: "Сначала fetch(), затем json() и render() в конце",
+        rich: [
+          {
+            runs: [
+              { text: "Сначала " },
+              { text: "fetch()", code: true },
+              { text: ", затем " },
+              { text: "json()", code: true },
+              { text: " и " },
+              { text: "render()", code: true },
+              { text: " в конце" },
+            ],
+          },
+        ],
+      },
+      async (field, view) => {
+        // The patch reaches past the words without taking room.
+        const code = await field
+          .locator("code")
+          .first()
+          .evaluate((el) => {
+            const css = getComputedStyle(el);
+            return [css.paddingLeft, css.marginLeft].map((value) => Number.parseFloat(value));
+          });
+        expect(code[0]).toBeCloseTo(2 * view.zoom, 3);
+        expect((code[0] ?? 0) + (code[1] ?? 0)).toBeCloseTo(0, 3);
+      },
+    ),
+    edges: 3,
+  },
   blockCase(
     "bullet and numbered lists",
     { width: 192, height: 112 },
@@ -569,7 +581,8 @@ for (const item of CASES) {
           Math.abs(drawn.centre.x - typed.centre.x),
           Math.abs(drawn.centre.y - typed.centre.y),
         );
-        if (moved > EDGES || shifted > CENTRE) {
+        const allowed = item.edges ?? EDGES;
+        if (moved > allowed || shifted > CENTRE) {
           // What was compared, to look at.
           for (const [name, data] of Object.entries({ viewShot, fieldShot, blankShot })) {
             await test.info().attach(`${zoom * 100}% ${name}.png`, {
@@ -579,7 +592,7 @@ for (const item of CASES) {
           }
         }
         expect.soft(shifted, `the words' middle (${where})`).toBeLessThanOrEqual(CENTRE);
-        expect.soft(moved, `the words' edges (${where})`).toBeLessThanOrEqual(EDGES);
+        expect.soft(moved, `the words' edges (${where})`).toBeLessThanOrEqual(allowed);
         expect.soft(found.changed, `leaving editing draws the same (${where})`).toBe(0);
       }
     } finally {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorState } from "./editor";
+import { TEXT_RENDERING } from "./label-layout";
 import { FONT_STACKS } from "./style";
 
 // Room for the caret after the words (screen px).
@@ -9,8 +10,11 @@ let measuring: CanvasRenderingContext2D | null = null;
 
 // The words' width in a CSS font, measured as the canvas measures them.
 function wordsWidth(text: string, font: string): number {
-  measuring ??= document.createElement("canvas").getContext("2d");
-  if (!measuring) return 0;
+  if (!measuring) {
+    measuring = document.createElement("canvas").getContext("2d");
+    if (!measuring) return 0;
+    measuring.textRendering = TEXT_RENDERING;
+  }
   measuring.font = font;
   return measuring.measureText(text).width;
 }
@@ -80,6 +84,7 @@ export function MindEditInput({
         fontSize: edit.fontSize,
         fontWeight: edit.fontWeight,
         lineHeight: `${edit.height}px`,
+        textRendering: TEXT_RENDERING,
         color: edit.color,
         textAlign: edit.align,
       }}

@@ -183,6 +183,7 @@ import {
   frameLabelPlace,
   MIND_TEXT,
   mindTextPlace,
+  TEXT_RENDERING,
 } from "./label-layout";
 import {
   LANE_SIZE,
@@ -238,6 +239,7 @@ import {
   labelLayout,
   NodeView,
   richLabelLayout,
+  unhintCanvasText,
 } from "./render";
 import { mindMarksWidth } from "./render-mindmap";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
@@ -912,6 +914,8 @@ export class CanvasEditor {
   private options: EditorOptions;
 
   constructor(host: HTMLElement, doc: Y.Doc, options: EditorOptions) {
+    // Words measured and drawn as the fields editing them lay them out.
+    unhintCanvasText();
     this.host = host;
     this.doc = doc;
     this.reader = new NodeReader(doc);
@@ -2838,7 +2842,7 @@ export class CanvasEditor {
       item: editing.item,
       text: editing.text,
       anchor: at.x,
-      top: at.y + baselineShift(style, zoom),
+      top: at.y + baselineShift(style, zoom, "input"),
       height: words.height * zoom,
       align: place.align,
       fontSize: font.size * zoom,
@@ -5413,6 +5417,7 @@ export class CanvasEditor {
       overflow: "hidden",
       whiteSpace: "pre-wrap",
       overflowWrap: "anywhere",
+      textRendering: TEXT_RENDERING,
       zIndex: "1",
     });
     // A frame's name is one line: Enter finishes it, pasted line breaks
@@ -5472,6 +5477,7 @@ export class CanvasEditor {
       background: "transparent",
       whiteSpace: "pre-wrap",
       overflowWrap: "anywhere",
+      textRendering: TEXT_RENDERING,
       zIndex: "1",
     });
     editable.addEventListener("input", () => this.commitRichEdit());

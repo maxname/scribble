@@ -9,6 +9,11 @@ import type { Box, Point } from "./geometry";
 import type { LaidMindNode, MindLevel } from "./mindmap";
 import { LINE_LABEL_PADDING } from "./text";
 
+// How both set the words (CSS text-rendering, a canvas' textRendering):
+// unhinted, glyph advances keep their fractions at any size (render.ts
+// unhintCanvasText).
+export const TEXT_RENDERING = "geometricPrecision";
+
 // --- line labels ---
 
 // The patch under a line's label (so the line does not strike through it):
