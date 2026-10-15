@@ -11,6 +11,8 @@ import * as Y from "yjs";
 import { createTokenVerifier } from "./auth.ts";
 import {
   ACCESS_CHANGED,
+  ACCESS_STALE_MS,
+  ACCESS_UNVERIFIED,
   type CollabContext,
   closeExpiredSessions,
   createCollabHooks,
@@ -66,11 +68,16 @@ async function setup(firstToken = 60) {
   cleanup.push(() => vi.restoreAllMocks());
 
   const clock = { now: Date.now() };
-  // The user's access to the page as the database has it now.
-  const access: { current: DocumentAccess | null } = {
+  // The user's access to the page as the database has it now (`down`: the
+  // database does not answer).
+  const access: { current: DocumentAccess | null; down: boolean } = {
     current: { role: "editor", projectId: PROJECT, deleted: false },
+    down: false,
   };
-  const getDocumentAccess = async () => access.current;
+  const getDocumentAccess = async () => {
+    if (access.down) throw new Error("connection refused");
+    return access.current;
+  };
   const collab = createCollabHooks({
     verifyToken: createTokenVerifier({ issuer, clientId, getKey: async () => keys.publicKey }),
     getDocumentAccess,
@@ -213,6 +220,35 @@ describe("collab sessions end with their token", () => {
     nodes.set("removed", 1);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(accepted("removed")).toBe(false);
+  });
+
+  // While the database fails, a connection keeps going for a while (its
+  // access was confirmed lately), then has to authenticate again.
+  it("closes a connection whose access cannot be confirmed for too long; it gets back in once the database answers", async () => {
+    // A token for an hour: longer than the access may go unconfirmed.
+    const { server, clock, access, getDocumentAccess, provider, nodes, closes, accepted, denied } =
+      await setup(3600);
+    const check = () =>
+      recheckAccess(server.hocuspocus, { getDocumentAccess, now: () => clock.now, warn: () => {} });
+    access.down = true;
+    clock.now += ACCESS_STALE_MS - 1;
+    expect(await check()).toBe(0);
+    nodes.set("during", 1);
+    await waitFor(() => accepted("during"), "a write while the database fails");
+
+    clock.now += 1;
+    expect(await check()).toBe(1);
+    await waitFor(() => closes.includes(ACCESS_UNVERIFIED.code), "the socket to close");
+    // It reconnects, and is turned away while the database fails.
+    await waitFor(denied, "the provider to be turned away");
+    nodes.set("offline", 1);
+
+    // Back: the next renewed token lets it in again (useCollabDoc).
+    access.down = false;
+    await provider.sendToken();
+    provider.startSync();
+    await waitFor(() => provider.isAuthenticated, "the provider back in");
+    await waitFor(() => accepted("offline"), "the edit made meanwhile");
   });
 
   // What useCollabDoc does when a renewed token arrives after the provider was

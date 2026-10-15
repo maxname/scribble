@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { DOCUMENT_TOO_LARGE, UPDATE_TOO_LARGE } from "../shared/collab-limits.ts";
+import { collabRefusal } from "../src/collab/refusal.ts";
 import type { AuthUser, VerifiedToken } from "./auth.ts";
 import {
   ACCESS_CHANGED,
+  ACCESS_STALE_MS,
+  ACCESS_UNVERIFIED,
   type CollabContext,
   closeDocumentSockets,
   closeExpiredSessions,
@@ -67,10 +70,22 @@ describe("onAuthenticate", () => {
         user,
         role,
         projectId: PROJECT,
-        session: { expiresAt: EXPIRES },
+        // The access was confirmed now (the hooks' clock).
+        session: { expiresAt: EXPIRES, checkedAt: EXPIRES - 60_000 },
       });
       expect(data.connectionConfig.readOnly).toBe(false);
     }
+  });
+
+  it("turns everyone away while the access cannot be looked up, to try again", async () => {
+    const { onAuthenticate, getDocumentAccess, warn } = hooks({
+      role: "owner",
+      projectId: PROJECT,
+      deleted: false,
+    });
+    getDocumentAccess.mockRejectedValue(new Error("connection refused"));
+    await expect(onAuthenticate(authData())).rejects.toMatchObject(ACCESS_UNVERIFIED);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("connection refused"));
   });
 
   it("makes viewers read-only", async () => {
@@ -140,20 +155,53 @@ describe("onTokenSync", () => {
       user,
       role: "editor",
       projectId: PROJECT,
-      session: { expiresAt: EXPIRES - 1000 },
+      // Authenticated a minute ago.
+      session: { expiresAt: EXPIRES - 1000, checkedAt: EXPIRES - 120_000 },
     };
     return { token, documentName: `page:${ID}`, context, connection: { webSocket } };
   };
 
   it("keeps the connection while the role is unchanged and extends the session", async () => {
-    const { onTokenSync } = hooks({ role: "editor", projectId: PROJECT, deleted: false });
+    const { onTokenSync, clock } = hooks({ role: "editor", projectId: PROJECT, deleted: false });
     const data = sync();
     const session = data.context.session;
     await expect(onTokenSync(data)).resolves.toBeUndefined();
     // The same object: Hocuspocus keeps copies of the context that share it.
     expect(data.context.session).toBe(session);
-    expect(session.expiresAt).toBe(EXPIRES);
+    expect(session).toEqual({ expiresAt: EXPIRES, checkedAt: clock.now });
     expect(data.connection.webSocket.close).not.toHaveBeenCalled();
+  });
+
+  it("keeps a connection whose access it cannot look up while it was confirmed lately", async () => {
+    const { onTokenSync, getDocumentAccess, clock } = hooks({
+      role: "editor",
+      projectId: PROJECT,
+      deleted: false,
+    });
+    getDocumentAccess.mockRejectedValue(new Error("connection refused"));
+    const data = sync();
+    clock.now = data.context.session.checkedAt + ACCESS_STALE_MS - 1;
+    await expect(onTokenSync(data)).resolves.toBeUndefined();
+    // The token is good: the session goes on; the access is not confirmed.
+    expect(data.context.session).toEqual({ expiresAt: EXPIRES, checkedAt: EXPIRES - 120_000 });
+    expect(data.connection.webSocket.close).not.toHaveBeenCalled();
+  });
+
+  it("closes it to authenticate again once its access was not confirmed for too long", async () => {
+    const { onTokenSync, getDocumentAccess, clock } = hooks({
+      role: "editor",
+      projectId: PROJECT,
+      deleted: false,
+    });
+    getDocumentAccess.mockRejectedValue(new Error("connection refused"));
+    const data = sync();
+    clock.now = data.context.session.checkedAt + ACCESS_STALE_MS;
+    await expect(onTokenSync(data)).rejects.toMatchObject(ACCESS_UNVERIFIED);
+    expect(data.connection.webSocket.close).toHaveBeenCalledWith(
+      ACCESS_UNVERIFIED.code,
+      ACCESS_UNVERIFIED.reason,
+    );
+    expect(data.context.session.expiresAt).toBe(EXPIRES - 1000);
   });
 
   it("closes the socket when the role changed, so the client reconnects with its new role", async () => {
@@ -581,7 +629,7 @@ describe("documentStored", () => {
 describe("closeExpiredSessions", () => {
   const connection = (expiresAt: number, webSocket = socket()) => ({
     webSocket,
-    context: { session: { expiresAt } },
+    context: { session: { expiresAt, checkedAt: 0 } },
   });
 
   it("closes the sockets of connections whose token expired, even when they never send", () => {
@@ -611,7 +659,10 @@ describe("startSessionSweep", () => {
   it("sweeps periodically until stopped", () => {
     vi.useFakeTimers();
     const clock = { now: EXPIRES };
-    const connection = { webSocket: socket(), context: { session: { expiresAt: EXPIRES } } };
+    const connection = {
+      webSocket: socket(),
+      context: { session: { expiresAt: EXPIRES, checkedAt: 0 } },
+    };
     const hocuspocus = { documents: new Map([["page:a", { getConnections: () => [connection] }]]) };
     const stop = startSessionSweep(hocuspocus, {
       intervalMs: 1000,
@@ -636,7 +687,11 @@ describe("startSessionSweep", () => {
     const connection = {
       webSocket: socket(),
       readOnly: false,
-      context: { user, role: "editor" as const, session: { expiresAt: EXPIRES + 3_600_000 } },
+      context: {
+        user,
+        role: "editor" as const,
+        session: { expiresAt: EXPIRES + 3_600_000, checkedAt: EXPIRES },
+      },
     };
     const hocuspocus = {
       documents: new Map([[`page:${ID}`, { getConnections: () => [connection] }]]),
@@ -666,17 +721,102 @@ describe("startSessionSweep", () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(getDocumentAccess).toHaveBeenCalledTimes(2);
   });
+
+  // The degradation policy: while the database fails, connections keep
+  // going for a while, then have to authenticate again (which needs it).
+  it("closes a connection whose access could not be confirmed for too long, to try again", async () => {
+    vi.useFakeTimers({ now: EXPIRES });
+    const connection = {
+      webSocket: socket(),
+      readOnly: false,
+      context: {
+        user,
+        role: "editor" as const,
+        session: { expiresAt: EXPIRES + 3_600_000, checkedAt: EXPIRES },
+      },
+    };
+    const hocuspocus = {
+      documents: new Map([[`page:${ID}`, { getConnections: () => [connection] }]]),
+    };
+    const database = { up: true };
+    const getDocumentAccess = vi.fn(async (): Promise<DocumentAccess> => {
+      if (!database.up) throw new Error("connection refused");
+      return { role: "editor", projectId: PROJECT, deleted: false };
+    });
+    const warn = vi.fn();
+    const stop = startSessionSweep(hocuspocus, {
+      intervalMs: 60_000,
+      accessRecheckMs: 5 * 60_000,
+      accessStaleMs: 15 * 60_000,
+      warn,
+      getDocumentAccess,
+    });
+
+    // Confirmed at 5 min; the database goes down after that.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(connection.context.session.checkedAt).toBe(EXPIRES + 5 * 60_000);
+    database.up = false;
+    // Failed checks at 10, 15 min: tolerated.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(getDocumentAccess).toHaveBeenCalledTimes(3);
+    expect(connection.webSocket.close).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("connection refused"));
+    // At 20 min it was last confirmed 15 min ago: closed, to reconnect.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(connection.webSocket.close).toHaveBeenCalledWith(
+      ACCESS_UNVERIFIED.code,
+      ACCESS_UNVERIFIED.reason,
+    );
+    expect(collabRefusal(ACCESS_UNVERIFIED.code)).toBeNull();
+    stop();
+  });
+
+  it("gives up on lookups that hang once the check's deadline passed", async () => {
+    vi.useFakeTimers({ now: EXPIRES });
+    const stale = (id: string) => ({
+      webSocket: socket(),
+      readOnly: false,
+      context: {
+        user: { ...user, id },
+        role: "editor" as const,
+        session: { expiresAt: EXPIRES + 3_600_000, checkedAt: EXPIRES - 20 * 60_000 },
+      },
+    });
+    const [first, second] = [stale("u1"), stale("u2")];
+    const hocuspocus = {
+      documents: new Map([[`page:${ID}`, { getConnections: () => [first, second] }]]),
+    };
+    // The database takes the query and never answers.
+    const getDocumentAccess = vi.fn(() => new Promise<DocumentAccess>(() => {}));
+    const checked = recheckAccess(hocuspocus, {
+      getDocumentAccess,
+      warn: () => {},
+      deadlineMs: 60_000,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await checked).toBe(2);
+    // The second lookup was not even started: no time was left.
+    expect(getDocumentAccess).toHaveBeenCalledOnce();
+    for (const { webSocket } of [first, second]) {
+      expect(webSocket.close).toHaveBeenCalledWith(
+        ACCESS_UNVERIFIED.code,
+        ACCESS_UNVERIFIED.reason,
+      );
+    }
+  });
 });
 
 describe("recheckAccess", () => {
   const PAGE_A = `page:${ID}`;
   const COMPONENT = "component:6c1e7a2b-3d4f-4a5b-9c8d-7e6f5a4b3c2d";
   const viewer: AuthUser = { id: "u2", name: "viewer", email: "viewer@scribble.test" };
+  // Its access confirmed at EXPIRES - 60 s.
   const connection = (who: AuthUser, role: Role, readOnly: boolean) => ({
     webSocket: socket(),
     readOnly,
-    context: { user: who, role, session: { expiresAt: EXPIRES } },
+    context: { user: who, role, session: { expiresAt: EXPIRES, checkedAt: EXPIRES - 60_000 } },
   });
+  const now = () => EXPIRES;
 
   it("closes the sockets of connections that lost access or whose rights changed, one lookup per document and user", async () => {
     const same = connection(user, "editor", false);
@@ -700,24 +840,49 @@ describe("recheckAccess", () => {
       },
     );
 
-    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn: () => {} })).toBe(3);
+    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn: () => {}, now })).toBe(3);
     expect(getDocumentAccess).toHaveBeenCalledTimes(4);
-    for (const kept of [same, sameTab]) expect(kept.webSocket.close).not.toHaveBeenCalled();
+    for (const kept of [same, sameTab]) {
+      expect(kept.webSocket.close).not.toHaveBeenCalled();
+      expect(kept.context.session.checkedAt).toBe(EXPIRES);
+    }
     for (const gone of [promoted, deletedComponent, removed]) {
       expect(gone.webSocket.close).toHaveBeenCalledWith(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
     }
   });
 
-  it("closes nothing when the lookup fails (the database is down)", async () => {
+  it("keeps connections confirmed lately when the lookup fails (the database is down)", async () => {
     const kept = connection(user, "editor", false);
     const hocuspocus = { documents: new Map([[PAGE_A, { getConnections: () => [kept] }]]) };
     const warn = vi.fn();
     const getDocumentAccess = async () => {
       throw new Error("connection refused");
     };
-    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn })).toBe(0);
+    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn, now })).toBe(0);
     expect(kept.webSocket.close).not.toHaveBeenCalled();
+    expect(kept.context.session.checkedAt).toBe(EXPIRES - 60_000);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("connection refused"));
+  });
+
+  it("closes those whose access was not confirmed for too long, with a code to try again", async () => {
+    const fresh = connection(user, "editor", false);
+    const stale = connection(viewer, "viewer", true);
+    stale.context.session.checkedAt = EXPIRES - ACCESS_STALE_MS;
+    const hocuspocus = {
+      documents: new Map([[PAGE_A, { getConnections: () => [fresh, stale] }]]),
+    };
+    const warn = vi.fn();
+    const getDocumentAccess = async () => {
+      throw new Error("connection refused");
+    };
+    expect(await recheckAccess(hocuspocus, { getDocumentAccess, warn, now })).toBe(1);
+    expect(fresh.webSocket.close).not.toHaveBeenCalled();
+    expect(stale.webSocket.close).toHaveBeenCalledWith(
+      ACCESS_UNVERIFIED.code,
+      ACCESS_UNVERIFIED.reason,
+    );
+    // One line for the failures, one for the connections closed.
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 });
 
