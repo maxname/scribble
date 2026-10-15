@@ -312,8 +312,8 @@ import {
   FRAME_STYLE,
   type NodeStyle,
   resolveColor,
-  resolveTextColor,
   type StylePreset,
+  textColorCss,
   toCss,
   withAlpha,
 } from "./style";
@@ -5530,8 +5530,7 @@ export class CanvasEditor {
     if (!(editable instanceof HTMLDivElement) || !node) {
       return;
     }
-    const base = toCss(resolveTextColor(node.style, false));
-    const rich = richFromDom(editable, base, node.style.fontSize);
+    const rich = richFromDom(editable, textColorCss(node.style), node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
     // An auto-sized sticker grows (and shrinks) with its text, as the canvas
     // lays it out (as when it is picked).
@@ -5649,8 +5648,14 @@ export class CanvasEditor {
     const { style } = node;
     const zoom = this.camera.zoom;
     const laid = labelLayout(node);
+    // The words' colour as the canvas draws them, translucent ones as faint
+    // (pieces of formatted text with a colour of their own keep theirs, and
+    // richFromDom does not take the label's colour, alpha and all, for a mark).
+    const alpha = colorAlpha(style.textColor);
     const color =
-      node.type === "line" ? resolveColor(style.textColor, false) : resolveTextColor(style, false);
+      node.type === "line"
+        ? withAlpha(toCss(resolveColor(style.textColor, false)), alpha)
+        : textColorCss(style);
     Object.assign(textarea.style, {
       left: `${worldToScreen(this.camera, laid.box).x}px`,
       width: `${laid.box.width * zoom}px`,
@@ -5661,14 +5666,11 @@ export class CanvasEditor {
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
       textAlign: laid.align,
-      // A plain field fades like the label; formatted text keeps opaque
-      // colours (they would be read back as marks).
-      color:
-        textarea instanceof HTMLTextAreaElement
-          ? withAlpha(toCss(color), colorAlpha(style.textColor))
-          : toCss(color),
+      color,
       background: "transparent",
     });
+    // Links fade with the words too (index.css `.rich-editor a`).
+    textarea.style.setProperty("--text-alpha", String(alpha));
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
     textarea.style.setProperty("--u", `${zoom}px`);
     // The label's space after each paragraph (index.css `.rich-editor`).

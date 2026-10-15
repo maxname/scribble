@@ -11,6 +11,7 @@ import {
   resolveColor,
   resolveGradientEnd,
   resolveTextColor,
+  textColorCss,
 } from "./style";
 
 describe("colors", () => {
@@ -111,6 +112,14 @@ describe("resolveTextColor", () => {
   it("follows the theme without a fill and respects explicit colors", () => {
     expect(resolveTextColor(DEFAULT_STYLE, true)).toBe(0xece6e3);
     expect(resolveTextColor({ ...pastel, textColor: "#b85450" }, true)).toBe(0xb85450);
+  });
+
+  it("gives the field editing a label its colour in print colours, alpha kept", () => {
+    expect(textColorCss({ ...DEFAULT_STYLE, textColor: "#28211d40" })).toBe("#28211d40");
+    expect(textColorCss({ ...DEFAULT_STYLE, textColor: "#b85450" })).toBe("#b85450");
+    // «ink» by contrast with an opaque fill, never the dark theme's.
+    expect(textColorCss(DEFAULT_STYLE)).toBe("#28211d");
+    expect(textColorCss({ ...pastel, fillColor: "#333333" })).toBe("#ece6e3");
   });
 });
 

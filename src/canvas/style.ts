@@ -340,6 +340,13 @@ export function resolveTextColor(style: NodeStyle, dark: boolean): number {
   return resolveColor("ink", dark);
 }
 
+// A block label's text colour for the field editing it and the text toolbar:
+// as the canvas draws it (print colours), #rrggbbaa when it is translucent —
+// the canvas fades the words without a colour of their own by its alpha.
+export function textColorCss(style: NodeStyle): string {
+  return withAlpha(toCss(resolveTextColor(style, false)), colorAlpha(style.textColor));
+}
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);

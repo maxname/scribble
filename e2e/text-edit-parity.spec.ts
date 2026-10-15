@@ -1,16 +1,18 @@
 // Starting to edit a label without typing, and leaving it, moves nothing on
 // screen: the field typing the words takes their place exactly — a block's
-// text (plain, bold, inline code, lists, a long word), a line's label, a
-// frame's name, a mind map's centre and short branches on both sides — at
-// 50, 100 and 200 % (editor.ts positionTextarea, MindEditInput.tsx,
-// label-layout.ts). The canvas draws the words with Pixi, out of the DOM, so
-// they are compared on screen: the words as drawn («view»), the field over
-// them («field»), and the field with its words made clear («blank»: what is
-// left). Each one's ink — where it differs from the blank — must take the
-// same box within a pixel (two below 100 %), the field itself paints
-// nothing and takes the label's metrics (checked on it), and after leaving
-// the canvas draws what it did. Then: a frame's name longer than its frame
-// is renamed within it, and an editor taken down mid-edit goes cleanly.
+// text (plain, translucent, bold, inline code, lists, a long word), a line's
+// label, a frame's name, a mind map's centre and short branches on both
+// sides — at 50, 100 and 200 % (editor.ts positionTextarea,
+// MindEditInput.tsx, label-layout.ts). The canvas draws the words with Pixi,
+// out of the DOM, so they are compared on screen: the words as drawn
+// («view»), the field over them («field»), and the field with its words made
+// clear («blank»: what is left). Each one's ink — where it differs from the
+// blank — must take the same box within a pixel (two below 100 %) and weigh
+// about the same, the field itself paints nothing and takes the label's
+// metrics (checked on it), and after leaving the canvas draws what it did.
+// Then: translucent words keep their colour through typing and formatting, a
+// frame's name longer than its frame is renamed within it, and an editor
+// taken down mid-edit goes cleanly.
 
 import type { Locator, Page, WebSocketRoute } from "@playwright/test";
 import { DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
@@ -49,6 +51,11 @@ const INK = 96;
 // (a pixel softer), so an edge may come out a pixel further either way.
 const CENTRE = 1.25;
 const EDGES = 2;
+// How much darker or lighter the field's words may be than the canvas' (their
+// ink's mass, field / view): the browser and the canvas smooth letters a
+// little differently (0.95–1.15); words opaque in the field and translucent
+// on the canvas weigh about three times as much.
+const WEIGHT = [0.8, 1.25] as const;
 
 // What the field's words are hidden with for «blank» (their decorations,
 // list markers and task boxes too; patches behind code stay).
@@ -78,6 +85,9 @@ interface Case {
   leave: "Escape" | "Enter";
   // The field's own checks at a zoom.
   check?(field: Locator, view: View): Promise<void>;
+  // How much a pixel must differ to be ink: faint (translucent) words are
+  // told from the blank by less (INK × their alpha).
+  ink?: number;
 }
 
 const screen = (view: View, p: Point): Point => ({
@@ -244,6 +254,24 @@ const CASES: Case[] = [
     },
   ),
   {
+    // Words in a translucent colour (alpha 64/255): the field takes it with
+    // its alpha, so they are as faint while edited as on the canvas.
+    ...blockCase(
+      "translucent words",
+      { width: 320, height: 120 },
+      { text: "Полупрозрачный текст", fontSize: 24, textColor: "#28211d40" },
+      async (field) => {
+        expect(await field.evaluate((el) => getComputedStyle(el).color)).toBe(
+          "rgba(40, 33, 29, 0.25)",
+        );
+      },
+    ),
+    ink: INK * (64 / 255),
+    // Clear of the editing ring's faint halo round the block's corners
+    // (faint ink is told from the blank by as little).
+    region: (view, nodes) => screenBox(view, nodes[0] as Box, 16 * view.zoom),
+  },
+  {
     // As wide as bold words are at 600 (the canvas' weight) and narrower
     // than at 700: they stay on one line only if the field is semibold too.
     ...blockCase("bold words at the wrap boundary", { width: 0, height: 64 }, {}, async (field) => {
@@ -405,9 +433,11 @@ async function shot(page: Page, host: Box, region: Box): Promise<string> {
 }
 
 // Where some words' ink is (px in the region): its box, and its middle
-// weighted by how dark it is (blur moves the box's edges, not the middle).
+// weighted by how dark it is (blur moves the box's edges, not the middle);
+// and how much of it there is (how dark, over how many pixels).
 interface Ink extends Box {
   centre: Point;
+  mass: number;
 }
 
 interface Inks {
@@ -418,7 +448,12 @@ interface Inks {
 }
 
 // The inks of the shots (decoded in the browser: no PNG reader here).
-function inks(page: Page, shots: { view: string; field: string; blank: string; after: string }) {
+// `threshold`: how much a pixel must differ to be ink (see INK).
+function inks(
+  page: Page,
+  shots: { view: string; field: string; blank: string; after: string },
+  threshold = INK,
+) {
   return page.evaluate(
     async ({ shots, threshold }) => {
       const pixels = async (data: string) => {
@@ -471,6 +506,7 @@ function inks(page: Page, shots: { view: string; field: string; blank: string; a
               width: right - left,
               height: bottom - top,
               centre: { x: sumX / sum, y: sumY / sum },
+              mass: sum,
             };
       };
       let changed = 0;
@@ -479,7 +515,7 @@ function inks(page: Page, shots: { view: string; field: string; blank: string; a
       }
       return { view: ink(view, blank), field: ink(field, blank), changed };
     },
-    { shots, threshold: INK },
+    { shots, threshold },
   ) as Promise<Inks>;
 }
 
@@ -549,14 +585,14 @@ for (const item of CASES) {
         await page.waitForTimeout(100);
         const afterShot = await shot(page, host, region);
 
-        const found = await inks(page, {
-          view: viewShot,
-          field: fieldShot,
-          blank: blankShot,
-          after: afterShot,
-        });
+        const found = await inks(
+          page,
+          { view: viewShot, field: fieldShot, blank: blankShot, after: afterShot },
+          item.ink,
+        );
         const { view: drawn, field: typed } = found;
-        const where = `${item.title} at ${zoom * 100}%: view ${inkText(drawn)}, field ${inkText(typed)}, changed after ${found.changed}`;
+        const weight = drawn && typed ? typed.mass / drawn.mass : Number.NaN;
+        const where = `${item.title} at ${zoom * 100}%: view ${inkText(drawn)}, field ${inkText(typed)}, weight ${weight.toFixed(2)}, changed after ${found.changed}`;
         test.info().annotations.push({ type: "parity", description: where });
         expect(drawn, `the canvas draws the words (${where})`).not.toBeNull();
         expect(typed, `the field shows them (${where})`).not.toBeNull();
@@ -580,6 +616,8 @@ for (const item of CASES) {
         }
         expect.soft(shifted, `the words' middle (${where})`).toBeLessThanOrEqual(CENTRE);
         expect.soft(moved, `the words' edges (${where})`).toBeLessThanOrEqual(EDGES);
+        expect.soft(weight, `the words' weight (${where})`).toBeGreaterThanOrEqual(WEIGHT[0]);
+        expect.soft(weight, `the words' weight (${where})`).toBeLessThanOrEqual(WEIGHT[1]);
         expect.soft(found.changed, `leaving editing draws the same (${where})`).toBe(0);
       }
     } finally {
@@ -587,6 +625,77 @@ for (const item of CASES) {
     }
   });
 }
+
+// A block whose words are translucent (#28211d40): while they are edited the
+// field shows them faint and pieces with a colour of their own opaque, the
+// toolbar shows the label's colour as it is; typing, a new paragraph and bold
+// keep the pieces as they are, the label's colour stays the block's own (not
+// a mark on its words) and the words with their own colour keep it.
+test("translucent words keep their colour through typing and formatting", async ({ page, api }) => {
+  const block = { x: 0, y: 0, width: 320, height: 160 };
+  const projectId = await api.importPages("e2e text parity: translucent words", [
+    {
+      name: "Текст",
+      nodes: [
+        {
+          id: "block",
+          type: "rect",
+          ...block,
+          textColor: "#28211d40",
+          text: "Синий и полупрозрачный",
+          rich: [{ runs: [{ text: "Синий", color: "#1d4ed8" }, { text: " и полупрозрачный" }] }],
+        },
+      ],
+    },
+  ]);
+  try {
+    const [first] = await api.listPages(projectId);
+    const canvas = await openPage(page, projectId, first?.id);
+    const centre = await canvas.world({ x: block.width / 2, y: block.height / 2 });
+    await page.mouse.dblclick(centre.x, centre.y);
+    const field = page.getByRole("textbox", { name: "Текст блока" });
+    await expect(field).toBeFocused();
+    const colour = (target: Locator) =>
+      target.evaluate((el) => getComputedStyle(el).color as string);
+    await expect.poll(() => colour(field)).toBe("rgba(40, 33, 29, 0.25)");
+    expect(await colour(field.locator("span").first())).toBe("rgb(29, 78, 216)");
+    // The toolbar's colour bar: the label's own colour where the caret is.
+    const bar = page
+      .getByRole("button", { name: "Цвет текста", exact: true })
+      .locator("span[style]");
+    await expect
+      .poll(() => bar.evaluate((el) => getComputedStyle(el).backgroundColor))
+      .toBe("rgba(40, 33, 29, 0.25)");
+
+    // The caret is at the end: more words, a new paragraph, a bold word.
+    await page.keyboard.type(" текст");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("строка");
+    for (const _ of "строка") await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("ControlOrMeta+B");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.type(" ещё");
+    await page.keyboard.press("Escape");
+    await expect(field).toHaveCount(0);
+
+    await expect
+      .poll(async () => {
+        const stored = await api.storedNodes(projectId, first?.id as string);
+        const node = stored.find((candidate) => candidate.id === "block");
+        return { textColor: node?.textColor, text: node?.text, rich: node?.rich };
+      })
+      .toEqual({
+        textColor: "#28211d40",
+        text: "Синий и полупрозрачный текст\nстрока ещё",
+        rich: [
+          { runs: [{ text: "Синий", color: "#1d4ed8" }, { text: " и полупрозрачный текст" }] },
+          { runs: [{ text: "строка ещё", b: true }] },
+        ],
+      });
+  } finally {
+    await api.deleteProject(projectId);
+  }
+});
 
 // A frame's name far longer than the frame: drawn cut with an ellipsis to the
 // frame's width (after its type icon), it is renamed in a field no wider than

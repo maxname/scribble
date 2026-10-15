@@ -304,8 +304,10 @@
     padding: 0 calc(var(--u, 1px) * 2);
     margin: 0 calc(var(--u, 1px) * -2);
   }
+  /* The canvas' link colour, faded with a translucent label (--text-alpha,
+     set by the editor). */
   .rich-editor a {
-    color: #1d4ed8;
+    color: rgb(29 78 216 / var(--text-alpha, 1));
     text-decoration: underline;
   }
   .rich-editor ::selection {
