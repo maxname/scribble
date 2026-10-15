@@ -15,10 +15,12 @@ const exclude = [...configDefaults.exclude, "e2e/**", ...elsewhere];
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   // A change there (another checkout, a test report) must not reload the app.
+  // Only this checkout's own folders: a dev server started inside a worktree
+  // (.claude/worktrees/…) still watches its own files.
   server: {
     watch: {
-      ignored: [...elsewhere, "test-results/**", "playwright-report/**"].map(
-        (glob) => `**/${glob}`,
+      ignored: [...elsewhere, "test-results/**", "playwright-report/**"].map((glob) =>
+        path.join(import.meta.dirname, glob),
       ),
     },
   },
