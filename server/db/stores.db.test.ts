@@ -16,7 +16,13 @@ import {
 } from "./agent.ts";
 import { createAsset, deleteAsset, getAssetFile, listAssets, MAX_ASSETS } from "./assets.ts";
 import { createColor, deleteColor, listColors } from "./colors.ts";
-import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
+import {
+  createComponent,
+  deleteComponent,
+  listComponents,
+  MAX_COMPONENTS,
+  renameComponent,
+} from "./components.ts";
 import { StoreError } from "./errors.ts";
 import { planExport, readAssets, readPageDocument } from "./export.ts";
 import { ImportCancelled, importProject } from "./import.ts";
@@ -375,6 +381,45 @@ describe("components", () => {
     expect(await deleteComponent(pool, project.id, card.id)).toBe(false);
     expect((await listComponents(pool, project.id)).map((c) => c.name)).toEqual(["Button"]);
     expect(await renameComponent(pool, project.id, card.id, "Again")).toBeNull();
+  });
+
+  it("caps the components a project has, deleted ones included, also when created at once", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    // Three places left, one of them taken by a deleted component.
+    await pool.query(
+      `insert into components (project_id, name, created_by)
+       select $1, 'C' || n, $2 from generate_series(1, $3) n`,
+      [project.id, owner.id, MAX_COMPONENTS - 3],
+    );
+    const gone = await createComponent(pool, project.id, "Gone", owner.id);
+    await deleteComponent(pool, project.id, gone.id);
+    // Ten creates at once for the last two places.
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, i) =>
+        createComponent(pool, project.id, `Late ${i}`, owner.id),
+      ),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({
+          code: "component_limit",
+          details: { limit: MAX_COMPONENTS },
+        });
+      }
+    }
+    const { rows } = await pool.query<{ n: number }>(
+      "select count(*)::int as n from components where project_id = $1",
+      [project.id],
+    );
+    expect(rows[0]?.n).toBe(MAX_COMPONENTS);
+    expect(await listComponents(pool, project.id)).toHaveLength(MAX_COMPONENTS - 1);
+    // Another project has its own places; one that does not exist is not found.
+    expect(
+      (await createComponent(pool, (await newProject(owner)).project.id, "A", owner.id)).name,
+    ).toBe("A");
+    await expectStoreError(createComponent(pool, randomUUID(), "X", owner.id), "not_found");
   });
 });
 

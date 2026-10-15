@@ -1,4 +1,6 @@
-import type { Db } from "./tx.ts";
+import type { Pool } from "pg";
+import { StoreError } from "./errors.ts";
+import { type Db, lockProject, withTransaction } from "./tx.ts";
 
 export interface ComponentRecord {
   id: string;
@@ -40,18 +42,39 @@ export async function listComponents(db: Db, projectId: string): Promise<Compone
   return rows.map(toComponent);
 }
 
+// Components a project may have, soft-deleted ones included: they stay
+// stored (with their documents) so instances keep resolving.
+export const MAX_COMPONENTS = 500;
+
+// Adds the component unless the project has MAX_COMPONENTS already. The
+// project lock serializes concurrent creates, so they cannot all see the
+// last place free and overshoot the limit together.
 export async function createComponent(
-  db: Db,
+  pool: Pool,
   projectId: string,
   name: string,
   userId: string,
 ): Promise<ComponentRecord> {
-  const { rows } = await db.query<ComponentRow>(
-    `insert into components (project_id, name, created_by) values ($1, $2, $3)
-     returning ${COLUMNS}`,
-    [projectId, name, userId],
-  );
-  return toComponent(rows[0] as ComponentRow);
+  return withTransaction(pool, async (client) => {
+    if (!(await lockProject(client, projectId))) {
+      throw new StoreError("not_found", "project not found");
+    }
+    const { rows } = await client.query<ComponentRow>(
+      `insert into components (project_id, name, created_by)
+       select $1, $2, $3
+       where (select count(*) from components where project_id = $1) < $4
+       returning ${COLUMNS}`,
+      [projectId, name, userId, MAX_COMPONENTS],
+    );
+    if (!rows[0]) {
+      throw new StoreError(
+        "component_limit",
+        `a project can have at most ${MAX_COMPONENTS} components, deleted ones included`,
+        { limit: MAX_COMPONENTS },
+      );
+    }
+    return toComponent(rows[0]);
+  });
 }
 
 export async function renameComponent(

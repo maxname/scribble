@@ -17,6 +17,9 @@ const CODE_MESSAGES: Record<string, string> = {
   color_limit: "Достигнут лимит цветов в проекте.",
   bad_file: "Файл повреждён или создан в несовместимой версии scribble.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
+  // Deleted components count: they are kept so their instances still work.
+  component_limit:
+    "В проекте уже 500 компонентов, считая удалённые (их хранят, чтобы экземпляры не сломались) — больше создать нельзя.",
   too_large: "Файл больше 512 КБ.",
   // The server's default cap on request bodies (server/api/app.ts).
   body_too_large: "Слишком большой запрос: сервер принимает не больше 1 МБ.",

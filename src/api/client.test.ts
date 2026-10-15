@@ -140,6 +140,12 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains the component limit", () => {
+    expect(localizeApiError(409, "component_limit", "x", { limit: 500 })).toBe(
+      "В проекте уже 500 компонентов, считая удалённые (их хранят, чтобы экземпляры не сломались) — больше создать нельзя.",
+    );
+  });
+
   it("explains busy and oversized project exports", () => {
     expect(localizeApiError(429, "busy", "too many project exports at once")).toBe(
       "Сервер сейчас занят другими импортами и экспортами проектов. Попробуйте через минуту.",
