@@ -19,7 +19,9 @@ let planned = 0;
 
 // What the export reads of `project` (server/db/export.ts, in memory): its
 // plan (page ids unique across calls), and its pages in slices of
-// `sliceBytes` and icons as asked for, each read counted in `reads`.
+// `sliceBytes` and icons as asked for — as `project` is when they are read,
+// not as planned, and only what fits the room asked for —, each read counted
+// in `reads`.
 export function memoryExport(project: StoredProject, sliceBytes = EXPORT_SLICE_BYTES) {
   const pageIds = project.pages.map(() => `page-${++planned}`);
   const reads = { slices: 0, assetBatches: 0 };
@@ -40,22 +42,22 @@ export function memoryExport(project: StoredProject, sliceBytes = EXPORT_SLICE_B
     colors: project.colors,
   };
   const source: ExportSource = {
-    async page(pageId, each) {
+    async page(pageId, room, each) {
       const state = project.pages[pageIds.indexOf(pageId)]?.state;
-      if (!state) return;
+      if (!state || state.length > room) return state?.length ?? 0;
       for (let at = 0; at < state.length; at += sliceBytes) {
         reads.slices++;
         // A copy, as read from the database (handed over to the worker).
         await each(state.slice(at, at + sliceBytes), state.length);
       }
+      return state.length;
     },
-    async assets(ids) {
+    async assets(ids, room) {
+      const found = project.assets.filter((asset) => ids.includes(asset.id));
+      const bytes = found.reduce((sum, asset) => sum + asset.data.length, 0);
+      if (bytes > room) return { bytes, files: new Map() };
       reads.assetBatches++;
-      return new Map(
-        project.assets
-          .filter((asset) => ids.includes(asset.id))
-          .map((asset) => [asset.id, asset.data.slice()]),
-      );
+      return { bytes, files: new Map(found.map((asset) => [asset.id, asset.data.slice()])) };
     },
   };
   return { plan, source, reads };

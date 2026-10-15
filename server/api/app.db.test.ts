@@ -37,7 +37,7 @@ afterAll(async () => {
   await db?.drop();
 });
 
-function testApp(workers?: WorkerConfig) {
+function testApp(workers?: WorkerConfig, store = createPgStore(pool)) {
   return createApp({
     verifyToken: async (token) => {
       const user = users[token.replace(/^token:/, "")];
@@ -46,7 +46,7 @@ function testApp(workers?: WorkerConfig) {
       }
       return user;
     },
-    store: createPgStore(pool),
+    store,
     notifier,
     corsOrigins: ["http://localhost:5173"],
     ...(workers && { workers }),
@@ -271,6 +271,48 @@ describe("REST API with Postgres", () => {
     expect(Object.keys(unzipSync(new Uint8Array(await one.arrayBuffer())))).toContain(
       "pages/1.json",
     );
+  });
+
+  it("refuses an export whose pages grew past MAX_EXPORT_MB after it was planned", async () => {
+    const call = api();
+    const pid: string = (await call("owner", "POST", "/api/projects", { name: "Grown" })).body.id;
+    const [page] = (await call("owner", "GET", `/api/projects/${pid}/pages`)).body;
+    const docs = createDocumentStore(pool);
+    await docs.store(`page:${page.id}`, nodesState([]));
+    const store = createPgStore(pool);
+    let grow = true;
+    // Saved again, at 1.5 MB, once the export is planned (by the small size).
+    const app = testApp(
+      { ...DEFAULT_WORKERS, maxExportMb: 1 },
+      {
+        ...store,
+        async planExport(projectId, options) {
+          const plan = await store.planExport(projectId, options);
+          if (grow) await docs.store(`page:${page.id}`, new Uint8Array(1536 * 1024).fill(1));
+          return plan;
+        },
+      },
+    );
+    const get = () =>
+      app.request(`/api/projects/${pid}/export`, {
+        headers: { Authorization: "Bearer token:owner" },
+      });
+    const refused = await get();
+    expect(refused.status).toBe(409);
+    const { error } = (await refused.json()) as {
+      error: { code: string; details: Record<string, number> };
+    };
+    expect(error).toMatchObject({
+      code: "export_limit",
+      details: { limit: 1024 * 1024, bytes: 1536 * 1024 },
+    });
+    expect(liveWorkers()).toBe(0);
+    // Its place is free again; back within the limit, it goes through.
+    grow = false;
+    await docs.store(`page:${page.id}`, nodesState([]));
+    const next = await get();
+    expect(next.status).toBe(200);
+    await next.arrayBuffer();
   });
 
   it("creates nothing when the client goes away while its file is unpacked", async () => {

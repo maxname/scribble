@@ -145,37 +145,46 @@ export async function planExport(
 const asBytes = (data: Buffer): Uint8Array =>
   new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 
-// ExportSource.page: a page's stored document, in slices of at most
-// `sliceBytes`. A small one (most are) comes whole in one query; a bigger
-// one slice by slice in a read-only repeatable-read transaction, so a store
-// in between cannot mix two versions.
+// ExportSource.page: a page's stored document, when it is at most `room`
+// bytes, in slices of at most `sliceBytes`; resolves with its size (0: none)
+// in the snapshot it is read from — over `room`, nothing of it is read. A
+// small one (most are) comes whole with its size in one query; a bigger one
+// is sized again and read slice by slice in a read-only repeatable-read
+// transaction, so a store in between can neither mix two versions nor slip
+// a bigger one past `room`.
 export async function readPageDocument(
   pool: Pool,
   pageId: string,
+  room: number,
   each: (slice: Uint8Array, size: number) => Promise<void>,
   sliceBytes = EXPORT_SLICE_BYTES,
-): Promise<void> {
+): Promise<number> {
   const name = `page:${pageId}`;
-  const whole = await pool.query<{ size: number; data: Buffer | null }>(
-    `select octet_length(data) as size, case when octet_length(data) <= $2 then data end as data
+  const whole = await pool.query<{ size: number | null; data: Buffer | null }>(
+    `select octet_length(data) as size,
+       case when octet_length(data) <= least($2::bigint, $3::bigint) then data end as data
      from documents where name = $1`,
-    [name, sliceBytes],
+    [name, sliceBytes, room],
   );
   const first = whole.rows[0];
-  if (!first || first.size === 0) {
-    return;
+  const firstSize = first?.size ?? 0;
+  if (firstSize === 0 || firstSize > room) {
+    return firstSize;
   }
-  if (first.data) {
-    await each(asBytes(first.data), first.size);
-    return;
+  if (first?.data) {
+    await each(asBytes(first.data), firstSize);
+    return firstSize;
   }
-  await withTransaction(pool, async (client) => {
+  return withTransaction(pool, async (client) => {
     await client.query("set transaction isolation level repeatable read, read only");
-    const sized = await client.query<{ size: number }>(
+    const sized = await client.query<{ size: number | null }>(
       "select octet_length(data) as size from documents where name = $1",
       [name],
     );
     const size = sized.rows[0]?.size ?? 0;
+    if (size > room) {
+      return size;
+    }
     for (let at = 0; at < size; at += sliceBytes) {
       const slice = await client.query<{ data: Buffer | null }>(
         "select substring(data from $2 for $3) as data from documents where name = $1",
@@ -185,18 +194,31 @@ export async function readPageDocument(
       if (!data) throw new Error(`${name} vanished while it was read`);
       await each(asBytes(data), size);
     }
+    return size;
   });
 }
 
-// ExportSource.assets: these icons' files (those still in the project).
+// ExportSource.assets: these icons' files (those still in the project) and
+// their stored size together, in one query (one snapshot); when that is
+// over `room`, none of the files is fetched.
 export async function readAssets(
   db: Db,
   projectId: string,
   ids: readonly string[],
-): Promise<Map<string, Uint8Array>> {
-  const { rows } = await db.query<{ id: string; data: Buffer }>(
-    "select id, data from assets where project_id = $1 and id = any($2::uuid[])",
-    [projectId, ids],
+  room: number,
+): Promise<{ bytes: number; files: Map<string, Uint8Array> }> {
+  const { rows } = await db.query<{ id: string; size: number; data: Buffer | null }>(
+    `select id, size, case when sum(size) over () <= $3::bigint then data end as data
+     from (select id, octet_length(data) as size, data from assets
+           where project_id = $1 and id = any($2::uuid[])) batch`,
+    [projectId, ids, room],
   );
-  return new Map(rows.map((row) => [row.id, asBytes(row.data)]));
+  const bytes = rows.reduce((sum, row) => sum + row.size, 0);
+  const files = new Map<string, Uint8Array>();
+  if (bytes <= room) {
+    for (const row of rows) {
+      if (row.data) files.set(row.id, asBytes(row.data));
+    }
+  }
+  return { bytes, files };
 }

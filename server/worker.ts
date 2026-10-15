@@ -41,7 +41,9 @@ export interface WorkerConfig {
   heapMb: number;
   maxConcurrent: number;
   // The most an export may read, in MB of stored page documents and icons
-  // (config.ts: MAX_EXPORT_MB): checked before anything is read.
+  // (config.ts: MAX_EXPORT_MB): checked by the stored sizes before anything
+  // is read, and again by what is read as it is read; the file it builds
+  // may be this much and 1 MB more (export.ts: exportLimits).
   maxExportMb: number;
 }
 
@@ -55,9 +57,11 @@ export interface WorkerConfig {
 // heap and ~1 GB of process). Export (export.ts): the worker holds one page
 // at a time — a 32 MB document takes up to ~190 MB of heap for long texts,
 // ~250 MB for many short rich-text runs (more is export_too_large) — this
-// thread a 4 MB slice of it and the file being built and sent, which is at
-// most what was read (icons as they are, pages compressed 3–10×), so
-// `maxExportMb` bounds it: measured RSS above the process's own +300 MB for
+// thread a 4 MB slice of it and the file being built and sent, which is
+// about what was read (icons as they are, pages compressed 3–10×); both are
+// held to `maxExportMb` as they go, whatever the plan said (what is read,
+// a page counted whole before room is made for it; the file, with 1 MB for
+// the archive's own structure): measured RSS above the process's own +300 MB for
 // 265 MB of pages and icons read (a 42 MB file), +365 MB for seven 35 MB
 // pages, +486 MB at the 256 MB bound with 240 MB of icons that do not
 // compress. So one at a time with 256 MB of heap and 256 MB of export fits

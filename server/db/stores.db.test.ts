@@ -638,35 +638,96 @@ describe("project export", () => {
 
     // 4 KB at a time; the page is stored again once the first slice is read.
     const slices: Uint8Array[] = [];
-    await readPageDocument(
-      pool,
-      firstPage.id,
-      async (slice, size) => {
-        expect(size).toBe(10_000);
-        slices.push(slice.slice());
-        if (slices.length === 1) await docs.store(name, new Uint8Array(20_000).fill(7));
-      },
-      4096,
-    );
+    const room = 1024 * 1024;
+    expect(
+      await readPageDocument(
+        pool,
+        firstPage.id,
+        room,
+        async (slice, size) => {
+          expect(size).toBe(10_000);
+          slices.push(slice.slice());
+          if (slices.length === 1) await docs.store(name, new Uint8Array(20_000).fill(7));
+        },
+        4096,
+      ),
+    ).toBe(10_000);
     expect(slices.map((slice) => slice.length)).toEqual([4096, 4096, 1808]);
     expect(Buffer.concat(slices).equals(state)).toBe(true);
     // Small enough: whole, at once.
     const whole: Uint8Array[] = [];
-    await readPageDocument(pool, firstPage.id, async (slice) => {
+    await readPageDocument(pool, firstPage.id, room, async (slice) => {
       whole.push(slice);
     });
     expect(whole.map((slice) => slice.length)).toEqual([20_000]);
     // No document: nothing.
     const none = vi.fn();
-    await readPageDocument(pool, empty.id, none);
+    expect(await readPageDocument(pool, empty.id, room, none)).toBe(0);
     expect(none).not.toHaveBeenCalled();
 
-    const read = await readAssets(pool, project.id, [asset.id, randomUUID()]);
-    expect([...read.keys()]).toEqual([asset.id]);
-    expect(Buffer.from(read.get(asset.id) as Uint8Array).equals(svg)).toBe(true);
+    const read = await readAssets(pool, project.id, [asset.id, randomUUID()], room);
+    expect(read.bytes).toBe(svg.length);
+    expect([...read.files.keys()]).toEqual([asset.id]);
+    expect(Buffer.from(read.files.get(asset.id) as Uint8Array).equals(svg)).toBe(true);
     // Another project's icons are not read.
     const other = (await newProject(owner)).project;
-    expect((await readAssets(pool, other.id, [asset.id])).size).toBe(0);
+    expect(await readAssets(pool, other.id, [asset.id], room)).toEqual({
+      bytes: 0,
+      files: new Map(),
+    });
+  });
+
+  it("reads a page or a batch of icons only when it fits the room left, by its size where it is read from", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const docs = createDocumentStore(pool);
+    const name = formatDocumentName("page", firstPage.id);
+    await docs.store(name, new Uint8Array(randomBytes(10_000)));
+    const none = vi.fn();
+    // Past the room, whole or in slices: its size, nothing of it read.
+    expect(await readPageDocument(pool, firstPage.id, 9_999, none)).toBe(10_000);
+    expect(await readPageDocument(pool, firstPage.id, 9_999, none, 4096)).toBe(10_000);
+    // Saved again, bigger, after its size was first looked at and before
+    // its slices are read: refused by its size in the snapshot the slices
+    // would have come from.
+    const saving = new Proxy(pool, {
+      get(target, key) {
+        if (key === "connect") {
+          return async () => {
+            await docs.store(name, new Uint8Array(20_000).fill(7));
+            return target.connect();
+          };
+        }
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    expect(await readPageDocument(saving, firstPage.id, 15_000, none, 4096)).toBe(20_000);
+    expect(none).not.toHaveBeenCalled();
+    // Within it: read.
+    const slices: Uint8Array[] = [];
+    expect(
+      await readPageDocument(
+        pool,
+        firstPage.id,
+        20_000,
+        async (slice) => {
+          slices.push(slice);
+        },
+        4096,
+      ),
+    ).toBe(20_000);
+    expect(slices.reduce((sum, slice) => sum + slice.length, 0)).toBe(20_000);
+
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const a = await createAsset(pool, project.id, "a.svg", "image/svg+xml", svg, owner.id);
+    const b = await createAsset(pool, project.id, "b.svg", "image/svg+xml", svg, owner.id);
+    // Together past the room: their size, none of them read.
+    expect(await readAssets(pool, project.id, [a.id, b.id], 2 * svg.length - 1)).toEqual({
+      bytes: 2 * svg.length,
+      files: new Map(),
+    });
+    expect((await readAssets(pool, project.id, [a.id, b.id], 2 * svg.length)).files.size).toBe(2);
   });
 });
 
