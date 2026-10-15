@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { type AccessRetry, accessRetry } from "./access-retry";
+import { type BudgetRetry, budgetRetry } from "./budget-retry";
 import { leaveGuard } from "./leave-guard";
 import { collabRefusal, REFUSAL_MESSAGES } from "./refusal";
 import { type SavePill, saveTracker } from "./save-status";
@@ -44,7 +45,10 @@ const INITIAL: CollabState = {
 // as «unauthorized». While my changes are not saved, closing or reloading the
 // tab asks first. When the server refuses a change as too large
 // (refusal.ts), the document is opened anew from the server's copy and a
-// toast says what was lost.
+// toast says what was lost. When it cannot check a change's size for now
+// (its replicas' shared budget does not answer), the copy is kept with the
+// change, shown as not saved, and connected again later each time
+// (budget-retry.ts) until the change is in.
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -85,9 +89,14 @@ export function useCollabDoc(name: string, url: string): CollabState {
     let closed = false;
     let release: (() => void) | undefined;
     const saves = saveTracker((save) => update({ save }));
+    let retry: AccessRetry | undefined;
+    let again: BudgetRetry | undefined;
     const unsynced = (count: number) => {
       if (closed) return;
-      if (count === 0) mine = false;
+      if (count === 0) {
+        mine = false;
+        again?.saved();
+      }
       const pending = mine && !readOnly ? count : 0;
       if (pending > 0) {
         release ??= leaveGuard?.hold();
@@ -101,7 +110,6 @@ export function useCollabDoc(name: string, url: string): CollabState {
       update({ status });
       if (!closed) saves.set({ online: status === "synced" });
     };
-    let retry: AccessRetry | undefined;
 
     const provider = new HocuspocusProvider({
       url,
@@ -125,7 +133,12 @@ export function useCollabDoc(name: string, url: string): CollabState {
         deniedRef.current = true;
         online("unauthorized");
       },
-      onDisconnect: () => online("disconnected"),
+      onDisconnect: ({ event }) => {
+        // The server could not check a change of mine against the size
+        // limit: kept, and sent again with the sync of a later connection.
+        again?.disconnected(event.code);
+        online("disconnected");
+      },
       // A refused change would be sent again with the reconnect's sync and
       // refused again: this copy is dropped (with the change) instead, and
       // the server's loaded — before the provider's reconnect timer fires.
@@ -148,6 +161,8 @@ export function useCollabDoc(name: string, url: string): CollabState {
       connected: () =>
         provider.configuration.websocketProvider.status === WebSocketStatus.Connected,
     });
+    // The provider's own socket (created from `url`).
+    again = budgetRetry(provider.configuration.websocketProvider);
     providerRef.current = provider;
     deniedRef.current = false;
     update({ awareness: provider.awareness });
@@ -163,6 +178,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
       // Closing (another page, the tab): the guard and the pill go with it.
       closed = true;
       retry?.stop();
+      again?.stop();
       doc.off("update", onUpdate);
       saves.stop();
       release?.();

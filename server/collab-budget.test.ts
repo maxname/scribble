@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
+import { BUDGET_UNAVAILABLE, DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
 import { type CollabContext, createCollabHooks } from "./collab.ts";
 import {
   type BudgetStore,
@@ -137,7 +137,7 @@ describe("sharedBudget", () => {
     const { budget } = setup(store);
     const source = new Y.Doc();
     const update = change("a", 500, source);
-    expect(await budget.reserve(NAME, counted(update), 100)).toBe(true);
+    expect(await budget.reserve(NAME, counted(update), 100)).toBe("granted");
     expect(store.reserve).toHaveBeenCalledWith(NAME, {
       bytes: update.byteLength,
       clocks: new Map([[source.clientID, 1]]),
@@ -145,7 +145,7 @@ describe("sharedBudget", () => {
       limit: 1000,
       id: "here:1",
     });
-    expect(await budget.reserve(NAME, counted(change("b", 500, source)), 100)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("b", 500, source)), 100)).toBe("over");
   });
 
   it("re-bases with the copy's state vector, read with its size", async () => {
@@ -168,11 +168,11 @@ describe("sharedBudget", () => {
     state.down = true;
     const source = new Y.Doc();
     const first = change("a", 150, source);
-    expect(await budget.reserve(NAME, counted(first), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(first), 0)).toBe("granted");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("redis is down"));
-    expect(await budget.reserve(NAME, counted(change("b", 100, source)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("b", 100, source)), 0)).toBe("granted");
     // Past the allowance: refused, without asking the store again meanwhile.
-    expect(await budget.reserve(NAME, counted(change("c", 100, source)), 0)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("c", 100, source)), 0)).toBe("unavailable");
     expect(store.reserve).toHaveBeenCalledOnce();
     await budget.rebase(new Y.Doc(), NAME, 10);
     expect(store.rebase).not.toHaveBeenCalled();
@@ -180,11 +180,11 @@ describe("sharedBudget", () => {
     // Back: the next reservation adds what was accepted without it.
     state.down = false;
     clock.now += 5000;
-    expect(await budget.reserve(NAME, counted(change("d", 10, source)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("d", 10, source)), 0)).toBe("granted");
     const sent = store.reserve.mock.calls[1]?.[1];
     expect(sent?.forced?.bytes).toBeGreaterThan(250);
     expect(sent?.forced?.clocks).toEqual(new Map([[source.clientID, 2]]));
-    expect(await budget.reserve(NAME, counted(change("e", 10, source)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("e", 10, source)), 0)).toBe("granted");
     expect(store.reserve.mock.calls[2]?.[1].forced).toBeUndefined();
   });
 
@@ -193,12 +193,12 @@ describe("sharedBudget", () => {
   it("keeps what it accepted without the budget per document", async () => {
     const { store, state } = flaky(false);
     const { budget } = setup(store);
-    expect(await budget.reserve(NAME, counted(change("a", 10)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("a", 10)), 0)).toBe("granted");
     state.down = true;
-    expect(await budget.reserve(NAME, counted(change("b", 200)), 0)).toBe(true);
-    expect(await budget.reserve(NAME, counted(change("c", 200)), 0)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("b", 200)), 0)).toBe("granted");
+    expect(await budget.reserve(NAME, counted(change("c", 200)), 0)).toBe("unavailable");
     // Each document has its own.
-    expect(await budget.reserve(OTHER, counted(change("d", 200)), 0)).toBe(true);
+    expect(await budget.reserve(OTHER, counted(change("d", 200)), 0)).toBe("granted");
   });
 
   // A replica started anew (or a budget that has not answered yet) cannot
@@ -206,14 +206,14 @@ describe("sharedBudget", () => {
   it("accepts no growth without the budget before it has reached it once", async () => {
     const { store, state } = flaky();
     const { budget, clock, warn } = setup(store);
-    expect(await budget.reserve(NAME, counted(change("a", 10)), 0)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("a", 10)), 0)).toBe("unavailable");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("not reached it since"));
     clock.now += 5000;
     state.down = false;
-    expect(await budget.reserve(NAME, counted(change("b", 10)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("b", 10)), 0)).toBe("granted");
     state.down = true;
     clock.now += 5000;
-    expect(await budget.reserve(NAME, counted(change("c", 10)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("c", 10)), 0)).toBe("granted");
   });
 
   it("asks the store when it starts: reached then, it may accept growth without it later", async () => {
@@ -222,7 +222,7 @@ describe("sharedBudget", () => {
     expect(store.ping).toHaveBeenCalledOnce();
     await tick();
     state.down = true;
-    expect(await budget.reserve(NAME, counted(change("a", 10)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("a", 10)), 0)).toBe("granted");
   });
 
   it("hands what it owes to the total once the budget is back, for every document", async () => {
@@ -231,11 +231,11 @@ describe("sharedBudget", () => {
     await tick();
     state.down = true;
     const source = new Y.Doc();
-    expect(await budget.reserve(OTHER, counted(change("b", 250, source)), 40)).toBe(true);
+    expect(await budget.reserve(OTHER, counted(change("b", 250, source)), 40)).toBe("granted");
     clock.now += 5000;
     state.down = false;
     // Back, for one document: the others' debts are handed over too.
-    expect(await budget.reserve(NAME, counted(change("c", 10)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("c", 10)), 0)).toBe("granted");
     await vi.waitFor(() =>
       expect(store.reserve).toHaveBeenCalledWith(OTHER, {
         bytes: 0,
@@ -249,7 +249,7 @@ describe("sharedBudget", () => {
     // Handed over: the next outage has its allowance.
     state.down = true;
     clock.now += 5000;
-    expect(await budget.reserve(OTHER, counted(change("d", 250)), 40)).toBe(true);
+    expect(await budget.reserve(OTHER, counted(change("d", 250)), 40)).toBe("granted");
   });
 
   it("owes again what it could not hand over", async () => {
@@ -257,13 +257,13 @@ describe("sharedBudget", () => {
     const { budget, clock } = setup(store);
     await tick();
     state.down = true;
-    expect(await budget.reserve(NAME, counted(change("a", 150)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("a", 150)), 0)).toBe("granted");
     clock.now += 5000;
     // Still down: the debt is kept, and it counts against the allowance.
-    expect(await budget.reserve(NAME, counted(change("b", 150)), 0)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("b", 150)), 0)).toBe("unavailable");
     clock.now += 5000;
     state.down = false;
-    expect(await budget.reserve(NAME, counted(change("c", 10)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("c", 10)), 0)).toBe("granted");
     expect(store.reserve.mock.calls.at(-1)?.[1].forced?.bytes).toBeGreaterThan(150);
   });
 
@@ -287,10 +287,10 @@ describe("sharedBudget", () => {
     budget.grew(NAME, 250, new Map([[7, 1]]), 0);
     // On its way, and owed again should it fail: only 50 more may be
     // accepted meanwhile.
-    expect(await budget.reserve(NAME, counted(change("a", 100)), 0)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("a", 100)), 0)).toBe("unavailable");
     answer?.();
     await tick();
-    expect(await budget.reserve(NAME, counted(change("b", 100)), 0)).toBe(false);
+    expect(await budget.reserve(NAME, counted(change("b", 100)), 0)).toBe("unavailable");
   });
 
   it("takes a store that does not answer in time as unavailable", async () => {
@@ -301,7 +301,7 @@ describe("sharedBudget", () => {
     };
     const { budget, warn } = setup(never, 20);
     await tick();
-    expect(await budget.reserve(NAME, counted(change("a", 100)), 0)).toBe(true);
+    expect(await budget.reserve(NAME, counted(change("a", 100)), 0)).toBe("granted");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("no answer in 20 ms"));
   });
 
@@ -328,11 +328,18 @@ describe("sharedBudget", () => {
 // Hocuspocus handles them: checked, applied, checked again.
 function replica(
   store: BudgetStore | undefined,
-  { limit = 1200, content = "", text = 0, unshared = undefined as number | undefined } = {},
+  {
+    limit = 1200,
+    content = "",
+    text = 0,
+    unshared = undefined as number | undefined,
+    now = Date.now,
+  } = {},
 ) {
   const closes: Array<[number, string]> = [];
   const hooks = createCollabHooks({
     verifyToken: async () => ({ user, expiresAt: Date.now() + 60_000 }),
+    now,
     getDocumentAccess: async () => ({ role: "editor", projectId: PROJECT, deleted: false }),
     maxDocumentBytes: limit,
     maxMessageBytes: limit,
@@ -733,7 +740,7 @@ describe("growth accepted while the shared budget is unavailable", () => {
     expect(a.closes).toEqual([]);
     const again = a.reload();
     await again.load();
-    await expect(again.handle(change("b", 700))).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+    await expect(again.handle(change("b", 700))).rejects.toMatchObject(BUDGET_UNAVAILABLE);
     expect(again.doc.getMap("nodes").has("b")).toBe(false);
   });
 
@@ -742,9 +749,35 @@ describe("growth accepted while the shared budget is unavailable", () => {
     const a = replica(store, { limit: 3000, unshared: 900, content: "o".repeat(400) });
     await a.load();
     await tick();
-    await expect(a.handle(change("a", 100))).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+    await expect(a.handle(change("a", 100))).rejects.toMatchObject(BUDGET_UNAVAILABLE);
     const editor = a.client();
     await a.handle(edit(editor, (nodes) => nodes.delete("old")));
     expect(a.doc.getMap("nodes").has("old")).toBe(false);
+  });
+
+  // A change the replica cannot check is not one over the limit: it is
+  // refused for now (the client keeps it and sends it again), and taken once
+  // the budget answers again.
+  it("refuses growth it cannot check for now, apart from growth past the limit", async () => {
+    const { store, state } = outage();
+    const clock = { offset: 0 };
+    const a = replica(store, { limit: 3000, unshared: 900, now: () => Date.now() + clock.offset });
+    await a.load();
+    await tick();
+    state.down = true;
+    await a.handle(change("a", 700));
+    const later = change("b", 700);
+    await expect(a.handle(later)).rejects.toMatchObject(BUDGET_UNAVAILABLE);
+    expect(a.closes).toEqual([[BUDGET_UNAVAILABLE.code, BUDGET_UNAVAILABLE.reason]]);
+    expect(a.doc.getMap("nodes").has("b")).toBe(false);
+
+    // Back (asked again once its retry period is over): the same change goes in.
+    state.down = false;
+    clock.offset += 5000;
+    await a.handle(later);
+    expect(a.doc.getMap("nodes").has("b")).toBe(true);
+    // Past the limit: refused for good.
+    await expect(a.handle(change("c", 2000))).rejects.toMatchObject(DOCUMENT_TOO_LARGE);
+    expect(a.closes.at(-1)).toEqual([DOCUMENT_TOO_LARGE.code, DOCUMENT_TOO_LARGE.reason]);
   });
 });
