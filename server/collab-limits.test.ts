@@ -381,7 +381,10 @@ describe("collab size limits with the real provider", () => {
     expect(held.length === 0 || Math.max(...held) > LIMIT).toBe(true);
     page.nodes().set("more", "m");
     await waitFor(() => page.refusals.length > 0, "the refusal");
-    await waitFor(() => page.synced() && page.nodes().has("n30"), "the page anew");
+    await waitFor(
+      () => page.opens() > 1 && page.synced() && page.nodes().has("n30"),
+      "the page anew",
+    );
 
     // Elements deleted from the middle of the z-order (its run split).
     page.doc().transact(() => {
