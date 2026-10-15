@@ -2,12 +2,13 @@
 // drawn by `open`, png-archive.ts gives it the hidden canvas editors). The
 // page stays responsive and the work can be stopped: the event loop gets a
 // turn before each page and each frame, the pictures are stored as they come
-// (StoredZip — PNG is compressed already, so nothing is deflated again), and
-// an abort ends the archive at once while the step in flight finishes and
-// closes what it opened.
+// (StoredZip — PNG is compressed already, so nothing is deflated again) into
+// a sink — a file being written (Chromium) or memory, within a limit — and
+// an abort ends the archive at once, dropping what was written, while the
+// step in flight finishes and closes what it opened.
 
 import { pngFileName } from "@/canvas/export-name";
-import { StoredZip } from "@/lib/stored-zip";
+import { type ArchiveTooLarge, StoredZip, ZIP_MAX_BYTES, type ZipSink } from "@/lib/stored-zip";
 import { nextTask, untilAborted } from "@/lib/tasks";
 
 export interface ArchivePage {
@@ -33,13 +34,102 @@ export interface ArchiveProgress {
   frames: number;
 }
 
-export interface ArchiveSteps {
+export interface ArchiveSteps<T> {
   pages: readonly ArchivePage[];
   // Only these frames (by id; pages without frames are drawn whole).
   frames?: ReadonlySet<string>;
   open(page: ArchivePage): Promise<OpenedPage>;
+  // Where the archive goes (stored-zip.ts `memorySink`, download.ts
+  // `fileSink`): what the archive resolves to.
+  sink: ZipSink<T>;
+  // The most bytes it may take (ARCHIVE_MEMORY_LIMIT in memory; ZIP's own
+  // 4 GB at most): past it the archive rejects with ArchiveTooLarge.
+  limit?: number;
   onProgress?(progress: ArchiveProgress): void;
   signal?: AbortSignal;
+}
+
+// About how many bytes a frame's PNG takes per pixel of the frame at its
+// scale. Diagrams are mostly flat colour and empty space, which PNG packs
+// tightly; measured on Chromium's export (bytes per frame pixel): simple
+// sheets ≈ 0.03, dense ones (30 library shapes with gradients, shadows and
+// lines; a sheet of text; pattern fills) 0.14–0.18 at 1×, 0.09–0.10 at 2×,
+// 0.07–0.09 at 3×. On the high side: it warns before anything is drawn,
+// the limit itself is checked on the real bytes as they come.
+export const PNG_BYTES_PER_PIXEL = 0.15;
+// A picture's local header and directory record (a long Cyrillic name).
+const ENTRY_BYTES = 256;
+const END_BYTES = 22;
+// The most an archive built in memory may take. Every picture is held until
+// it is saved, and the browsers that cannot write a file as it is made
+// (Firefox, Safari — on a tablet too) may run out of memory past it.
+export const ARCHIVE_MEMORY_LIMIT = 512 * 1024 * 1024;
+
+// The archive's limit: ZIP's own when it is written to a file as it is
+// made, else what memory can hold.
+export const archiveLimit = (toFile: boolean): number =>
+  toFile ? ZIP_MAX_BYTES : ARCHIVE_MEMORY_LIMIT;
+
+// About how big the archive of these pictures comes out, in bytes (each
+// picture's size in px at its scale, export-size.ts; null when unknown — a
+// page without frames, drawn whole — counts its headers only).
+export function archiveEstimate(
+  pictures: readonly ({ width: number; height: number } | null)[],
+): number {
+  return pictures.reduce(
+    (sum, picture) =>
+      sum +
+      ENTRY_BYTES +
+      (picture ? Math.round(picture.width * picture.height * PNG_BYTES_PER_PIXEL) : 0),
+    END_BYTES,
+  );
+}
+
+// "640 КБ", "1,2 МБ", "1,2 ГБ".
+export function formatBytes(bytes: number): string {
+  const decimal = (value: number) => value.toLocaleString("ru", { maximumFractionDigits: 1 });
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${decimal(bytes / 1024 / 1024)} МБ`;
+  }
+  return `${decimal(bytes / 1024 / 1024 / 1024)} ГБ`;
+}
+
+// Where the archive goes and how it is drawn, for what to say about its size.
+export interface ArchiveTarget {
+  // Written to a file as it is made (else built in memory).
+  toFile: boolean;
+  // The pictures' scale (1× is suggested when it is more).
+  scale: number;
+}
+
+const advice = (scale: number) =>
+  scale > 1 ? "Выберите меньше фреймов или масштаб 1×." : "Выберите меньше фреймов.";
+
+// Why an archive of about `bytes` is not built (null when it can be):
+// «Архив получится около 1,2 ГБ — больше, чем можно собрать в памяти
+// браузера (до 512 МБ). Выберите меньше фреймов или масштаб 1×.»
+export function archiveTooLargeText(
+  bytes: number,
+  { toFile, scale }: ArchiveTarget,
+): string | null {
+  const limit = archiveLimit(toFile);
+  if (bytes <= limit) return null;
+  const why = toFile
+    ? `больше ${formatBytes(limit)}, предела ZIP-архива`
+    : `больше, чем можно собрать в памяти браузера (до ${formatBytes(limit)})`;
+  return `Архив получится около ${formatBytes(bytes)} — ${why}. ${advice(scale)}`;
+}
+
+// The archive outgrew its limit while it was drawn (StoredZip's
+// ArchiveTooLarge): «Архив вырос больше 512 МБ — больше не собрать в памяти
+// браузера. Выберите меньше фреймов или масштаб 1×.»
+export function archiveOutgrewText(error: ArchiveTooLarge, scale: number): string {
+  const why =
+    error.limit >= ZIP_MAX_BYTES ? "это предел ZIP-архива" : "больше не собрать в памяти браузера";
+  return `Архив вырос больше ${formatBytes(error.limit)} — ${why}. ${advice(scale)}`;
 }
 
 // «Страница 2 из 5 · фрейм 3 из 8».
@@ -65,21 +155,27 @@ export function uniqueName(used: Set<string>, name: string): string {
 }
 
 // A ZIP with one PNG per top-level frame (in a folder per page when there
-// are several pages), or the whole page when it has no frames. Rejects with
-// the signal's reason as soon as it aborts; the drawing stops before the next
-// step, closing the page it has open, and what was gathered is dropped.
-export function archivePages(steps: ArchiveSteps): Promise<Blob> {
+// are several pages), or the whole page when it has no frames, written to
+// `sink` picture by picture. Rejects with the signal's reason as soon as it
+// aborts: what was written is dropped at once (a file being written is
+// removed), the drawing stops before the next step, closing the page it has
+// open. A failure drops it too.
+export function archivePages<T>(steps: ArchiveSteps<T>): Promise<T> {
   return untilAborted(gather(steps), steps.signal);
 }
 
-async function gather({
+async function gather<T>({
   pages,
   frames: only,
   open,
+  sink,
+  limit,
   onProgress,
   signal,
-}: ArchiveSteps): Promise<Blob> {
-  const zip = new StoredZip();
+}: ArchiveSteps<T>): Promise<T> {
+  const zip = new StoredZip(sink, { limit });
+  const drop = () => void zip.abort().catch(() => {});
+  signal?.addEventListener("abort", drop, { once: true });
   const used = new Set<string>();
   const folders = pages.length > 1;
   try {
@@ -114,8 +210,11 @@ async function gather({
         opened.close();
       }
     }
-    return zip.finish();
+    return await zip.finish();
+  } catch (error) {
+    await zip.abort().catch(() => {});
+    throw error;
   } finally {
-    zip.clear();
+    signal?.removeEventListener("abort", drop);
   }
 }

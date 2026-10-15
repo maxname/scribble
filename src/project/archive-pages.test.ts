@@ -1,10 +1,18 @@
 import { strFromU8, unzipSync } from "fflate";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ArchiveTooLarge, memorySink, ZIP_MAX_BYTES, type ZipSink } from "@/lib/stored-zip";
 import {
+  ARCHIVE_MEMORY_LIMIT,
   type ArchivePage,
   type ArchiveProgress,
+  archiveEstimate,
+  archiveLimit,
+  archiveOutgrewText,
   archivePages,
+  archiveTooLargeText,
+  formatBytes,
   type OpenedPage,
+  PNG_BYTES_PER_PIXEL,
   progressLabel,
   progressShare,
   uniqueName,
@@ -19,11 +27,14 @@ function deferred<T>() {
 }
 
 const picture = (text: string) => new Blob([text], { type: "image/png" });
+const utf8 = (text: string) => new TextEncoder().encode(text).length;
+// What a fileLikeSink notes for a picture's header and for its bytes.
+const header = (name: string) => `write ${30 + utf8(name)}`;
+const data = (text: string) => `write ${utf8(text)}`;
 
 // Pages drawn by name: each picture's bytes say which frame (or page) it is.
 // Everything the archive does is in `log`.
-function fakePages(frames: Record<string, string[]>) {
-  const log: string[] = [];
+function fakePages(frames: Record<string, string[]>, log: string[] = []) {
   const open = vi.fn(async (page: ArchivePage): Promise<OpenedPage> => {
     log.push(`open ${page.name}`);
     return {
@@ -38,6 +49,26 @@ function fakePages(frames: Record<string, string[]>) {
   return { open, log };
 }
 
+// A sink like a file being written: each part noted in `log` as it comes
+// («write 12»), «close», «abort»; the archive is what was written.
+function fileLikeSink(log: string[]) {
+  const parts: BlobPart[] = [];
+  const sink: ZipSink<Blob> = {
+    write: async (part) => {
+      parts.push(part);
+      log.push(`write ${part instanceof Blob ? part.size : part.length}`);
+    },
+    close: async () => {
+      log.push("close");
+      return new Blob(parts);
+    },
+    abort: vi.fn(async () => {
+      log.push("abort");
+    }),
+  };
+  return sink;
+}
+
 const files = async (archive: Blob) =>
   Object.fromEntries(
     Object.entries(unzipSync(new Uint8Array(await archive.arrayBuffer()))).map(([name, data]) => [
@@ -50,6 +81,10 @@ const PAGES: ArchivePage[] = [
   { id: "a", name: "Схема" },
   { id: "b", name: "Без фреймов" },
 ];
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("progress", () => {
   it("says where the drawing is", () => {
@@ -76,12 +111,66 @@ describe("uniqueName", () => {
   });
 });
 
+describe("the archive's size", () => {
+  it("is estimated from the pictures' sizes, unknown ones by their headers", () => {
+    expect(archiveEstimate([])).toBe(22);
+    expect(archiveEstimate([null])).toBe(22 + 256);
+    expect(archiveEstimate([{ width: 1000, height: 500 }, null])).toBe(
+      22 + 2 * 256 + 1000 * 500 * PNG_BYTES_PER_PIXEL,
+    );
+    // Sixty frames of 8192 × 8192 px: past what memory holds, within ZIP's.
+    const sixty = archiveEstimate(Array(60).fill({ width: 8192, height: 8192 }));
+    expect(sixty).toBeGreaterThan(ARCHIVE_MEMORY_LIMIT);
+    expect(sixty).toBeLessThan(ZIP_MAX_BYTES);
+  });
+
+  it("is written in KB, MB and GB", () => {
+    expect(formatBytes(100)).toBe("1 КБ");
+    expect(formatBytes(640 * 1024)).toBe("640 КБ");
+    expect(formatBytes(1.25 * 1024 * 1024)).toBe("1,3 МБ");
+    expect(formatBytes(ARCHIVE_MEMORY_LIMIT)).toBe("512 МБ");
+    expect(formatBytes(1.2 * 1024 ** 3)).toBe("1,2 ГБ");
+    expect(formatBytes(ZIP_MAX_BYTES)).toBe("4 ГБ");
+  });
+
+  it("is limited by memory, or by ZIP when written to a file as it is made", () => {
+    expect(archiveLimit(false)).toBe(ARCHIVE_MEMORY_LIMIT);
+    expect(archiveLimit(true)).toBe(ZIP_MAX_BYTES);
+    expect(archiveTooLargeText(ARCHIVE_MEMORY_LIMIT, { toFile: false, scale: 2 })).toBeNull();
+    expect(archiveTooLargeText(1.2 * 1024 ** 3, { toFile: false, scale: 2 })).toBe(
+      "Архив получится около 1,2 ГБ — больше, чем можно собрать в памяти браузера (до 512 МБ). " +
+        "Выберите меньше фреймов или масштаб 1×.",
+    );
+    // Already at 1×: fewer frames is all there is to suggest.
+    expect(archiveTooLargeText(600 * 1024 ** 2, { toFile: false, scale: 1 })).toBe(
+      "Архив получится около 600 МБ — больше, чем можно собрать в памяти браузера (до 512 МБ). " +
+        "Выберите меньше фреймов.",
+    );
+    expect(archiveTooLargeText(1.2 * 1024 ** 3, { toFile: true, scale: 2 })).toBeNull();
+    expect(archiveTooLargeText(4.6 * 1024 ** 3, { toFile: true, scale: 3 })).toBe(
+      "Архив получится около 4,6 ГБ — больше 4 ГБ, предела ZIP-архива. " +
+        "Выберите меньше фреймов или масштаб 1×.",
+    );
+  });
+
+  it("says what stopped it when it outgrew its limit", () => {
+    expect(archiveOutgrewText(new ArchiveTooLarge(ARCHIVE_MEMORY_LIMIT, 6e8), 2)).toBe(
+      "Архив вырос больше 512 МБ — больше не собрать в памяти браузера. " +
+        "Выберите меньше фреймов или масштаб 1×.",
+    );
+    expect(archiveOutgrewText(new ArchiveTooLarge(ZIP_MAX_BYTES, 5e9), 1)).toBe(
+      "Архив вырос больше 4 ГБ — это предел ZIP-архива. Выберите меньше фреймов.",
+    );
+  });
+});
+
 describe("archivePages", () => {
   it("draws every frame, a page without frames whole, in a folder per page", async () => {
     const { open, log } = fakePages({ Схема: ["API", "API", "БД"] });
     const progress: ArchiveProgress[] = [];
     const archive = await archivePages({
       pages: PAGES,
+      sink: memorySink(),
       open,
       onProgress: (step) => progress.push(step),
     });
@@ -110,10 +199,51 @@ describe("archivePages", () => {
     ]);
   });
 
+  it("writes each picture as soon as it is drawn: the same archive as in memory", async () => {
+    // One time for both archives, so they can be compared byte for byte.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 9, 15, 9, 30));
+    const frames = { Схема: ["API", "БД"] };
+    const log: string[] = [];
+    const streamed = await archivePages({
+      pages: PAGES,
+      sink: fileLikeSink(log),
+      open: fakePages(frames, log).open,
+    });
+    // Header and picture written before the next one is drawn; the directory
+    // at the end.
+    expect(log).toEqual([
+      "open Схема",
+      "draw a:API",
+      header("Схема/API.png"),
+      data("a:API"),
+      "draw a:БД",
+      header("Схема/БД.png"),
+      data("a:БД"),
+      "close Схема",
+      "open Без фреймов",
+      "draw Без фреймов",
+      header("Без фреймов/Без фреймов.png"),
+      data("Без фреймов"),
+      "close Без фреймов",
+      expect.stringMatching(/^write \d+$/),
+      "close",
+    ]);
+    const inMemory = await archivePages({
+      pages: PAGES,
+      sink: memorySink(),
+      open: fakePages(frames).open,
+    });
+    expect(Buffer.from(await streamed.arrayBuffer())).toEqual(
+      Buffer.from(await inMemory.arrayBuffer()),
+    );
+  });
+
   it("takes only the picked frames, no folder for one page, skips empty pictures", async () => {
     const { open } = fakePages({ Схема: ["API", "БД", "Пусто"] });
     const archive = await archivePages({
       pages: [{ id: "a", name: "Схема" }],
+      sink: memorySink(),
       frames: new Set(["a:БД", "a:Пусто", "b:Сеть"]),
       // «Пусто» has nothing to draw.
       open: async (page) => {
@@ -130,6 +260,7 @@ describe("archivePages", () => {
     const { open: openOther, log } = fakePages({ Другая: ["Сеть"] });
     const none = await archivePages({
       pages: [{ id: "b", name: "Другая" }],
+      sink: memorySink(),
       frames: new Set(["a:БД"]),
       open: openOther,
     });
@@ -137,7 +268,29 @@ describe("archivePages", () => {
     expect(log).toEqual(["open Другая", "close Другая"]);
   });
 
-  it("stops at once when aborted, closing the page after the picture in flight", async () => {
+  it("stops at its limit, dropping what it wrote", async () => {
+    const log: string[] = [];
+    const sink = fileLikeSink(log);
+    // Room for the first picture only.
+    const archive = archivePages({
+      pages: [{ id: "a", name: "Схема" }],
+      sink,
+      limit: 30 + 46 + 2 * utf8("API.png") + utf8("a:API") + 22,
+      open: fakePages({ Схема: ["API", "БД", "Сеть"] }, log).open,
+    });
+    await expect(archive).rejects.toBeInstanceOf(ArchiveTooLarge);
+    expect(log).toEqual([
+      "open Схема",
+      "draw a:API",
+      header("API.png"),
+      data("a:API"),
+      "draw a:БД",
+      "close Схема",
+      "abort",
+    ]);
+  });
+
+  it("stops at once when aborted, dropping what was written, closing the page after the picture in flight", async () => {
     const controller = new AbortController();
     const inFlight = deferred<Blob>();
     const log: string[] = [];
@@ -158,6 +311,7 @@ describe("archivePages", () => {
     );
     const archive = archivePages({
       pages: PAGES,
+      sink: fileLikeSink(log),
       open,
       onProgress: (step) => progress.push(step),
       signal: controller.signal,
@@ -165,10 +319,14 @@ describe("archivePages", () => {
     await vi.waitFor(() => expect(log).toContain("draw 2"));
     controller.abort();
     await expect(archive).rejects.toMatchObject({ name: "AbortError" });
-    // The picture in flight is not interrupted; the page is closed after it.
-    expect(log).toEqual(["draw 1", "draw 2"]);
+    // What was written is dropped at once (a file being written goes); the
+    // picture in flight is not interrupted, the page is closed after it.
+    const first = [header("Схема/Первый.png"), data("1")];
+    expect(log).toEqual(["draw 1", ...first, "draw 2", "abort"]);
     inFlight.resolve(picture("2"));
-    await vi.waitFor(() => expect(log).toEqual(["draw 1", "draw 2", "close Схема"]));
+    await vi.waitFor(() =>
+      expect(log).toEqual(["draw 1", ...first, "draw 2", "abort", "close Схема"]),
+    );
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(open).toHaveBeenCalledTimes(1);
     expect(progress).toHaveLength(2);
@@ -179,23 +337,40 @@ describe("archivePages", () => {
     const opening = deferred<OpenedPage>();
     const draw = vi.fn(async () => picture("x"));
     const close = vi.fn();
+    const sink = fileLikeSink([]);
     const archive = archivePages({
       pages: PAGES,
+      sink,
       open: () => opening.promise,
       signal: controller.signal,
     });
     await new Promise((resolve) => setTimeout(resolve, 5));
     controller.abort();
     await expect(archive).rejects.toMatchObject({ name: "AbortError" });
+    expect(sink.abort).toHaveBeenCalled();
     opening.resolve({ frames: [{ id: "1", name: "Фрейм" }], draw, close });
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     expect(draw).not.toHaveBeenCalled();
   });
 
-  it("closes the page when a picture fails", async () => {
+  it("drops what it wrote when aborted before it started", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const sink = fileLikeSink([]);
+    const open = vi.fn();
+    await expect(
+      archivePages({ pages: PAGES, sink, open, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(sink.abort).toHaveBeenCalled());
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("closes the page and drops what it wrote when a picture fails", async () => {
     const close = vi.fn();
+    const sink = fileLikeSink([]);
     const archive = archivePages({
       pages: PAGES,
+      sink,
       open: async () => ({
         frames: [],
         draw: async () => {
@@ -206,5 +381,6 @@ describe("archivePages", () => {
     });
     await expect(archive).rejects.toThrow("Страница не загрузилась");
     expect(close).toHaveBeenCalledTimes(1);
+    expect(sink.abort).toHaveBeenCalledTimes(1);
   });
 });
