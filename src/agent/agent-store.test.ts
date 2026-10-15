@@ -1022,6 +1022,219 @@ describe("a new conversation while the agent works", () => {
   });
 });
 
+describe("a conversation picked in the history while the user picks something else (audit R4-N1)", () => {
+  // The project's history: each read is held until the test lets it come
+  // (`arrive`, the conversation with one question named after it, or what is
+  // given) or fails it (`fail`), once what is due ran; `reads` lists what
+  // was read. Questions are answered as `streamed` does.
+  function history() {
+    const stream = streamed();
+    const reads: string[] = [];
+    const held = new Map<string, { arrive(value: unknown): void; fail(error: Error): void }>();
+    const api = {
+      ...stream.api,
+      get: (path: string) =>
+        new Promise((resolve, reject) => {
+          const key = path.includes("?") ? "list" : (path.split("/").at(-1) as string);
+          reads.push(key);
+          held.set(key, { arrive: resolve, fail: reject });
+        }),
+      delete: async () => {},
+    } as unknown as ApiClient;
+    return {
+      ...stream,
+      api,
+      reads,
+      open: (pageId: string, id: string) =>
+        useAgent.getState().open({ api, projectId: "p", pageId, id }),
+      arrive: async (
+        key: string,
+        value: unknown = { content: [{ id: `q-${key}`, role: "user", text: key }], revision: 1 },
+      ) => {
+        await settle();
+        held.get(key)?.arrive(value);
+        for (let i = 0; i < 3; i++) await settle();
+      },
+      fail: async (key: string) => {
+        await settle();
+        held.get(key)?.fail(new ApiError(404, "not_found", "Не найдено"));
+        for (let i = 0; i < 3; i++) await settle();
+      },
+    };
+  }
+  const ask = (api: ApiClient, pageId: string, text: string) =>
+    useAgent.getState().ask({ api, projectId: "p", pageId, text, selection: [], canEdit: false });
+  const shownTexts = (pageId: string) =>
+    useAgent.getState().conversations[pageId]?.map((message) => message.text);
+  // The answer at work on the page goes on and finishes there.
+  async function answers(server: ReturnType<typeof history>, pageId: string) {
+    expect(lastAnswer(pageId)).toMatchObject({ streaming: true });
+    server.send("Новый ответ.");
+    await server.end();
+    expect(lastAnswer(pageId)).toMatchObject({ text: "Новый ответ.", streaming: false });
+    expect(lastAnswer(pageId)?.error).toBeUndefined();
+  }
+
+  it("keeps a new conversation asked in while an older one is read", async () => {
+    const pageId = "late-open-new-page";
+    const server = history();
+    const opening = server.open(pageId, "A");
+    await settle();
+    useAgent.getState().reset(pageId);
+    ask(server.api, pageId, "Новый вопрос");
+    const fresh = useAgent.getState().conversationIds[pageId];
+    await server.arrive("A");
+    expect(useAgent.getState().conversationIds[pageId]).toBe(fresh);
+    expect(shownTexts(pageId)).toEqual(["Новый вопрос", ""]);
+    expect(await opening).toBeNull();
+    await answers(server, pageId);
+  });
+
+  it("keeps the conversation shown when asked in it while another one is read", async () => {
+    const pageId = "late-open-ask-page";
+    const server = history();
+    const shown = server.open(pageId, "W");
+    await server.arrive("W");
+    expect(await shown).toBe(true);
+    const opening = server.open(pageId, "A");
+    await settle();
+    ask(server.api, pageId, "Ещё вопрос");
+    await server.arrive("A");
+    expect(useAgent.getState().conversationIds[pageId]).toBe("W");
+    expect(shownTexts(pageId)).toEqual(["W", "Ещё вопрос", ""]);
+    expect(await opening).toBeNull();
+    await answers(server, pageId);
+  });
+
+  it("keeps a new conversation asked in while this tab still saves the one being opened", async () => {
+    const pageId = "late-open-saving-page";
+    const server = history();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const put = (server.api as unknown as { put: (path: string, body: unknown) => unknown }).put;
+    const api = {
+      ...server.api,
+      put: async (path: string, body: unknown) => {
+        await gate;
+        return put(path, body);
+      },
+    } as unknown as ApiClient;
+    ask(api, pageId, "Старый вопрос");
+    server.send("Старый ответ.");
+    await server.end();
+    const old = useAgent.getState().conversationIds[pageId] as string;
+    useAgent.getState().reset(pageId);
+    // It waits for its save, then is read.
+    const opening = useAgent.getState().open({ api, projectId: "p", pageId, id: old });
+    await settle();
+    useAgent.getState().reset(pageId);
+    ask(api, pageId, "Новый вопрос");
+    const fresh = useAgent.getState().conversationIds[pageId];
+    release();
+    await server.arrive(old);
+    expect(server.reads).toEqual([]);
+    expect(useAgent.getState().conversationIds[pageId]).toBe(fresh);
+    expect(shownTexts(pageId)).toEqual(["Новый вопрос", ""]);
+    expect(await opening).toBeNull();
+    await answers(server, pageId);
+  });
+
+  it.each([
+    ["the last one", "B", "A"],
+    ["the first one", "A", "B"],
+  ])(
+    "opens the last of two conversations picked when %s is read first",
+    async (_, first, second) => {
+      const pageId = `last-pick-${first}-page`;
+      const server = history();
+      const seen: (string | undefined)[] = [];
+      const unsubscribe = useAgent.subscribe((state) => {
+        if (seen.at(-1) !== state.conversationIds[pageId]) seen.push(state.conversationIds[pageId]);
+      });
+      const a = server.open(pageId, "A");
+      const b = server.open(pageId, "B");
+      await settle();
+      await server.arrive(first as string);
+      await server.arrive(second as string);
+      unsubscribe();
+      // A never shows, not even for a moment.
+      expect(seen).toEqual(["B"]);
+      expect(shownTexts(pageId)).toEqual(["B"]);
+      expect(await b).toBe(true);
+      expect(await a).toBeNull();
+    },
+  );
+
+  it("says nothing and changes nothing when a read no longer wanted fails", async () => {
+    const pageId = "late-open-failed-page";
+    const server = history();
+    const opening = server.open(pageId, "A");
+    await settle();
+    useAgent.getState().reset(pageId);
+    ask(server.api, pageId, "Новый вопрос");
+    const fresh = useAgent.getState().conversationIds[pageId];
+    await server.fail("A");
+    expect(useAgent.getState().conversationIds[pageId]).toBe(fresh);
+    expect(shownTexts(pageId)).toEqual(["Новый вопрос", ""]);
+    // Superseded, not failed: the window has nothing to tell.
+    expect(await opening).toBeNull();
+    await answers(server, pageId);
+    // The last one picked failing is a failure, and changes nothing either.
+    const gone = server.open(pageId, "B");
+    await server.fail("B");
+    expect(await gone).toBe(false);
+    expect(useAgent.getState().conversationIds[pageId]).toBe(fresh);
+    expect(shownTexts(pageId)).toEqual(["Новый вопрос", "Новый ответ."]);
+  });
+
+  it("does not open the latest conversation over one picked while it is looked up", async () => {
+    const pageId = "late-restore-page";
+    const server = history();
+    const restoring = useAgent.getState().restore({ api: server.api, projectId: "p", pageId });
+    await settle();
+    const opening = server.open(pageId, "B");
+    await settle();
+    await server.arrive("list", [{ id: "L" }]);
+    await server.arrive("B");
+    await server.arrive("L");
+    await restoring;
+    expect(await opening).toBe(true);
+    expect(server.reads).not.toContain("L");
+    expect(useAgent.getState().conversationIds[pageId]).toBe("B");
+    expect(shownTexts(pageId)).toEqual(["B"]);
+  });
+
+  it("does not open a conversation deleted while it is read", async () => {
+    const pageId = "late-open-removed-page";
+    const server = history();
+    const opening = server.open(pageId, "A");
+    await settle();
+    await useAgent.getState().remove({ api: server.api, projectId: "p", pageId, id: "A" });
+    await server.arrive("A");
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+    expect(await opening).toBeNull();
+  });
+
+  it("goes on opening a conversation when the one shown is deleted meanwhile", async () => {
+    const pageId = "open-shown-removed-page";
+    const server = history();
+    ask(server.api, pageId, "Старый вопрос");
+    server.send("Старый ответ.");
+    await server.end();
+    const shown = useAgent.getState().conversationIds[pageId] as string;
+    const opening = server.open(pageId, "B");
+    await settle();
+    await useAgent.getState().remove({ api: server.api, projectId: "p", pageId, id: shown });
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+    await server.arrive("B");
+    expect(await opening).toBe(true);
+    expect(useAgent.getState().conversationIds[pageId]).toBe("B");
+    expect(shownTexts(pageId)).toEqual(["B"]);
+  });
+});
+
 describe("saving a conversation others continue", () => {
   const PID = "shared-project";
   const proposal: Proposal = { edits: [{ op: "delete", id: "n0" }], ids: {}, skipped: 0 };

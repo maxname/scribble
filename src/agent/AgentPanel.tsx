@@ -563,7 +563,14 @@ export function AgentPanel({
           pageId={pageId}
           onOpen={(item) => {
             setView("chat");
-            void open({ api, projectId, pageId: item.pageId, id: item.id });
+            // Not opened: said, unless something else was chosen meanwhile (null).
+            void open({ api, projectId, pageId: item.pageId, id: item.id }).then((opened) => {
+              if (opened === false) {
+                toast.error("Не удалось открыть диалог", {
+                  description: "Его могли удалить, или нет связи с сервером.",
+                });
+              }
+            });
             if (item.pageId !== pageId) void navigate(projectPath(projectId, item.pageId));
           }}
         />
