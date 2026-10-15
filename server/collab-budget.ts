@@ -49,8 +49,12 @@ import { MAX_UNSHARED_GROWTH_BYTES } from "../shared/collab-limits.ts";
 //   already (a reconnecting client's sync step), add nothing;
 // - while Redis is unavailable a replica checks only its own copy and
 //   accepts at most MAX_UNSHARED_GROWTH_BYTES of growth per document
-//   without the budget (refusing more), added to the total with its next
-//   reservation;
+//   without the budget (refusing more) — owed by document name, so a page
+//   loaded again has no new allowance, and none at all before the replica
+//   has reached Redis since it started (what it accepted before a restart
+//   is not known) —, added to the total as soon as Redis answers again.
+//   What a replica owed when it stopped is counted again only once a store
+//   re-bases the total on a copy that holds it;
 // - changes that waited for missing ones longer than
 //   RESERVATION_MAX_AGE_MS are counted again when they are applied (grew),
 //   not before.
@@ -101,6 +105,8 @@ export interface BudgetStore {
   // becomes that plus the reservations it does not cover (the base from
   // then on); else (a stale copy) it is never lowered. Returns it.
   rebase(name: string, bytes: number, stateVector: Clocks): Promise<number>;
+  // Resolves once the store answers (a replica asks when it starts).
+  ping?(): Promise<void>;
 }
 
 export interface BudgetStoreOptions {
@@ -213,6 +219,7 @@ export function memoryBudgetStore({
       document.until = at + ttlMs;
       return document.total;
     },
+    async ping() {},
   };
 }
 
@@ -342,6 +349,7 @@ export interface BudgetRedis {
   evalsha(sha: string, numKeys: number, ...args: (string | number)[]): Promise<unknown>;
   eval(script: string, numKeys: number, ...args: (string | number)[]): Promise<unknown>;
   hvals(key: string): Promise<string[]>;
+  ping(): Promise<unknown>;
 }
 
 export const BUDGET_PREFIX = "scribble:collab:size:";
@@ -407,6 +415,9 @@ export function redisBudgetStore(
         await run(REBASE, scripts.rebase, key, [bytes, clocksArg(has), ttlMs, maxAgeMs]),
       );
     },
+    async ping() {
+      await redis.ping();
+    },
   };
 }
 
@@ -437,20 +448,34 @@ export interface Growth {
 
 export interface SharedBudget {
   // Before a growing change is applied: whether it may be.
-  reserve(document: Y.Doc, name: string, change: Growth, base: number): Promise<boolean>;
+  reserve(name: string, change: Growth, base: number): Promise<boolean>;
   // The document as this replica holds it now (stored, or measured): the
   // state vector is read at once, with `bytes`.
   rebase(document: Y.Doc, name: string, bytes: number): Promise<void>;
   // Growth no reservation stands for (changes that waited, applied now; what
   // a deletion that frees more adds): added to the total whatever the limit.
-  grew(document: Y.Doc, name: string, bytes: number, clocks: Clocks, base: number): void;
+  grew(name: string, bytes: number, clocks: Clocks, base: number): void;
+}
+
+// What a replica owes a document's total: growth it accepted without the
+// budget (or that no reservation stands for), with the clocks it reaches and
+// the document's size where it was made (for a total no longer kept).
+interface Debt {
+  bytes: number;
+  clocks: Map<number, number>;
+  base: number;
 }
 
 // A replica's side of the budget: never throws. When the store fails or
 // takes longer than `timeoutMs`, Redis counts as unavailable for `retryMs`:
 // the replica checks only its own copy (collab.ts does that first anyway)
 // and accepts up to `maxUnsharedBytes` of growth per document meanwhile,
-// owed to the total and added with the next reservation that goes through.
+// owed to the total. The debt is kept by document name — a document
+// unloaded and loaded again (a new Y.Doc) owes what it owed — until it is
+// handed over: with that document's next reservation, and for every
+// document as soon as the store answers again. A replica that has not
+// reached the store since it started (it asks at once) accepts no growth
+// without it: what it accepted before a restart is not known.
 export function sharedBudget({
   store,
   limit,
@@ -463,7 +488,12 @@ export function sharedBudget({
 }: SharedBudgetOptions): SharedBudget {
   let sequence = 0;
   let downUntil = 0;
-  const owed = new WeakMap<Y.Doc, { bytes: number; clocks: Map<number, number> }>();
+  // Whether the store answered since this replica started.
+  let reached = false;
+  const owed = new Map<string, Debt>();
+  // What is on its way to the total (owed again should the call fail).
+  const sending = new Map<string, number>();
+  let flushing = false;
 
   function timed<T>(promise: Promise<T>): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -483,15 +513,23 @@ export function sharedBudget({
     downUntil = now() + retryMs;
   }
 
-  function owe(document: Y.Doc, bytes: number, clocks: Clocks) {
-    const debt = owed.get(document) ?? { bytes: 0, clocks: new Map<number, number>() };
+  function owe(name: string, bytes: number, clocks: Clocks, base: number) {
+    const debt = owed.get(name) ?? { bytes: 0, clocks: new Map<number, number>(), base };
     debt.bytes += bytes;
+    debt.base = Math.max(debt.base, base);
     mergeClocks(debt.clocks, clocks);
-    owed.set(document, debt);
+    owed.set(name, debt);
   }
 
-  function withoutBudget(document: Y.Doc, name: string, bytes: number, clocks: Clocks): boolean {
-    const debt = owed.get(document)?.bytes ?? 0;
+  function withoutBudget(name: string, bytes: number, clocks: Clocks, base: number): boolean {
+    if (!reached) {
+      warn(
+        `refused a change to "${name}": the shared size budget is unavailable and this replica ` +
+          "has not reached it since it started",
+      );
+      return false;
+    }
+    const debt = (owed.get(name)?.bytes ?? 0) + (sending.get(name) ?? 0);
     if (debt + bytes > maxUnsharedBytes) {
       warn(
         `refused a change to "${name}" while the shared size budget is unavailable: ` +
@@ -499,42 +537,73 @@ export function sharedBudget({
       );
       return false;
     }
-    owe(document, bytes, clocks);
+    owe(name, bytes, clocks, base);
     return true;
   }
 
-  // Sends a reservation with what this replica owes the total; what it owed
-  // is owed again when the call fails.
-  async function send(
-    document: Y.Doc,
-    name: string,
-    reservation: Omit<Reservation, "id" | "forced" | "limit">,
-  ) {
-    const debt = owed.get(document);
-    owed.delete(document);
+  // The store answered: what other documents owe is handed over, one after
+  // the other, until it fails again.
+  function answered() {
+    reached = true;
+    if (flushing || owed.size === 0) return;
+    flushing = true;
+    void (async () => {
+      for (const [name, debt] of owed) {
+        if (now() < downUntil) return;
+        await send(name, { bytes: 0, clocks: new Map(), base: debt.base });
+      }
+    })()
+      .catch(unavailable)
+      .finally(() => {
+        flushing = false;
+      });
+  }
+
+  // Sends a reservation with what this replica owes the document's total;
+  // what it owed is owed again when the call fails.
+  async function send(name: string, reservation: Omit<Reservation, "id" | "forced" | "limit">) {
+    const debt = owed.get(name);
+    owed.delete(name);
+    const carried = debt?.bytes ?? 0;
+    sending.set(name, (sending.get(name) ?? 0) + carried);
     try {
-      return await timed(
+      const result = await timed(
         store.reserve(name, {
           ...reservation,
           limit,
           id: `${replica}:${++sequence}`,
-          ...(debt && { forced: debt }),
+          ...(debt && { forced: { bytes: debt.bytes, clocks: debt.clocks } }),
         }),
       );
+      answered();
+      return result;
     } catch (error) {
-      if (debt) owe(document, debt.bytes, debt.clocks);
+      if (debt) owe(name, debt.bytes, debt.clocks, debt.base);
       throw error;
+    } finally {
+      const left = (sending.get(name) ?? 0) - carried;
+      if (left > 0) sending.set(name, left);
+      else sending.delete(name);
     }
   }
 
+  // Asks the store at once, so that a replica that started while it was
+  // reachable may accept growth without it in a later outage.
+  store.ping?.().then(
+    () => {
+      reached = true;
+    },
+    () => {},
+  );
+
   return {
-    async reserve(document, name, { bytes, clocks }, base) {
-      if (now() < downUntil) return withoutBudget(document, name, bytes, clocks);
+    async reserve(name, { bytes, clocks }, base) {
+      if (now() < downUntil) return withoutBudget(name, bytes, clocks, base);
       try {
-        return (await send(document, name, { bytes, clocks, base })).granted;
+        return (await send(name, { bytes, clocks, base })).granted;
       } catch (error) {
         unavailable(error);
-        return withoutBudget(document, name, bytes, clocks);
+        return withoutBudget(name, bytes, clocks, base);
       }
     },
 
@@ -543,16 +612,17 @@ export function sharedBudget({
       const stateVector = Y.decodeStateVector(Y.encodeStateVector(document));
       try {
         await timed(store.rebase(name, bytes, stateVector));
+        answered();
       } catch (error) {
         unavailable(error);
       }
     },
 
-    grew(document, name, bytes, clocks, base) {
+    grew(name, bytes, clocks, base) {
       if (bytes <= 0) return;
-      owe(document, bytes, clocks);
+      owe(name, bytes, clocks, base);
       if (now() < downUntil) return;
-      send(document, name, { bytes: 0, clocks: new Map(), base }).catch(unavailable);
+      send(name, { bytes: 0, clocks: new Map(), base }).catch(unavailable);
     },
   };
 }

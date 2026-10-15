@@ -42,8 +42,12 @@ export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
 // it: each growing change is reserved first in a total they share in Redis
 // (server/collab-budget.ts). While Redis is unavailable a replica can only
 // check its own copy; it then accepts at most this much growth per document
-// (refusing more), so with N replicas a document can end up at most
-// (N − 1) × this over the limit once their copies merge.
+// (refusing more) until Redis answers again and it hands that over — kept by
+// the document's name, so unloading and loading the page again does not
+// renew it, and a replica that has not reached Redis since it started
+// accepts none (a restart does not renew it either). So with N replicas a
+// document can end up at most (N − 1) × this over the limit once their
+// copies merge after an outage.
 export const MAX_UNSHARED_GROWTH_BYTES = 4 * 1024 * 1024;
 
 // Stored documents above this are logged as a warning.

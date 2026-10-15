@@ -519,16 +519,16 @@ export function createCollabHooks({
     // Structs reach clocks; a deletion alone reaches none.
     const deletionOnly = growth.clocks.size === 0;
     if (deletionOnly && growth.adds <= growth.frees) {
-      shared.grew(document, documentName, change.bytes, change.clocks, sizes.estimate(document));
+      shared.grew(documentName, change.bytes, change.clocks, sizes.estimate(document));
       return false;
     }
-    if (await shared.reserve(document, documentName, change, sizes.estimate(document))) {
+    if (await shared.reserve(documentName, change, sizes.estimate(document))) {
       return false;
     }
     const held = sizes.settle(document);
     if (held + change.bytes > maxDocumentBytes) return true;
     await shared.rebase(document, documentName, held);
-    return !(await shared.reserve(document, documentName, change, held));
+    return !(await shared.reserve(documentName, change, held));
   }
 
   // Why the document holds too much without having applied it: more than
@@ -731,7 +731,7 @@ export function createCollabHooks({
           for (const [client, clock] of transaction.afterState) {
             if (transaction.beforeState.get(client) !== clock) clocks.set(client, clock);
           }
-          shared.grew(document, documentName, before - waiting, clocks, sizes.estimate(document));
+          shared.grew(documentName, before - waiting, clocks, sizes.estimate(document));
         }
         if (!fromConnection(transaction.origin)) bound();
       });
