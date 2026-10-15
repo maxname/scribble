@@ -1,12 +1,24 @@
 // Saved conversations with the agent (audit S3): who asked is what the
 // server knows, not what the client claims; a save based on an old revision
 // is refused; «История диалогов» shows the server's author; an answer stopped
-// by a new conversation is there, saying so (audit R2-C4).
+// by a new conversation is there, saying so (audit R2-C4), also while it
+// still finishes in the background (audit R3-N1).
 
-import type { Response } from "@playwright/test";
-import { AgentWindow, agentAnswer } from "./support/agent.ts";
-import { openPage } from "./support/canvas.ts";
+import type { Page, Response } from "@playwright/test";
+import { AgentWindow, agentAnswer, editsBlock } from "./support/agent.ts";
+import { type CanvasPage, openPage } from "./support/canvas.ts";
+import { CollabSockets } from "./support/collab.ts";
 import { expect, test } from "./support/fixtures.ts";
+
+const isSave = (response: Response) =>
+  response.request().method() === "PUT" && response.url().includes("/agent/conversations/");
+
+// Another page of the project from the sidebar (the app stays loaded).
+async function switchPage(page: Page, canvas: CanvasPage, name: string, pageId: string) {
+  await page.getByRole("navigation", { name: "Страницы" }).getByRole("link", { name }).click();
+  await page.waitForURL(`**/pages/${pageId}`);
+  await canvas.waitReady();
+}
 
 interface Author {
   id: string;
@@ -24,6 +36,7 @@ interface SavedConversation {
     author?: Author;
     at?: number;
     decision?: string;
+    error?: string;
     rollback?: { by: string; at: string };
   }[];
 }
@@ -130,8 +143,6 @@ test("a rollback saved after another member continued the conversation is put on
   const project = await createProject({ members: { editor: "editor" } });
   const owner = apiAs("dev");
   const [dev, editor] = await Promise.all([owner.me(), apiAs("editor").me()]);
-  const isSave = (response: Response) =>
-    response.request().method() === "PUT" && response.url().includes("/agent/conversations/");
 
   // I ask; the agent adds a block.
   const mine = await mockAgent();
@@ -247,4 +258,145 @@ test("a new conversation while the agent works stops it, and the stopped answer 
       { timeout: 20_000 },
     )
     .toEqual(["Первый"]);
+});
+
+test("a conversation stopped while its page still opens in the background opens from the history at once, stopped (audit R3-N1)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const second = await api.createPage(project.id, "Вторая");
+  const sockets = await CollabSockets.install(page);
+  const agent = await mockAgent();
+  const answer = agent.stream();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  await chat.ask("Нарисуй два блока");
+  await answer.opened();
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // Away, the next block waits for the page to open in the background,
+  // which does not get through for now.
+  const document = `page:${project.pageId}`;
+  await switchPage(page, canvas, "Вторая", second.id);
+  await expect(canvas.emptyNote).toBeVisible();
+  const opening = sockets.next(document, { holdIncoming: true });
+  answer.send(
+    `\n${editsBlock(2, [
+      { op: "add", key: "b", type: "rect", text: "Второй", x: 256, y: 0, width: 160, height: 64 },
+    ])}\n`,
+  );
+  const background = await opening;
+
+  // Back on the page (its canvas still connecting, so the block keeps
+  // waiting): «Новый диалог» stops the answer while the page in the
+  // background is still opening.
+  const returning = sockets.next(document, { holdIncoming: true });
+  await page
+    .getByRole("navigation", { name: "Страницы" })
+    .getByRole("link", { name: "Страница 1" })
+    .click();
+  await page.waitForURL(`**/pages/${project.pageId}`);
+  const own = await returning;
+  await expect(chat.button("Новый диалог")).toBeEnabled();
+  const stoppedSave = page.waitForResponse(isSave);
+  await chat.button("Новый диалог").click();
+  await expect(chat.text("Чем помочь со схемой?")).toBeVisible();
+  expect((await stoppedSave).status()).toBe(200);
+
+  // Opened from the history meanwhile: that conversation, stopped.
+  const stopped = "Остановлено: начат новый диалог. Не применено правок: 1.";
+  const reopen = async () => {
+    await chat.button("История диалогов").click();
+    await chat.window.getByRole("button", { name: /^(?!Удалить).*Нарисуй два блока/ }).click();
+    await expect(chat.text(stopped)).toBeVisible();
+    await expect(chat.text("Готово · 1 правка")).toBeVisible();
+    await expect(chat.text("Чем помочь со схемой?")).toHaveCount(0);
+  };
+  await reopen();
+
+  // The page in the background opens and the answer finishes there: the
+  // conversation stays, saved as stopped; the dropped block is nowhere.
+  const finished = page.waitForResponse(isSave);
+  background.releaseIncoming();
+  expect((await finished).status()).toBe(200);
+  own.releaseIncoming();
+  await canvas.waitReady();
+  await expect(chat.text(stopped)).toBeVisible();
+  const [conversation] = await api.call<{ id: string }[]>(
+    "GET",
+    `/projects/${project.id}/agent/conversations`,
+  );
+  const stored = await api.call<SavedConversation>(
+    "GET",
+    `/projects/${project.id}/agent/conversations/${conversation?.id}`,
+  );
+  expect(stored.content.map((message) => message.role)).toEqual(["user", "assistant"]);
+  expect(stored.content[1]).toMatchObject({ decision: "applied", error: stopped });
+  await expect(canvas.layer("Первый")).toBeVisible();
+  await expect(canvas.layer("Второй")).toHaveCount(0);
+
+  // Started afresh and opened once more after it finished: the same.
+  await chat.button("Новый диалог").click();
+  await expect(chat.text("Чем помочь со схемой?")).toBeVisible();
+  await reopen();
+  expect((await api.storedNodes(project.id, project.pageId)).map((node) => node.text)).toEqual([
+    "Первый",
+  ]);
+});
+
+test("the conversation the agent is at work on, opened from the history, keeps its answer going", async ({
+  page,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const agent = await mockAgent();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  agent.reply("Схема пока пустая.");
+  const saved = page.waitForResponse(isSave);
+  await chat.ask("Что на схеме?");
+  await expect(chat.text("Схема пока пустая.")).toBeVisible();
+  expect((await saved).status()).toBe(200);
+
+  const answer = agent.stream();
+  await chat.ask("Нарисуй два блока");
+  await answer.opened();
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // Picked in the history while the agent works on it: still at work.
+  await chat.button("История диалогов").click();
+  await chat.window.getByRole("button", { name: /^(?!Удалить).*Что на схеме\?/ }).click();
+  await expect(chat.text("Нарисуй два блока")).toBeVisible();
+  answer.send(
+    `\n${editsBlock(2, [
+      { op: "add", key: "b", type: "rect", text: "Второй", x: 256, y: 0, width: 160, height: 64 },
+    ])}\nДобавил два блока.`,
+  );
+  answer.done();
+  await expect(canvas.layer("Второй")).toBeVisible();
+  await expect(chat.text("Добавил два блока.")).toBeVisible();
+  await expect(chat.text("Готово · 2 правки")).toBeVisible();
+  await expect(chat.button("Откатить всё")).toBeVisible();
 });
