@@ -93,7 +93,9 @@ await collabServer.listen();
 // A connection ends with its token: beforeHandleMessage closes those that
 // send, the sweep those that only listen. Every few minutes the sweep also
 // looks up each connection's access again, in case a revocation from another
-// instance was lost on the way (Redis pub/sub keeps nothing).
+// instance was lost on the way (Redis pub/sub keeps nothing); while the
+// database fails, connections whose access was not confirmed for
+// ACCESS_STALE_MS (15 min) are closed and have to authenticate again.
 const stopSessionSweep = startSessionSweep(collabServer.hocuspocus, {
   getDocumentAccess: documentAccess,
 });

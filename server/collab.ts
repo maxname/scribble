@@ -23,6 +23,17 @@ export const SESSION_GRACE_MS = 30_000;
 export const SESSION_SWEEP_MS = 30_000;
 // How often every connection's access is looked up again (recheckAccess).
 export const ACCESS_RECHECK_MS = 5 * 60_000;
+// How long a connection may stay open without its access confirmed by the
+// database (the lookups fail: it is unavailable). Failures are tolerated
+// until then — a passing outage drops nobody —, then the connection is
+// closed (ACCESS_UNVERIFIED) and has to authenticate again, which needs the
+// database. So a revocation takes effect within this plus one recheck
+// period (and ACCESS_CHECK_DEADLINE_MS) of the last successful check, even
+// while the database fails.
+export const ACCESS_STALE_MS = 15 * 60_000;
+// How long one recheck may take: lookups not answered by then (the database
+// hangs) count as failed, so a hanging lookup cannot hold the next ones.
+export const ACCESS_CHECK_DEADLINE_MS = 60_000;
 // How often a document stored over the warning size is logged at most.
 export const DOCUMENT_WARN_EVERY_MS = 10 * 60_000;
 
@@ -32,11 +43,13 @@ export const DOCUMENT_WARN_EVERY_MS = 10 * 60_000;
 export const COLLAB_WEBSOCKET_OPTIONS = { maxPayload: MAX_COLLAB_MESSAGE_BYTES } as const;
 
 // Until when a connection may be used: the expiry of the token it was last
-// authorized with. One object per document connection, shared by reference
-// across the copies Hocuspocus makes of the context, so token sync can extend
-// it in place.
+// authorized with; and when the database last confirmed its access (at
+// authentication, token sync and every recheck that got an answer). One
+// object per document connection, shared by reference across the copies
+// Hocuspocus makes of the context, so the hooks can update it in place.
 export interface CollabSession {
   expiresAt: number;
+  checkedAt: number;
 }
 
 // Hocuspocus connection context, available to every hook after authentication.
@@ -54,6 +67,9 @@ export interface CollabDeps {
   // Injectable for tests.
   now?(): number;
   graceMs?: number;
+  // How long token sync keeps a connection whose access it cannot look up
+  // (ACCESS_STALE_MS; the same for the sweep's recheckAccess).
+  accessStaleMs?: number;
   // Size limits (shared/collab-limits.ts), injectable for tests.
   maxMessageBytes?: number;
   maxDocumentBytes?: number;
@@ -101,6 +117,10 @@ interface LoadData {
 }
 
 export const ACCESS_CHANGED = { code: 4403, reason: "access changed" } as const;
+// Access that could not be confirmed for too long (ACCESS_STALE_MS). Not a
+// refusal (src/collab/refusal.ts): the provider reconnects and
+// authenticates again, which succeeds once the database answers.
+export const ACCESS_UNVERIFIED = { code: 4503, reason: "access not verified" } as const;
 // Hocuspocus' own code for authentication problems. Like any close, it makes
 // the provider reconnect, and the reconnect authenticates with the current
 // (renewed) token.
@@ -245,25 +265,56 @@ export function closeExpiredSessions(
   return sockets.size;
 }
 
+// The lookup's answer, or a rejection once `ms` have passed without one (not
+// started at all when no time is left).
+async function within<T>(lookup: () => Promise<T>, ms: number): Promise<T> {
+  if (ms <= 0) throw new Error("the access check ran out of time");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([lookup(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface RecheckOptions {
+  getDocumentAccess: CollabDeps["getDocumentAccess"];
+  warn?: (message: string) => void;
+  now?: () => number;
+  // ACCESS_STALE_MS, ACCESS_CHECK_DEADLINE_MS.
+  staleMs?: number;
+  deadlineMs?: number;
+}
+
 // Looks up the access of every open connection again and closes the sockets
 // of those that lost it, or whose role (or a component's deletion) changed
 // what they may do, so they reconnect and are authorized as they are now.
 // After a delete or a permission change the REST API closes them right away
 // and tells the other instances over Redis (collab-notifier.ts); pub/sub keeps
 // nothing for an instance that missed the message, and token sync only checks
-// again when the token is renewed. One lookup per document and user; a failed
-// lookup (the database is down) closes nothing.
+// again when the token is renewed. One lookup per document and user. When
+// the database does not answer (a lookup fails, or the check's deadline
+// passed before it), the connections keep going while their access was
+// confirmed within `staleMs`; the others are closed with ACCESS_UNVERIFIED.
+// Returns how many sockets were closed.
 export async function recheckAccess(
   hocuspocus: CollabDocuments,
   {
     getDocumentAccess,
     warn = console.warn,
-  }: {
-    getDocumentAccess: CollabDeps["getDocumentAccess"];
-    warn?: (message: string) => void;
-  },
+    now = Date.now,
+    staleMs = ACCESS_STALE_MS,
+    deadlineMs = ACCESS_CHECK_DEADLINE_MS,
+  }: RecheckOptions,
 ): Promise<number> {
-  const sockets = new Set<CollabSocket>();
+  const deadline = now() + deadlineMs;
+  const changed = new Set<CollabSocket>();
+  const unverified = new Set<CollabSocket>();
+  let failed = 0;
+  let firstFailure = "";
   for (const [name, document] of hocuspocus.documents) {
     const ref = parseDocumentName(name);
     if (!ref) continue;
@@ -276,9 +327,14 @@ export async function recheckAccess(
     for (const [userId, connections] of byUser) {
       let access: DocumentAccess | null;
       try {
-        access = await getDocumentAccess(ref, userId);
+        access = await within(() => getDocumentAccess(ref, userId), deadline - now());
       } catch (error) {
-        warn(`could not check collab access to "${name}": ${String(error)}`);
+        failed += 1;
+        firstFailure ||= `"${name}": ${String(error)}`;
+        for (const connection of connections) {
+          const checkedAt = connection.context?.session?.checkedAt ?? Number.NEGATIVE_INFINITY;
+          if (now() - checkedAt >= staleMs) unverified.add(connection.webSocket);
+        }
         continue;
       }
       for (const connection of connections) {
@@ -288,15 +344,32 @@ export async function recheckAccess(
           access.role !== connection.context?.role ||
           (connection.readOnly !== undefined && writable === connection.readOnly)
         ) {
-          sockets.add(connection.webSocket);
+          changed.add(connection.webSocket);
+        } else if (connection.context?.session) {
+          connection.context.session.checkedAt = now();
         }
       }
     }
   }
-  for (const socket of sockets) {
-    socket.close(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
+  if (failed > 0) {
+    warn(
+      `could not check collab access for ${failed} document(s) and user(s), first ${firstFailure}`,
+    );
   }
-  return sockets.size;
+  for (const socket of changed) {
+    socket.close(ACCESS_CHANGED.code, ACCESS_CHANGED.reason);
+    unverified.delete(socket);
+  }
+  for (const socket of unverified) {
+    socket.close(ACCESS_UNVERIFIED.code, ACCESS_UNVERIFIED.reason);
+  }
+  if (unverified.size > 0) {
+    warn(
+      `closed ${unverified.size} collab connection(s) whose access was not confirmed ` +
+        `for ${staleMs / 60_000} min`,
+    );
+  }
+  return changed.size + unverified.size;
 }
 
 // Runs closeExpiredSessions periodically and, given the lookup, recheckAccess
@@ -307,6 +380,8 @@ export function startSessionSweep(
     intervalMs = SESSION_SWEEP_MS,
     graceMs = SESSION_GRACE_MS,
     accessRecheckMs = ACCESS_RECHECK_MS,
+    accessStaleMs = ACCESS_STALE_MS,
+    accessDeadlineMs = ACCESS_CHECK_DEADLINE_MS,
     getDocumentAccess,
     now = Date.now,
     warn = console.warn,
@@ -314,6 +389,8 @@ export function startSessionSweep(
     intervalMs?: number;
     graceMs?: number;
     accessRecheckMs?: number;
+    accessStaleMs?: number;
+    accessDeadlineMs?: number;
     getDocumentAccess?: CollabDeps["getDocumentAccess"];
     now?: () => number;
     warn?: (message: string) => void;
@@ -333,10 +410,16 @@ export function startSessionSweep(
       setInterval(() => {
         if (checking) return;
         checking = true;
-        recheckAccess(hocuspocus, { getDocumentAccess, warn })
+        recheckAccess(hocuspocus, {
+          getDocumentAccess,
+          warn,
+          now,
+          staleMs: accessStaleMs,
+          deadlineMs: accessDeadlineMs,
+        })
           .then(
             (closed) => {
-              if (closed > 0) warn(`closed ${closed} collab connection(s) whose access changed`);
+              if (closed > 0) warn(`closed ${closed} collab connection(s) at the access check`);
             },
             (error: unknown) => warn(`collab access check failed: ${String(error)}`),
           )
@@ -358,6 +441,7 @@ export function createCollabHooks({
   warn = console.warn,
   now = Date.now,
   graceMs = SESSION_GRACE_MS,
+  accessStaleMs = ACCESS_STALE_MS,
   maxMessageBytes = MAX_COLLAB_MESSAGE_BYTES,
   maxDocumentBytes = MAX_DOCUMENT_BYTES,
   maxPendingBytes = MAX_PENDING_BYTES,
@@ -458,6 +542,8 @@ export function createCollabHooks({
     return null;
   }
 
+  // The token verified and the access looked up: `access` is undefined when
+  // the lookup failed (the database is unavailable), null for no access.
   async function authorize(token: string, documentName: string) {
     const deny = (reason: string, close: CloseEvent = ACCESS_CHANGED): never => {
       warn(`rejected collab access to "${documentName}": ${reason}`);
@@ -471,25 +557,35 @@ export function createCollabHooks({
       return deny(error instanceof Error ? error.message : "invalid token", TOKEN_EXPIRED);
     }
     const ref = parseDocumentName(documentName) ?? deny("unknown document name");
-    // Missing document and "not a member" are deliberately the same answer.
-    const access = (await getDocumentAccess(ref, verified.user.id)) ?? deny("no access");
+    let access: DocumentAccess | null | undefined;
+    try {
+      access = await getDocumentAccess(ref, verified.user.id);
+    } catch (error) {
+      warn(`could not look up collab access to "${documentName}": ${String(error)}`);
+    }
     return { verified, ref, access, deny };
   }
 
   return {
     // Runs once per document per connection. Viewers (and everyone on a
     // soft-deleted component) get a read-only connection: Hocuspocus then
-    // refuses their document updates server-side.
+    // refuses their document updates server-side. Nobody gets in while the
+    // access cannot be looked up.
     async onAuthenticate(data: AuthenticateData): Promise<CollabContext> {
-      const { verified, ref, access } = await authorize(data.token, data.documentName);
-      data.connectionConfig.readOnly = !canWriteDocument(access.role, ref.kind, {
-        deleted: access.deleted,
+      const { verified, ref, access, deny } = await authorize(data.token, data.documentName);
+      if (access === undefined) {
+        throw new CollabRefusal("access not verified", ACCESS_UNVERIFIED);
+      }
+      // Missing document and "not a member" are deliberately the same answer.
+      const granted = access ?? deny("no access");
+      data.connectionConfig.readOnly = !canWriteDocument(granted.role, ref.kind, {
+        deleted: granted.deleted,
       });
       return {
         user: verified.user,
-        role: access.role,
-        projectId: access.projectId,
-        session: { expiresAt: verified.expiresAt },
+        role: granted.role,
+        projectId: granted.projectId,
+        session: { expiresAt: verified.expiresAt, checkedAt: now() },
       };
     },
 
@@ -498,18 +594,31 @@ export function createCollabHooks({
     // lost membership or changed role takes effect: the client reconnects and
     // is authenticated again with its current role. (Hocuspocus itself would
     // only close the document inside the socket, which leaves the provider
-    // idle.)
+    // idle.) When the access cannot be looked up, the connection is kept as
+    // the access check keeps it: while its access was confirmed within
+    // `accessStaleMs` (ACCESS_STALE_MS); else it is closed with
+    // ACCESS_UNVERIFIED.
     async onTokenSync(data: TokenSyncData): Promise<void> {
       try {
         const { verified, access, deny } = await authorize(data.token, data.documentName);
         if (verified.user.id !== data.context.user.id) {
           deny(`token of another user (${verified.user.id})`);
         }
-        if (access.role !== data.context.role) {
-          warn(`role changed on "${data.documentName}": ${data.context.role} -> ${access.role}`);
+        const { session } = data.context;
+        if (access === undefined) {
+          if (now() - session.checkedAt >= accessStaleMs) {
+            throw new CollabRefusal("access not verified", ACCESS_UNVERIFIED);
+          }
+          session.expiresAt = verified.expiresAt;
+          return;
+        }
+        const granted = access ?? deny("no access");
+        if (granted.role !== data.context.role) {
+          warn(`role changed on "${data.documentName}": ${data.context.role} -> ${granted.role}`);
           throw new CollabRefusal("role changed", ACCESS_CHANGED);
         }
-        data.context.session.expiresAt = verified.expiresAt;
+        session.expiresAt = verified.expiresAt;
+        session.checkedAt = now();
       } catch (error) {
         const close = error instanceof CollabRefusal ? error : ACCESS_CHANGED;
         data.connection.webSocket.close(close.code, close.reason);
