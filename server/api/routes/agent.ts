@@ -95,7 +95,9 @@ const limit = (maxSize: number) =>
   bodyLimit({
     maxSize,
     onError: () => {
-      throw new HttpError(413, "too_large", "the conversation is too large");
+      throw new HttpError(413, "body_too_large", "the conversation is too large", {
+        limit: maxSize,
+      });
     },
   });
 

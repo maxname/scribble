@@ -122,6 +122,14 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("names a route's own request body limit", () => {
+    expect(
+      localizeApiError(413, "body_too_large", "the conversation is too large", {
+        limit: 16 * 1024 * 1024,
+      }),
+    ).toBe("Слишком большой запрос: сервер принимает не больше 16 МБ.");
+  });
+
   it("explains the page limit", () => {
     expect(localizeApiError(409, "page_limit", "a project can have at most 200 pages")).toBe(
       "В проекте уже 200 страниц — больше нельзя. Удалите ненужные, чтобы добавить новую.",

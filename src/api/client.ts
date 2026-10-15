@@ -97,6 +97,11 @@ export function localizeApiError(
   if (code === "project_limit") {
     return projectLimitMessage(details);
   }
+  // The default cap (1 MB) or a route's own, as the server says.
+  if (code === "body_too_large" && typeof details.limit === "number") {
+    const megabytes = Math.round((details.limit / 1024 / 1024) * 10) / 10;
+    return `Слишком большой запрос: сервер принимает не больше ${megabytes} МБ.`;
+  }
   if (code === "not_found") {
     return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";
   }
