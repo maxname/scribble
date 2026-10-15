@@ -440,13 +440,13 @@ export function TextToolbar({
               }
               onPick={(value) =>
                 run(() => {
-                  document.execCommand("styleWithCSS", false, "false");
                   // The label's own colour is no mark (read back as none).
-                  document.execCommand(
-                    "foreColor",
-                    false,
-                    value ?? textColorCss(editor.editingStyle()),
-                  );
+                  const color = value ?? textColorCss(editor.editingStyle());
+                  // A translucent colour goes in a span's style: Chrome's
+                  // <font color> reads no alpha and shows something else.
+                  const translucent = /^#[0-9a-f]{8}$/i.test(color) || color.startsWith("rgba");
+                  document.execCommand("styleWithCSS", false, String(translucent));
+                  document.execCommand("foreColor", false, color);
                 })
               }
             />
