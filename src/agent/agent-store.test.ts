@@ -655,10 +655,10 @@ describe("edits while the page is not on the canvas", () => {
 });
 
 describe("a new conversation while the agent works", () => {
-  const ask = (api: ApiClient, pageId: string) =>
+  const ask = (api: ApiClient, pageId: string, text = "?") =>
     useAgent
       .getState()
-      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+      .ask({ api, projectId: "p", pageId, text, selection: [], canEdit: true, background });
 
   it("stops the answer, keeps what it wrote and saves it stopped before the window clears", async () => {
     const pageId = "reset-working-page";
@@ -799,17 +799,211 @@ describe("a new conversation while the agent works", () => {
     ask(stream.api, pageId);
     stream.send(block("a"));
     const id = useAgent.getState().conversationIds[pageId] as string;
-    const api = { ...stream.api, get: async () => ({ content: [], revision: 1 }) };
+    let reads = 0;
+    const api = {
+      ...stream.api,
+      get: async () => {
+        reads++;
+        return { content: [], revision: 1 };
+      },
+    };
     expect(
       await useAgent
         .getState()
         .open({ api: api as unknown as ApiClient, projectId: "p", pageId, id }),
     ).toBe(true);
+    expect(reads).toBe(0);
     stream.send(block("b"));
     await stream.end();
     unmount();
     expect(texts(canvas)).toEqual(["a", "b"]);
     expect(lastAnswer(pageId)).toMatchObject({ decision: "applied", streaming: false });
+  });
+
+  // An answer stopped while its page is still being opened in the
+  // background (`opened` lets it open); the conversation is read back as
+  // saved last.
+  function stoppedWhileOpening(pageId: string) {
+    let opened: (page: OpenPage) => void = () => {};
+    setPageOpener(
+      () =>
+        new Promise((resolve) => {
+          opened = resolve;
+        }),
+    );
+    const stream = streamed();
+    const reads: string[] = [];
+    const api = {
+      ...stream.api,
+      get: async (path: string) => {
+        reads.push(path);
+        return { content: structuredClone(stream.saves.at(-1)), revision: stream.saves.length };
+      },
+    } as unknown as ApiClient;
+    ask(api, pageId);
+    stream.send(block("orphan"));
+    const id = useAgent.getState().conversationIds[pageId] as string;
+    useAgent.getState().reset(pageId);
+    const doc = new Y.Doc();
+    let closed = false;
+    return {
+      ...stream,
+      api,
+      id,
+      reads,
+      doc,
+      closed: () => closed,
+      open: () => useAgent.getState().open({ api, projectId: "p", pageId, id }),
+      // The page opens in the background, and the answer finishes.
+      finish: async () => {
+        opened({ doc, flush: async () => {}, close: () => (closed = true) });
+        await stream.end();
+      },
+    };
+  }
+  const stopped = "Остановлено: начат новый диалог. Не применено правок: 1.";
+  const shown = (pageId: string) =>
+    useAgent.getState().conversations[pageId]?.map((message) => message.error ?? message.role);
+
+  it("opens it from the history while its page still opens in the background, stopped (audit R3-N1)", async () => {
+    const pageId = "reopen-stopped-page";
+    const answer = stoppedWhileOpening(pageId);
+    expect(await answer.open()).toBe(true);
+    expect(answer.reads).toEqual([`/projects/p/agent/conversations/${answer.id}`]);
+    expect(useAgent.getState().conversationIds[pageId]).toBe(answer.id);
+    expect(shown(pageId)).toEqual(["user", stopped]);
+    expect(lastAnswer(pageId)).toMatchObject({ restored: true });
+    expect(lastAnswer(pageId)?.streaming).toBeFalsy();
+    // It finishes there: the page is only closed, the answer stays stopped.
+    await answer.finish();
+    expect(answer.closed()).toBe(true);
+    expect(readNodes(answer.doc)).toHaveLength(0);
+    expect(useAgent.getState().conversationIds[pageId]).toBe(answer.id);
+    expect(shown(pageId)).toEqual(["user", stopped]);
+    expect(answer.saves.at(-1)?.map((message) => message.error ?? message.role)).toEqual([
+      "user",
+      stopped,
+    ]);
+  });
+
+  it("stays stopped as it was when replaced again before it finished, and opens after", async () => {
+    const pageId = "reopen-stopped-twice-page";
+    const answer = stoppedWhileOpening(pageId);
+    expect(await answer.open()).toBe(true);
+    useAgent.getState().reset(pageId);
+    expect(answer.saves.at(-1)?.map((message) => message.error ?? message.role)).toEqual([
+      "user",
+      stopped,
+    ]);
+    expect(await answer.open()).toBe(true);
+    expect(shown(pageId)).toEqual(["user", stopped]);
+    useAgent.getState().reset(pageId);
+    await answer.finish();
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+    // Finished: opened from the history as any other.
+    expect(await answer.open()).toBe(true);
+    expect(answer.reads).toHaveLength(3);
+    expect(useAgent.getState().conversationIds[pageId]).toBe(answer.id);
+    expect(shown(pageId)).toEqual(["user", stopped]);
+  });
+
+  it("keeps what was asked in it meanwhile when the stopped answer finishes", async () => {
+    const pageId = "reopen-stopped-asked-page";
+    const answer = stoppedWhileOpening(pageId);
+    expect(await answer.open()).toBe(true);
+    ask(answer.api, pageId, "Дальше?");
+    answer.send("Дальше всё.");
+    await answer.end();
+    expect(answer.saves.at(-1)?.map((message) => message.text)).toEqual([
+      "?",
+      expect.any(String),
+      "Дальше?",
+      "Дальше всё.",
+    ]);
+    await answer.finish();
+    expect(shown(pageId)).toEqual(["user", stopped, "user", "assistant"]);
+    expect(answer.saves.at(-1)?.map((message) => message.error ?? message.role)).toEqual([
+      "user",
+      stopped,
+      "user",
+      "assistant",
+    ]);
+  });
+
+  // An answer stopped while its page, opened in the background, is being
+  // saved (`refuse` fails that save); the conversation is opened from the
+  // history with its read held until `release`.
+  async function stoppedWhileSaving(pageId: string) {
+    let refuse: (error: Error) => void = () => {};
+    setPageOpener(async () => ({
+      doc: new Y.Doc(),
+      flush: () =>
+        new Promise<void>((_, reject) => {
+          refuse = reject;
+        }),
+      close() {},
+    }));
+    const stream = streamed();
+    let release: () => void = () => {};
+    const api = {
+      ...stream.api,
+      get: async () => {
+        const content = structuredClone(stream.saves.at(-1));
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { content, revision: 1 };
+      },
+    } as unknown as ApiClient;
+    ask(api, pageId);
+    stream.send(block("a"));
+    await settle();
+    const id = useAgent.getState().conversationIds[pageId] as string;
+    useAgent.getState().reset(pageId);
+    const opening = useAgent.getState().open({ api, projectId: "p", pageId, id });
+    await settle();
+    return {
+      ...stream,
+      refuse: async () => {
+        refuse(new Error("Страница не сохранилась"));
+        await settle();
+      },
+      opened: async () => {
+        release();
+        expect(await opening).toBe(true);
+      },
+    };
+  }
+  const unsaved = "Правки не применены: страница не сохранилась. Остановлено: начат новый диалог.";
+
+  it("shows what its page in the background could not save, when that comes while it opens", async () => {
+    const pageId = "reopen-unsaved-opening-page";
+    const answer = await stoppedWhileSaving(pageId);
+    // Read as saved stopped, with the block applied; then the save fails.
+    await answer.refuse();
+    await answer.opened();
+    expect(lastAnswer(pageId)).toMatchObject({
+      decision: "dropped",
+      error: unsaved,
+      restored: true,
+    });
+  });
+
+  it("shows what its page in the background could not save, when that comes once it opened", async () => {
+    const pageId = "reopen-unsaved-opened-page";
+    const answer = await stoppedWhileSaving(pageId);
+    await answer.opened();
+    expect(lastAnswer(pageId)).toMatchObject({
+      decision: "applied",
+      error: "Остановлено: начат новый диалог.",
+    });
+    await answer.refuse();
+    expect(lastAnswer(pageId)).toMatchObject({
+      decision: "dropped",
+      error: unsaved,
+      restored: true,
+    });
+    expect(answer.saves.at(-1)?.at(-1)).toMatchObject({ decision: "dropped", error: unsaved });
   });
 
   it("does not save a deleted conversation again", async () => {
