@@ -6,7 +6,7 @@ import { type BundleResult, bundleRoutes } from "./bundle";
 import { resolveConnectors } from "./connectors";
 import type { StyledNode } from "./doc";
 import { drawOrder, type FrameTree, frameTree } from "./frames";
-import { type Gap, lineGaps } from "./jumps";
+import { type Gap, LineCrossings } from "./jumps";
 import { resolveRefs } from "./refs";
 
 export interface Scene {
@@ -15,11 +15,16 @@ export interface Scene {
   tree: FrameTree;
   bundles: BundleResult;
   // Where lines are broken for lines crossing over them.
-  gaps: Map<string, Gap[]>;
+  gaps: Map<string, readonly Gap[]>;
 }
 
-// `read`: the nodes as stored, in z-order (readNodes).
-export function deriveScene(read: readonly StyledNode[]): Scene {
+// `read`: the nodes as stored, in z-order (readNodes). `crossings`: kept
+// from the last derivation (the editor's), so only lines whose paths changed
+// are tested for crossings again — the scene is the same as without.
+export function deriveScene(
+  read: readonly StyledNode[],
+  crossings: LineCrossings = new LineCrossings(),
+): Scene {
   const routed = resolveConnectors(resolveRefs(read));
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
@@ -35,5 +40,5 @@ export function deriveScene(read: readonly StyledNode[]): Scene {
     ...ordered.filter((node) => node.type !== "sticker"),
     ...ordered.filter((node) => node.type === "sticker"),
   ];
-  return { nodes, tree, bundles, gaps: lineGaps(nodes) };
+  return { nodes, tree, bundles, gaps: crossings.gaps(nodes) };
 }

@@ -174,7 +174,7 @@ import { type GuideSnap, type GuideTarget, snapToGuides } from "./guides";
 import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
-import { type Gap, lineGaps } from "./jumps";
+import { type Gap, LineCrossings, lineGaps } from "./jumps";
 import {
   FRAME_ICON,
   FRAME_LABEL_GAP,
@@ -864,8 +864,10 @@ export class CanvasEditor {
   private pendingCamera: Camera | null = null;
   private cameraTimer = 0;
   private nodes: StyledNode[] = [];
-  // Where lines are broken for lines crossing over them (`lineGaps`).
-  private gaps = new Map<string, Gap[]>();
+  // Where lines are broken for lines crossing over them (`lineGaps`), kept
+  // up to date from one sync to the next by `crossings`.
+  private gaps = new Map<string, readonly Gap[]>();
+  private readonly crossings = new LineCrossings();
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
   private selectedIds: string[] = [];
@@ -4766,7 +4768,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const scene = deriveScene(this.reader.read());
+    const scene = deriveScene(this.reader.read(), this.crossings);
     this.nodes = scene.nodes;
     this.tree = scene.tree;
     this.bundles = scene.bundles;
