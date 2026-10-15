@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { StoreError } from "../db/errors.ts";
 import { buildProjectFile } from "../export.ts";
-import { liveWorkers, type WorkerConfig } from "../worker.ts";
+import { DEFAULT_WORKERS, liveWorkers, type WorkerConfig } from "../worker.ts";
 import { createApp } from "./app.ts";
 import type { ApiStore } from "./store.ts";
 
@@ -102,7 +102,7 @@ describe("POST /api/projects/import", () => {
       await held;
       return RESULT;
     });
-    const post = setup(importProject, { heapMb: 256, maxConcurrent: 2 });
+    const post = setup(importProject, { ...DEFAULT_WORKERS, maxConcurrent: 2 });
     const first = await post();
     const second = await post();
     expect([first.status, second.status]).toEqual([200, 200]);
@@ -155,7 +155,7 @@ describe("POST /api/projects/import", () => {
       presets: [],
       colors: [],
     });
-    const post = setup(async () => RESULT, { heapMb: 16, maxConcurrent: 1 });
+    const post = setup(async () => RESULT, { ...DEFAULT_WORKERS, heapMb: 16 });
     const response = await post(big);
     expect(response.status).toBe(413);
     expect(await errorOf(response)).toBe("unpacked_too_large");

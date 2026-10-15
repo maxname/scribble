@@ -1,5 +1,7 @@
-import type { StoredExport } from "../export.ts";
-import type { Db } from "./tx.ts";
+import type { Pool } from "pg";
+import type { AssetMime } from "../assets.ts";
+import { EXPORT_SLICE_BYTES, type ExportPlan } from "../export.ts";
+import { type Db, withTransaction } from "./tx.ts";
 
 export interface ExportOptions {
   // One page only (else all, in order).
@@ -86,14 +88,14 @@ export async function getExportSummary(db: Db, projectId: string): Promise<Expor
   };
 }
 
-// Everything the .scribble file holds, pages as their stored documents
-// (decoded with the file off the main thread: export.ts); null when the page
-// asked for is not in the project.
-export async function loadExport(
+// What the .scribble file will hold, with the stored size of each page
+// document and icon, nothing big read yet (export.ts reads them a piece at a
+// time); null when the page asked for is not in the project.
+export async function planExport(
   db: Db,
   projectId: string,
   { pageId, icons, styles }: ExportOptions,
-): Promise<StoredExport | null> {
+): Promise<ExportPlan | null> {
   const project = await db.query<{ name: string }>("select name from projects where id = $1", [
     projectId,
   ]);
@@ -101,8 +103,9 @@ export async function loadExport(
   if (name === undefined) {
     return null;
   }
-  const pages = await db.query<{ name: string; data: Buffer | null }>(
-    `select p.name, d.data
+  // octet_length reads a stored value's size without fetching it.
+  const pages = await db.query<{ id: string; name: string; bytes: number }>(
+    `select p.id, p.name, coalesce(octet_length(d.data), 0) as bytes
      from pages p left join documents d on d.name = 'page:' || p.id
      where p.project_id = $1 and ($2::uuid is null or p.id = $2)
      order by p.position`,
@@ -112,14 +115,11 @@ export async function loadExport(
     return null;
   }
   const assets = icons
-    ? await db.query<{
-        id: string;
-        name: string;
-        mime: "image/png" | "image/svg+xml";
-        data: Buffer;
-      }>("select id, name, mime, data from assets where project_id = $1 order by created_at, id", [
-        projectId,
-      ])
+    ? await db.query<{ id: string; name: string; mime: AssetMime; bytes: number }>(
+        `select id, name, mime, octet_length(data) as bytes from assets
+         where project_id = $1 order by created_at, id`,
+        [projectId],
+      )
     : { rows: [] };
   const presets = styles
     ? await db.query<{ name: string; style: Record<string, unknown> }>(
@@ -135,9 +135,68 @@ export async function loadExport(
     : { rows: [] };
   return {
     name,
-    pages: pages.rows.map((page) => ({ name: page.name, state: page.data })),
-    assets: assets.rows.map((asset) => ({ ...asset, data: new Uint8Array(asset.data) })),
+    pages: pages.rows,
+    assets: assets.rows,
     presets: presets.rows,
     colors: colors.rows.map((row) => row.color),
   };
+}
+
+const asBytes = (data: Buffer): Uint8Array =>
+  new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+
+// ExportSource.page: a page's stored document, in slices of at most
+// `sliceBytes`. A small one (most are) comes whole in one query; a bigger
+// one slice by slice in a read-only repeatable-read transaction, so a store
+// in between cannot mix two versions.
+export async function readPageDocument(
+  pool: Pool,
+  pageId: string,
+  each: (slice: Uint8Array, size: number) => Promise<void>,
+  sliceBytes = EXPORT_SLICE_BYTES,
+): Promise<void> {
+  const name = `page:${pageId}`;
+  const whole = await pool.query<{ size: number; data: Buffer | null }>(
+    `select octet_length(data) as size, case when octet_length(data) <= $2 then data end as data
+     from documents where name = $1`,
+    [name, sliceBytes],
+  );
+  const first = whole.rows[0];
+  if (!first || first.size === 0) {
+    return;
+  }
+  if (first.data) {
+    await each(asBytes(first.data), first.size);
+    return;
+  }
+  await withTransaction(pool, async (client) => {
+    await client.query("set transaction isolation level repeatable read, read only");
+    const sized = await client.query<{ size: number }>(
+      "select octet_length(data) as size from documents where name = $1",
+      [name],
+    );
+    const size = sized.rows[0]?.size ?? 0;
+    for (let at = 0; at < size; at += sliceBytes) {
+      const slice = await client.query<{ data: Buffer | null }>(
+        "select substring(data from $2 for $3) as data from documents where name = $1",
+        [name, at + 1, sliceBytes],
+      );
+      const data = slice.rows[0]?.data;
+      if (!data) throw new Error(`${name} vanished while it was read`);
+      await each(asBytes(data), size);
+    }
+  });
+}
+
+// ExportSource.assets: these icons' files (those still in the project).
+export async function readAssets(
+  db: Db,
+  projectId: string,
+  ids: readonly string[],
+): Promise<Map<string, Uint8Array>> {
+  const { rows } = await db.query<{ id: string; data: Buffer }>(
+    "select id, data from assets where project_id = $1 and id = any($2::uuid[])",
+    [projectId, ids],
+  );
+  return new Map(rows.map((row) => [row.id, asBytes(row.data)]));
 }

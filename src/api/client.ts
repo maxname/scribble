@@ -68,6 +68,16 @@ function agentLimitMessage(code: string, details: Record<string, unknown>): stri
   }
 }
 
+// What one export may read (MAX_EXPORT_MB on the server; `details`: the
+// limit and what the export would read, in bytes).
+function exportLimitMessage(details: Record<string, unknown>): string {
+  const mb = (value: unknown) =>
+    typeof value === "number" && value > 0 ? Math.ceil(value / 1024 / 1024) : 0;
+  const [bytes, limit] = [mb(details.bytes), mb(details.limit)];
+  const sizes = bytes && limit ? `: ${bytes} МБ страниц и иконок при пределе ${limit} МБ` : "";
+  return `Проект слишком большой, чтобы выгрузить его одним файлом${sizes}. Экспортируйте его по страницам или без иконок.`;
+}
+
 // The projects a user may own (MAX_PROJECTS_PER_USER on the server).
 function projectLimitMessage(details: Record<string, unknown>): string {
   const limit = typeof details.limit === "number" && details.limit > 0 ? details.limit : 0;
@@ -89,6 +99,9 @@ export function localizeApiError(
   }
   if (code === "project_limit") {
     return projectLimitMessage(details);
+  }
+  if (code === "export_limit") {
+    return exportLimitMessage(details);
   }
   if (code === "not_found") {
     return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";

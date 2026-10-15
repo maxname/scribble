@@ -1,16 +1,18 @@
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { strFromU8, unzipSync } from "fflate";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RawNode } from "../shared/preview.ts";
 import {
   pageFileSchema,
   projectFileName,
   projectManifestSchema,
+  readProjectArchive,
   summarizeProjectFile,
 } from "../shared/project-file.ts";
-import { buildProjectFile, packProjectFile, type StoredExport } from "./export.ts";
+import { buildProjectFile, joinChunks, packProjectFile } from "./export.ts";
 import { nodesState, stateNodes } from "./page-doc.ts";
-import { slots } from "./worker.ts";
+import { memoryExport, type StoredProject } from "./testing.ts";
+import { liveWorkers, slots, WorkerCancelled } from "./worker.ts";
 
 describe("buildProjectFile", () => {
   it("writes a manifest, page files and icons that read back", () => {
@@ -51,6 +53,8 @@ describe("buildProjectFile", () => {
       icons: 1,
       missingIcons: 1,
     });
+    // The import's own reader takes it too.
+    expect(readProjectArchive(zip).pages[0]?.nodes).toHaveLength(2);
   });
 
   it("names the file after the project", () => {
@@ -61,7 +65,7 @@ describe("buildProjectFile", () => {
 });
 
 // A project as the database holds it: pages as their stored documents.
-function storedProject(nodes: RawNode[] | Uint8Array): StoredExport {
+function storedProject(nodes: RawNode[] | Uint8Array): StoredProject {
   return {
     name: "Q4 roadmap",
     pages: [
@@ -77,9 +81,9 @@ function storedProject(nodes: RawNode[] | Uint8Array): StoredExport {
   };
 }
 
-// What the export wrote before it was moved off the main thread: the pages
-// decoded, then the synchronous build.
-function previousFile(stored: StoredExport, now: Date): Uint8Array {
+// What the export wrote before it read the project a piece at a time: the
+// pages decoded, then the synchronous build.
+function previousFile(stored: StoredProject, now: Date): Uint8Array {
   return buildProjectFile(
     {
       ...stored,
@@ -119,15 +123,67 @@ function bigPage(): Uint8Array {
   return big;
 }
 
+const pack = async (stored: StoredProject, options: Parameters<typeof packProjectFile>[2] = {}) => {
+  const { plan, source } = memoryExport(stored);
+  return joinChunks(await packProjectFile(plan, source, options));
+};
+
 describe("packProjectFile", () => {
   const now = new Date("2026-10-08T12:00:00Z");
 
   it("packs off the main thread the same files as before", async () => {
-    const expected = unzipSync(previousFile(storedProject(NODES), now));
-    const packed = unzipSync(await packProjectFile(storedProject(NODES), { now }));
+    const stored = storedProject(NODES);
+    const expected = unzipSync(previousFile(stored, now));
+    const packed = unzipSync(await pack(stored, { now }));
     expect(Object.keys(packed).sort()).toEqual(Object.keys(expected).sort());
     expect(packed).toEqual(expected);
+    // A page file is the very text it always was.
+    expect(strFromU8(packed["pages/1.json"] as Uint8Array)).toBe(
+      JSON.stringify({ nodes: stateNodes(stored.pages[0]?.state as Uint8Array) }),
+    );
     expect(JSON.parse(strFromU8(packed["pages/1.json"] as Uint8Array))).toEqual({ nodes: NODES });
+  });
+
+  it("reads a big page in slices and the icons in batches, each handed over once the last is dealt with", async () => {
+    const stored = storedProject(bigPage());
+    const { plan, source, reads } = memoryExport(stored, 256 * 1024);
+    // At most one read at a time, none before the worker took the last.
+    let reading = 0;
+    let most = 0;
+    const page = source.page;
+    source.page = (id, each) =>
+      page(id, async (slice, size) => {
+        most = Math.max(most, ++reading);
+        await each(slice, size);
+        reading--;
+      });
+    const chunks = await packProjectFile(plan, source, { now });
+    expect(reads.slices).toBe(Math.ceil((stored.pages[0]?.state?.length ?? 0) / (256 * 1024)));
+    expect(reads.assetBatches).toBe(1);
+    expect(most).toBe(1);
+    // The file comes back in pieces of about a megabyte.
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(Math.max(...chunks.map((chunk) => chunk.length))).toBeLessThan(2 * 1024 * 1024);
+    const packed = unzipSync(joinChunks(chunks));
+    const expected = unzipSync(previousFile(stored, now));
+    expect(Object.keys(packed).sort()).toEqual(Object.keys(expected).sort());
+    for (const [name, bytes] of Object.entries(expected)) {
+      expect(Buffer.from(packed[name] as Uint8Array).equals(bytes), name).toBe(true);
+    }
+  }, 60_000);
+
+  it("leaves out icons deleted since the export was planned", async () => {
+    const stored = storedProject(NODES);
+    const { plan, source } = memoryExport(stored);
+    stored.assets = stored.assets.filter((asset) => asset.id !== "i1");
+    const files = unzipSync(joinChunks(await packProjectFile(plan, source, { now })));
+    expect(Object.keys(files).filter((name) => name.startsWith("icons/"))).toEqual([
+      "icons/i2.png",
+    ]);
+    const manifest = projectManifestSchema.parse(
+      JSON.parse(strFromU8(files["manifest.json"] as Uint8Array)),
+    );
+    expect(manifest.assets.map((asset) => asset.id)).toEqual(["i2"]);
   });
 
   it("does not block the event loop while it packs a large project", async () => {
@@ -142,7 +198,7 @@ describe("packProjectFile", () => {
 
     const delay = monitorEventLoopDelay({ resolution: 1 });
     delay.enable();
-    const packed = await packProjectFile(stored, { now });
+    const packed = await pack(stored, { now });
     delay.disable();
     const worst = delay.max / 1e6;
     expect(unzipSync(packed)["pages/1.json"]?.length).toBe(Buffer.byteLength(json));
@@ -151,12 +207,35 @@ describe("packProjectFile", () => {
   }, 60_000);
 
   it("gives up on an export that takes too long or too much memory", async () => {
+    await expect(pack(storedProject(NODES), { now, timeoutMs: 1 })).rejects.toMatchObject({
+      limit: "time",
+    });
+    await expect(pack(storedProject(bigPage()), { now, heapMb: 16 })).rejects.toMatchObject({
+      limit: "memory",
+    });
+    expect(liveWorkers()).toBe(0);
+  }, 60_000);
+
+  it("ends the worker and reads nothing more once the request is gone", async () => {
+    const stored = storedProject(bigPage());
+    const { plan, source, reads } = memoryExport(stored, 64 * 1024);
+    const abort = new AbortController();
+    const read = vi.fn();
+    const page = source.page;
+    source.page = (id, each) =>
+      page(id, async (slice, size) => {
+        read();
+        // Gone halfway through the page.
+        if (read.mock.calls.length === 10) abort.abort();
+        await each(slice, size);
+      });
     await expect(
-      packProjectFile(storedProject(NODES), { now, timeoutMs: 1 }),
-    ).rejects.toMatchObject({ limit: "time" });
-    await expect(
-      packProjectFile(storedProject(bigPage()), { now, heapMb: 16 }),
-    ).rejects.toMatchObject({ limit: "memory" });
+      packProjectFile(plan, source, { now, signal: abort.signal }),
+    ).rejects.toBeInstanceOf(WorkerCancelled);
+    expect(liveWorkers()).toBe(0);
+    expect(read).toHaveBeenCalledTimes(10);
+    expect(reads.slices).toBe(10);
+    expect(reads.assetBatches).toBe(0);
   }, 60_000);
 });
 

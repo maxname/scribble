@@ -47,6 +47,7 @@ spec:
             {{- with .Values.server.workers }}
             - { name: WORKER_HEAP_MB, value: {{ .heapMb | int64 | quote }} }
             - { name: MAX_CONCURRENT_PROJECT_FILES, value: {{ .maxConcurrent | int64 | quote }} }
+            - { name: MAX_EXPORT_MB, value: {{ .maxExportMb | int64 | quote }} }
             {{- end }}
             - { name: MAX_PROJECTS_PER_USER, value: {{ .Values.server.maxProjectsPerUser | int64 | quote }} }
             {{- if .Values.postgresql.enabled }}

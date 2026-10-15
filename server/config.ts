@@ -161,7 +161,8 @@ export const MIN_WORKER_HEAP_MB = 128;
 
 // WORKER_HEAP_MB: each project file import or export worker's JS heap;
 // MAX_CONCURRENT_PROJECT_FILES: imports and exports at once per process
-// (they share its memory). Sized in server/worker.ts (DEFAULT_WORKERS).
+// (they share its memory); MAX_EXPORT_MB: the stored page documents and
+// icons one export may read. Sized in server/worker.ts (DEFAULT_WORKERS).
 function loadWorkers(env: Env): WorkerConfig {
   return {
     heapMb: parseAtLeast(
@@ -176,6 +177,7 @@ function loadWorkers(env: Env): WorkerConfig {
       "MAX_CONCURRENT_PROJECT_FILES",
       1,
     ),
+    maxExportMb: parseAtLeast(env.MAX_EXPORT_MB, DEFAULT_WORKERS.maxExportMb, "MAX_EXPORT_MB", 1),
   };
 }
 
