@@ -8,10 +8,25 @@ export const REMEASURE_MS = 10_000;
 // keeps an update whose causal dependencies are missing (structs after a gap
 // in some client's clock, deletions of what it does not have) aside until
 // they come, and emits no update event for it. Stored and sent along with the
-// document (Y.encodeStateAsUpdate includes it).
+// document (Y.encodeStateAsUpdate includes it). Yjs keeps them in its second
+// update format, which is smaller (often by half): they are counted as they
+// are stored, in the first — converted once for each new state of them.
 export function pendingBytes(doc: Y.Doc): number {
   const { pendingStructs, pendingDs } = doc.store;
-  return (pendingStructs?.update.byteLength ?? 0) + (pendingDs?.byteLength ?? 0);
+  return (
+    (pendingStructs ? storedBytes(pendingStructs.update) : 0) +
+    (pendingDs ? storedBytes(pendingDs) : 0)
+  );
+}
+
+const storedSizes = new WeakMap<Uint8Array, number>();
+function storedBytes(update: Uint8Array): number {
+  let bytes = storedSizes.get(update);
+  if (bytes === undefined) {
+    bytes = Y.convertUpdateFormatV2ToV1(update).byteLength;
+    storedSizes.set(update, bytes);
+  }
+  return bytes;
 }
 
 // Forgets what the document holds without having applied it; returns how
@@ -59,7 +74,8 @@ interface Size {
 // instance's clients and from other instances (Redis) alike, and set to the
 // exact size whenever they are stored — plus what they hold without having
 // applied it (pendingBytes), read as it is. Deletions shrink a document only
-// when it is measured again, so in between this is an overestimate.
+// when it is measured again, so in between this is an overestimate — as
+// long as what a change grows it by beyond its update is added (add).
 export class DocumentSizes {
   readonly #sizes = new WeakMap<Y.Doc, Size>();
   readonly #now: () => number;
@@ -105,6 +121,16 @@ export class DocumentSizes {
       this.#measure(doc, size);
     }
     return size.bytes + pendingBytes(doc);
+  }
+
+  // Growth applying a change brings that its update event does not show
+  // (update-growth.ts: splits of what the document has, runs added to its
+  // delete set): counted until the document is measured again.
+  add(doc: Y.Doc, bytes: number): void {
+    if (bytes <= 0) return;
+    const size = this.#sizes.get(doc) ?? this.#measure(doc);
+    size.bytes += bytes;
+    size.exact = false;
   }
 
   // The exact size of the state just stored, which includes what waits.

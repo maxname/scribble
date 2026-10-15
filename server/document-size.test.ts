@@ -98,6 +98,30 @@ describe("DocumentSizes", () => {
     expect(sizes.estimate(doc)).toBe(before + pendingBytes(doc));
   });
 
+  // Yjs keeps them in its second format, often half the size they are
+  // stored at.
+  it("counts what waits as it is stored", () => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, unknownDeletions(2000));
+    const other = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    other.on("update", (update: Uint8Array) => updates.push(update));
+    other.getMap("nodes").set("first", 1);
+    for (let i = 0; i < 200; i++) other.getArray("order").insert(0, [`id-${i}`]);
+    for (const update of updates.slice(1)) Y.applyUpdate(doc, update);
+    const empty = encoded(new Y.Doc());
+    expect(pendingBytes(doc)).toBeGreaterThanOrEqual(encoded(doc) - empty - 16);
+  });
+
+  it("adds growth a change brings that its update does not show, until measured again", () => {
+    const { clock, sizes, doc } = setup();
+    const before = sizes.estimate(doc);
+    sizes.add(doc, 500);
+    expect(sizes.estimate(doc)).toBe(before + 500);
+    clock.now += 1000;
+    expect(sizes.settle(doc)).toBe(encoded(doc));
+  });
+
   it("counts what waited once when it is applied at last", () => {
     const { clock, sizes, doc } = setup();
     const { first, later } = waiting(3000);

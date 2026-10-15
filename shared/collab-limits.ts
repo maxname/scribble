@@ -16,7 +16,9 @@ export const MAX_COLLAB_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 // A document as stored (its encoded Yjs state). No change may grow it past
 // this — on any replica, nor all replicas' changes together once merged
-// (MAX_UNSHARED_GROWTH_BYTES); deletions always go through, so a page that
+// (MAX_UNSHARED_GROWTH_BYTES) —, counted by what applying it may add
+// (server/update-growth.ts: deletions that split runs grow a document too);
+// a change that frees more than it adds always goes through, so a page that
 // is full can be cleaned up. The same bound as a page in a project file
 // (MAX_PAGE_FILE_BYTES).
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
