@@ -178,6 +178,17 @@ describe("localizeApiError", () => {
     expect(localizeApiError(429, "agent_budget_exhausted", "x", { retryAfter: 600 })).toBe(
       "Агент израсходовал дневной лимит этого проекта. Он обновится через 10 мин.",
     );
+    expect(
+      localizeApiError(429, "agent_user_budget_exhausted", "x", { retryAfter: 2 * 3600 }),
+    ).toBe("Вы израсходовали свой дневной лимит агента во всех проектах. Он обновится через 2 ч.");
+    expect(localizeApiError(429, "agent_total_budget_exhausted", "x", { retryAfter: 60 })).toBe(
+      "Агент израсходовал общий дневной лимит — на сегодня он закончился у всех. Лимит обновится через 1 мин.",
+    );
+    expect(
+      localizeApiError(413, "agent_request_too_large", "x", { limit: 100_000, tokens: 120_000 }),
+    ).toBe(
+      "Вопрос с файлами и картинками больше, чем агенту можно потратить за день. Уберите часть вложений или начните новый диалог.",
+    );
     // Without details: no numbers.
     expect(localizeApiError(429, "agent_rate_limited", "x")).toBe(
       "Слишком много вопросов агенту. Спросите снова через минуту.",

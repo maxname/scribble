@@ -114,10 +114,11 @@ const agent = config.agent && {
   },
 };
 if (config.agent) {
-  const { perMinute, maxConcurrent, dailyTokens } = config.agent.limits;
+  const { perMinute, maxConcurrent, dailyTokensPerProject, dailyTokensPerUser, dailyTokensTotal } =
+    config.agent.limits;
   const or = (limit: number) => (limit > 0 ? limit : "no limit");
   console.log(
-    `agent: ${config.agent.provider} · ${config.agent.model} · ${or(perMinute)} per minute and ${or(maxConcurrent)} at once per user, ${or(dailyTokens)} tokens a day per project`,
+    `agent: ${config.agent.provider} · ${config.agent.model} · ${or(perMinute)} per minute and ${or(maxConcurrent)} at once per user; tokens a day: ${or(dailyTokensPerProject)} per project, ${or(dailyTokensPerUser)} per user, ${or(dailyTokensTotal)} in total`,
   );
 }
 
