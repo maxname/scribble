@@ -103,14 +103,16 @@ export const EXPORT_TIMEOUT_MS = 60_000;
 // the process (it also serves the collab WebSockets), bounded in time and
 // memory (`heapMb`, the worker's old generation — WORKER_HEAP_MB;
 // WorkerLimitError past them). The page documents and icons are handed over
-// to the worker (their buffers are detached).
+// to the worker (their buffers are detached). `signal` (the request's): once
+// aborted, the worker is ended at once (WorkerCancelled).
 export async function packProjectFile(
   data: StoredExport,
   {
     now = new Date(),
     timeoutMs = EXPORT_TIMEOUT_MS,
     heapMb = DEFAULT_WORKERS.heapMb,
-  }: { now?: Date; timeoutMs?: number; heapMb?: number } = {},
+    signal,
+  }: { now?: Date; timeoutMs?: number; heapMb?: number; signal?: AbortSignal } = {},
 ): Promise<Uint8Array> {
   const transfer = transferList();
   const job: ExportJob = {
@@ -128,7 +130,7 @@ export async function packProjectFile(
     new URL("./export-worker.ts", import.meta.url),
     job,
     transfer.buffers,
-    { timeoutMs, heapMb },
+    { timeoutMs, heapMb, signal },
   );
   return reply.file;
 }

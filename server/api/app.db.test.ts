@@ -10,6 +10,7 @@ import { createTestDatabase, type TestDatabase } from "../db/testing.ts";
 import { buildProjectFile } from "../export.ts";
 import { nodesState, stateNodes } from "../page-doc.ts";
 import { createDocumentStore } from "../storage.ts";
+import { liveWorkers } from "../worker.ts";
 import { createApp } from "./app.ts";
 import { createPgStore } from "./store.ts";
 
@@ -238,6 +239,49 @@ describe("REST API with Postgres", () => {
     const { "manifest.json": __, ...restBefore } = before;
     expect(rest).toEqual(restBefore);
   });
+
+  it("creates nothing when the client goes away while its file is unpacked", async () => {
+    const owned = async () =>
+      (
+        await pool.query<{ n: number }>(
+          "select count(*)::int as n from projects where created_by = $1",
+          [users.viewer?.id],
+        )
+      ).rows[0]?.n;
+    const before = await owned();
+    const file = (nodes: unknown[]) =>
+      buildProjectFile({
+        name: "Imported",
+        pages: [{ name: "P", nodes: nodes as never[] }],
+        assets: [],
+        presets: [],
+        colors: [],
+      }) as Uint8Array<ArrayBuffer>;
+    const app = testApp();
+    const post = (body: Uint8Array<ArrayBuffer>, signal?: AbortSignal) =>
+      app.request("/api/projects/import", {
+        method: "POST",
+        headers: { Authorization: "Bearer token:viewer", "Content-Type": "application/zip" },
+        body,
+        ...(signal && { signal }),
+      });
+    const abort = new AbortController();
+    const gone = post(
+      file(Array.from({ length: 20_000 }, (_, i) => ({ id: `n${i}`, text: "x".repeat(500) }))),
+      abort.signal,
+    );
+    await vi.waitFor(() => expect(liveWorkers()).toBe(1), { interval: 1 });
+    abort.abort("Client connection prematurely closed.");
+    expect((await gone).status).toBe(400);
+    expect(liveWorkers()).toBe(0);
+    expect(await owned()).toBe(before);
+
+    // The place is free at once: the next import goes through.
+    const next = await post(file([]));
+    expect(next.status).toBe(200);
+    expect((await next.text()).trim().split("\n").at(-1)).toContain('"done":true');
+    expect(await owned()).toBe((before ?? 0) + 1);
+  }, 60_000);
 
   it("turns away a page past the project's limit with page_limit", async () => {
     const call = api();

@@ -11,11 +11,27 @@ export class WorkerLimitError extends Error {
   }
 }
 
+// The request a worker served went away (its signal was aborted): the worker
+// was ended without an answer.
+export class WorkerCancelled extends Error {
+  constructor() {
+    super("the request was cancelled");
+    this.name = "WorkerCancelled";
+  }
+}
+
 export interface WorkerLimits {
   timeoutMs: number;
   // The worker's old generation (its JS heap).
   heapMb: number;
+  // The request it serves: once aborted, the worker is ended (WorkerCancelled).
+  signal?: AbortSignal;
 }
+
+// Worker threads started and not yet exited (the tests check that none is
+// left behind).
+let live = 0;
+export const liveWorkers = () => live;
 
 // How project files are read and built off the main thread (import.ts,
 // export.ts): each in a worker of its own, `heapMb` of JS heap at most, and
@@ -45,28 +61,38 @@ export const DEFAULT_WORKERS: WorkerConfig = { heapMb: 256, maxConcurrent: 1 };
 // resolves with the one message it posts, so CPU-bound work never blocks this
 // process (it also serves the collab WebSockets). `transfer`: buffers in
 // `data` handed over instead of copied (detached here). Out of time or
-// memory: WorkerLimitError; a crash: its error. The worker is ended either
-// way.
+// memory: WorkerLimitError; `signal` aborted: WorkerCancelled; a crash: its
+// error. The worker is ended either way, and the promise settles only once
+// its thread is gone, so a slot given back then has its memory back too.
 export function runWorker<T>(
   script: URL,
   data: unknown,
   transfer: readonly ArrayBuffer[],
-  { timeoutMs, heapMb }: WorkerLimits,
+  { timeoutMs, heapMb, signal }: WorkerLimits,
 ): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new WorkerCancelled());
+  }
   return new Promise((resolve, reject) => {
     const worker = new Worker(script, {
       workerData: data,
       transferList: [...transfer],
       resourceLimits: { maxOldGenerationSizeMb: heapMb },
     });
+    live++;
+    worker.once("exit", () => {
+      live--;
+    });
     let done = false;
     const finish = (settle: () => void) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      void worker.terminate();
-      settle();
+      signal?.removeEventListener("abort", cancel);
+      void worker.terminate().then(settle, settle);
     };
+    const cancel = () => finish(() => reject(new WorkerCancelled()));
+    signal?.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(() => finish(() => reject(new WorkerLimitError("time"))), timeoutMs);
     worker.once("message", (reply: T) => finish(() => resolve(reply)));
     worker.once("error", (error: Error & { code?: string }) =>

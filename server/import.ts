@@ -37,10 +37,15 @@ export const UNPACK_TIMEOUT_MS = 30_000;
 // blocks the process (it also serves the collab WebSockets): bounded in
 // memory (`heapMb`, the worker's old generation — WORKER_HEAP_MB) and time
 // (`timeoutMs`); running out of either is "unpacked_too_large". The bytes
-// are handed over to the worker (their buffer is detached).
+// are handed over to the worker (their buffer is detached). `signal` (the
+// request's): once aborted, the worker is ended at once (WorkerCancelled).
 export async function unpackProjectFile(
   bytes: Uint8Array,
-  { timeoutMs = UNPACK_TIMEOUT_MS, heapMb = DEFAULT_WORKERS.heapMb } = {},
+  {
+    timeoutMs = UNPACK_TIMEOUT_MS,
+    heapMb = DEFAULT_WORKERS.heapMb,
+    signal,
+  }: { timeoutMs?: number; heapMb?: number; signal?: AbortSignal } = {},
 ): Promise<ProjectFile> {
   const transfer = transferList();
   const own = transfer.own(bytes);
@@ -50,7 +55,7 @@ export async function unpackProjectFile(
       new URL("./import-worker.ts", import.meta.url),
       own,
       transfer.buffers,
-      { timeoutMs, heapMb },
+      { timeoutMs, heapMb, signal },
     );
   } catch (error) {
     if (!(error instanceof WorkerLimitError)) throw error;

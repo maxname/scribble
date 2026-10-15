@@ -2,7 +2,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { buildProjectFile, type StoredExport } from "../export.ts";
 import { nodesState } from "../page-doc.ts";
-import type { WorkerConfig } from "../worker.ts";
+import { liveWorkers, type WorkerConfig } from "../worker.ts";
 import { createApp } from "./app.ts";
 import type { ApiStore } from "./store.ts";
 
@@ -42,9 +42,10 @@ function setup(
     corsOrigins: [],
     ...(workers && { workers }),
   });
-  const get = (query = "") =>
+  const get = (query = "", signal?: AbortSignal) =>
     app.request(`/api/projects/${PID}/export${query}`, {
       headers: { Authorization: "Bearer good" },
+      ...(signal && { signal }),
     });
   const post = (body: Uint8Array) =>
     app.request("/api/projects/import", {
@@ -149,5 +150,30 @@ describe("GET /api/projects/:pid/export", () => {
     const response = await get();
     expect(response.status).toBe(503);
     expect(await errorOf(response)).toBe("export_too_large");
+  }, 60_000);
+
+  it("ends the worker and frees its place at once when the client goes away during the packing", async () => {
+    const nodes = Array.from({ length: 20_000 }, (_, i) => ({
+      id: `n${i}`,
+      type: "rect",
+      text: "x".repeat(500),
+    }));
+    const big = nodesState(nodes);
+    let calls = 0;
+    // One place, as by default.
+    const { get } = setup(async () =>
+      ++calls === 1 ? { ...stored(), pages: [{ name: "P", state: big }] } : stored(),
+    );
+    const abort = new AbortController();
+    const first = get("", abort.signal);
+    await vi.waitFor(() => expect(liveWorkers()).toBe(1), { interval: 1 });
+    abort.abort("Client connection prematurely closed.");
+    const response = await first;
+    expect(liveWorkers()).toBe(0);
+    expect(await errorOf(response)).toBe("cancelled");
+    // The next export is let in straight away.
+    const next = await get();
+    expect(next.status).toBe(200);
+    await next.arrayBuffer();
   }, 60_000);
 });

@@ -21,6 +21,10 @@ function queryId(value: string): string {
   return result.data;
 }
 
+// What a request the client gave up on ends with (nobody reads it); not an
+// error worth logging.
+const cancelled = () => new HttpError(400, "cancelled", "the request was cancelled");
+
 export function registerProjectRoutes(
   app: Hono<Env>,
   { store, notifier, workers = DEFAULT_WORKERS }: RouteDeps & { workers?: WorkerConfig },
@@ -72,8 +76,10 @@ export function registerProjectRoutes(
   // main thread and within bounds (a broken one is a plain 400, one that
   // unpacks too big a 413); then the import runs in one transaction and the
   // response streams its progress as NDJSON lines, ending with the project
-  // or an error. Closing the request cancels and rolls back. Only so many
-  // imports and exports run at once per process; the next one gets a 429.
+  // or an error. Closing the request cancels: while the file is read or
+  // unpacked, the worker is ended and the place freed at once; during the
+  // import, it rolls back. Only so many imports and exports run at once per
+  // process; the next one gets a 429.
   app.post(
     "/api/projects/import",
     bodyLimit({
@@ -84,6 +90,7 @@ export function registerProjectRoutes(
     }),
     async (c) => {
       const user = c.get("user");
+      const signal = c.req.raw.signal;
       const release = claimWorker();
       if (!release) {
         throw new HttpError(
@@ -96,11 +103,11 @@ export function registerProjectRoutes(
       try {
         const file = await unpackProjectFile(new Uint8Array(await c.req.arrayBuffer()), {
           heapMb: workers.heapMb,
+          signal,
         });
         const name = parseInput(nameBodySchema, {
           name: c.req.query("name") ?? file.manifest.project.name,
         }).name;
-        const signal = c.req.raw.signal;
         c.header("content-type", "application/x-ndjson; charset=utf-8");
         c.header("cache-control", "no-store");
         streaming = true;
@@ -138,6 +145,10 @@ export function registerProjectRoutes(
             release();
           }
         });
+      } catch (error) {
+        // Gone while the file was sent or unpacked: nothing was created.
+        if (signal.aborted) throw cancelled();
+        throw error;
       } finally {
         if (!streaming) release();
       }
@@ -153,12 +164,14 @@ export function registerProjectRoutes(
   // The .scribble file. ?page=<id> exports one page; ?icons=0 / ?styles=0
   // leave the icons / project styles out. The file is built off the main
   // thread, within bounds (past them a 503); only so many imports and
-  // exports run at once per process, the next one gets a 429.
+  // exports run at once per process, the next one gets a 429. Closing the
+  // request ends the worker and frees the place at once.
   app.get("/api/projects/:pid/export", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "project:export");
     const page = c.req.query("page");
     const pageId = page === undefined ? undefined : queryId(page);
+    const signal = c.req.raw.signal;
     const release = claimWorker();
     if (!release) {
       throw new HttpError(
@@ -177,7 +190,7 @@ export function registerProjectRoutes(
         throw notFound(page === undefined ? "project" : "page");
       }
       const name = projectFileName(data.name);
-      const file = await packProjectFile(data, { heapMb: workers.heapMb }).catch(
+      const file = await packProjectFile(data, { heapMb: workers.heapMb, signal }).catch(
         (error: unknown) => {
           if (!(error instanceof WorkerLimitError)) throw error;
           throw new HttpError(
@@ -192,6 +205,9 @@ export function registerProjectRoutes(
         "content-disposition": `attachment; filename="project.scribble"; filename*=UTF-8''${encodeURIComponent(name)}`,
         "cache-control": "no-store",
       });
+    } catch (error) {
+      if (signal.aborted) throw cancelled();
+      throw error;
     } finally {
       release();
     }
