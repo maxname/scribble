@@ -15,6 +15,7 @@ import {
   writeNodeFields,
 } from "./doc";
 import { SIDES } from "./geometry";
+import { LineCrossings } from "./jumps";
 import { deriveScene } from "./scene";
 import { randomScene } from "./testing";
 
@@ -35,13 +36,16 @@ describe("deriveScene", () => {
           write(doc, node);
         }
       });
-      // As the editor does: one scene per transaction, read where it changed.
+      // As the editor does: one scene per transaction, read where it changed,
+      // crossings tested again only where paths changed.
       const reader = new NodeReader(doc);
-      let scene = deriveScene(reader.read());
+      const crossings = new LineCrossings();
+      let scene = deriveScene(reader.read(), crossings);
       let scenes = 0;
+      let crossed = 0;
       const stop = observeNodes(doc, (transaction) => {
         reader.forget(transaction);
-        scene = deriveScene(reader.read());
+        scene = deriveScene(reader.read(), crossings);
         scenes++;
       });
       const remote = new Y.Doc();
@@ -55,7 +59,7 @@ describe("deriveScene", () => {
         const frames = shapes.filter((node) => node.type === "frame");
         const shape = pick(shapes);
         const line = lines.length > 0 ? pick(lines) : undefined;
-        switch (Math.floor(next() * 12)) {
+        switch (Math.floor(next() * 13)) {
           case 0:
           case 1:
             updateNode(doc, shape.id, { x: shape.x + (next() < 0.5 ? 16 : -32), y: at() });
@@ -116,12 +120,25 @@ describe("deriveScene", () => {
             Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
             break;
           }
+          case 11:
+            // A line to the front or the back: crossings change sides.
+            if (line) {
+              const rest = nodes.map((node) => node.id).filter((id) => id !== line.id);
+              setOrder(doc, next() < 0.5 ? [...rest, line.id] : [line.id, ...rest]);
+            }
+            break;
           default:
-            undo.undo();
+            if (next() < 0.25) undo.redo();
+            else undo.undo();
         }
-        expect(scene).toEqual(deriveScene(structuredClone(readNodes(doc))));
+        const fresh = deriveScene(structuredClone(readNodes(doc)));
+        expect(scene).toEqual(fresh);
+        // In the same order too.
+        expect([...scene.gaps]).toEqual([...fresh.gaps]);
+        crossed += scene.gaps.size;
       }
       expect(scenes).toBeGreaterThan(40);
+      expect(crossed).toBeGreaterThan(50);
       stop();
     }
   });
