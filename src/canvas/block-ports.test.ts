@@ -34,6 +34,15 @@ describe("block ports", () => {
     });
   });
 
+  it("measures to the side itself, not to its line drawn on past the corners", () => {
+    // In line with the left side, far below the block: no side is near.
+    const far = nearestSide({ x: 0, y: 0, width: 200, height: 100 }, { x: 0.5, y: 300 });
+    expect(far.distance).toBeGreaterThan(100);
+    // Just off a corner: near, at the end of a side.
+    const corner = nearestSide({ x: 0, y: 0, width: 200, height: 100 }, { x: 203, y: -4 });
+    expect(corner.distance).toBe(5);
+  });
+
   it("puts a line end on its port, not on the side's slot", () => {
     const block = (id: string, x: number): StyledNode => ({
       id,
