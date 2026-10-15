@@ -54,19 +54,26 @@ function agentLimitMessage(code: string, details: Record<string, unknown>): stri
       return `Слишком много вопросов агенту${limit ? `: не больше ${limit} в минуту` : ""}. Спросите снова через ${wait ? `${wait} с` : "минуту"}.`;
     case "agent_busy":
       return `Агент уже отвечает вам${limit ? `: не больше ${limit} ${plural(limit, ["ответа", "ответов", "ответов"])} сразу` : ""}. Дождитесь ответа или остановите его.`;
-    case "agent_budget_exhausted": {
-      const when =
-        wait === undefined
-          ? "завтра"
-          : wait >= 3600
-            ? `через ${Math.ceil(wait / 3600)} ч`
-            : `через ${Math.max(1, Math.ceil(wait / 60))} мин`;
-      return `Агент израсходовал дневной лимит этого проекта. Он обновится ${when}.`;
-    }
+    case "agent_budget_exhausted":
+      return `Агент израсходовал дневной лимит этого проекта. Он обновится ${renewal(wait)}.`;
+    case "agent_user_budget_exhausted":
+      return `Вы израсходовали свой дневной лимит агента во всех проектах. Он обновится ${renewal(wait)}.`;
+    case "agent_total_budget_exhausted":
+      return `Агент израсходовал общий дневной лимит — на сегодня он закончился у всех. Лимит обновится ${renewal(wait)}.`;
+    case "agent_request_too_large":
+      return "Вопрос с файлами и картинками больше, чем агенту можно потратить за день. Уберите часть вложений или начните новый диалог.";
     default:
       return undefined;
   }
 }
+
+// When a day's budget renews (UTC midnight), from the seconds left.
+const renewal = (wait: number | undefined) =>
+  wait === undefined
+    ? "завтра"
+    : wait >= 3600
+      ? `через ${Math.ceil(wait / 3600)} ч`
+      : `через ${Math.max(1, Math.ceil(wait / 60))} мин`;
 
 // The projects a user may own (MAX_PROJECTS_PER_USER on the server).
 function projectLimitMessage(details: Record<string, unknown>): string {

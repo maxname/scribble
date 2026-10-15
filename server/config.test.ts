@@ -44,7 +44,13 @@ describe("loadConfig", () => {
       apiKey: "sk-o",
       model: "gpt-5",
       baseUrl: "https://api.openai.com/v1",
-      limits: { perMinute: 10, maxConcurrent: 2, dailyTokens: 2_000_000 },
+      limits: {
+        perMinute: 10,
+        maxConcurrent: 2,
+        dailyTokensPerProject: 2_000_000,
+        dailyTokensPerUser: 2_000_000,
+        dailyTokensTotal: 20_000_000,
+      },
     });
     expect(loadConfig({ OPENAI_API_KEY: "sk-o", ANTHROPIC_API_KEY: "sk-a" }).agent).toMatchObject({
       provider: "anthropic",
@@ -78,11 +84,15 @@ describe("loadConfig", () => {
       AGENT_RATE_PER_MINUTE: "30",
       AGENT_MAX_CONCURRENT: " 1 ",
       AGENT_DAILY_TOKENS_PER_PROJECT: "0",
+      AGENT_DAILY_TOKENS_PER_USER: "500000",
+      AGENT_DAILY_TOKENS_TOTAL: " 0 ",
     };
     expect(loadConfig(env).agent?.limits).toEqual({
       perMinute: 30,
       maxConcurrent: 1,
-      dailyTokens: 0,
+      dailyTokensPerProject: 0,
+      dailyTokensPerUser: 500_000,
+      dailyTokensTotal: 0,
     });
     expect(loadConfig({ ...env, AGENT_RATE_PER_MINUTE: "" }).agent?.limits.perMinute).toBe(10);
     for (const bad of ["-1", "1.5", "ten"]) {
@@ -92,15 +102,24 @@ describe("loadConfig", () => {
     }
   });
 
-  it("refuses a daily budget too small for a single answer", () => {
+  it("refuses a daily budget too small for a few questions", () => {
     const env = { ANTHROPIC_API_KEY: "sk-a" };
-    // Each question reserves up to 12000 tokens for its answer plus its input.
-    expect(() => loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_PROJECT: "10000" })).toThrow(
-      /AGENT_DAILY_TOKENS_PER_PROJECT must be 0 \(no limit\) or at least 24000/,
-    );
+    // Each question reserves a token per byte of its input (the instructions
+    // alone are ~12 KB) plus up to 12000 tokens for its answer.
+    for (const name of [
+      "AGENT_DAILY_TOKENS_PER_PROJECT",
+      "AGENT_DAILY_TOKENS_PER_USER",
+      "AGENT_DAILY_TOKENS_TOTAL",
+    ]) {
+      expect(() => loadConfig({ ...env, [name]: "24000" })).toThrow(
+        new RegExp(`${name} must be 0 \\(no limit\\) or at least 100000`),
+      );
+      expect(() => loadConfig({ ...env, [name]: "-5" })).toThrow(name);
+    }
     expect(
-      loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_PROJECT: "24000" }).agent?.limits.dailyTokens,
-    ).toBe(24_000);
+      loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_USER: "100000" }).agent?.limits
+        .dailyTokensPerUser,
+    ).toBe(100_000);
   });
 
   it("reads the API listener and CORS origins from the environment", () => {

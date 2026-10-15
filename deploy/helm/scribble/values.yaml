@@ -46,7 +46,7 @@ server:
     # asked to try again in a minute.
     maxConcurrent: 1
   # Projects a user may own (created or imported; 0 = no limit): bounds what
-  # one account stores, and the agent's daily budgets, which are per project.
+  # one account stores (the agent's daily budgets are per user as well).
   maxProjectsPerUser: 1000
   # Extra environment variables (name/value pairs or valueFrom).
   extraEnv: []
@@ -75,11 +75,16 @@ agent:
     ratePerMinute: 10
     # Answers streaming at once per user.
     maxConcurrent: 2
-    # Input + output tokens per project a day (UTC): a token budget, not
-    # money (set a spending limit at the vendor for the bill). Each question
-    # reserves its input and up to 12000 answer tokens before it is sent, so
-    # 0 or at least 24000.
+    # Input + output tokens a day (UTC) per project, per user (over all
+    # their projects) and in total (everyone: the vendor key) — token
+    # budgets, not money (set a spending limit at the vendor for the bill).
+    # Each question reserves an upper bound on what it may use (a token per
+    # byte of its text, its pictures by size, up to 12000 answer tokens) of
+    # all three before it is sent, and keeps it when what it used is
+    # unknown; so each is 0 or at least 100000.
     dailyTokensPerProject: 2000000
+    dailyTokensPerUser: 2000000
+    dailyTokensTotal: 20000000
 
 web:
   replicaCount: 1

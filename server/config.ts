@@ -27,7 +27,8 @@ export interface AgentConfig {
   model: string;
   // The API's address: the vendor's by default, or a gateway speaking its protocol.
   baseUrl: string;
-  // What it may cost: requests per user, tokens per project (agent/limits.ts).
+  // What it may cost: requests per user, tokens a day per project, per user
+  // and in total (agent/limits.ts).
   limits: AgentLimits;
 }
 
@@ -93,8 +94,9 @@ function parseList(value: string | undefined, fallback: string[]): string[] {
 // AGENT_PROVIDER picks the vendor (anthropic | openai | none); unset, the
 // first one with a key wins. AGENT_MODEL and ANTHROPIC_BASE_URL /
 // OPENAI_BASE_URL override the vendor's defaults. AGENT_RATE_PER_MINUTE,
-// AGENT_MAX_CONCURRENT (per user) and AGENT_DAILY_TOKENS_PER_PROJECT (a
-// token budget, not money) bound what it costs (0: no limit).
+// AGENT_MAX_CONCURRENT (per user) and the daily token budgets (not money)
+// AGENT_DAILY_TOKENS_PER_PROJECT, AGENT_DAILY_TOKENS_PER_USER and
+// AGENT_DAILY_TOKENS_TOTAL bound what it costs (0: no limit).
 function loadAgent(env: Env): AgentConfig | null {
   const keys: Record<AgentProvider, string | undefined> = {
     anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
@@ -134,22 +136,37 @@ function loadAgent(env: Env): AgentConfig | null {
         DEFAULT_AGENT_LIMITS.maxConcurrent,
         "AGENT_MAX_CONCURRENT",
       ),
-      dailyTokens: parseDailyTokens(env.AGENT_DAILY_TOKENS_PER_PROJECT),
+      dailyTokensPerProject: parseDailyTokens(
+        env.AGENT_DAILY_TOKENS_PER_PROJECT,
+        DEFAULT_AGENT_LIMITS.dailyTokensPerProject,
+        "AGENT_DAILY_TOKENS_PER_PROJECT",
+      ),
+      dailyTokensPerUser: parseDailyTokens(
+        env.AGENT_DAILY_TOKENS_PER_USER,
+        DEFAULT_AGENT_LIMITS.dailyTokensPerUser,
+        "AGENT_DAILY_TOKENS_PER_USER",
+      ),
+      dailyTokensTotal: parseDailyTokens(
+        env.AGENT_DAILY_TOKENS_TOTAL,
+        DEFAULT_AGENT_LIMITS.dailyTokensTotal,
+        "AGENT_DAILY_TOKENS_TOTAL",
+      ),
     },
   };
 }
 
-// The project's day of tokens holds at least one question: each reserves its
-// input and the answer's cap before it is sent (agent/limits.ts), so a
-// smaller budget would turn every question away.
-export const MIN_DAILY_TOKENS = 2 * MAX_OUTPUT_TOKENS;
+// A day's budget holds at least a few questions: each reserves an upper
+// bound on what it may use — its input in UTF-8 bytes (the instructions
+// alone are ~12 KB), its pictures, and the answer's cap — before it is sent
+// (agent/cost.ts, agent/limits.ts), so a smaller budget would turn every
+// question away.
+export const MIN_DAILY_TOKENS = 100_000;
 
-function parseDailyTokens(value: string | undefined): number {
-  const name = "AGENT_DAILY_TOKENS_PER_PROJECT";
-  const tokens = parseCount(value, DEFAULT_AGENT_LIMITS.dailyTokens, name);
+function parseDailyTokens(value: string | undefined, fallback: number, name: string): number {
+  const tokens = parseCount(value, fallback, name);
   if (tokens > 0 && tokens < MIN_DAILY_TOKENS) {
     throw new Error(
-      `${name} must be 0 (no limit) or at least ${MIN_DAILY_TOKENS}: each question reserves up to ${MAX_OUTPUT_TOKENS} tokens for the answer plus its input, got "${value}"`,
+      `${name} must be 0 (no limit) or at least ${MIN_DAILY_TOKENS}: each question reserves an upper bound on its input (a token per byte) plus up to ${MAX_OUTPUT_TOKENS} tokens for the answer, got "${value}"`,
     );
   }
   return tokens;

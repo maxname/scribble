@@ -103,6 +103,8 @@ spec:
             - { name: AGENT_RATE_PER_MINUTE, value: {{ .ratePerMinute | int64 | quote }} }
             - { name: AGENT_MAX_CONCURRENT, value: {{ .maxConcurrent | int64 | quote }} }
             - { name: AGENT_DAILY_TOKENS_PER_PROJECT, value: {{ .dailyTokensPerProject | int64 | quote }} }
+            - { name: AGENT_DAILY_TOKENS_PER_USER, value: {{ .dailyTokensPerUser | int64 | quote }} }
+            - { name: AGENT_DAILY_TOKENS_TOTAL, value: {{ .dailyTokensTotal | int64 | quote }} }
             {{- end }}
             - name: {{ ternary "ANTHROPIC_API_KEY" "OPENAI_API_KEY" (eq .provider "anthropic") }}
               valueFrom:

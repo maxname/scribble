@@ -180,6 +180,10 @@ export const MAX_AGENT_ATTACHED = 300_000;
 export const AGENT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 export const MAX_AGENT_IMAGE = 2_000_000;
 export const MAX_AGENT_IMAGES = 6;
+// The long side a picture is scaled down to (what the models read at full
+// detail); the server refuses bigger ones, so what a picture may cost is
+// bounded by its size (server/agent/cost.ts).
+export const MAX_AGENT_IMAGE_SIDE = 1568;
 
 const attachmentName = z.string().trim().min(1).max(200);
 const textAttachment = z.object({

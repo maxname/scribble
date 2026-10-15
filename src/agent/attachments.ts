@@ -3,6 +3,7 @@ import {
   type AgentAttachment,
   MAX_AGENT_ATTACHMENT,
   MAX_AGENT_IMAGE,
+  MAX_AGENT_IMAGE_SIDE,
 } from "@shared/schemas";
 import { parseDrawio } from "@/diagram/drawio";
 import type { Diagram } from "@/diagram/model";
@@ -12,7 +13,7 @@ import type { Diagram } from "@/diagram/model";
 // PlantUML…), draw.io diagrams as a short list of their blocks, containers
 // and connections (the XML would be mostly styles and coordinates).
 // Pictures go as images, scaled down to MAX_IMAGE_SIDE (what the models read
-// best) and kept small.
+// best; the server refuses bigger ones) and kept small.
 
 // Bigger files are not read at all.
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -114,7 +115,7 @@ export function drawioText(source: string): string | null {
   ].join("\n");
 }
 
-export const MAX_IMAGE_SIDE = 1568;
+export const MAX_IMAGE_SIDE = MAX_AGENT_IMAGE_SIDE;
 // Pictures bigger than this (bytes) are re-encoded.
 const IMAGE_TARGET = 1_400_000;
 const MAX_IMAGE_FILE = 25 * 1024 * 1024;
@@ -149,7 +150,7 @@ async function readImage(file: File): Promise<AttachResult> {
   }
   const size = fitImage(bitmap.width, bitmap.height);
   let blob: Blob = file;
-  if (size.width !== bitmap.width || file.size > IMAGE_TARGET) {
+  if (size.width !== bitmap.width || size.height !== bitmap.height || file.size > IMAGE_TARGET) {
     // Diagrams stay sharp as PNG; photos and big screenshots become JPEG.
     const canvas = document.createElement("canvas");
     canvas.width = size.width;
