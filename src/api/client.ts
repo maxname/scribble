@@ -297,7 +297,9 @@ export function createApiClient({
     ) => request<T>("POST", path, body, { onLine, signal }),
     delete: (path: string) => request<void>("DELETE", path),
     // A binary response (images).
-    getBlob: (path: string) => request<Blob>("GET", path, undefined, { blob: true }),
+    // `signal` cancels it (the server stops what it was building).
+    getBlob: (path: string, signal?: AbortSignal) =>
+      request<Blob>("GET", path, undefined, { blob: true, signal }),
     // A file as the raw request body.
     upload: <T>(path: string, file: Blob) => request<T>("POST", path, undefined, { file }),
   };

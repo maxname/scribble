@@ -156,7 +156,8 @@ export function ExportDialog({
     onOpenChange(next);
   };
 
-  // «Остановить»: the pictures stop at once (buildPngArchive rejects), the
+  // «Остановить»: the pictures stop at once (buildPngArchive rejects), a
+  // project file's request is cancelled (the server ends its worker), the
   // dialog is as before, nothing is downloaded and a file being written is
   // removed.
   const stop = () => abort.current?.abort();
@@ -214,7 +215,8 @@ export function ExportDialog({
         if (!icons) params.set("icons", "0");
         if (!styles) params.set("styles", "0");
         const query = params.size > 0 ? `?${params}` : "";
-        const blob = await api.getBlob(`/projects/${project.id}/export${query}`);
+        // Stopped or closed: the request goes, and the server ends its worker.
+        const blob = await api.getBlob(`/projects/${project.id}/export${query}`, controller.signal);
         download(blob, fileName);
       } else {
         saved = await savePictures(controller.signal);
@@ -409,7 +411,7 @@ export function ExportDialog({
               </>
             )}
           </span>
-          {running === "png" ? (
+          {running ? (
             <Button variant="outline" onClick={stop}>
               Остановить
             </Button>

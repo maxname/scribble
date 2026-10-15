@@ -342,3 +342,34 @@ test("an archive too big for memory is refused before anything is drawn, unless 
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Экспортировать" })).toBeEnabled();
 });
+
+test("«Остановить» cancels a project file export on its way", async ({ page, createProject }) => {
+  const project = await createProject();
+  await openPage(page, project.id, project.pageId);
+  // The file request is held, as a big export would be; its summary is not.
+  const isExport = (url: URL) => url.pathname.endsWith(`/projects/${project.id}/export`);
+  let held = false;
+  await page.route(isExport, async () => {
+    held = true;
+    await new Promise(() => {});
+  });
+  const cancelled = page.waitForEvent("requestfailed", (request) =>
+    isExport(new URL(request.url())),
+  );
+  let downloaded = false;
+  page.on("download", () => {
+    downloaded = true;
+  });
+
+  await page.getByRole("button", { name: "Действия с проектом" }).click();
+  await page.getByRole("menuitem", { name: "Экспортировать проект…" }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Экспорт «" });
+  await dialog.getByRole("button", { name: "Экспортировать", exact: true }).click();
+  await expect.poll(() => held).toBe(true);
+  await dialog.getByRole("button", { name: "Остановить" }).click();
+
+  await cancelled;
+  await expect(dialog.getByRole("button", { name: "Экспортировать", exact: true })).toBeEnabled();
+  expect(downloaded).toBe(false);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
