@@ -103,7 +103,10 @@ async function server({
 function client(url: string, { startOver }: { startOver: boolean }) {
   const refusals: CollabRefusal[] = [];
   let current: { doc: Y.Doc; synced: boolean; close: () => void } | null = null;
+  // How many times the page was opened (a refusal opens it anew a task later).
+  let opens = 0;
   const open = () => {
+    opens++;
     const doc = new Y.Doc();
     const socket = new HocuspocusProviderWebsocket({ url, delay: 50, minDelay: 50 });
     const opened = { doc, synced: false, close: () => {} };
@@ -140,6 +143,7 @@ function client(url: string, { startOver }: { startOver: boolean }) {
   cleanup.push(() => current?.close());
   return {
     refusals,
+    opens: () => opens,
     synced: () => current?.synced === true,
     nodes: () => (current as { doc: Y.Doc }).doc.getMap("nodes"),
   };
@@ -156,8 +160,12 @@ describe("collab size limits with the real provider", () => {
     page.nodes().set("big", "x".repeat(LIMIT + 1));
     await waitFor(() => page.refusals.length > 0, "the refusal");
     expect(page.refusals).toEqual(["update"]);
-    // The page opened anew: the server's copy, without the refused change.
-    await waitFor(() => page.synced() && page.nodes().has("small"), "the page anew");
+    // The page opened anew: the server's copy, without the refused change
+    // (until then the refused copy is still the current one, synced).
+    await waitFor(
+      () => page.opens() > 1 && page.synced() && page.nodes().has("small"),
+      "the page anew",
+    );
     expect(page.nodes().has("big")).toBe(false);
 
     page.nodes().set("after", 1);
@@ -189,7 +197,7 @@ describe("collab size limits with the real provider", () => {
     await waitFor(() => page.refusals.length > 0, "the refusal");
     expect(collabRefusal(MESSAGE_TOO_BIG)).toBe("update");
     expect(page.refusals).toEqual(["update"]);
-    await waitFor(page.synced, "the page anew");
+    await waitFor(() => page.opens() > 1 && page.synced(), "the page anew");
     expect(nodes().has("big")).toBe(false);
   });
 
@@ -205,7 +213,10 @@ describe("collab size limits with the real provider", () => {
     page.nodes().set("more", "m");
     await waitFor(() => page.refusals.length > 0, "the refusal");
     expect(page.refusals).toEqual(["document"]);
-    await waitFor(() => page.synced() && page.nodes().has("old"), "the page anew");
+    await waitFor(
+      () => page.opens() > 1 && page.synced() && page.nodes().has("old"),
+      "the page anew",
+    );
     expect(page.nodes().has("more")).toBe(false);
 
     page.nodes().delete("old");
