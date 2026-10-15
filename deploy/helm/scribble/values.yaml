@@ -45,6 +45,11 @@ server:
     # Imports and exports at once per server pod, together; the next one is
     # asked to try again in a minute.
     maxConcurrent: 1
+    # The most one export may read, in MB of stored page documents and
+    # icons, checked before it reads any (bigger ones are refused: export
+    # them by page or without icons). Its file, held until sent, is at most
+    # about as big; 256 fits `limits.memory` above with the heap. At least 1.
+    maxExportMb: 256
   # Projects a user may own (created or imported; 0 = no limit): bounds what
   # one account stores (the agent's daily budgets are per user as well).
   maxProjectsPerUser: 1000

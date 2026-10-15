@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { StoreError } from "../db/errors.ts";
 import { buildProjectFile } from "../export.ts";
-import type { WorkerConfig } from "../worker.ts";
+import { DEFAULT_WORKERS, liveWorkers, type WorkerConfig } from "../worker.ts";
 import { createApp } from "./app.ts";
 import type { ApiStore } from "./store.ts";
 
@@ -28,11 +28,12 @@ function setup(importProject: ApiStore["importProject"], workers?: WorkerConfig)
     corsOrigins: [],
     ...(workers && { workers }),
   });
-  return (body: Uint8Array = FILE) =>
+  return (body: Uint8Array = FILE, signal?: AbortSignal) =>
     app.request("/api/projects/import", {
       method: "POST",
       headers: { Authorization: "Bearer good", "Content-Type": "application/zip" },
       body: body as Uint8Array<ArrayBuffer>,
+      ...(signal && { signal }),
     });
 }
 
@@ -101,7 +102,7 @@ describe("POST /api/projects/import", () => {
       await held;
       return RESULT;
     });
-    const post = setup(importProject, { heapMb: 256, maxConcurrent: 2 });
+    const post = setup(importProject, { ...DEFAULT_WORKERS, maxConcurrent: 2 });
     const first = await post();
     const second = await post();
     expect([first.status, second.status]).toEqual([200, 200]);
@@ -154,11 +155,43 @@ describe("POST /api/projects/import", () => {
       presets: [],
       colors: [],
     });
-    const post = setup(async () => RESULT, { heapMb: 16, maxConcurrent: 1 });
+    const post = setup(async () => RESULT, { ...DEFAULT_WORKERS, heapMb: 16 });
     const response = await post(big);
     expect(response.status).toBe(413);
     expect(await errorOf(response)).toBe("unpacked_too_large");
     // Its place is free again.
     expect((await post(FILE)).status).toBe(200);
+  }, 60_000);
+
+  it("ends the worker and frees its place at once when the client goes away during the unpacking", async () => {
+    const big = buildProjectFile({
+      name: "Q4",
+      pages: [
+        {
+          name: "P",
+          nodes: Array.from({ length: 20_000 }, (_, i) => ({ id: `n${i}`, text: "x".repeat(500) })),
+        },
+      ],
+      assets: [],
+      presets: [],
+      colors: [],
+    });
+    const importProject = vi.fn(async () => RESULT);
+    // One place, as by default.
+    const post = setup(importProject);
+    const abort = new AbortController();
+    const first = post(big, abort.signal);
+    await vi.waitFor(() => expect(liveWorkers()).toBe(1), { interval: 1 });
+    abort.abort("Client connection prematurely closed.");
+    const response = await first;
+    // The worker is gone by the time the request ends; nothing was imported.
+    expect(liveWorkers()).toBe(0);
+    expect(await errorOf(response)).toBe("cancelled");
+    expect(importProject).not.toHaveBeenCalled();
+    // The next import is let in straight away.
+    const next = await post();
+    expect(next.status).toBe(200);
+    await next.text();
+    expect(importProject).toHaveBeenCalledTimes(1);
   }, 60_000);
 });

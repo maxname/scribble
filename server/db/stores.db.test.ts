@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthUser } from "../auth.ts";
@@ -16,8 +16,15 @@ import {
 } from "./agent.ts";
 import { createAsset, deleteAsset, getAssetFile, listAssets, MAX_ASSETS } from "./assets.ts";
 import { createColor, deleteColor, listColors } from "./colors.ts";
-import { createComponent, deleteComponent, listComponents, renameComponent } from "./components.ts";
+import {
+  createComponent,
+  deleteComponent,
+  listComponents,
+  MAX_COMPONENTS,
+  renameComponent,
+} from "./components.ts";
 import { StoreError } from "./errors.ts";
+import { planExport, readAssets, readPageDocument } from "./export.ts";
 import { ImportCancelled, importProject } from "./import.ts";
 import { changeMember, getProjectRole, listMembers } from "./members.ts";
 import {
@@ -375,6 +382,45 @@ describe("components", () => {
     expect((await listComponents(pool, project.id)).map((c) => c.name)).toEqual(["Button"]);
     expect(await renameComponent(pool, project.id, card.id, "Again")).toBeNull();
   });
+
+  it("caps the components a project has, deleted ones included, also when created at once", async () => {
+    const owner = await newUser();
+    const { project } = await newProject(owner);
+    // Three places left, one of them taken by a deleted component.
+    await pool.query(
+      `insert into components (project_id, name, created_by)
+       select $1, 'C' || n, $2 from generate_series(1, $3) n`,
+      [project.id, owner.id, MAX_COMPONENTS - 3],
+    );
+    const gone = await createComponent(pool, project.id, "Gone", owner.id);
+    await deleteComponent(pool, project.id, gone.id);
+    // Ten creates at once for the last two places.
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, i) =>
+        createComponent(pool, project.id, `Late ${i}`, owner.id),
+      ),
+    );
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect(result.reason).toMatchObject({
+          code: "component_limit",
+          details: { limit: MAX_COMPONENTS },
+        });
+      }
+    }
+    const { rows } = await pool.query<{ n: number }>(
+      "select count(*)::int as n from components where project_id = $1",
+      [project.id],
+    );
+    expect(rows[0]?.n).toBe(MAX_COMPONENTS);
+    expect(await listComponents(pool, project.id)).toHaveLength(MAX_COMPONENTS - 1);
+    // Another project has its own places; one that does not exist is not found.
+    expect(
+      (await createComponent(pool, (await newProject(owner)).project.id, "A", owner.id)).name,
+    ).toBe("A");
+    await expectStoreError(createComponent(pool, randomUUID(), "X", owner.id), "not_found");
+  });
 });
 
 describe("document access", () => {
@@ -558,6 +604,69 @@ describe("project import", () => {
     ).rejects.toBeInstanceOf(ImportCancelled);
     const { rows } = await pool.query("select 1 from projects where created_by = $1", [owner.id]);
     expect(rows).toEqual([]);
+  });
+});
+
+describe("project export", () => {
+  it("plans with the stored sizes, reads big documents in slices from one snapshot", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const empty = await createPage(pool, project.id, "Empty", owner.id);
+    const docs = createDocumentStore(pool);
+    const name = formatDocumentName("page", firstPage.id);
+    const state = new Uint8Array(randomBytes(10_000));
+    await docs.store(name, state);
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const asset = await createAsset(pool, project.id, "a.svg", "image/svg+xml", svg, owner.id);
+
+    expect(await planExport(pool, project.id, { icons: true, styles: true })).toEqual({
+      name: "Board",
+      pages: [
+        { id: firstPage.id, name: firstPage.name, bytes: 10_000 },
+        { id: empty.id, name: "Empty", bytes: 0 },
+      ],
+      assets: [{ id: asset.id, name: "a.svg", mime: "image/svg+xml", bytes: svg.length }],
+      presets: [],
+      colors: [],
+    });
+    expect(
+      await planExport(pool, project.id, { pageId: empty.id, icons: false, styles: false }),
+    ).toMatchObject({ pages: [{ id: empty.id, bytes: 0 }], assets: [] });
+    expect(
+      await planExport(pool, project.id, { pageId: randomUUID(), icons: true, styles: true }),
+    ).toBeNull();
+
+    // 4 KB at a time; the page is stored again once the first slice is read.
+    const slices: Uint8Array[] = [];
+    await readPageDocument(
+      pool,
+      firstPage.id,
+      async (slice, size) => {
+        expect(size).toBe(10_000);
+        slices.push(slice.slice());
+        if (slices.length === 1) await docs.store(name, new Uint8Array(20_000).fill(7));
+      },
+      4096,
+    );
+    expect(slices.map((slice) => slice.length)).toEqual([4096, 4096, 1808]);
+    expect(Buffer.concat(slices).equals(state)).toBe(true);
+    // Small enough: whole, at once.
+    const whole: Uint8Array[] = [];
+    await readPageDocument(pool, firstPage.id, async (slice) => {
+      whole.push(slice);
+    });
+    expect(whole.map((slice) => slice.length)).toEqual([20_000]);
+    // No document: nothing.
+    const none = vi.fn();
+    await readPageDocument(pool, empty.id, none);
+    expect(none).not.toHaveBeenCalled();
+
+    const read = await readAssets(pool, project.id, [asset.id, randomUUID()]);
+    expect([...read.keys()]).toEqual([asset.id]);
+    expect(Buffer.from(read.get(asset.id) as Uint8Array).equals(svg)).toBe(true);
+    // Another project's icons are not read.
+    const other = (await newProject(owner)).project;
+    expect((await readAssets(pool, other.id, [asset.id])).size).toBe(0);
   });
 });
 

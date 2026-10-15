@@ -17,6 +17,9 @@ const CODE_MESSAGES: Record<string, string> = {
   color_limit: "Достигнут лимит цветов в проекте.",
   bad_file: "Файл повреждён или создан в несовместимой версии scribble.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
+  // Deleted components count: they are kept so their instances still work.
+  component_limit:
+    "В проекте уже 500 компонентов, считая удалённые (их хранят, чтобы экземпляры не сломались) — больше создать нельзя.",
   too_large: "Файл больше 512 КБ.",
   // The server's default cap on request bodies (server/api/app.ts).
   body_too_large: "Слишком большой запрос: сервер принимает не больше 1 МБ.",
@@ -75,6 +78,16 @@ const renewal = (wait: number | undefined) =>
       ? `через ${Math.ceil(wait / 3600)} ч`
       : `через ${Math.max(1, Math.ceil(wait / 60))} мин`;
 
+// What one export may read (MAX_EXPORT_MB on the server; `details`: the
+// limit and what the export would read, in bytes).
+function exportLimitMessage(details: Record<string, unknown>): string {
+  const mb = (value: unknown) =>
+    typeof value === "number" && value > 0 ? Math.ceil(value / 1024 / 1024) : 0;
+  const [bytes, limit] = [mb(details.bytes), mb(details.limit)];
+  const sizes = bytes && limit ? `: ${bytes} МБ страниц и иконок при пределе ${limit} МБ` : "";
+  return `Проект слишком большой, чтобы выгрузить его одним файлом${sizes}. Экспортируйте его по страницам или без иконок.`;
+}
+
 // The projects a user may own (MAX_PROJECTS_PER_USER on the server).
 function projectLimitMessage(details: Record<string, unknown>): string {
   const limit = typeof details.limit === "number" && details.limit > 0 ? details.limit : 0;
@@ -101,6 +114,9 @@ export function localizeApiError(
   if (code === "body_too_large" && typeof details.limit === "number") {
     const megabytes = Math.round((details.limit / 1024 / 1024) * 10) / 10;
     return `Слишком большой запрос: сервер принимает не больше ${megabytes} МБ.`;
+  }
+  if (code === "export_limit") {
+    return exportLimitMessage(details);
   }
   if (code === "not_found") {
     return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";

@@ -15,7 +15,7 @@ describe("loadConfig", () => {
         corsOrigins: ["http://localhost:5173", "http://127.0.0.1:5173"],
       },
       agent: null,
-      workers: { heapMb: 256, maxConcurrent: 1 },
+      workers: { heapMb: 256, maxConcurrent: 1, maxExportMb: 256 },
       maxProjectsPerUser: 1000,
     });
   });
@@ -28,14 +28,20 @@ describe("loadConfig", () => {
 
   it("sizes the project file workers as the administrator says", () => {
     expect(
-      loadConfig({ WORKER_HEAP_MB: "384", MAX_CONCURRENT_PROJECT_FILES: " 2 " }).workers,
-    ).toEqual({ heapMb: 384, maxConcurrent: 2 });
+      loadConfig({
+        WORKER_HEAP_MB: "384",
+        MAX_CONCURRENT_PROJECT_FILES: " 2 ",
+        MAX_EXPORT_MB: "512",
+      }).workers,
+    ).toEqual({ heapMb: 384, maxConcurrent: 2, maxExportMb: 512 });
     // Far smaller heaps may abort the whole process; at least one at a time.
     expect(() => loadConfig({ WORKER_HEAP_MB: "64" })).toThrow(/WORKER_HEAP_MB/);
     expect(() => loadConfig({ WORKER_HEAP_MB: "1.5" })).toThrow(/WORKER_HEAP_MB/);
     expect(() => loadConfig({ MAX_CONCURRENT_PROJECT_FILES: "0" })).toThrow(
       /MAX_CONCURRENT_PROJECT_FILES/,
     );
+    // An export reads something.
+    expect(() => loadConfig({ MAX_EXPORT_MB: "0" })).toThrow(/MAX_EXPORT_MB/);
   });
 
   it("turns the agent on with the first vendor that has a key", () => {

@@ -5,7 +5,7 @@ import { MAX_PROJECT_FILE_BYTES, projectFileName } from "../../../shared/project
 import { coverBodySchema, nameBodySchema, uuidSchema } from "../../../shared/schemas.ts";
 import { StoreError } from "../../db/errors.ts";
 import { ImportCancelled } from "../../db/import.ts";
-import { packProjectFile } from "../../export.ts";
+import { exportBytes, packProjectFile } from "../../export.ts";
 import { unpackProjectFile } from "../../import.ts";
 import { DEFAULT_WORKERS, slots, type WorkerConfig, WorkerLimitError } from "../../worker.ts";
 import { type Env, pathId, type RouteDeps, readBody, requireRole } from "../context.ts";
@@ -19,6 +19,60 @@ function queryId(value: string): string {
     throw notFound("page");
   }
   return result.data;
+}
+
+// What a request the client gave up on ends with (nobody reads it); not an
+// error worth logging.
+const cancelled = () => new HttpError(400, "cancelled", "the request was cancelled");
+
+const MB = 1024 * 1024;
+
+// How long a built export may take to be sent before it is dropped (a
+// client that stopped reading would hold its place for good): 256 MB at
+// under 1 MB/s.
+const EXPORT_SEND_TIMEOUT_MS = 5 * 60_000;
+
+// A built file as a response body, a piece at a time (each let go once
+// handed over), keeping the import/export place — `release`, called once —
+// until it is all sent, the client is gone (`signal`) or EXPORT_SEND_TIMEOUT_MS
+// passed: what the place bounds includes the files on their way out.
+function sendFile(
+  file: Uint8Array[],
+  signal: AbortSignal,
+  release: () => void,
+): ReadableStream<Uint8Array> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+    file.length = 0;
+    release();
+  };
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (signal.aborted) {
+        controller.error(new Error("the request was cancelled"));
+        stop();
+        return;
+      }
+      timer = setTimeout(() => {
+        controller.error(new Error("the export was not taken in time"));
+        stop();
+      }, EXPORT_SEND_TIMEOUT_MS);
+      timer.unref();
+      signal.addEventListener("abort", stop, { once: true });
+    },
+    pull(controller) {
+      const chunk = file.shift();
+      if (chunk) {
+        controller.enqueue(chunk);
+      } else {
+        controller.close();
+        stop();
+      }
+    },
+    cancel: stop,
+  });
 }
 
 export function registerProjectRoutes(
@@ -72,8 +126,10 @@ export function registerProjectRoutes(
   // main thread and within bounds (a broken one is a plain 400, one that
   // unpacks too big a 413); then the import runs in one transaction and the
   // response streams its progress as NDJSON lines, ending with the project
-  // or an error. Closing the request cancels and rolls back. Only so many
-  // imports and exports run at once per process; the next one gets a 429.
+  // or an error. Closing the request cancels: while the file is read or
+  // unpacked, the worker is ended and the place freed at once; during the
+  // import, it rolls back. Only so many imports and exports run at once per
+  // process; the next one gets a 429.
   app.post(
     "/api/projects/import",
     bodyLimit({
@@ -84,6 +140,7 @@ export function registerProjectRoutes(
     }),
     async (c) => {
       const user = c.get("user");
+      const signal = c.req.raw.signal;
       const release = claimWorker();
       if (!release) {
         throw new HttpError(
@@ -96,11 +153,11 @@ export function registerProjectRoutes(
       try {
         const file = await unpackProjectFile(new Uint8Array(await c.req.arrayBuffer()), {
           heapMb: workers.heapMb,
+          signal,
         });
         const name = parseInput(nameBodySchema, {
           name: c.req.query("name") ?? file.manifest.project.name,
         }).name;
-        const signal = c.req.raw.signal;
         c.header("content-type", "application/x-ndjson; charset=utf-8");
         c.header("cache-control", "no-store");
         streaming = true;
@@ -138,6 +195,10 @@ export function registerProjectRoutes(
             release();
           }
         });
+      } catch (error) {
+        // Gone while the file was sent or unpacked: nothing was created.
+        if (signal.aborted) throw cancelled();
+        throw error;
       } finally {
         if (!streaming) release();
       }
@@ -151,14 +212,42 @@ export function registerProjectRoutes(
   });
 
   // The .scribble file. ?page=<id> exports one page; ?icons=0 / ?styles=0
-  // leave the icons / project styles out. The file is built off the main
-  // thread, within bounds (past them a 503); only so many imports and
-  // exports run at once per process, the next one gets a 429.
+  // leave the icons / project styles out. What it would read (stored page
+  // documents and icons) is summed up first: past MAX_EXPORT_MB a 409
+  // export_limit, nothing read. The file is built off the main thread from
+  // pages and icons read a piece at a time, within bounds (past them a 503);
+  // only so many imports and exports run at once per process (the next one
+  // gets a 429), each keeping its place until its file is sent. Closing the
+  // request ends the worker and frees the place at once.
   app.get("/api/projects/:pid/export", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "project:export");
     const page = c.req.query("page");
     const pageId = page === undefined ? undefined : queryId(page);
+    const plan = await store.planExport(projectId, {
+      pageId,
+      icons: c.req.query("icons") !== "0",
+      styles: c.req.query("styles") !== "0",
+    });
+    if (!plan) {
+      throw notFound(page === undefined ? "project" : "page");
+    }
+    const bytes = exportBytes(plan);
+    const limit = workers.maxExportMb * MB;
+    if (bytes > limit) {
+      throw new HttpError(
+        409,
+        "export_limit",
+        `the export would read ${Math.ceil(bytes / MB)} MB of pages and icons, more than ${workers.maxExportMb} MB`,
+        { limit, bytes },
+      );
+    }
+    // HEAD (answered by GET handlers, the body dropped unread): whether it
+    // would be refused, without building a file that would hold a place.
+    if (c.req.method === "HEAD") {
+      return c.body(null, 200, { "content-type": "application/zip", "cache-control": "no-store" });
+    }
+    const signal = c.req.raw.signal;
     const release = claimWorker();
     if (!release) {
       throw new HttpError(
@@ -167,33 +256,33 @@ export function registerProjectRoutes(
         "too many project imports and exports at once, try again later",
       );
     }
+    let sending = false;
     try {
-      const data = await store.loadExport(projectId, {
-        pageId,
-        icons: c.req.query("icons") !== "0",
-        styles: c.req.query("styles") !== "0",
+      const file = await packProjectFile(plan, store.exportSource(projectId), {
+        heapMb: workers.heapMb,
+        signal,
+      }).catch((error: unknown) => {
+        if (!(error instanceof WorkerLimitError)) throw error;
+        throw new HttpError(
+          503,
+          "export_too_large",
+          `the project file took too much ${error.limit} to build`,
+        );
       });
-      if (!data) {
-        throw notFound(page === undefined ? "project" : "page");
-      }
-      const name = projectFileName(data.name);
-      const file = await packProjectFile(data, { heapMb: workers.heapMb }).catch(
-        (error: unknown) => {
-          if (!(error instanceof WorkerLimitError)) throw error;
-          throw new HttpError(
-            503,
-            "export_too_large",
-            `the project file took too much ${error.limit} to build`,
-          );
-        },
-      );
-      return c.body(file as Uint8Array<ArrayBuffer>, 200, {
+      const length = file.reduce((sum, chunk) => sum + chunk.length, 0);
+      const name = projectFileName(plan.name);
+      sending = true;
+      return c.body(sendFile(file, signal, release), 200, {
         "content-type": "application/zip",
+        "content-length": String(length),
         "content-disposition": `attachment; filename="project.scribble"; filename*=UTF-8''${encodeURIComponent(name)}`,
         "cache-control": "no-store",
       });
+    } catch (error) {
+      if (signal.aborted) throw cancelled();
+      throw error;
     } finally {
-      release();
+      if (!sending) release();
     }
   });
 

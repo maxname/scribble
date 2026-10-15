@@ -148,12 +148,26 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains the component limit", () => {
+    expect(localizeApiError(409, "component_limit", "x", { limit: 500 })).toBe(
+      "В проекте уже 500 компонентов, считая удалённые (их хранят, чтобы экземпляры не сломались) — больше создать нельзя.",
+    );
+  });
+
   it("explains busy and oversized project exports", () => {
     expect(localizeApiError(429, "busy", "too many project exports at once")).toBe(
       "Сервер сейчас занят другими импортами и экспортами проектов. Попробуйте через минуту.",
     );
     expect(localizeApiError(503, "export_too_large", "x")).toBe(
       "Проект слишком большой, чтобы собрать файл целиком. Экспортируйте его по страницам или без иконок.",
+    );
+    expect(
+      localizeApiError(409, "export_limit", "x", { limit: 256 * 1024 * 1024, bytes: 300_000_000 }),
+    ).toBe(
+      "Проект слишком большой, чтобы выгрузить его одним файлом: 287 МБ страниц и иконок при пределе 256 МБ. Экспортируйте его по страницам или без иконок.",
+    );
+    expect(localizeApiError(409, "export_limit", "x")).toBe(
+      "Проект слишком большой, чтобы выгрузить его одним файлом. Экспортируйте его по страницам или без иконок.",
     );
   });
 
