@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { cssColorToHex, richFromDom, richToHtml, sameColor } from "./rich-dom";
+import { cssColorToHex, highlightToHex, richFromDom, richToHtml, sameColor } from "./rich-dom";
 
 describe("richToHtml", () => {
   it("writes lines as divs and list items in lists, escaping text", () => {
@@ -34,10 +34,31 @@ describe("richToHtml spacing and breaks", () => {
 describe("cssColorToHex", () => {
   it("reads the colours browsers write", () => {
     expect(cssColorToHex("rgb(29, 78, 216)")).toBe("#1d4ed8");
-    expect(cssColorToHex("rgba(0, 0, 0, 0)")).toBeNull();
     expect(cssColorToHex("rgba(255, 0, 0, 0.5)")).toBe("#ff000080");
     expect(cssColorToHex("#ABC")).toBe("#aabbcc");
     expect(cssColorToHex("transparent")).toBeNull();
+    expect(cssColorToHex("")).toBeNull();
+  });
+
+  it("keeps a clear colour (alpha 0) as one: words hidden on purpose", () => {
+    // #dc262600 as the browser serializes it (CSSOM, the toolbar's <font>).
+    expect(cssColorToHex("rgba(220, 38, 38, 0)")).toBe("#dc262600");
+    expect(cssColorToHex("rgb(220 38 38 / 0%)")).toBe("#dc262600");
+    expect(cssColorToHex("rgba(0, 0, 0, 0)")).toBe("#00000000");
+    expect(cssColorToHex("#DC262600")).toBe("#dc262600");
+  });
+});
+
+describe("highlightToHex", () => {
+  it("reads no background as no highlight, a clear colour of its own kept", () => {
+    // What the browser reports where there is none (queryCommandValue,
+    // computed styles) and what «Нет» leaves.
+    expect(highlightToHex("rgba(0, 0, 0, 0)")).toBeNull();
+    expect(highlightToHex("transparent")).toBeNull();
+    expect(highlightToHex("")).toBeNull();
+    expect(highlightToHex("rgb(250, 204, 21)")).toBe("#facc15");
+    expect(highlightToHex("rgba(250, 204, 21, 0.5)")).toBe("#facc1580");
+    expect(highlightToHex("rgba(250, 204, 21, 0)")).toBe("#facc1500");
   });
 });
 
@@ -167,6 +188,69 @@ describe("richFromDom with a translucent label colour", () => {
     const root = h("div", {}, h("span", { style: { color: "rgb(40, 33, 29)" } }, "Текст"));
     expect(read(root, "#28211d")).toEqual([{ runs: [{ text: "Текст" }] }]);
     expect(read(root, base)).toEqual([{ runs: [{ text: "Текст", color: "#28211d" }] }]);
+  });
+});
+
+describe("richFromDom with clear colours (alpha 0)", () => {
+  beforeAll(() => {
+    vi.stubGlobal("Node", { ELEMENT_NODE: 1, TEXT_NODE: 3 });
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps words given a clear colour hidden, typed after or not", () => {
+    // `color: #dc262600` as the editable holds it (richToHtml), «!» typed
+    // at the end of the next piece; a clear colour picked in the toolbar.
+    const root = h(
+      "div",
+      {},
+      h("div", {}, h("span", { style: { color: "rgba(220, 38, 38, 0)" } }, "Скрыто"), " и видно!"),
+      h("div", {}, h("font", { color: "rgba(29, 78, 216, 0)" }, h("b", {}, "тоже"))),
+    );
+    expect(read(root, "#28211d")).toEqual([
+      { runs: [{ text: "Скрыто", color: "#dc262600" }, { text: " и видно!" }] },
+      { runs: [{ text: "тоже", b: true, color: "#1d4ed800" }] },
+    ]);
+  });
+
+  it("takes a clear label's colour for no mark, the words' own kept", () => {
+    const root = h(
+      "div",
+      {},
+      h("span", { style: { color: "rgba(40, 33, 29, 0)" } }, "как метка"),
+      h("span", { style: { color: "rgb(29, 78, 216)" } }, " синий"),
+      h("span", { style: { color: "rgba(220, 38, 38, 0)" } }, " скрыт"),
+    );
+    expect(read(root, "#28211d00")).toEqual([
+      {
+        runs: [
+          { text: "как метка" },
+          { text: " синий", color: "#1d4ed8" },
+          { text: " скрыт", color: "#dc262600" },
+        ],
+      },
+    ]);
+  });
+
+  it("reads no background as no highlight, a clear one of its own kept", () => {
+    const root = h(
+      "div",
+      {},
+      h("span", { style: { backgroundColor: "rgba(0, 0, 0, 0)" } }, "нет"),
+      h("span", { style: { backgroundColor: "transparent" } }, " и нет"),
+      h("span", { style: { backgroundColor: "rgb(250, 204, 21)" } }, " жёлтый"),
+      h("span", { style: { backgroundColor: "rgba(250, 204, 21, 0)" } }, " прозрачный"),
+    );
+    expect(read(root, "#28211d")).toEqual([
+      {
+        runs: [
+          { text: "нет и нет" },
+          { text: " жёлтый", bg: "#facc15" },
+          { text: " прозрачный", bg: "#facc1500" },
+        ],
+      },
+    ]);
   });
 });
 

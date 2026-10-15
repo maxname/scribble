@@ -712,6 +712,151 @@ test("translucent words keep their colour through typing and formatting", async 
   }
 });
 
+// The darkest channel of any pixel on screen in a box (page px): 255 where
+// nothing but white paper shows.
+async function darkest(page: Page, box: Box): Promise<number> {
+  const shot = await page.screenshot({ clip: box, caret: "hide", animations: "disabled" });
+  return page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d") as CanvasRenderingContext2D;
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height).data;
+    let min = 255;
+    for (let i = 0; i < pixels.length; i += 4) {
+      min = Math.min(min, pixels[i] ?? 255, pixels[i + 1] ?? 255, pixels[i + 2] ?? 255);
+    }
+    return min;
+  }, shot.toString("base64"));
+}
+
+// Words given a clear colour on purpose (#dc262600, alpha 0) stay hidden:
+// typing and formatting elsewhere in the block keep the colour on them (the
+// browser reads it back as rgba(…, 0), no colour it is not), so do undo and
+// redo, and after a reload the canvas still draws nothing there. A highlight
+// is still taken off with «Нет», and where there is none «Нет» is the one
+// shown picked.
+test("words in a clear colour stay hidden through typing, formatting, undo and reload", async ({
+  page,
+  api,
+}) => {
+  // On white paper (no canvas dots behind the words).
+  const block = { x: 0, y: 0, width: 320, height: 96 };
+  const marked = { x: 0, y: 160, width: 320, height: 96 };
+  const hidden = { text: "Скрыто", color: "#dc262600" };
+  const projectId = await api.importPages("e2e text parity: clear words", [
+    {
+      name: "Текст",
+      nodes: [
+        {
+          id: "block",
+          type: "rect",
+          ...block,
+          fillStyle: "solid",
+          text: "Скрыто и видно",
+          rich: [{ runs: [hidden, { text: " и видно" }] }],
+        },
+        {
+          id: "marked",
+          type: "rect",
+          ...marked,
+          fillStyle: "solid",
+          text: "Жёлтый фон",
+          rich: [{ runs: [{ text: "Жёлтый", bg: "#facc15" }, { text: " фон" }] }],
+        },
+      ],
+    },
+  ]);
+  try {
+    const [first] = await api.listPages(projectId);
+    const pageId = first?.id as string;
+    const stored = async (id: string) => {
+      const node = (await api.storedNodes(projectId, pageId)).find((n) => n.id === id);
+      return { text: node?.text, rich: node?.rich };
+    };
+    const canvas = await openPage(page, projectId, pageId);
+    const field = page.getByRole("textbox", { name: "Текст блока" });
+    const edit = async (box: Box) => {
+      const centre = await canvas.world({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      await page.mouse.dblclick(centre.x, centre.y);
+      await expect(field).toBeFocused();
+    };
+    const leave = async () => {
+      await page.keyboard.press("Escape");
+      await expect(field).toHaveCount(0);
+    };
+    // An empty spot of the canvas (a click there selects nothing).
+    const host = (await canvas.host.boundingBox()) as Box;
+    const empty = { x: host.x + 12, y: host.y + host.height - 12 };
+
+    await edit(block);
+    expect(
+      await field
+        .locator("span")
+        .first()
+        .evaluate((el) => getComputedStyle(el).color),
+    ).toBe("rgba(220, 38, 38, 0)");
+    // The caret is at the end: «!» typed there, then those words made bold.
+    await page.keyboard.type("!");
+    for (const _ of "видно!") await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("ControlOrMeta+B");
+    await leave();
+    const typed = {
+      text: "Скрыто и видно!",
+      rich: [{ runs: [hidden, { text: " и " }, { text: "видно!", b: true }] }],
+    };
+    await expect.poll(() => stored("block")).toEqual(typed);
+    // The whole edit is one step back, and forward again.
+    await page.keyboard.press("ControlOrMeta+Z");
+    await expect
+      .poll(() => stored("block"))
+      .toEqual({ text: "Скрыто и видно", rich: [{ runs: [hidden, { text: " и видно" }] }] });
+    await page.keyboard.press("ControlOrMeta+Shift+Z");
+    await expect.poll(() => stored("block")).toEqual(typed);
+
+    // Reloaded: still hidden while edited, and on the canvas where the field
+    // showed the word (the bold words beside it are drawn).
+    await page.reload();
+    await canvas.waitReady();
+    await edit(block);
+    const word = (selector: string) =>
+      field.locator(selector).first().boundingBox() as Promise<Box>;
+    const [hiddenBox, boldBox] = [await word("span"), await word("b")];
+    expect(
+      await field
+        .locator("span")
+        .first()
+        .evaluate((el) => getComputedStyle(el).color),
+    ).toBe("rgba(220, 38, 38, 0)");
+    await leave();
+    await page.mouse.click(empty.x, empty.y);
+    await expect.poll(() => darkest(page, boldBox)).toBeLessThan(128);
+    expect(await darkest(page, hiddenBox)).toBeGreaterThan(240);
+    expect(await stored("block")).toEqual(typed);
+
+    // A highlight: picked where the caret is in it, «Нет» takes it off.
+    await edit(marked);
+    await page.keyboard.press("Home");
+    for (const _ of "Жёлтый") await page.keyboard.press("Shift+ArrowRight");
+    const toolbar = page.getByRole("toolbar", { name: "Форматирование текста" });
+    await toolbar.getByRole("button", { name: "Выделение текста" }).click();
+    const none = page.getByRole("button", { name: "Нет", exact: true });
+    await expect(none).toHaveAttribute("aria-pressed", "false");
+    await none.click();
+    await expect.poll(() => stored("marked")).toEqual({ text: "Жёлтый фон", rich: undefined });
+    await toolbar.getByRole("button", { name: "Выделение текста" }).click();
+    await expect(none).toHaveAttribute("aria-pressed", "true");
+    await leave();
+    expect(await stored("marked")).toEqual({ text: "Жёлтый фон", rich: undefined });
+  } finally {
+    await api.deleteProject(projectId);
+  }
+});
+
 // A frame's name far longer than the frame: drawn cut with an ellipsis to the
 // frame's width (after its type icon), it is renamed in a field no wider than
 // that, which scrolls to keep the caret in view (editor.ts positionFrameName,

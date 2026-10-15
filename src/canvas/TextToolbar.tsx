@@ -27,6 +27,7 @@ import {
   activeMarks,
   cssColorToHex,
   fontSizeAt,
+  highlightAt,
   linkAt,
   paragraphAfter,
   paragraphElements,
@@ -175,11 +176,12 @@ export function TextToolbar({
         return null;
       }
     };
+    // A clear text colour (alpha 0) is the words' own.
     const text = query("foreColor");
-    // Chrome answers the highlight as backColor.
     setColors({
       text: text && !sameColor(text, base) ? text : null,
-      highlight: query("hiliteColor") ?? query("backColor"),
+      // From the editable only: none is «Нет», not the canvas behind it.
+      highlight: highlightAt(root),
     });
     const all = paragraphElements(root);
     const selected = selectedParagraphs(root);
