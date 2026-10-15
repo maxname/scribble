@@ -109,6 +109,101 @@ export function limiterContract(
     expect(await limiter.acquire("carl", "p", 1)).toMatchObject(budgetGone);
   });
 
+  it("settles once: the same settlement again gives nothing back a second time", async () => {
+    const time = clock();
+    for (const name of ["project", "user", "total"] as const) {
+      const limiter = await make(only[name], time.now);
+      // 900 reserved, 100 spent: 800 come back — once, however often it is
+      // settled, one after another or at once.
+      const slot = await taken(limiter, "ann", "p", 900);
+      await slot.settle(100);
+      await slot.settle(100);
+      await Promise.all([slot.settle(100), slot.settle(0)]);
+      await taken(limiter, "ann", "p", 900);
+      expect(await limiter.acquire("ann", "p", 1)).toMatchObject({ code: codes[name] });
+    }
+  });
+
+  it("charges a settlement that comes after its slot's lease ended, once", async () => {
+    const time = clock();
+    const limiter = await make(
+      {
+        ...none,
+        maxConcurrent: 1,
+        dailyTokensPerProject: 1000,
+        dailyTokensPerUser: 1000,
+        dailyTokensTotal: 1000,
+      },
+      time.now,
+    );
+    const slow = await taken(limiter, "ann", "p", 900);
+    expect(await limiter.acquire("ann", "p", 50)).toMatchObject({ code: "agent_busy" });
+    // The answer outlives its lease: the slot is free again, its tokens are
+    // still held.
+    time.wait(10 * 60 * 1000);
+    const next = await taken(limiter, "ann", "p", 100);
+    expect(await limiter.acquire("bob", "q", 1)).toMatchObject({ code: codes.total });
+    // It ends now: charged at what it spent, once, in every budget; the slot
+    // taken since stays taken.
+    await slow.settle(100);
+    await slow.settle(100);
+    expect(await limiter.acquire("ann", "p", 1)).toMatchObject({ code: "agent_busy" });
+    await next.settle(100);
+    await taken(limiter, "ann", "p", 800);
+    expect(await limiter.acquire("bob", "q", 1)).toMatchObject({ code: codes.total });
+  });
+
+  it("keeps requests and settlements at once within the budgets", async () => {
+    const time = clock();
+    for (const name of ["project", "user", "total"] as const) {
+      const limiter = await make(only[name], time.now);
+      const user = (i: number) => (name === "user" ? "ann" : `user-${i}`);
+      const project = (i: number) => (name === "project" ? "p" : `project-${i}`);
+      // The day's budget held by 10 requests of 100.
+      const first = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => taken(limiter, user(i), project(i), 100)),
+      );
+      // They settle at 50 each — twice, as a retry would — while 20 more ask
+      // for 100.
+      const [, later] = await Promise.all([
+        Promise.all(first.flatMap((slot) => [slot.settle(50), slot.settle(50)])),
+        Promise.all(
+          Array.from({ length: 20 }, (_, i) => limiter.acquire(user(10 + i), project(10 + i), 100)),
+        ),
+      ]);
+      const admitted = later.filter((result) => result.ok);
+      // No more than the 500 given back were taken again.
+      expect(admitted.length).toBeLessThanOrEqual(5);
+      expect(later.filter((result) => !result.ok && result.code !== codes[name])).toEqual([]);
+      await Promise.all(admitted.map((slot) => slot.settle(100)));
+      // Left: exactly 1000 − 10 × 50 − 100 for each admitted.
+      const rest = 500 - admitted.length * 100;
+      if (rest > 0) await taken(limiter, user(30), project(30), rest);
+      expect(await limiter.acquire(user(31), project(31), 1)).toMatchObject({ code: codes[name] });
+    }
+  });
+
+  it("settles past midnight on its own day only, once", async () => {
+    const time = clock();
+    const limiter = await make(
+      { ...none, dailyTokensPerProject: 1000, dailyTokensPerUser: 1000, dailyTokensTotal: 1000 },
+      time.now,
+    );
+    time.wait(59 * 60 * 1000);
+    const late = await taken(limiter, "ann", "p", 900);
+    time.wait(2 * 60 * 1000);
+    // A new day: its whole budget.
+    const fresh = await taken(limiter, "ann", "p", 1000);
+    // Yesterday's request ends: settled on its own day — again too —, so
+    // nothing comes back today.
+    await late.settle(100);
+    await late.settle(100);
+    expect(await limiter.acquire("ann", "p", 1)).toMatchObject({ code: codes.total });
+    await fresh.settle(400);
+    await taken(limiter, "ann", "p", 600);
+    expect(await limiter.acquire("ann", "p", 1)).toMatchObject({ code: codes.total });
+  });
+
   it("charges what it is told, past the reservation too (the bound failed: logged)", async () => {
     const time = clock();
     const limiter = await make(only.project, time.now);
