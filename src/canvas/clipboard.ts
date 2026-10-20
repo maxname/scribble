@@ -1,6 +1,12 @@
 // Clipboard format for canvas nodes. Copies go to the system clipboard under a
 // custom type (so they paste across pages, tabs and projects) and as plain
 // text (the labels) for other apps. Pasted data is untrusted and re-validated.
+// A copy says which page schema its nodes follow (shared/page-schema.ts): an
+// older one (a tab not reloaded since) is converted when pasted, a newer one
+// is refused.
+import { migrateNodes } from "@shared/page-doc";
+import { PAGE_SCHEMA } from "@shared/page-schema";
+import type { RawNode } from "@shared/preview";
 import { type NewNode, parseNodeFields, type StyledNode } from "./doc";
 import { type Binding, type Box, GRID, moveNode, nodeBounds } from "./geometry";
 import { unionBounds } from "./selection";
@@ -11,9 +17,14 @@ const VERSION = 1;
 // More than this in one paste is not a copy from our canvas.
 const MAX_NODES = 500;
 
+// Why a copy made by a newer scribble is not pasted.
+export const NEWER_CLIPBOARD = "Скопировано в более новой версии scribble — обновите страницу";
+
 export function serializeNodes(nodes: readonly StyledNode[]): string {
   return JSON.stringify({
     scribble: VERSION,
+    // The page schema the nodes follow (none before schemas: 0).
+    schema: PAGE_SCHEMA,
     // Flat fields, the same layout as a node's Y.Map, plus the original id
     // (`ref`) so connectors copied with their shapes can be re-attached.
     nodes: nodes.map(({ id, style, ...node }) => ({ ...node, ...style, ref: id })),
@@ -27,31 +38,60 @@ export function clipboardText(nodes: readonly StyledNode[]): string {
     .join("\n");
 }
 
-export function parseClipboard(data: string): StyledNode[] {
+// What a paste brings: the copied nodes (none when it is not ours), or
+// `newer` — copied in a newer scribble, whose nodes this one may misread:
+// nothing is pasted.
+export interface Pasted {
+  nodes: StyledNode[];
+  newer: boolean;
+}
+
+export function readClipboard(data: string): Pasted {
+  const none = { nodes: [], newer: false };
   let payload: unknown;
   try {
     payload = JSON.parse(data);
   } catch {
-    return [];
+    return none;
   }
   if (typeof payload !== "object" || payload === null) {
-    return [];
+    return none;
   }
-  const { scribble, nodes } = payload as { scribble?: unknown; nodes?: unknown };
+  const { scribble, schema, nodes } = payload as {
+    scribble?: unknown;
+    schema?: unknown;
+    nodes?: unknown;
+  };
   if (scribble !== VERSION || !Array.isArray(nodes)) {
-    return [];
+    return none;
   }
-  return nodes.slice(0, MAX_NODES).flatMap((value, index) => {
+  // Copies made before schemas say none.
+  const from = typeof schema === "number" && Number.isInteger(schema) && schema > 0 ? schema : 0;
+  if (from > PAGE_SCHEMA) {
+    return { nodes: [], newer: true };
+  }
+  // Each with its original id (or one of its own), once.
+  const seen = new Set<string>();
+  const raw = nodes.slice(0, MAX_NODES).flatMap((value, index): RawNode[] => {
     if (typeof value !== "object" || value === null) {
       return [];
     }
-    const fields = value as Record<string, unknown>;
-    const ref = fields.ref;
+    const { ref, ...fields } = value as Record<string, unknown>;
     const id =
-      typeof ref === "string" && ref.length > 0 && ref.length <= 100 ? ref : `clip-${index}`;
-    const node = parseNodeFields(id, (key) => fields[key]);
-    return node ? [node] : [];
+      typeof ref === "string" && ref.length > 0 && ref.length <= 100 && !seen.has(ref)
+        ? ref
+        : `clip-${index}`;
+    seen.add(id);
+    return [{ ...fields, id }];
   });
+  // Copied from a page of an older schema: converted as the page would be.
+  return {
+    nodes: migrateNodes(raw, from).flatMap((fields) => {
+      const node = parseNodeFields(String(fields.id), (key) => fields[key]);
+      return node ? [node] : [];
+    }),
+    newer: false,
+  };
 }
 
 function intersects(a: Box, b: Box): boolean {
