@@ -99,7 +99,6 @@ export function framesPage(name: string, frames: readonly string[], perFrame: nu
         {
           id,
           type: "frame",
-          frameType: "schema",
           x,
           y: 0,
           width,

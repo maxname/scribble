@@ -76,18 +76,18 @@ test.describe("the canvas toolbar", { tag: "@layout" }, () => {
       if (await toolbar.getByRole("button", { name, exact: true }).isVisible()) onBar.push(name);
     }
     const inMenu = actions.filter((name) => !onBar.includes(name));
-    if (inMenu.length > 0) {
-      await toolbar.getByRole("button", { name: "Ещё инструменты" }).click();
-      for (const name of inMenu) {
-        await expect(page.getByRole("menuitem", { name }), `«${name}» in the menu`).toBeVisible();
-      }
-      await page.keyboard.press("Escape");
-      // Keys go to the canvas once the menu has closed (it keeps the focus
-      // while it fades out).
-      await expect(page.getByRole("menu")).toHaveCount(0);
-    } else {
-      await expect(toolbar.getByRole("button", { name: "Ещё инструменты" })).toHaveCount(0);
+    // «Ещё инструменты» is always there: it also puts diagrams and tables in.
+    await toolbar.getByRole("button", { name: "Ещё инструменты" }).click();
+    for (const name of inMenu) {
+      await expect(page.getByRole("menuitem", { name }), `«${name}» in the menu`).toBeVisible();
     }
+    for (const name of ["Последовательность", "Карта мыслей", "Таблица"]) {
+      await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
+    // Keys go to the canvas once the menu has closed (it keeps the focus
+    // while it fades out).
+    await expect(page.getByRole("menu")).toHaveCount(0);
     // A tool picked by its key shows on the bar, whatever the room.
     await canvas.pickTool("s", "Стикер");
     await canvas.pickTool("v", "Выделение");

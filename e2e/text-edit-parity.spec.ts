@@ -81,8 +81,12 @@ interface Case {
   // Where a press reaches it (world px).
   at: Point;
   // A block is edited from unselected (a double-click); a line, a frame and
-  // a mind map node are picked first, then a key starts editing.
+  // a mind map node are picked first (inside the map: its edit mode), then a
+  // key starts editing.
   start: "dblclick" | "Enter" | "F2";
+  // Picked inside a diagram: its edit mode is entered first (Enter on the
+  // diagram, picked whole by the first press).
+  diagram?: boolean;
   // Leaving: Escape; a mind map node is kept with Enter (unchanged).
   leave: "Escape" | "Enter";
   // The field's own checks at a zoom.
@@ -182,7 +186,6 @@ const mindNodes: StoredNode[] = [
   {
     id: "frame",
     type: "frame",
-    frameType: "mindmap",
     text: "Карта",
     x: MIND_AT.x - 32,
     y: MIND_AT.y - 32,
@@ -216,6 +219,7 @@ function mindCase(title: string, item: string, weight: string, side?: 1 | -1): C
     region: (view) => screenBox(view, box),
     at: centre,
     start: "F2",
+    diagram: true,
     leave: "Enter",
     async check(field, view) {
       // Clear, in the canvas' weight, no wider than the node (short words
@@ -418,11 +422,11 @@ const CASES: Case[] = [
   lineCase("a line's label", { text: "Метка" }, 1),
   lineCase("a line's two-line label, line height 2", { text: "Первая\nВторая", lineHeight: 2 }, 2),
   {
-    title: "a frame's name after its type icon",
+    title: "a frame's name",
     nodes: [{ id: "frame", type: "frame", text: "Фрейм параметров", ...FRAME }],
     focus: { x: FRAME.x, y: FRAME.y },
-    // The name above the frame, screen-sized, the type icon before it
-    // (stays while renamed), 4 px over the frame's edge.
+    // The name above the frame, screen-sized, from its left edge, 4 px over
+    // the frame's edge.
     region: (view) => {
       const corner = screen(view, FRAME);
       return { x: corner.x - 2, y: corner.y - 24, width: 200, height: 21 };
@@ -437,8 +441,8 @@ const CASES: Case[] = [
         .getByRole("application", { name: "Холст страницы" })
         .boundingBox();
       const box = await field.boundingBox();
-      // After the icon (12 + 6 px), as wide as the words, painting nothing.
-      expect((box?.x ?? 0) - (host?.x ?? 0) - corner.x).toBeCloseTo(18, 1);
+      // At the frame's left edge, as wide as the words, painting nothing.
+      expect((box?.x ?? 0) - (host?.x ?? 0) - corner.x).toBeCloseTo(0, 1);
       expect(box?.width).toBeLessThan(140);
       expect(await field.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
         "rgba(0, 0, 0, 0)",
@@ -609,8 +613,15 @@ for (const item of CASES) {
         const region = item.region(view, nodes);
         const at = screen(view, item.at);
         const press = { x: host.x + at.x, y: host.y + at.y };
-        // The view: a block unselected, the rest picked.
+        // The view: a block unselected, the rest picked (in a diagram, its
+        // edit mode entered first: the first press picks the diagram whole).
         if (item.start !== "dblclick") await page.mouse.click(press.x, press.y);
+        const crumbs = page.getByRole("button", { name: /Esc — выйти/ });
+        if (item.diagram && !(await crumbs.isVisible())) {
+          await page.keyboard.press("Enter");
+          await expect(crumbs).toBeVisible();
+          await page.mouse.click(press.x, press.y);
+        }
         await page.mouse.move(empty.x, empty.y);
         // Labels are drawn sharp again a moment after a zoom.
         await page.waitForTimeout(400);
@@ -1032,7 +1043,7 @@ test("a ticked task keeps its highlight and box while edited", async ({ page, ap
 });
 
 // A frame's name far longer than the frame: drawn cut with an ellipsis to the
-// frame's width (after its type icon), it is renamed in a field no wider than
+// frame's width, it is renamed in a field no wider than
 // that, which scrolls to keep the caret in view (editor.ts positionFrameName,
 // label-layout.ts frameNameFieldWidth) — so the next frame's name stays
 // clear — and holds the whole name, not the ellipsis.
@@ -1093,12 +1104,11 @@ test("a long frame name is renamed within its frame's width, scrolling", async (
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(name);
 
-      // Within the room the drawn name has: after the icon, to the frame's
+      // Within the room the drawn name has: from the frame's left edge to its
       // right edge (the next frame's name starts further on).
       const box = (await field.boundingBox()) as Box;
-      const iconRoom = width >= 64 ? 18 : 0;
       const where = `at ${zoom * 100}%: field [${box.x - host.x}, ${box.x - host.x + box.width}], frame [${corner.x}, ${corner.x + width}]`;
-      expect(box.x - host.x, where).toBeCloseTo(corner.x + iconRoom, 0);
+      expect(box.x - host.x, where).toBeCloseTo(corner.x, 0);
       expect(box.x - host.x + box.width, where).toBeLessThanOrEqual(corner.x + width + 0.5);
       // The caret at the end, in view; Home and End scroll to either end.
       const start = await scroll();

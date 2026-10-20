@@ -369,7 +369,6 @@ function bigFrames(name: string, count: number, size: number): FilePage {
     nodes: Array.from({ length: count }, (_, index) => ({
       id: randomUUID(),
       type: "frame",
-      frameType: "schema",
       x: index * (size + 64),
       y: 0,
       width: size,
