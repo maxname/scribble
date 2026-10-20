@@ -148,6 +148,21 @@ export function editFrame(screen: Box): { frame: Box; tag: Point } {
   return { frame, tag: { x: frame.x + EDIT_TAG_INSET, y: frame.y - EDIT_TAG_HEIGHT / 2 } };
 }
 
+// What entering a diagram brings into view (world px): its box with the
+// dashed frame and the tag over it, at `zoom`. Kept clear of what covers the
+// canvas' edges then (screen px): the breadcrumbs above, the toolbar below.
+export const EDIT_REVEAL_COVER = { top: 40, bottom: 64 };
+
+export function editRevealBox(box: Box, zoom: number): Box {
+  const pad = (EDIT_FRAME_PAD + EDIT_TAG_HEIGHT) / zoom;
+  return {
+    x: box.x - pad,
+    y: box.y - pad,
+    width: box.width + 2 * pad,
+    height: box.height + 2 * pad,
+  };
+}
+
 // Whether a press (screen px) is within the edit frame of a diagram whose
 // box is `screen` on screen.
 export function inEditFrame(screen: Box, at: Point): boolean {

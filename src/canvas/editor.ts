@@ -78,10 +78,11 @@ import {
   DIAGRAM_INFO,
   type DiagramKind,
   diagramScale,
-  EDIT_FRAME_PAD,
   EDIT_FRAME_RADIUS,
+  EDIT_REVEAL_COVER,
   EDIT_TAG_HEIGHT,
   editFrame,
+  editRevealBox,
   escapeAction,
   freeSpot,
   inEditFrame,
@@ -4117,12 +4118,7 @@ export class CanvasEditor {
   // The whole diagram in view on entering it, clear of the breadcrumbs and
   // the toolbar (with its dashed frame and tag).
   private revealDiagram(node: StyledNode & ShapeNode): void {
-    const pad = (EDIT_FRAME_PAD + EDIT_TAG_HEIGHT) / this.camera.zoom;
-    const box = nodeBounds(node);
-    this.revealBox(
-      { x: box.x - pad, y: box.y - pad, width: box.width + 2 * pad, height: box.height + 2 * pad },
-      { top: 40, bottom: 64 },
-    );
+    this.revealBox(editRevealBox(nodeBounds(node), this.camera.zoom), EDIT_REVEAL_COVER);
   }
 
   // --- diagrams as objects, edited in their own mode ---

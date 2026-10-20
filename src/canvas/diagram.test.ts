@@ -7,6 +7,7 @@ import {
   EDIT_FRAME_PAD,
   EDIT_TAG_HEIGHT,
   editFrame,
+  editRevealBox,
   escapeAction,
   freeSpot,
   inEditFrame,
@@ -162,6 +163,19 @@ describe("edit mode", () => {
     expect(pressAction(false, true)).toBe("exit");
     expect(pressAction(true, true)).toBe("pick");
     expect(pressAction(true, false)).toBe("unpick");
+  });
+
+  it("brings the diagram into view on entering with its frame and tag", () => {
+    const box = { x: 100, y: 80, width: 300, height: 200 };
+    const pad = EDIT_FRAME_PAD + EDIT_TAG_HEIGHT;
+    expect(editRevealBox(box, 1)).toEqual({
+      x: 100 - pad,
+      y: 80 - pad,
+      width: 300 + 2 * pad,
+      height: 200 + 2 * pad,
+    });
+    // The frame and tag keep their screen size: more world round it zoomed out.
+    expect(editRevealBox(box, 0.5).x).toBe(100 - 2 * pad);
   });
 });
 
