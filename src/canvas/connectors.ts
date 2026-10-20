@@ -1,5 +1,5 @@
-// Lines attached to shapes, port distribution and orthogonal routing (pure,
-// world coordinates).
+// Lines attached to shapes, port distribution, orthogonal routing and
+// curves (pure, world coordinates).
 //
 // A bound end's position is derived from its shape every time nodes are read,
 // so moving a shape moves its connectors without extra document writes, and
@@ -11,6 +11,7 @@
 // hand (Binding.order).
 
 import type { BlockPort } from "./block-ports";
+import { curvedPath, keepCurve } from "./curve";
 import type { StyledNode } from "./doc";
 import {
   type Binding,
@@ -379,12 +380,14 @@ export function lineSides(
   }
   const startRef = startShape ? boxCenter(nodeBounds(startShape)) : { x: line.x1, y: line.y1 };
   const endRef = endShape ? boxCenter(nodeBounds(endShape)) : { x: line.x2, y: line.y2 };
+  // A curve's ends face their nearest bends.
+  const bends = line.style.routing === "curved" ? (line.points ?? []) : [];
   return {
     start: startShape
-      ? (line.startBinding?.side ?? facingSide(startShape, endRef))
+      ? (line.startBinding?.side ?? facingSide(startShape, bends[0] ?? endRef))
       : (line.startBinding?.side ?? null),
     end: endShape
-      ? (line.endBinding?.side ?? facingSide(endShape, startRef))
+      ? (line.endBinding?.side ?? facingSide(endShape, bends.at(-1) ?? startRef))
       : (line.endBinding?.side ?? null),
   };
 }
@@ -426,7 +429,7 @@ export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape>
 }
 
 // Line ends sitting on shape sides, grouped by side and ordered: fixed-side
-// ends of any line, and every bound end of an orthogonal line.
+// ends of any line, and every bound end of an orthogonal or curved line.
 export function portGroups(
   nodes: readonly StyledNode[],
   shapes: ReadonlyMap<string, StyledShape> = shapeMap(nodes),
@@ -436,7 +439,7 @@ export function portGroups(
     if (line.type !== "line") {
       continue;
     }
-    const sides = line.style.routing === "orthogonal" ? lineSides(line, shapes) : null;
+    const sides = line.style.routing !== "straight" ? lineSides(line, shapes) : null;
     const ends: [LineEnd, Binding | null | undefined, LineEnd][] = [
       ["start", line.startBinding, "end"],
       ["end", line.endBinding, "start"],
@@ -856,7 +859,8 @@ export function channelFraction(
   return (value - lo) / (hi - lo);
 }
 
-// A line with its bound ends (and, when orthogonal, its route) resolved.
+// A line with its bound ends (and, when orthogonal, its route; when curved,
+// its curve — kept beside it, curve.ts) resolved.
 export function resolveLine(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
@@ -871,12 +875,23 @@ export function resolveLine(
   const startPort = startPlacement?.point;
   const endPort = endShape ? ports.get(portPointKey(line.id, "end"))?.point : undefined;
 
+  // An orthogonal or curved line's bound ends sit on their sides' ports.
+  const onSide = (shape: StyledShape | undefined, side: Side | null, port?: Point) =>
+    shape && side
+      ? clearOf(shape, port ?? anchorPoint(shape, side), SIDE_DIRECTION[side])
+      : undefined;
+
+  if (line.style.routing === "curved") {
+    const { start: startSide, end: endSide } = lineSides(line, shapes);
+    const start = onSide(startShape, startSide, startPort) ?? rawStart;
+    const end = onSide(endShape, endSide, endPort) ?? rawEnd;
+    const resolved: StyledLine = { ...line, x1: start.x, y1: start.y, x2: end.x, y2: end.y };
+    keepCurve(resolved, curvedPath(start, startSide, line.points ?? [], end, endSide));
+    return resolved;
+  }
+
   if (line.style.routing === "orthogonal") {
     const { start: startSide, end: endSide } = lineSides(line, shapes);
-    const onSide = (shape: StyledShape | undefined, side: Side | null, port?: Point) =>
-      shape && side
-        ? clearOf(shape, port ?? anchorPoint(shape, side), SIDE_DIRECTION[side])
-        : undefined;
     const start = onSide(startShape, startSide, startPort) ?? rawStart;
     const end = onSide(endShape, endSide, endPort) ?? rawEnd;
     const obstacles = lineObstacles(start, end, startShape, endShape, shapes);

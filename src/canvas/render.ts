@@ -33,6 +33,7 @@ import { portLabel } from "./block-ports";
 import { type Trunk, trunkWidth } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
+import { curveOf } from "./curve";
 import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
 import {
@@ -670,7 +671,10 @@ export class NodeView {
     const tie = options.tie ?? null;
     const leader = options.callout?.leader ?? null;
     const casing = !!options.casing;
-    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing]);
+    // A curved line's path also follows the directions its ends leave in.
+    const curve = curveOf(node);
+    const bearing = curve ? [curve.start, curve.end] : null;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing, bearing]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.casing = casing;
@@ -697,6 +701,7 @@ export class NodeView {
     const bundleExtras = options.bundle ?? null;
     const labelKey = JSON.stringify([
       node,
+      bearing,
       dark,
       textResolution,
       hideLabel,
@@ -2542,7 +2547,8 @@ function drawLine(
   const startHead = arrowHead(style.startArrow, start, path[1] as Point, style.strokeWidth);
   const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
   const trimmed = insetPath(path, startHead.inset, endHead.inset);
-  const drawn = roundedPolyline(trimmed, style.radius);
+  // A curve's samples are not rounded.
+  const drawn = style.routing === "curved" ? trimmed : roundedPolyline(trimmed, style.radius);
   if (lineStyle.strokeStyle === "solid") {
     // Under crossing lines a solid line fades to a faint trace and back.
     for (const piece of cutPath(drawn, gaps)) {

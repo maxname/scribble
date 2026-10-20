@@ -1,4 +1,7 @@
-// Editing bend points of lines (pure, world coordinates).
+// Editing bend points of lines (pure, world coordinates). A curved line is
+// edited by its control polygon — its ends and bends —, not by the curve
+// drawn through them (curve.ts).
+import { curveOf } from "./curve";
 import {
   type Box,
   constrainAngle,
@@ -28,9 +31,19 @@ export function segmentAt(line: LineNode, p: Point, tolerance: number): number {
   return best;
 }
 
-// Midpoints of the path segments: where new bends can be pulled out.
+// A line's ends and bends: its path, or a curve's control polygon.
+export function controlPath(line: LineNode): Point[] {
+  return [{ x: line.x1, y: line.y1 }, ...(line.points ?? []), { x: line.x2, y: line.y2 }];
+}
+
+// Midpoints of the segments between the ends and bends (on the curve, for a
+// curved line): where new bends can be pulled out.
 export function segmentMidpoints(line: LineNode): Point[] {
-  const path = linePath(line);
+  const curve = curveOf(line);
+  if (curve) {
+    return curve.mids.slice();
+  }
+  const path = controlPath(line);
   return path.slice(1).map((b, i) => {
     const a = path[i] as Point;
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -61,7 +74,7 @@ export function moveBend(
   { constrain = false } = {},
 ): LineNode {
   const points = [...(line.points ?? [])];
-  const previous = linePath(line)[index] as Point; // path[index] precedes points[index]
+  const previous = controlPath(line)[index] as Point; // path[index] precedes points[index]
   let at = snapPoint(pointer);
   if (constrain) {
     at = snapPoint(constrainAngle(previous, at));

@@ -234,6 +234,7 @@ import { parseOutline, toOutline } from "./mindmap-text";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
 import { plusHintAt } from "./plus-hint";
 import {
+  controlPath,
   insertBend,
   moveBend,
   removeBend,
@@ -4202,7 +4203,7 @@ export class CanvasEditor {
     if (zones.length === 0) return locks;
     for (const node of this.nodes) {
       if (node.type !== "line") continue;
-      const path = [{ x: node.x1, y: node.y1 }, ...(node.points ?? []), { x: node.x2, y: node.y2 }];
+      const path = linePath(node);
       const protocol = [node.startBinding, node.endBinding]
         .map((binding) => {
           if (!binding?.port) return undefined;
@@ -4237,8 +4238,7 @@ export class CanvasEditor {
     let crossings = 0;
     for (const node of this.nodes) {
       if (node.type !== "line") continue;
-      const path = [{ x: node.x1, y: node.y1 }, ...(node.points ?? []), { x: node.x2, y: node.y2 }];
-      if (boundaryCrossings(path, zone).length > 0) crossings++;
+      if (boundaryCrossings(linePath(node), zone).length > 0) crossings++;
     }
     return { settings: zone.zone ?? parseZone(null), inside, crossings };
   }
@@ -7115,9 +7115,11 @@ export class CanvasEditor {
         );
       }
     } else {
+      // A curve's handles are on its ends and bends, not on its samples.
+      const control = controlPath(line).map((p) => worldToScreen(this.camera, p));
       segmentMidpoints(line).forEach((mid, i) => {
-        const a = path[i] as Point;
-        const b = path[i + 1] as Point;
+        const a = control[i] as Point;
+        const b = control[i + 1] as Point;
         const length = Math.hypot(b.x - a.x, b.y - a.y);
         if (length >= MIN_SEGMENT_FOR_MIDPOINT && !this.underLabel(line.id, mid)) {
           this.drawCapsule(worldToScreen(this.camera, mid), {
@@ -7126,7 +7128,7 @@ export class CanvasEditor {
           });
         }
       });
-      for (const p of path.slice(1, -1)) {
+      for (const p of control.slice(1, -1)) {
         this.overlay
           .circle(p.x, p.y, BEND_RADIUS)
           .fill({ color: 0xffffff })
@@ -7223,7 +7225,7 @@ export class CanvasEditor {
     if (bend !== -1) {
       return { line, index: bend, insert: false };
     }
-    const path = linePath(line).map((p) => worldToScreen(this.camera, p));
+    const path = controlPath(line).map((p) => worldToScreen(this.camera, p));
     const segment = segmentMidpoints(line).findIndex((mid, i) => {
       const a = path[i] as Point;
       const b = path[i + 1] as Point;

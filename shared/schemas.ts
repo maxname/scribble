@@ -75,8 +75,9 @@ export const STROKE_STYLES = [
 export const FILL_STYLES = ["none", "solid", "gradient", "hatch", "crosshatch", "dots"] as const;
 export const GRADIENT_DIRECTIONS = ["south", "north", "east", "west"] as const;
 export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as const;
-// Lines: free polyline (manual bends) or automatic right-angle route.
-export const ROUTINGS = ["straight", "orthogonal"] as const;
+// Lines: «Прямая» — a free polyline (manual bends), «Ломаная» — an automatic
+// right-angle route, «Кривая» — a smooth curve through the bends.
+export const ROUTINGS = ["straight", "orthogonal", "curved"] as const;
 export const MIN_STROKE_WIDTH = 1;
 export const MAX_STROKE_WIDTH = 16;
 export const MAX_RADIUS = 64;

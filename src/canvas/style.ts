@@ -84,8 +84,8 @@ export interface NodeStyle {
   // Corner radius in world px (rectangles and triangles), clamped to the shape.
   radius: number;
   shadow: boolean;
-  // Line ends.
-  // Lines: manual bends or an automatic right-angle route.
+  // Lines: manual bends, an automatic right-angle route or a smooth curve
+  // through the bends (curve.ts).
   routing: Routing;
   startArrow: ArrowHead;
   endArrow: ArrowHead;

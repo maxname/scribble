@@ -40,7 +40,7 @@ const EDITS = `Ты можешь менять схему. Делай это, т�
 - Блок-схема — обычные блоки type "shape" с kind process (шаг), decision (решение; выходы подпиши «да»/«нет»), document, terminator (начало/конец) и связи connect. Таблицы модели данных правятся только людьми — опиши их словами.
 - {"op":"connect","from":"<id или key>","to":"<id или key>","text":"…"} — новая линия между блоками (вид — как у линий на странице; можно "style").
 - {"op":"delete","id":"<id>"} — удалить элемент (фрейм — с содержимым, блок — с его линиями).
-style — только нужные поля: fillColor, strokeColor, textColor (цвета "#rrggbb", "ink" — чёрный, "paper" — белый), fillStyle (none|solid), strokeStyle (solid|dashed|dotted|none), strokeWidth (1–8), fontSize, bold, startArrow/endArrow (none|arrow|triangle), routing (straight|orthogonal).
+style — только нужные поля: fillColor, strokeColor, textColor (цвета "#rrggbb", "ink" — чёрный, "paper" — белый), fillStyle (none|solid), strokeStyle (solid|dashed|dotted|none), strokeWidth (1–8), fontSize, bold, startArrow/endArrow (none|arrow|triangle), routing (straight|orthogonal|curved).
 Правила: id — ровно как в описании; координаты кратны 16; новые блоки ставь на свободное место рядом с соседями и в нужный фрейм, в стиле соседних блоков (размер, цвета); не трогай то, о чём не просили. Каждый блок правок — строгий JSON без комментариев. Всего правок в ответе — не больше 150; если нужно больше, сделай первую часть и скажи об этом.`;
 
 const RULES = `Как отвечать:
