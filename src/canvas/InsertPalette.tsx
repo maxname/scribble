@@ -349,6 +349,7 @@ function Results({
   return (
     <>
       {groups.map((group) => (
+        // biome-ignore lint/a11y/useSemanticElements: a group of results, not form fields (a fieldset's min-content width would also stop the rows from truncating)
         <div
           key={group.title}
           role="group"
