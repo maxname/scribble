@@ -11,9 +11,7 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconCircle,
-  IconCornerDownRight,
   IconFrame,
-  IconInfoCircle,
   IconLayoutAlignBottom,
   IconLayoutAlignCenter,
   IconLayoutAlignLeft,
@@ -159,14 +157,20 @@ const STROKE_ITEMS: { value: StrokeStyle; label: string; dash: string | null }[]
   { value: "none", label: "Без границы", dash: null },
 ];
 
-// `short`: what the narrow select button shows when the label is too long.
-const FILL_ITEMS: { value: FillStyle; label: string; short?: string }[] = [
+const FILL_ITEMS: { value: FillStyle; label: string }[] = [
   { value: "none", label: "Нет" },
   { value: "solid", label: "Сплошная" },
   { value: "gradient", label: "Градиент" },
-  { value: "hatch", label: "Штриховка", short: "Штрих." },
+  { value: "hatch", label: "Штриховка" },
   { value: "crosshatch", label: "Сетка" },
   { value: "dots", label: "Точки" },
+];
+
+// How a line runs (the panel's «Маршрут»).
+const ROUTING_ITEMS: { value: Routing; label: string }[] = [
+  { value: "straight", label: "Прямая" },
+  { value: "orthogonal", label: "Ломаная" },
+  { value: "curved", label: "Кривая" },
 ];
 
 const DIRECTION_ITEMS: { value: GradientDirection; label: string; icon: typeof IconArrowDown }[] = [
@@ -176,10 +180,10 @@ const DIRECTION_ITEMS: { value: GradientDirection; label: string; icon: typeof I
   { value: "west", label: "Влево", icon: IconArrowLeft },
 ];
 
-const ARROW_ITEMS: { value: ArrowHead; label: string; short?: string }[] = [
+const ARROW_ITEMS: { value: ArrowHead; label: string }[] = [
   { value: "none", label: "Нет" },
   { value: "arrow", label: "Стрелка" },
-  { value: "triangle", label: "Треугольник", short: "Треуг." },
+  { value: "triangle", label: "Треугольник" },
   { value: "circle", label: "Круг" },
   { value: "diamond", label: "Ромб" },
 ];
@@ -606,6 +610,7 @@ export function StylePanel({
 }: StylePanelProps) {
   // Swatches show the print colours the canvas draws in both themes.
   const dark = false;
+  const headingId = useId();
   const isLine = target === "line";
   const isFrame = target === "frame";
   const isBlock =
@@ -619,20 +624,23 @@ export function StylePanel({
   );
 
   const strokeWidth = (
-    <Stepper
-      label={isLine ? "Толщина линии" : "Толщина границы"}
-      className="w-21"
-      value={style.strokeWidth}
-      unit="px"
-      min={MIN_STROKE_WIDTH}
-      max={MAX_STROKE_WIDTH}
-      disabled={disabled || style.strokeStyle === "none"}
-      onChange={(next) => onChange({ strokeWidth: next })}
-    />
+    <FieldRow label="Толщина">
+      <Stepper
+        label={isLine ? "Толщина линии" : "Толщина границы"}
+        className="w-24"
+        value={style.strokeWidth}
+        unit="px"
+        min={MIN_STROKE_WIDTH}
+        max={MAX_STROKE_WIDTH}
+        disabled={disabled || style.strokeStyle === "none"}
+        onChange={(next) => onChange({ strokeWidth: next })}
+      />
+    </FieldRow>
   );
   const strokeStyle = (
     <Segmented
       label={isLine ? "Тип линии" : "Тип границы"}
+      showLabel
       value={[style.strokeStyle]}
       disabled={disabled}
       onChange={([next]) => next && onChange({ strokeStyle: next as StrokeStyle })}
@@ -646,26 +654,45 @@ export function StylePanel({
   );
   const textControls = (
     <>
-      <div className="flex gap-1.5">
-        <Segmented
-          label="Шрифт"
-          className="min-w-0 flex-1"
-          value={[style.fontFamily]}
-          disabled={disabled}
-          onChange={([next]) => next && onChange({ fontFamily: next as FontFamily })}
-          items={FONT_ITEMS.map((item) => ({
-            value: item.value,
-            label: item.label,
-            content: (
-              <span className="text-sm" style={{ fontFamily: FONT_STACKS[item.value] }}>
-                Аа
-              </span>
-            ),
-          }))}
-        />
+      <Segmented
+        label="Шрифт"
+        showLabel
+        value={[style.fontFamily]}
+        disabled={disabled}
+        onChange={([next]) => next && onChange({ fontFamily: next as FontFamily })}
+        items={FONT_ITEMS.map((item) => ({
+          value: item.value,
+          label: item.label,
+          content: (
+            <span className="text-sm" style={{ fontFamily: FONT_STACKS[item.value] }}>
+              Аа
+            </span>
+          ),
+        }))}
+      />
+      <Segmented
+        label="Начертание"
+        showLabel
+        multiple
+        value={EMPHASIS_ITEMS.filter((item) => style[item.value]).map((item) => item.value)}
+        disabled={disabled}
+        onChange={(value) =>
+          onChange({
+            bold: value.includes("bold"),
+            italic: value.includes("italic"),
+            underline: value.includes("underline"),
+          })
+        }
+        items={EMPHASIS_ITEMS.map((item) => ({
+          value: item.value,
+          label: item.label,
+          content: <span className={cn("text-[13px]", item.className)}>{item.glyph}</span>,
+        }))}
+      />
+      <FieldRow label="Размер">
         <Stepper
           label="Размер шрифта"
-          className="w-17"
+          className="w-24"
           value={style.fontSize}
           steps={FONT_SIZES}
           min={FONT_SIZES[0] ?? 8}
@@ -673,28 +700,8 @@ export function StylePanel({
           disabled={disabled}
           onChange={(fontSize) => onChange({ fontSize })}
         />
-      </div>
-      <div className="flex gap-1.5">
-        <Segmented
-          label="Начертание"
-          multiple
-          value={EMPHASIS_ITEMS.filter((item) => style[item.value]).map((item) => item.value)}
-          disabled={disabled}
-          onChange={(value) =>
-            onChange({
-              bold: value.includes("bold"),
-              italic: value.includes("italic"),
-              underline: value.includes("underline"),
-            })
-          }
-          items={EMPHASIS_ITEMS.map((item) => ({
-            value: item.value,
-            label: item.label,
-            content: <span className={cn("text-[13px]", item.className)}>{item.glyph}</span>,
-          }))}
-          className="w-auto"
-          itemClassName="w-7 flex-none"
-        />
+      </FieldRow>
+      <FieldRow label="Цвет">
         <div className="min-w-0 flex-1">
           <ColorPicker
             label="Цвет текста"
@@ -703,7 +710,7 @@ export function StylePanel({
             onChange={(textColor) => onChange({ textColor })}
           />
         </div>
-      </div>
+      </FieldRow>
     </>
   );
 
@@ -748,9 +755,12 @@ export function StylePanel({
             </div>
           </div>
           {onArrange && (
-            <div className="flex items-center gap-2">
-              <span className="w-18 shrink-0 text-muted-foreground text-xs">Порядок</span>
-              <div className="flex h-8 min-w-0 flex-1 gap-0.5 rounded-lg bg-muted p-0.5">
+            <div className="flex flex-col gap-1">
+              <FieldLabel id={`${headingId}-order`}>Порядок</FieldLabel>
+              <fieldset
+                aria-labelledby={`${headingId}-order`}
+                className="m-0 flex h-8 w-full min-w-0 gap-0.5 rounded-lg border-0 bg-muted p-0.75"
+              >
                 {ARRANGE_ITEMS.map((item) => (
                   <Tooltip key={item.op}>
                     <TooltipTrigger
@@ -760,7 +770,7 @@ export function StylePanel({
                           aria-label={item.label}
                           disabled={disabled}
                           onClick={() => onArrange(item.op)}
-                          className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                          className="flex min-w-0 flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45"
                         />
                       }
                     >
@@ -771,7 +781,7 @@ export function StylePanel({
                     </TooltipContent>
                   </Tooltip>
                 ))}
-              </div>
+              </fieldset>
             </div>
           )}
         </div>
@@ -826,8 +836,13 @@ export function StylePanel({
                   )}
                   {layout && (
                     <>
-                      <span className="mt-1 text-[11px] text-muted-foreground">Выровнять</span>
-                      <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5">
+                      <FieldLabel id={`${headingId}-align`} className="mt-1">
+                        Выровнять
+                      </FieldLabel>
+                      <fieldset
+                        aria-labelledby={`${headingId}-align`}
+                        className="m-0 flex h-8 min-w-0 gap-0.5 rounded-lg border-0 bg-muted p-0.75"
+                      >
                         {ALIGN_ITEMS.map((item) => (
                           <Tooltip key={item.op}>
                             <TooltipTrigger
@@ -837,7 +852,7 @@ export function StylePanel({
                                   aria-label={item.label}
                                   disabled={disabled}
                                   onClick={() => layout.onAlign(item.op)}
-                                  className="flex flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                                  className="flex min-w-0 flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45"
                                 />
                               }
                             >
@@ -846,7 +861,7 @@ export function StylePanel({
                             <TooltipContent>{item.label}</TooltipContent>
                           </Tooltip>
                         ))}
-                      </div>
+                      </fieldset>
                       <div className="flex gap-1.5">
                         {DISTRIBUTE_ITEMS.map((item) => (
                           <Tooltip key={item.axis}>
@@ -1007,7 +1022,7 @@ export function StylePanel({
                           <TooltipContent>Сохранить текущий стиль в проекте</TooltipContent>
                         </Tooltip>
                       </div>
-                      {projectPresets.length > 0 ? (
+                      {projectPresets.length > 0 && (
                         <PresetGrid
                           label="Стили проекта"
                           small
@@ -1018,10 +1033,6 @@ export function StylePanel({
                           onApply={(preset) => onChange(preset.style)}
                           onDelete={onDeletePreset}
                         />
-                      ) : (
-                        <span className="text-[11px] text-muted-foreground">
-                          Сохраните стиль, чтобы использовать его во всём проекте.
-                        </span>
                       )}
                     </Section>
                   )}
@@ -1035,13 +1046,14 @@ export function StylePanel({
                         value={lineKindOf(style) ?? "custom"}
                         disabled={disabled}
                         renderIcon={(kind) => <LineKindSample kind={kind} />}
+                        triggerIcon={false}
                         onChange={(kind) =>
                           kind !== "custom" && onChange(LINE_KIND_INFO[kind].style)
                         }
                       />
                       {stepField && <StepField field={stepField} disabled={disabled} />}
                       {sheetLink && <SheetLinkField field={sheetLink} disabled={disabled} />}
-                      <div className="flex gap-1.5">
+                      <FieldRow label="Цвет">
                         <div className="min-w-0 flex-1">
                           <ColorPicker
                             label="Цвет линии"
@@ -1050,14 +1062,14 @@ export function StylePanel({
                             onChange={(strokeColor) => onChange({ strokeColor })}
                           />
                         </div>
-                        {strokeWidth}
-                      </div>
+                      </FieldRow>
+                      {strokeWidth}
                       {strokeStyle}
                     </Section>
                   ) : (
                     <Section title="Заливка и граница">
                       <FieldLabel>Заливка</FieldLabel>
-                      <div className="flex gap-1.5">
+                      <FieldRow label="Цвет">
                         <div className="min-w-0 flex-1">
                           <ColorPicker
                             label="Цвет заливки"
@@ -1073,32 +1085,36 @@ export function StylePanel({
                             }
                           />
                         </div>
+                      </FieldRow>
+                      <FieldRow label="Тип">
                         <ChoiceSelect
                           label="Тип заливки"
-                          className="w-28"
+                          className="min-w-0 flex-1"
                           items={FILL_ITEMS}
                           value={style.fillStyle}
                           disabled={disabled}
                           onChange={(fillStyle) => onChange({ fillStyle })}
                           renderIcon={(fill) => <FillSample fill={fill} />}
                         />
-                      </div>
+                      </FieldRow>
                       {style.fillStyle === "gradient" && (
-                        <div className="flex gap-1.5">
-                          <div className="min-w-0 flex-1">
-                            <ColorPicker
-                              label="Цвет градиента"
-                              value={style.gradientColor}
-                              autoCss={toCss(
-                                resolveGradientEnd({ ...style, gradientColor: "auto" }, dark),
-                              )}
-                              disabled={disabled}
-                              onChange={(gradientColor) => onChange({ gradientColor })}
-                            />
-                          </div>
+                        <>
+                          <FieldRow label="Второй цвет">
+                            <div className="min-w-0 flex-1">
+                              <ColorPicker
+                                label="Цвет градиента"
+                                value={style.gradientColor}
+                                autoCss={toCss(
+                                  resolveGradientEnd({ ...style, gradientColor: "auto" }, dark),
+                                )}
+                                disabled={disabled}
+                                onChange={(gradientColor) => onChange({ gradientColor })}
+                              />
+                            </div>
+                          </FieldRow>
                           <Segmented
                             label="Направление градиента"
-                            className="w-25"
+                            showLabel
                             value={[style.gradientDirection]}
                             disabled={disabled}
                             onChange={([next]) =>
@@ -1110,10 +1126,10 @@ export function StylePanel({
                               content: <Icon icon={item.icon} className="size-3.5" />,
                             }))}
                           />
-                        </div>
+                        </>
                       )}
                       <FieldLabel className="mt-1">Граница</FieldLabel>
-                      <div className="flex gap-1.5">
+                      <FieldRow label="Цвет">
                         <div className="min-w-0 flex-1">
                           <ColorPicker
                             label="Цвет границы"
@@ -1122,8 +1138,8 @@ export function StylePanel({
                             onChange={(strokeColor) => onChange({ strokeColor })}
                           />
                         </div>
-                        {strokeWidth}
-                      </div>
+                      </FieldRow>
+                      {strokeWidth}
                       {strokeStyle}
                     </Section>
                   )}
@@ -1155,57 +1171,44 @@ export function StylePanel({
                         )
                       }
                     >
+                      {/* Under the section's title, its label: Прямая — manual
+                          bends, Ломаная — right angles round the blocks,
+                          Кривая — a smooth curve (curve.ts). */}
                       <Segmented
-                        label="Маршрут линии"
+                        label="Маршрут"
                         value={[style.routing]}
                         disabled={disabled}
                         onChange={([next]) => next && onChange({ routing: next as Routing })}
-                        // Named by how the line runs: "под углом" read as "slanted" and
-                        // was mistaken for the free line.
-                        items={[
-                          {
-                            value: "straight",
-                            label: "Напрямую",
-                            content: (
-                              <>
-                                <Icon icon={IconLine} className="size-3.5" />
-                                Напрямую
-                              </>
-                            ),
-                          },
-                          {
-                            value: "orthogonal",
-                            label: "С поворотами",
-                            content: (
-                              <>
-                                <Icon icon={IconCornerDownRight} className="size-3.5" />С поворотами
-                              </>
-                            ),
-                          },
-                        ]}
-                        itemClassName="gap-1 text-[12.5px]"
+                        items={ROUTING_ITEMS.map((item) => ({
+                          value: item.value,
+                          label: item.label,
+                          content: <span className="truncate">{item.label}</span>,
+                        }))}
+                        itemClassName="text-[12.5px]"
                       />
                       {bent && (
-                        <span className="text-[11px] text-muted-foreground">
+                        <span className="truncate text-[11px] text-muted-foreground">
                           Изгибы изменены вручную
                         </span>
                       )}
-                      <SliderRow
-                        label="Скругление"
-                        value={style.radius}
-                        unit="px"
-                        min={0}
-                        max={MAX_RADIUS}
-                        step={4}
-                        disabled={disabled}
-                        onChange={(radius) => onChange({ radius })}
-                      />
+                      {style.routing !== "curved" && (
+                        <SliderRow
+                          label="Скругление"
+                          value={style.radius}
+                          unit="px"
+                          min={0}
+                          max={MAX_RADIUS}
+                          step={4}
+                          disabled={disabled}
+                          onChange={(radius) => onChange({ radius })}
+                        />
+                      )}
                     </Section>
                   )}
 
                   {hasRouting && (
                     <Section title="Стрелки">
-                      <div className="grid grid-cols-2 gap-1.5">
+                      <div className="flex flex-col gap-1.5">
                         <ChoiceSelect
                           label="Начало"
                           showLabel
@@ -1233,7 +1236,7 @@ export function StylePanel({
                   {!isLine && !isFrame && !many && (
                     <Section title="Текст">
                       {textControls}
-                      <div className="mt-0.5 flex items-center gap-3">
+                      <FieldRow label="Положение">
                         <PositionGrid
                           label="Положение текста"
                           column={ALIGN_COLUMNS.indexOf(style.textAlign)}
@@ -1247,62 +1250,50 @@ export function StylePanel({
                           }
                           name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
                         />
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <FieldLabel>Положение текста</FieldLabel>
-                          <span className="text-[13px]">
-                            {POSITION_NAMES[ALIGN_ROWS.indexOf(style.verticalAlign)]?.[
-                              ALIGN_COLUMNS.indexOf(style.textAlign)
-                            ] ?? ""}
-                          </span>
-                        </div>
-                      </div>
+                      </FieldRow>
                       {isBlock && (
                         <>
-                          <div className="mt-1 flex gap-1.5">
-                            <div className="flex min-w-0 flex-1 flex-col gap-1">
-                              <FieldLabel>Высота строки</FieldLabel>
-                              <Stepper
-                                label="Высота строки"
-                                icon={IconLineHeight}
-                                value={style.lineHeight}
-                                unit="×"
-                                min={MIN_LINE_HEIGHT}
-                                max={MAX_LINE_HEIGHT}
-                                increment={0.1}
-                                decimals={2}
-                                disabled={disabled}
-                                onChange={(lineHeight) => onChange({ lineHeight })}
-                              />
-                            </div>
-                            <div className="flex min-w-0 flex-1 flex-col gap-1">
-                              <FieldLabel>
-                                {paragraph ? "Отступ после абзаца" : "Между абзацами"}
-                              </FieldLabel>
-                              <Stepper
-                                label={paragraph ? "Отступ после абзаца" : "Отступ между абзацами"}
-                                icon={IconParagraphSpacing}
-                                value={paragraph?.value ?? style.paragraphSpacing}
-                                mixed={paragraph?.value === null}
-                                active={paragraph !== null && paragraph !== undefined}
-                                unit="px"
-                                min={0}
-                                max={MAX_PARAGRAPH_SPACING}
-                                disabled={disabled}
-                                onChange={(value) =>
-                                  paragraph
-                                    ? paragraph.apply(value)
-                                    : onChange({ paragraphSpacing: value })
-                                }
-                              />
-                            </div>
-                          </div>
-                          <p className="text-[11px] text-muted-foreground leading-[1.4]">
-                            {paragraph
-                              ? paragraph.value === null
-                                ? "Выделены абзацы с разными отступами — значение задаст всем."
-                                : `Курсор в абзаце ${paragraph.index + 1} из ${paragraph.count}. Отступ задаётся каждому абзацу отдельно; зазор можно тянуть мышью на холсте (с Shift — по 4 px), двойной клик сбрасывает в 0.`
-                              : "Отступ ставится после каждого абзаца: заголовок и подзаголовок — два абзаца."}
-                          </p>
+                          <FieldRow label="Высота строки">
+                            <Stepper
+                              label="Высота строки"
+                              className="w-28"
+                              icon={IconLineHeight}
+                              value={style.lineHeight}
+                              unit="×"
+                              min={MIN_LINE_HEIGHT}
+                              max={MAX_LINE_HEIGHT}
+                              increment={0.1}
+                              decimals={2}
+                              disabled={disabled}
+                              onChange={(lineHeight) => onChange({ lineHeight })}
+                            />
+                          </FieldRow>
+                          <FieldRow label={paragraph ? "Отступ после абзаца" : "Между абзацами"}>
+                            <Stepper
+                              label={paragraph ? "Отступ после абзаца" : "Отступ между абзацами"}
+                              className="w-28"
+                              icon={IconParagraphSpacing}
+                              value={paragraph?.value ?? style.paragraphSpacing}
+                              mixed={paragraph?.value === null}
+                              active={paragraph !== null && paragraph !== undefined}
+                              unit="px"
+                              min={0}
+                              max={MAX_PARAGRAPH_SPACING}
+                              disabled={disabled}
+                              onChange={(value) =>
+                                paragraph
+                                  ? paragraph.apply(value)
+                                  : onChange({ paragraphSpacing: value })
+                              }
+                            />
+                          </FieldRow>
+                          {paragraph && (
+                            <span className="truncate pl-20 text-[11px] text-muted-foreground">
+                              {paragraph.value === null
+                                ? "У абзацев разные отступы"
+                                : `Абзац ${paragraph.index + 1} из ${paragraph.count}`}
+                            </span>
+                          )}
                         </>
                       )}
                     </Section>
@@ -1311,64 +1302,61 @@ export function StylePanel({
                   {isBlock && !many && (
                     <Section title="Иконки">
                       {icons}
-                      <div className="mt-0.5 flex items-start gap-3">
-                        <div className="flex flex-col gap-1">
-                          <FieldLabel>Положение</FieldLabel>
-                          <PositionGrid
-                            label="Положение иконок"
-                            column={iconCell(style.iconCorner)[0]}
-                            row={iconCell(style.iconCorner)[1]}
-                            marker="block"
-                            disabled={disabled}
-                            onPick={(column, row) => {
-                              const iconCorner = ICON_POSITIONS[row]?.[column];
-                              if (iconCorner) {
-                                onChange({ iconCorner });
-                              }
-                            }}
-                            name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
-                          />
-                        </div>
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <FieldLabel>Размер</FieldLabel>
-                          <Segmented
-                            label="Размер иконок"
-                            value={[String(style.iconSize)]}
-                            disabled={disabled}
-                            onChange={([next]) => {
-                              const iconSize = Number(next) as IconSize;
-                              if ((ICON_SIZES as readonly number[]).includes(iconSize)) {
-                                onChange({ iconSize });
-                              }
-                            }}
-                            items={ICON_SIZES.map((size) => ({
-                              value: String(size),
-                              label: `${size} px`,
-                              content: size,
-                            }))}
-                            itemClassName="text-xs tabular-nums"
-                          />
-                          <FieldLabel className="mt-0.5">Ряд</FieldLabel>
-                          <Segmented
-                            label="Иконки в ряд или столбцом"
-                            value={[style.iconFlow]}
-                            disabled={disabled}
-                            onChange={([next]) => next && onChange({ iconFlow: next as IconFlow })}
-                            items={[
-                              {
-                                value: "row",
-                                label: "В ряд",
-                                content: <Icon icon={IconArrowsHorizontal} className="size-3.5" />,
-                              },
-                              {
-                                value: "column",
-                                label: "Столбцом",
-                                content: <Icon icon={IconArrowsVertical} className="size-3.5" />,
-                              },
-                            ]}
-                          />
-                        </div>
-                      </div>
+                      <Segmented
+                        label="Размер иконок"
+                        showLabel
+                        value={[String(style.iconSize)]}
+                        disabled={disabled}
+                        onChange={([next]) => {
+                          const iconSize = Number(next) as IconSize;
+                          if ((ICON_SIZES as readonly number[]).includes(iconSize)) {
+                            onChange({ iconSize });
+                          }
+                        }}
+                        items={ICON_SIZES.map((size) => ({
+                          value: String(size),
+                          label: `${size} px`,
+                          content: size,
+                        }))}
+                        itemClassName="text-xs tabular-nums"
+                      />
+                      <FieldRow label="Положение">
+                        <PositionGrid
+                          label="Положение иконок"
+                          column={iconCell(style.iconCorner)[0]}
+                          row={iconCell(style.iconCorner)[1]}
+                          marker="block"
+                          disabled={disabled}
+                          onPick={(column, row) => {
+                            const iconCorner = ICON_POSITIONS[row]?.[column];
+                            if (iconCorner) {
+                              onChange({ iconCorner });
+                            }
+                          }}
+                          name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
+                        />
+                      </FieldRow>
+                      <FieldRow label="Ряд">
+                        <Segmented
+                          label="Иконки в ряд или столбцом"
+                          className="min-w-0 flex-1"
+                          value={[style.iconFlow]}
+                          disabled={disabled}
+                          onChange={([next]) => next && onChange({ iconFlow: next as IconFlow })}
+                          items={[
+                            {
+                              value: "row",
+                              label: "В ряд",
+                              content: <Icon icon={IconArrowsHorizontal} className="size-3.5" />,
+                            },
+                            {
+                              value: "column",
+                              label: "Столбцом",
+                              content: <Icon icon={IconArrowsVertical} className="size-3.5" />,
+                            },
+                          ]}
+                        />
+                      </FieldRow>
                     </Section>
                   )}
                   {isBlock && !many && meta && (
@@ -1380,14 +1368,21 @@ export function StylePanel({
                     />
                   )}
                   {bundle && ((isBlock && !many) || bundle.viaLines) && (
-                    <Section title="Пучок связей" aside={`${bundle.links} связ.`}>
+                    <Section
+                      title="Пучок связей"
+                      aside={`${bundle.links} ${plural(bundle.links, ["связь", "связи", "связей"])}`}
+                    >
                       {bundle.viaLines && (
-                        <span className="text-[12px] text-muted-foreground leading-snug">
+                        <span
+                          title={`Все связи блока «${bundle.block}»`}
+                          className="truncate text-[12px] text-muted-foreground"
+                        >
                           Все связи блока «{bundle.block}»
                         </span>
                       )}
                       <Segmented
                         label="Вид пучка"
+                        showLabel
                         value={[bundle.settings?.mode ?? "apart"]}
                         disabled={disabled}
                         onChange={([value]) =>
@@ -1414,39 +1409,30 @@ export function StylePanel({
                           },
                         ]}
                       />
+                      {/* Under its label: «Направление» does not fit beside one. */}
                       {bundle.settings && (
-                        <div className="flex items-center gap-2">
-                          <span className="w-18 shrink-0 text-muted-foreground text-xs">
-                            Группы
-                          </span>
-                          <Segmented
-                            label="Группировать по"
-                            className="min-w-0 flex-1"
-                            value={[bundle.settings.groupBy]}
-                            disabled={disabled}
-                            onChange={([value]) =>
-                              value &&
-                              bundle.onChange({ groupBy: value as "contour" | "direction" })
-                            }
-                            items={[
-                              {
-                                value: "contour",
-                                label: "По фрейму, в котором лежат",
-                                content: <span className="text-xs">Контур</span>,
-                              },
-                              {
-                                value: "direction",
-                                label: "По направлению от источника",
-                                content: <span className="text-xs">Направление</span>,
-                              },
-                            ]}
-                          />
-                        </div>
+                        <Segmented
+                          label="Группы"
+                          showLabel
+                          value={[bundle.settings.groupBy]}
+                          disabled={disabled}
+                          onChange={([value]) =>
+                            value && bundle.onChange({ groupBy: value as "contour" | "direction" })
+                          }
+                          items={[
+                            {
+                              value: "contour",
+                              label: "По фрейму, в котором лежат",
+                              content: <span className="text-xs">Контур</span>,
+                            },
+                            {
+                              value: "direction",
+                              label: "По направлению от источника",
+                              content: <span className="text-xs">Направление</span>,
+                            },
+                          ]}
+                        />
                       )}
-                      <span className="text-[11.5px] text-muted-foreground leading-snug">
-                        Пучок — только маршрут: связи, подписи и стили не меняются. «Отдельно»
-                        возвращает всё как было.
-                      </span>
                     </Section>
                   )}
 
@@ -1495,8 +1481,8 @@ export function StylePanel({
   );
 }
 
-// The selected group: its name (saved on Enter or leaving the field),
-// ungrouping and how to reach inside.
+// The selected group: its name (saved on Enter or leaving the field) and
+// ungrouping.
 function GroupFooter({
   name,
   disabled,
@@ -1517,12 +1503,11 @@ function GroupFooter({
   };
   return (
     <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
-      <div className="flex flex-col gap-1">
-        <label htmlFor={id} className="text-[11px] text-muted-foreground">
-          Название группы
-        </label>
+      <FieldRow label="Название" htmlFor={id}>
         <Input
           id={id}
+          aria-label="Название группы"
+          className="min-w-0 flex-1"
           value={draft}
           maxLength={120}
           disabled={disabled}
@@ -1539,7 +1524,7 @@ function GroupFooter({
             }
           }}
         />
-      </div>
+      </FieldRow>
       <Button
         variant="outline"
         className="w-full justify-start"
@@ -1550,10 +1535,6 @@ function GroupFooter({
         <span className="flex-1 text-left">Разгруппировать</span>
         <span className="font-mono text-[11px] opacity-75">⇧⌘G</span>
       </Button>
-      <div className="flex gap-2 rounded-lg bg-muted px-2.5 py-2 text-muted-foreground text-xs leading-[1.45]">
-        <Icon icon={IconInfoCircle} className="mt-px size-3.5 shrink-0" />
-        <span>Двойной клик по группе выбирает элемент внутри. Esc — обратно к группе.</span>
-      </div>
     </div>
   );
 }
@@ -1758,7 +1739,7 @@ function FillSample({ fill }: { fill: FillStyle }) {
 }
 
 // «Тип связи»: the meanings (line-kinds.ts) and «Своя» for any other style.
-const KIND_ITEMS: { value: LineKind | "custom"; label: string; short?: string }[] = [
+const KIND_ITEMS: { value: LineKind | "custom"; label: string }[] = [
   ...LINE_KINDS.map((kind) => ({ value: kind, label: LINE_KIND_INFO[kind].name })),
   { value: "custom", label: "Своя" },
 ];
@@ -1863,8 +1844,9 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
   const { settings, target, onChange } = callout;
   return (
     <>
-      <Section title="Выноска" aside={CALLOUT_INFO[settings.kind].name}>
-        <div className="grid grid-cols-2 gap-1">
+      <Section title="Выноска">
+        {/* One a row: «Открытый вопрос» does not fit half the panel. */}
+        <div className="flex flex-col gap-1">
           {CALLOUT_KINDS.map((kind) => (
             <button
               key={kind}
@@ -1872,7 +1854,7 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
               aria-pressed={settings.kind === kind}
               disabled={disabled}
               onClick={() => onChange({ kind })}
-              className="flex h-8 items-center gap-1.5 rounded-md border px-2 text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
+              className="flex h-7 items-center gap-1.5 rounded-md border px-2 text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
               style={{ background: CALLOUT_INFO[kind].fill }}
             >
               <span
@@ -1885,8 +1867,7 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
-          <span className="w-18 shrink-0 text-muted-foreground text-xs">Вид</span>
+        <FieldRow label="Вид">
           <Segmented
             label="Выноска или сноска"
             className="min-w-0 flex-1"
@@ -1906,22 +1887,20 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
               },
             ]}
           />
-        </div>
+        </FieldRow>
         <SwitchRow
           label="Печать и экспорт в PNG"
           checked={calloutPrinted(settings)}
           disabled={disabled}
           onChange={(print) => onChange({ print })}
         />
-        <span className="text-[11.5px] text-muted-foreground leading-snug">
-          Открытый вопрос по умолчанию не печатается. Двойной щелчок — правка текста.
-        </span>
       </Section>
       {target && (
         <Section title="Блок">
           <div className="flex h-8 items-center gap-2 rounded-lg border bg-card px-2">
             <button
               type="button"
+              title={target.name}
               className="min-w-0 flex-1 truncate text-left text-[13px] hover:underline"
               onClick={() => callout.onShowTarget(target.id)}
             >
@@ -1944,9 +1923,6 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
               <TooltipContent>Отвязать от блока</TooltipContent>
             </Tooltip>
           </div>
-          <span className="text-[11.5px] text-muted-foreground leading-snug">
-            Выноска двигается вместе с блоком и пропадает, если блок удалить.
-          </span>
         </Section>
       )}
     </>
@@ -2013,7 +1989,10 @@ function TableSections({ table, disabled }: { table: TablePanel; disabled: boole
               onClick={() => setOpen(item.id === open ? null : item.id)}
               className="flex h-7 items-center gap-1.5 rounded-md border bg-card px-2 text-left font-mono text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:border-ring aria-expanded:ring-2 aria-expanded:ring-ring/20"
             >
-              <span className={cn("min-w-0 flex-1 truncate", item.pk && "font-bold")}>
+              <span
+                title={item.name}
+                className={cn("min-w-0 flex-1 truncate", item.pk && "font-bold")}
+              >
                 {item.name || "—"}
               </span>
               {item.pk && (
@@ -2116,9 +2095,7 @@ function TableSections({ table, disabled }: { table: TablePanel; disabled: boole
       )}
       <Section title="Связи" aside={`${table.relations.length}`}>
         {table.relations.length === 0 ? (
-          <span className="text-[11.5px] text-muted-foreground leading-snug">
-            Связь появляется, когда колонка ссылается на колонку другой таблицы (FK).
-          </span>
+          <span className="text-[12px] text-muted-foreground">Нет связей</span>
         ) : (
           <div className="flex flex-col gap-1">
             {table.relations.map((relation) => {
@@ -2211,6 +2188,7 @@ function RefSection({ field, disabled }: { field: RefPanel; disabled: boolean })
         {block ? (
           <button
             type="button"
+            title={block.name}
             className="min-w-0 flex-1 truncate text-left text-[13px] hover:underline"
             onClick={() => field.onShow(block.id)}
           >
@@ -2238,10 +2216,6 @@ function RefSection({ field, disabled }: { field: RefPanel; disabled: boolean })
           <TooltipContent>Отвязать: оставить имя и иконки своими</TooltipContent>
         </Tooltip>
       </div>
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Имя, форма и иконки берутся из блока и меняются вместе с ним. Двойной щелчок правит исходный
-        блок.
-      </span>
     </Section>
   );
 }
@@ -2252,8 +2226,7 @@ function LanesSection({ lanes, disabled }: { lanes: LanesPanel; disabled: boolea
   return (
     <>
       <Section title="Дорожки" aside={`${settings.items.length}`}>
-        <div className="flex items-center gap-2">
-          <span className="w-18 shrink-0 text-muted-foreground text-xs">Направление</span>
+        <FieldRow label="Направление">
           <Segmented
             label="Направление дорожек"
             className="min-w-0 flex-1"
@@ -2273,7 +2246,7 @@ function LanesSection({ lanes, disabled }: { lanes: LanesPanel; disabled: boolea
               },
             ]}
           />
-        </div>
+        </FieldRow>
         <div className="flex flex-col gap-1">
           {settings.items.map((lane, index) => (
             <div
@@ -2283,6 +2256,7 @@ function LanesSection({ lanes, disabled }: { lanes: LanesPanel; disabled: boolea
             >
               <button
                 type="button"
+                title={lane.title || undefined}
                 className="min-w-0 flex-1 truncate text-left text-[13px]"
                 onClick={() => lanes.onSelect(index === selected ? null : index)}
               >
@@ -2330,10 +2304,6 @@ function LanesSection({ lanes, disabled }: { lanes: LanesPanel; disabled: boolea
             Добавить дорожку
           </Button>
         </div>
-        <span className="text-[11.5px] text-muted-foreground leading-snug">
-          Блок принадлежит дорожке, в которой лежит его центр, и двигается вместе с ней. Высоту
-          дорожки тянут за нижний край.
-        </span>
       </Section>
       {current && selected !== null && (
         <Section title="Дорожка" aside={`${selected + 1} из ${settings.items.length}`}>
@@ -2364,8 +2334,7 @@ function LaneFields({
   const [draft, setDraft] = useState({ title, subtitle });
   useEffect(() => setDraft({ title, subtitle }), [title, subtitle]);
   const field = (key: "title" | "subtitle", label: string, placeholder: string) => (
-    <div className="flex items-center gap-2">
-      <span className="w-18 shrink-0 text-muted-foreground text-xs">{label}</span>
+    <FieldRow label={label}>
       <Input
         aria-label={label}
         className="min-w-0 flex-1"
@@ -2380,7 +2349,7 @@ function LaneFields({
           if (event.key === "Enter") event.currentTarget.blur();
         }}
       />
-    </div>
+    </FieldRow>
   );
   return (
     <>
@@ -2395,8 +2364,9 @@ function ZoneSection({ zone, disabled }: { zone: ZonePanel; disabled: boolean })
   const [name, setName] = useState(zone.name);
   useEffect(() => setName(zone.name), [zone.name]);
   return (
-    <Section title="Зона безопасности" aside={ZONE_INFO[settings.kind].short}>
-      <div className="grid grid-cols-3 gap-1">
+    <Section title="Зона безопасности">
+      {/* One a row: «Внутренний контур» does not fit a third of the panel. */}
+      <div className="flex flex-col gap-1">
         {ZONE_KINDS.map((kind) => (
           <button
             key={kind}
@@ -2404,19 +2374,18 @@ function ZoneSection({ zone, disabled }: { zone: ZonePanel; disabled: boolean })
             aria-pressed={settings.kind === kind}
             disabled={disabled}
             onClick={() => onChange({ kind })}
-            className="flex h-8 items-center justify-center rounded-md border border-dashed px-1 text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-solid aria-pressed:ring-2 aria-pressed:ring-ring/30"
+            className="flex h-7 items-center rounded-md border border-dashed px-2 text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:border-solid aria-pressed:ring-2 aria-pressed:ring-ring/30"
             style={{
               background: ZONE_INFO[kind].fill,
               borderColor: ZONE_INFO[kind].border,
               color: ZONE_INFO[kind].text,
             }}
           >
-            <span className="truncate">{ZONE_INFO[kind].short}</span>
+            {ZONE_INFO[kind].name}
           </button>
         ))}
       </div>
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">Название</span>
+      <FieldRow label="Название">
         <Input
           aria-label="Название зоны"
           className="min-w-0 flex-1"
@@ -2428,31 +2397,31 @@ function ZoneSection({ zone, disabled }: { zone: ZonePanel; disabled: boolean })
             if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
-      </div>
+      </FieldRow>
       <SwitchRow
         label="Замки на пересечениях"
         checked={settings.locks !== false}
         disabled={disabled}
         onChange={(locks) => onChange({ locks })}
       />
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Где связь пересекает границу, на ней замок с протоколом из подписи или порта (TLS, mTLS).
-        Пересекают границу: {zone.crossings}.
-      </span>
+      <FieldRow label="Пересекают">
+        <span className="text-[13px] tabular-nums">
+          {zone.crossings} {plural(zone.crossings, ["связь", "связи", "связей"])}
+        </span>
+      </FieldRow>
       <div className="flex flex-col gap-1">
         <span className="text-muted-foreground text-xs">
           Что внутри{zone.inside.length > 0 && ` · ${zone.inside.length}`}
         </span>
         {zone.inside.length === 0 ? (
-          <span className="text-[11.5px] text-muted-foreground">
-            Пусто: блок внутри, если внутри его центр.
-          </span>
+          <span className="text-[12px] text-muted-foreground">Пусто</span>
         ) : (
           <div className="flex flex-wrap gap-1">
             {zone.inside.slice(0, 12).map((block) => (
               <button
                 key={block.id}
                 type="button"
+                title={block.name}
                 className="max-w-full truncate rounded-md border bg-card px-1.5 py-0.5 text-[12px] hover:bg-muted"
                 onClick={() => zone.onShow([block.id])}
               >
@@ -2476,10 +2445,7 @@ function SheetLinkField({ field, disabled }: { field: SheetLinkPanel; disabled: 
   const known = field.sheets.some((sheet) => sheet.frameId === current);
   return (
     <>
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">
-          {field.line ? "Переход" : "Ссылка"}
-        </span>
+      <FieldRow label={field.line ? "Переход" : "Ссылка"}>
         <ChoiceSelect
           label={field.line ? "Переход на лист" : "Ссылка на лист"}
           className="min-w-0 flex-1"
@@ -2495,10 +2461,9 @@ function SheetLinkField({ field, disabled }: { field: SheetLinkPanel; disabled: 
           disabled={disabled}
           onChange={(frameId) => field.onChange(frameId === "none" ? null : { frameId })}
         />
-      </div>
+      </FieldRow>
       {field.line && field.value && (
-        <div className="flex items-center gap-2">
-          <span className="w-18 shrink-0 text-muted-foreground text-xs">Конец</span>
+        <FieldRow label="Конец">
           <Segmented
             label="Конец линии с переходом"
             className="min-w-0 flex-1"
@@ -2522,7 +2487,7 @@ function SheetLinkField({ field, disabled }: { field: SheetLinkPanel; disabled: 
               },
             ]}
           />
-        </div>
+        </FieldRow>
       )}
     </>
   );
@@ -2556,9 +2521,7 @@ function StepsSection({ list, disabled }: { list: StepsPanel; disabled: boolean 
         <StepText key={row.step} row={row} disabled={disabled} onChange={list.onChange} />
       ))}
       {list.rows.length === 0 && (
-        <span className="text-[12px] text-muted-foreground">
-          Поставьте номера шагов на линиях и блоках фрейма — они соберутся здесь.
-        </span>
+        <span className="text-[12px] text-muted-foreground">Шагов пока нет</span>
       )}
     </Section>
   );
@@ -2724,8 +2687,7 @@ function MetaSection({
     <Section title="Экземпляры и метки" aside={`${used} из ${MAX_BADGES} меток`}>
       {step && <StepField field={step} disabled={disabled} />}
       {link && <SheetLinkField field={link} disabled={disabled} />}
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">Реплики</span>
+      <FieldRow label="Реплики">
         <Stepper
           label="Сколько реплик"
           className="w-24"
@@ -2745,21 +2707,7 @@ function MetaSection({
             })
           }
         />
-        {replicas?.max && (
-          <>
-            <span className="text-muted-foreground text-xs">до</span>
-            <Stepper
-              label="Сколько реплик самое большее"
-              className="w-20"
-              value={replicas.max}
-              min={count + 1}
-              max={MAX_REPLICAS}
-              disabled={disabled}
-              onChange={(max) => onChange({ replicas: { count, max } })}
-            />
-          </>
-        )}
-      </div>
+      </FieldRow>
       {replicas && (
         <SwitchRow
           label="Автомасштаб"
@@ -2769,6 +2717,19 @@ function MetaSection({
             onChange({ replicas: on ? { count, max: Math.max(count + 1, count * 5) } : { count } })
           }
         />
+      )}
+      {replicas?.max && (
+        <FieldRow label="До">
+          <Stepper
+            label="Сколько реплик самое большее"
+            className="w-24"
+            value={replicas.max}
+            min={count + 1}
+            max={MAX_REPLICAS}
+            disabled={disabled}
+            onChange={(max) => onChange({ replicas: { count, max } })}
+          />
+        </FieldRow>
       )}
       <CommitInput
         label="Версия"
@@ -2790,26 +2751,20 @@ function MetaSection({
         disabled={disabled || (full && !badges?.critical)}
         onChange={(on) => setBadges({ critical: on ? true : undefined })}
       />
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">Владелец</span>
-        <ChoiceSelect
-          label="Владелец"
-          className="min-w-0 flex-1"
-          items={[
-            { value: "none", label: "Нет" },
-            ...members.map((member) => ({ value: member.id, label: member.name })),
-          ]}
-          value={badges?.owner?.id ?? "none"}
-          disabled={disabled || (full && !badges?.owner)}
-          onChange={(id) => {
-            const member = members.find((candidate) => candidate.id === id);
-            setBadges({ owner: member ? { id: member.id, name: member.name } : undefined });
-          }}
-        />
-      </div>
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Реплики — стопка и счётчик на блоке; метки — на верхнем крае, не больше трёх.
-      </span>
+      <ChoiceSelect
+        label="Владелец"
+        showLabel
+        items={[
+          { value: "none", label: "Нет" },
+          ...members.map((member) => ({ value: member.id, label: member.name })),
+        ]}
+        value={badges?.owner?.id ?? "none"}
+        disabled={disabled || (full && !badges?.owner)}
+        onChange={(id) => {
+          const member = members.find((candidate) => candidate.id === id);
+          setBadges({ owner: member ? { id: member.id, name: member.name } : undefined });
+        }}
+      />
       {addCallout && (
         <Button variant="outline" className="mt-1 w-full" disabled={disabled} onClick={addCallout}>
           <Icon icon={IconMessage2} data-icon="inline-start" />
@@ -2849,7 +2804,7 @@ function CommitInput({
   const commit = () => draft.trim() !== value && onCommit(draft.trim());
   return (
     <div className="flex items-center gap-2">
-      <label htmlFor={id} className="w-18 shrink-0 text-muted-foreground text-xs">
+      <label htmlFor={id} className="w-18 flex-none text-muted-foreground text-xs leading-tight">
         {label}
       </label>
       <div className="relative min-w-0 flex-1">
@@ -2902,21 +2857,18 @@ function PortSection({ port: panel, disabled }: { port: PortPanel; disabled: boo
         disabled={disabled}
         onCommit={(protocol) => onChange({ protocol: protocol || undefined })}
       />
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">Сторона</span>
-        <Segmented
-          label="Сторона порта"
-          className="min-w-0 flex-1"
-          value={[port.side]}
-          disabled={disabled}
-          onChange={([next]) => next && onChange({ side: next as Side })}
-          items={SIDE_ITEMS}
-        />
-      </div>
+      <Segmented
+        label="Сторона"
+        showLabel
+        value={[port.side]}
+        disabled={disabled}
+        onChange={([next]) => next && onChange({ side: next as Side })}
+        items={SIDE_ITEMS}
+      />
       <div className="mt-1 flex flex-col gap-1">
         <span className="text-[11px] text-muted-foreground">Связи · {port.lines.length}</span>
         {port.lines.map((line) => (
-          <span key={line} className="truncate text-[12.5px]">
+          <span key={line} title={line} className="truncate text-[12.5px]">
             {line}
           </span>
         ))}
@@ -2929,9 +2881,6 @@ function PortSection({ port: panel, disabled }: { port: PortPanel; disabled: boo
       >
         Удалить порт
       </Button>
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Свободный порт — белый кружок. Связь липнет к порту, протокол становится её подписью.
-      </span>
     </Section>
   );
 }
@@ -3031,12 +2980,6 @@ const STICKER_SIZE_ITEMS: { value: StickerSize; label: string; short: string }[]
 
 function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disabled: boolean }) {
   const { note, attachedTo, onChange } = sticker;
-  const row = (label: string, control: ReactNode) => (
-    <div className="flex items-center gap-2">
-      <span className="w-14 shrink-0 text-muted-foreground text-xs">{label}</span>
-      <div className="min-w-0 flex-1">{control}</div>
-    </div>
-  );
   return (
     <>
       <Section title="Стикер" aside={STICKER_TONES[note.color].name}>
@@ -3060,24 +3003,22 @@ function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disable
             </Tooltip>
           ))}
         </div>
-        {row(
-          "Размер",
-          <Segmented
-            label="Размер стикера"
-            value={[note.size]}
-            disabled={disabled}
-            onChange={([next]) => next && onChange({ size: next as StickerSize })}
-            items={STICKER_SIZE_ITEMS.map((item) => ({
-              value: item.value,
-              label: item.label,
-              content: <span className="text-xs">{item.short}</span>,
-            }))}
-          />,
-        )}
-        {row(
-          "Текст",
+        <Segmented
+          label="Размер стикера"
+          showLabel
+          value={[note.size]}
+          disabled={disabled}
+          onChange={([next]) => next && onChange({ size: next as StickerSize })}
+          items={STICKER_SIZE_ITEMS.map((item) => ({
+            value: item.value,
+            label: item.label,
+            content: <span className="text-xs">{item.short}</span>,
+          }))}
+        />
+        <FieldRow label="Текст">
           <Segmented
             label="Размер текста"
+            className="min-w-0 flex-1"
             value={[note.large ? "large" : "normal"]}
             disabled={disabled}
             onChange={([next]) => next && onChange({ large: next === "large" || undefined })}
@@ -3093,8 +3034,8 @@ function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disable
                 content: <span className="text-xs">Крупный</span>,
               },
             ]}
-          />,
-        )}
+          />
+        </FieldRow>
       </Section>
       {attachedTo && (
         <Section title="Привязка">
@@ -3106,6 +3047,7 @@ function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disable
             />
             <button
               type="button"
+              title={attachedTo.name}
               className="min-w-0 flex-1 truncate text-left text-[13px] hover:underline"
               onClick={() => sticker.onShowTarget(attachedTo.id)}
             >
@@ -3128,9 +3070,6 @@ function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disable
               <TooltipContent>Отвязать</TooltipContent>
             </Tooltip>
           </div>
-          <span className="text-[11.5px] text-muted-foreground leading-snug">
-            Стикер двигается вместе с элементом и пропадает, если элемент удалить.
-          </span>
         </Section>
       )}
       <Section title="Показ">
@@ -3146,9 +3085,6 @@ function StickerSections({ sticker, disabled }: { sticker: StickerPanel; disable
           disabled={disabled}
           onChange={(on) => onChange({ print: on ? true : undefined })}
         />
-        <span className="text-[11.5px] text-muted-foreground leading-snug">
-          Стикеры — рабочие заметки: по умолчанию не попадают на печать и в PNG.
-        </span>
       </Section>
     </>
   );
@@ -3163,18 +3099,22 @@ export function Section({
   aside?: ReactNode;
   children: ReactNode;
 }) {
+  // The title is never cut: what is on its right gives way (an object's
+  // name there is cut with the whole of it in a tooltip).
   return (
     <Collapsible defaultOpen className="border-sidebar-border border-t p-3">
       <div className="flex h-5 items-center gap-2">
-        <CollapsibleTrigger className="group/section flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left font-semibold text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          <h3 className="truncate">{title}</h3>
+        <CollapsibleTrigger className="group/section flex flex-[1_0_auto] items-center gap-1 rounded-sm text-left font-semibold text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          <h3 className="whitespace-nowrap">{title}</h3>
           <Icon
             icon={IconChevronDown}
-            className="size-3 text-muted-foreground opacity-0 transition-[opacity,transform] group-hover/section:opacity-100 group-focus-visible/section:opacity-100 group-aria-[expanded=false]/section:-rotate-90 group-aria-[expanded=false]/section:opacity-100"
+            className="size-3 flex-none text-muted-foreground opacity-0 transition-[opacity,transform] group-hover/section:opacity-100 group-focus-visible/section:opacity-100 group-aria-[expanded=false]/section:-rotate-90 group-aria-[expanded=false]/section:opacity-100"
           />
         </CollapsibleTrigger>
         {typeof aside === "string" ? (
-          <span className="truncate text-[11px] text-muted-foreground">{aside}</span>
+          <span title={aside} className="min-w-0 truncate text-[11px] text-muted-foreground">
+            {aside}
+          </span>
         ) : (
           aside
         )}
@@ -3184,8 +3124,48 @@ export function Section({
   );
 }
 
-export function FieldLabel({ children, className }: { children: ReactNode; className?: string }) {
-  return <span className={cn("text-[11px] text-muted-foreground", className)}>{children}</span>;
+export function FieldLabel({
+  children,
+  className,
+  id,
+}: {
+  children: ReactNode;
+  className?: string;
+  id?: string;
+}) {
+  return (
+    <span id={id} className={cn("text-[11px] text-muted-foreground", className)}>
+      {children}
+    </span>
+  );
+}
+
+// A field in the panel's label column (72px): its label on the left (two
+// lines at most), the control taking the rest of the row.
+export function FieldRow({
+  label,
+  htmlFor,
+  children,
+  className,
+}: {
+  label: ReactNode;
+  htmlFor?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const labelClass = "w-18 flex-none text-muted-foreground text-xs leading-tight";
+  return (
+    <div className={cn("flex min-h-8 items-center gap-2", className)}>
+      {htmlFor ? (
+        <label htmlFor={htmlFor} className={labelClass}>
+          {label}
+        </label>
+      ) : (
+        <span className={labelClass}>{label}</span>
+      )}
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">{children}</div>
+    </div>
+  );
 }
 
 interface SegmentedItem {
@@ -3194,10 +3174,12 @@ interface SegmentedItem {
   content: ReactNode;
 }
 
-// Options on a muted track; the chosen one is raised. Single choice unless
-// `multiple`.
+// Options on a muted track (3px in), equal segments; the chosen one is
+// raised. Single choice unless `multiple`. `showLabel`: its label above it
+// — how a control with three or more options sits, the panel's full width.
 export function Segmented({
   label,
+  showLabel = false,
   items,
   value,
   multiple,
@@ -3207,6 +3189,7 @@ export function Segmented({
   itemClassName,
 }: {
   label: string;
+  showLabel?: boolean;
   items: readonly SegmentedItem[];
   value: readonly string[];
   multiple?: boolean;
@@ -3215,15 +3198,17 @@ export function Segmented({
   className?: string;
   itemClassName?: string;
 }) {
-  return (
+  const id = useId();
+  const track = (
     <ToggleGroup
-      aria-label={label}
+      aria-label={showLabel ? undefined : label}
+      aria-labelledby={showLabel ? id : undefined}
       spacing={0.5}
       multiple={multiple}
       value={[...value]}
       disabled={disabled}
       onValueChange={(next: string[]) => (multiple || next.length > 0) && onChange(next)}
-      className={cn("flex h-8 w-full shrink-0 rounded-lg bg-muted p-0.5", className)}
+      className={cn("flex h-8 w-full shrink-0 rounded-lg bg-muted p-0.75", !showLabel && className)}
     >
       {items.map((item) => (
         <Tooltip key={item.value}>
@@ -3233,7 +3218,7 @@ export function Segmented({
                 value={item.value}
                 aria-label={item.label}
                 className={cn(
-                  "h-full min-w-0 flex-1 rounded-md px-0 font-normal text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-control",
+                  "h-full min-w-0 flex-1 rounded-md px-0.75 font-normal text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-control",
                   itemClassName,
                 )}
               />
@@ -3245,6 +3230,13 @@ export function Segmented({
         </Tooltip>
       ))}
     </ToggleGroup>
+  );
+  if (!showLabel) return track;
+  return (
+    <div className={cn("flex w-full min-w-0 flex-col gap-1", className)}>
+      <FieldLabel id={id}>{label}</FieldLabel>
+      {track}
+    </div>
   );
 }
 
@@ -3473,17 +3465,38 @@ export function SwitchRow({
   onChange(checked: boolean): void;
 }) {
   const id = useId();
-  // With a hint: 32px for one line of each (18 + 14), taller when the hint
-  // wraps — a fixed height let it run over the next row.
+  // With a hint: one line of each (18 + 14 = 32px); a longer hint is cut,
+  // whole in its tooltip.
   return (
-    <div className={cn("flex items-center justify-between gap-2", hint ? "min-h-8" : "h-6")}>
+    <div className={cn("flex items-center justify-between gap-2", hint ? "h-8" : "h-6")}>
       <label htmlFor={id} className="flex min-w-0 flex-col">
-        <span className={hint ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
+        <span
+          className={
+            hint ? "truncate text-[13px] leading-4.5" : "truncate text-muted-foreground text-xs"
+          }
+        >
           {label}
         </span>
-        {hint && <span className="text-[11px] text-muted-foreground leading-3.5">{hint}</span>}
+        {hint && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="truncate text-[11px] text-muted-foreground leading-3.5">
+                  {hint}
+                </span>
+              }
+            />
+            <TooltipContent className="max-w-60">{hint}</TooltipContent>
+          </Tooltip>
+        )}
       </label>
-      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />
+      <Switch
+        id={id}
+        className="flex-none"
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onChange}
+      />
     </div>
   );
 }
@@ -3531,10 +3544,8 @@ function SliderRow({
   );
 }
 
-export function ChoiceSelect<
-  T extends string,
-  I extends { value: T; label: string; short?: string },
->({
+// A choice from a list. `showLabel`: in the label column (72px) beside it.
+export function ChoiceSelect<T extends string, I extends { value: T; label: string }>({
   label,
   showLabel = false,
   items,
@@ -3542,6 +3553,7 @@ export function ChoiceSelect<
   disabled,
   onChange,
   renderIcon,
+  triggerIcon = true,
   className,
 }: {
   label: string;
@@ -3550,15 +3562,17 @@ export function ChoiceSelect<
   value: T;
   disabled: boolean;
   onChange(value: T): void;
-  // A sample before each option (and on the button).
+  // A sample before each option (and on the button, unless `triggerIcon` is
+  // false: a long value then has the room).
   renderIcon?(value: T): ReactNode;
+  triggerIcon?: boolean;
   className?: string;
 }) {
   const id = useId();
   return (
-    <div className={cn("flex min-w-0 flex-col gap-1", className)}>
+    <div className={cn("flex min-w-0 items-center gap-2", className)}>
       {showLabel && (
-        <span id={id} className="text-[11px] text-muted-foreground">
+        <span id={id} className="w-18 flex-none text-muted-foreground text-xs leading-tight">
           {label}
         </span>
       )}
@@ -3571,17 +3585,19 @@ export function ChoiceSelect<
         <SelectTrigger
           aria-label={showLabel ? undefined : label}
           aria-labelledby={showLabel ? id : undefined}
-          className="w-full gap-1 pr-1 pl-2 text-[12.5px] [&_.tabler-icon]:size-3.5"
+          className="w-full min-w-0 flex-1 gap-1 pr-1 pl-2 text-[12.5px] [&_.tabler-icon]:size-3.5"
         >
-          {/* Russian labels can be long for the narrow panel: a short form
-              when there is one, truncated otherwise. */}
+          {/* An object's name too long for the field is cut (whole in the
+              list); the chevron never gives way. */}
           <SelectValue className="flex min-w-0 items-center gap-1.5">
             {(current: T) => {
               const item = items.find((candidate) => candidate.value === current);
               return (
                 <>
-                  {renderIcon?.(current)}
-                  <span className="truncate">{item?.short ?? item?.label ?? current}</span>
+                  {triggerIcon && renderIcon?.(current)}
+                  <span className="truncate" title={item?.label}>
+                    {item?.label ?? current}
+                  </span>
                 </>
               );
             }}

@@ -9,11 +9,10 @@ export type ZoneKind = (typeof ZONE_KINDS)[number];
 
 export const ZONE_INFO: Record<
   ZoneKind,
-  { name: string; short: string; border: string; fill: string; text: string; icon: string }
+  { name: string; border: string; fill: string; text: string; icon: string }
 > = {
   internet: {
     name: "Интернет",
-    short: "Интернет",
     border: "#a8a09b",
     fill: "#f7f5f4",
     text: "#3b3430",
@@ -22,7 +21,6 @@ export const ZONE_INFO: Record<
   },
   dmz: {
     name: "DMZ",
-    short: "DMZ",
     border: "#de8a84",
     fill: "#fdf3f2",
     text: "#7f1d1d",
@@ -31,7 +29,6 @@ export const ZONE_INFO: Record<
   },
   internal: {
     name: "Внутренний контур",
-    short: "Внутр.",
     border: "#7fa0da",
     fill: "#f4f7fd",
     text: "#1e3a6e",

@@ -288,9 +288,6 @@ export function IconifyTab({
           </>
         )}
       </div>
-      <div className="border-t px-3 py-2 text-[11.5px] text-muted-foreground leading-snug">
-        Иконка из Iconify сохранится в иконки проекта и будет работать без интернета.
-      </div>
     </>
   );
 }
