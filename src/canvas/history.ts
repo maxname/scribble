@@ -12,6 +12,9 @@ export class History {
   private readonly manager: Y.UndoManager;
   private lastMergeKey: string | null = null;
   private lastStepAt = 0;
+  // How many steps were begun (a later write can tell whether its step is
+  // still the current one: `stepCount`).
+  private begun = 0;
   // Selection when the current step began. Captured in step(), not when Yjs
   // records the change: by then observers may already have dropped deleted
   // nodes from the selection.
@@ -67,6 +70,7 @@ export class History {
     if (!merge) {
       this.manager.stopCapturing();
       this.selectionBefore = [...this.getSelection()];
+      this.begun++;
     }
     this.lastMergeKey = mergeKey ?? null;
     this.lastStepAt = now;
@@ -80,6 +84,13 @@ export class History {
   redo(): boolean {
     this.step();
     return this.manager.redo() !== null;
+  }
+
+  // Changes stay in the current step until the next one begins: a write
+  // made later (an icon fetched for a block just put in) joins the step it
+  // belongs to while this is still what it was then.
+  get stepCount(): number {
+    return this.begun;
   }
 
   get canUndo(): boolean {
