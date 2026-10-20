@@ -63,6 +63,6 @@ describe("documentPreview", () => {
     );
     const frames = statePreview(Y.encodeStateAsUpdate(doc)).frames ?? [];
     expect(frames.map((frame) => frame.name)).toEqual(["Вход"]);
-    expect(frames[0]?.type).toBeUndefined();
+    expect(frames[0]).not.toHaveProperty("type");
   });
 });

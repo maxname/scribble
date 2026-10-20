@@ -597,7 +597,7 @@ describe("project import", () => {
       [page?.id],
     );
     expect(preview.rows[0]?.preview.version).toBe(PREVIEW_VERSION);
-    expect(preview.rows[0]?.preview.frames?.[0]?.type).toBeUndefined();
+    expect(preview.rows[0]?.preview.frames?.[0]).not.toHaveProperty("type");
   });
 
   it("refuses a page whose document would be over the document limit", async () => {

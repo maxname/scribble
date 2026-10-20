@@ -74,7 +74,7 @@ describe("backfillPreviews", () => {
       const computed = await preview(id);
       expect(computed?.version).toBe(PREVIEW_VERSION);
       expect(computed?.frames?.map((frame) => frame.name)).toEqual(["Вход"]);
-      expect(computed?.frames?.[0]?.type).toBeUndefined();
+      expect(computed?.frames?.[0]).not.toHaveProperty("type");
     }
     expect(await preview(fresh.id)).toEqual(current);
     expect(await preview(empty.id)).toBeNull();
