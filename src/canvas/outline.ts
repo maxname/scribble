@@ -120,6 +120,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
     case "callout":
     case "sequence":
     case "mindmap":
+    case "datamodel":
       return {
         points: [
           { x: node.x, y: node.y },
@@ -132,6 +133,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
     case "rect":
     case "frame":
     case "zone":
+    case "container":
     case "lanes":
     case "table": {
       const right = node.x + node.width;

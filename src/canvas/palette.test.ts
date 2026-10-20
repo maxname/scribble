@@ -50,7 +50,7 @@ describe("the sections", () => {
     const sections = tabSections("all", { recent, assets: [], agent: false });
     expect(sections.map((s) => s.title)).toEqual(["Недавние", "Блоки", "Диаграммы"]);
     const blocks = sections[1];
-    expect(blocks?.items).toHaveLength(MAIN_BLOCKS.length);
+    expect(blocks?.items).toHaveLength(MAIN_BLOCKS.length + 1);
     expect(blocks?.items.map((item) => describeItem(item).title)).toEqual([
       "Сервис",
       "База данных",
@@ -60,6 +60,7 @@ describe("the sections", () => {
       "Сервер",
       "Пользователь",
       "Внешняя система",
+      "Контейнер",
     ]);
     expect(blocks?.link).toEqual({ label: `все ${CATALOG.length} →`, tab: "blocks" });
     expect(sections[2]?.items.map((item) => describeItem(item).title)).toEqual([
@@ -75,7 +76,7 @@ describe("the sections", () => {
   it("«Блоки»: every catalog group in order", () => {
     const sections = tabSections("blocks", { recent: [], assets: [], agent: false });
     expect(sections[0]?.title).toBe("Основные");
-    expect(sections.flatMap((s) => s.items)).toHaveLength(CATALOG.length);
+    expect(sections.flatMap((s) => s.items)).toHaveLength(CATALOG.length + 1);
   });
 
   it("«Диаграммы»: the cards, then other ways (asking the agent only when it is on)", () => {
@@ -250,4 +251,18 @@ describe("recent inserts", () => {
       "Nginx",
     ]);
   });
+});
+
+it("searches project components first and restores their recent keys", () => {
+  const components = [{ id: "component-id", name: "Kafka payments" }];
+  const result = searchPalette("Kafka", { assets: [], iconify: [], components }, "all");
+  expect(result[0]?.title).toBe("Компоненты проекта");
+  expect(result[0]?.rows[0]?.item.kind).toBe("component");
+  expect(itemFromKey("component:component-id", [], components)).toEqual({
+    kind: "component",
+    component: components[0],
+  });
+  expect(
+    tabSections("components", { assets: [], recent: [], agent: false, components })[0]?.items,
+  ).toHaveLength(1);
 });

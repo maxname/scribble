@@ -599,3 +599,114 @@ describe("diagrams from text", () => {
     expect(map.height).toBeCloseTo(laid.height * 2);
   });
 });
+
+describe("agent result frames", () => {
+  it("wraps a new diagram beside the existing context and rolls back both as one edit", () => {
+    const doc = page();
+    const before = readNodes(doc);
+    const { records, touched } = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "diagram",
+          type: "mindmap",
+          x: 32,
+          y: 32,
+          width: 16,
+          height: 16,
+          outline: "# Итог\n- Первый\n- Второй",
+        },
+      ],
+      { diagram: "result-map" },
+    );
+    const diagram = byId(doc).get("result-map");
+    if (diagram?.type !== "mindmap" || !diagram.parent) throw new Error("no framed result");
+    const frame = byId(doc).get(diagram.parent);
+    if (frame?.type !== "frame") throw new Error("no frame");
+    expect(frame.agentCreated).toBe(true);
+    expect(frame.x >= 864 || frame.y >= 464).toBe(true);
+    expect(diagram.x + diagram.width).toBeLessThan(frame.x + frame.width);
+    expect(diagram.y + diagram.height).toBeLessThan(frame.y + frame.height);
+    expect(touched).toContain(frame.id);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.changes).toHaveLength(2);
+    expect(rollbackEdits(doc, records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual(before);
+  });
+
+  it("grows an agent frame with its diagram and includes the growth in rollback", () => {
+    const doc = new Y.Doc();
+    const made = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "diagram",
+          type: "mindmap",
+          x: 32,
+          y: 48,
+          width: 16,
+          height: 16,
+          outline: "# Итог",
+        },
+      ],
+      { diagram: "result-map" },
+    );
+    const before = readNodes(doc);
+    const changed = writeEdits(
+      doc,
+      [
+        {
+          op: "set",
+          id: "result-map",
+          outline: "# Итог\n- Очень длинное название первой ветки\n  - Ещё один узел\n- Вторая",
+        },
+      ],
+      {},
+    );
+    const diagram = byId(doc).get("result-map");
+    if (diagram?.type !== "mindmap" || !diagram.parent) throw new Error("no diagram");
+    const frame = byId(doc).get(diagram.parent);
+    if (frame?.type !== "frame") throw new Error("no frame");
+    expect(diagram.x + diagram.width).toBeLessThan(frame.x + frame.width);
+    expect(changed.records[0]?.changes).toHaveLength(2);
+    expect(rollbackEdits(doc, changed.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual(before);
+    expect(rollbackEdits(doc, made.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual([]);
+  });
+
+  it("creates a data model from DDL and rejects empty replacements atomically", () => {
+    const doc = new Y.Doc();
+    const result = writeEdits(
+      doc,
+      [
+        agentEditSchema.parse({
+          op: "add",
+          key: "er",
+          type: "datamodel",
+          x: 32,
+          y: 48,
+          width: 16,
+          height: 16,
+          ddl: "CREATE TABLE users (id bigint PRIMARY KEY, name text);",
+        }),
+      ],
+      { er: "result-er" },
+    );
+    expect(result.skipped).toEqual([]);
+    expect(byId(doc).get("result-er")).toMatchObject({
+      type: "datamodel",
+      er: { tables: [{ table: { name: "users" } }] },
+    });
+    const before = readNodes(doc);
+    expect(
+      writeEdits(doc, [{ op: "set", id: "result-er", x: 900, text: "Bad", ddl: "bad input" }], {})
+        .skipped,
+    ).toMatchObject([{ reason: "invalid" }]);
+    expect(readNodes(doc)).toEqual(before);
+    expect(rollbackEdits(doc, result.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual([]);
+  });
+});

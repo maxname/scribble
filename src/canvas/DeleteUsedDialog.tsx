@@ -30,7 +30,7 @@ export function DeleteUsedDialog({
   const options = [
     {
       value: "local" as const,
-      title: "Удалить только со схемы",
+      title: "Удалить только этот блок",
       text:
         ask.refs > 0
           ? "Ссылки останутся, но станут локальными — без связи с блоком."
@@ -51,13 +51,13 @@ export function DeleteUsedDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Удалить {name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {ask.names.length === 1 ? "Используется" : "Используются"} в других местах этой страницы
-            — {ask.referrers.length} {plural(ask.referrers.length, ["ссылка", "ссылки", "ссылок"])}.
+            {ask.names.length === 1 ? "Используется" : "Используются"} в других местах проекта —{" "}
+            {ask.referrers.length} {plural(ask.referrers.length, ["ссылка", "ссылки", "ссылок"])}.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2 text-[13px]">
           {ask.referrers.slice(0, SHOWN).map((referrer) => (
-            <li key={referrer.id} className="truncate">
+            <li key={`${referrer.id}:${referrer.label}`} className="truncate">
               {referrer.label}
             </li>
           ))}

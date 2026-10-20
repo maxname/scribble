@@ -86,7 +86,9 @@ import {
   type Replicas,
 } from "./block-meta";
 import type { BlockPort } from "./block-ports";
+import type { BundleSettings } from "./bundle";
 import { ColorPicker } from "./ColorPicker";
+import { type ContainerPanelProps, ContainerSections } from "./ContainerPanel";
 import {
   CALLOUT_INFO,
   CALLOUT_KINDS,
@@ -94,6 +96,7 @@ import {
   type CalloutSettings,
   calloutPrinted,
 } from "./callout";
+import { type ErPanelProps, ErSections } from "./ErPanel";
 import { DEFAULT_SHOWN, type TableSettings, visibleColumns } from "./er";
 import { SheetDecorSection, type SheetPanel, SheetSizeSection } from "./FramePanel";
 import type { CanvasNode, Side } from "./geometry";
@@ -258,10 +261,12 @@ const TITLES: Record<StyleTarget, string> = {
   steps: "Описание шагов",
   callout: "Выноска",
   zone: "Зона безопасности",
+  container: "Контейнер",
   lanes: "Дорожки",
   table: "Таблица",
   sequence: "Последовательность",
   mindmap: "Карта мыслей",
+  datamodel: "Модель данных",
 };
 
 const TARGET_ICONS: Record<StyleTarget, IconType> = {
@@ -276,10 +281,12 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   steps: IconListNumbers,
   callout: IconMessage2,
   zone: IconShield,
+  container: IconSquare,
   lanes: IconLayoutRows,
   table: IconTableColumn,
   sequence: IconArrowsLeftRight,
   mindmap: IconBinaryTree2,
+  datamodel: IconTableColumn,
 };
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
@@ -445,6 +452,7 @@ export interface StylePanelProps {
   callout?: CalloutPanel;
   // A security zone is selected: its section instead of the style ones.
   zone?: ZonePanel;
+  container?: ContainerPanelProps;
   // Swimlanes are selected: their section instead of the style ones.
   lanes?: LanesPanel;
   // A table is selected: its sections instead of the style ones.
@@ -453,14 +461,18 @@ export interface StylePanelProps {
   sequence?: SequencePanelProps;
   // A mind map is selected: its sections instead of the style ones.
   mindmap?: MindmapPanelProps;
+  er?: ErPanelProps;
   // A block with several links (selected, or the one the selected lines
   // share — `viaLines`, `block` its name): whether they go as a bundle.
   bundle?: {
-    settings: { mode: "tree" | "metro"; groupBy: "contour" | "direction" } | null;
+    settings: BundleSettings | null;
     links: number;
     block: string;
     viaLines: boolean;
-    onChange(patch: { mode?: "tree" | "metro"; groupBy?: "contour" | "direction" } | null): void;
+    singleLine: boolean;
+    bundled: boolean;
+    onChange(patch: Partial<BundleSettings> | null): void;
+    onToggleLine?(): void;
   };
   // A reference to a block: which, and «Отвязать».
   refBlock?: RefPanel;
@@ -569,10 +581,12 @@ export function StylePanel({
   stepsList,
   callout,
   zone,
+  container,
   lanes,
   table,
   sequence,
   mindmap,
+  er,
   refBlock,
   bundle,
   sheetLink,
@@ -703,7 +717,7 @@ export function StylePanel({
                   icon={
                     group
                       ? IconGroup
-                      : title && !sequence && !mindmap
+                      : title && !sequence && !mindmap && !er
                         ? IconSelectionMany
                         : TARGET_ICONS[target]
                   }
@@ -759,20 +773,24 @@ export function StylePanel({
         {port && <PortSection port={port} disabled={disabled} />}
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
         {callout && <CalloutSection callout={callout} disabled={disabled} />}
+        {container && <ContainerSections panel={container} disabled={disabled} />}
         {zone && <ZoneSection zone={zone} disabled={disabled} />}
         {lanes && <LanesSection lanes={lanes} disabled={disabled} />}
         {table && <TableSections key={table.id} table={table} disabled={disabled} />}
         {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
         {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
+        {er && <ErSections panel={er} disabled={disabled} />}
         {!sticker &&
           !port &&
           !stepsList &&
           !callout &&
           !zone &&
+          !container &&
           !lanes &&
           !table &&
           !sequence &&
-          !mindmap && (
+          !mindmap &&
+          !er && (
             <>
               {form && !group && (
                 <div className="px-3 pb-3">
@@ -1323,10 +1341,10 @@ export function StylePanel({
                     >
                       {bundle.viaLines && (
                         <span
-                          title={`Все связи блока «${bundle.block}»`}
+                          title={`Источник: ${bundle.block}`}
                           className="truncate text-[12px] text-muted-foreground"
                         >
-                          Все связи блока «{bundle.block}»
+                          Источник: {bundle.block}
                         </span>
                       )}
                       <Segmented
@@ -1348,8 +1366,8 @@ export function StylePanel({
                           },
                           {
                             value: "tree",
-                            label: "Одна магистраль, толщина — число связей",
-                            content: <span className="text-xs">Дерево</span>,
+                            label: "Одна магистраль одинаковой толщины",
+                            content: <span className="text-xs">Шина</span>,
                           },
                           {
                             value: "metro",
@@ -1358,7 +1376,86 @@ export function StylePanel({
                           },
                         ]}
                       />
-                      {/* Under its label: «Направление» does not fit beside one. */}
+                      {bundle.singleLine && bundle.settings && bundle.onToggleLine && (
+                        <SwitchRow
+                          label="Вести по пучку"
+                          checked={bundle.bundled}
+                          disabled={disabled}
+                          onChange={bundle.onToggleLine}
+                        />
+                      )}
+                      {bundle.settings && (
+                        <>
+                          <SwitchRow
+                            label="Собирать автоматически"
+                            checked={bundle.settings.autoCollect ?? false}
+                            disabled={disabled}
+                            onChange={(autoCollect) => bundle.onChange({ autoCollect })}
+                          />
+                          <Segmented
+                            label="Отводы"
+                            showLabel
+                            value={[bundle.settings.elbow ?? "sharp"]}
+                            disabled={disabled}
+                            onChange={([elbow]) =>
+                              elbow && bundle.onChange({ elbow: elbow as "sharp" | "rounded" })
+                            }
+                            items={[
+                              {
+                                value: "sharp",
+                                label: "Острые отводы",
+                                content: <span className="text-xs">Острые</span>,
+                              },
+                              {
+                                value: "rounded",
+                                label: "Скруглённые отводы",
+                                content: <span className="text-xs">Скруглённые</span>,
+                              },
+                            ]}
+                          />
+                          {bundle.settings.elbow === "rounded" && (
+                            <SliderRow
+                              label="Радиус отводов"
+                              value={bundle.settings.radius ?? 10}
+                              unit="px"
+                              min={0}
+                              max={80}
+                              step={1}
+                              disabled={disabled}
+                              onChange={(radius) => bundle.onChange({ radius })}
+                            />
+                          )}
+                          {bundle.singleLine && bundle.bundled && bundle.onToggleLine && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={disabled}
+                              onClick={bundle.onToggleLine}
+                            >
+                              Вынуть из пучка
+                            </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={disabled}
+                            onClick={() => bundle.onChange(null)}
+                          >
+                            Разобрать пучок
+                          </Button>
+                        </>
+                      )}
+                      {!bundle.settings && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={disabled}
+                          onClick={() => bundle.onChange({ mode: "tree" })}
+                        >
+                          Собрать в пучок <Kbd>B</Kbd>
+                        </Button>
+                      )}
+                      {/* Grouping follows the enclosing containers. */}
                       {bundle.settings && (
                         <Segmented
                           label="Группы"
@@ -1371,8 +1468,8 @@ export function StylePanel({
                           items={[
                             {
                               value: "contour",
-                              label: "По фрейму, в котором лежат",
-                              content: <span className="text-xs">Контур</span>,
+                              label: "По контейнеру, в котором лежат цели",
+                              content: <span className="text-xs">Контейнер</span>,
                             },
                             {
                               value: "direction",
@@ -3225,26 +3322,19 @@ export function SwitchRow({
   onChange(checked: boolean): void;
 }) {
   const id = useId();
-  // With a hint: one line of each (18 + 14 = 32px); a longer hint is cut,
-  // whole in its tooltip.
+  // Labels remain readable; only object names elsewhere may be truncated.
   return (
-    <div className={cn("flex items-center justify-between gap-2", hint ? "h-8" : "h-6")}>
+    <div
+      className={cn("flex items-center justify-between gap-2", hint ? "min-h-8 py-0.5" : "min-h-6")}
+    >
       <label htmlFor={id} className="flex min-w-0 flex-col">
-        <span
-          className={
-            hint ? "truncate text-[13px] leading-4.5" : "truncate text-muted-foreground text-xs"
-          }
-        >
+        <span className={hint ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
           {label}
         </span>
         {hint && (
           <Tooltip>
             <TooltipTrigger
-              render={
-                <span className="truncate text-[11px] text-muted-foreground leading-3.5">
-                  {hint}
-                </span>
-              }
+              render={<span className="text-[11px] text-muted-foreground leading-3.5">{hint}</span>}
             />
             <TooltipContent className="max-w-60">{hint}</TooltipContent>
           </Tooltip>

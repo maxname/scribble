@@ -2,7 +2,15 @@
 // under everything, the lifelines, activations, messages with their numbers
 // and words, notes, dividers, and the participants' heads on top — the
 // library's figures in the participant's tone.
-import { type Container, type FillGradient, Graphics, Text, TextStyle } from "pixi.js";
+import {
+  type Container,
+  type FillGradient,
+  Graphics,
+  Sprite,
+  Text,
+  TextStyle,
+  type Texture,
+} from "pixi.js";
 import type { Box, Point } from "./geometry";
 import {
   FRAGMENT_INFO,
@@ -40,6 +48,7 @@ export function drawSequence(
   resolution: number,
   selection: SequenceSelection | null,
   gradient: Gradient,
+  image?: (id: string) => Texture | null,
 ): void {
   const label = (
     value: string,
@@ -272,14 +281,37 @@ export function drawSequence(
       width: SEQ_FIGURE.width,
       height: SEQ_FIGURE.height,
     };
-    drawFigure(
-      over,
-      PARTICIPANT_INFO[participant.kind].shape,
-      figure,
-      color(tone.fill),
-      color(tone.border),
-      gradient,
-    );
+    const icon = participant.icons?.[0];
+    const texture = icon ? image?.(icon) : null;
+    if (texture) {
+      const sprite = new Sprite(texture);
+      const scale = Math.min(figure.width / texture.width, figure.height / texture.height);
+      sprite.scale.set(scale);
+      sprite.position.set(
+        figure.x + (figure.width - sprite.width) / 2,
+        figure.y + (figure.height - sprite.height) / 2,
+      );
+      decor.addChild(sprite);
+    } else {
+      drawFigure(
+        over,
+        PARTICIPANT_INFO[participant.kind].shape,
+        figure,
+        color(tone.fill),
+        color(tone.border),
+        gradient,
+      );
+    }
+    if (participant.lostRef) {
+      // A broken-link mark survives loss of the source on another page.
+      const x = figure.x + figure.width + 7,
+        y = figure.y + 7;
+      over.circle(x, y, 8).fill(0xfff4d6).stroke({ width: 1, color: 0xb7791f });
+      const warning = label("!", 11, "700", 0x946200, "sans");
+      warning.anchor.set(0.5);
+      warning.position.set(x, y);
+      words.push(warning);
+    }
     const name = label(participant.name, HEAD_NAME.size, "600", color("#28211d"), "sans");
     name.position.set(head.x - name.width / 2, head.head.y + HEAD_NAME.top);
     words.push(name);

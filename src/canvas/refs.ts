@@ -21,11 +21,15 @@ export function canRefer(node: StyledNode): boolean {
 // What a reference takes from its block: the form, the words and the icons.
 // A reference to a missing block, to itself or to another reference keeps its
 // own (it was made local, or its block is gone).
-export function resolveRefs(nodes: readonly StyledNode[]): StyledNode[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
+export function resolveRefs(
+  nodes: readonly StyledNode[],
+  external: readonly StyledNode[] = [],
+  components: ReadonlyMap<string, StyledNode> = new Map(),
+): StyledNode[] {
+  const byId = new Map([...external, ...nodes].map((node) => [node.id, node]));
   return nodes.map((node) => {
-    if (node.type === "line" || !node.ref || !canRefer(node)) return node;
-    const block = byId.get(node.ref);
+    if (node.type === "line" || (!node.ref && !node.componentRef) || !canRefer(node)) return node;
+    const block = node.componentRef ? components.get(node.componentRef) : byId.get(node.ref ?? "");
     if (!block || block.id === node.id || block.type === "line" || !canRefer(block) || block.ref) {
       return node;
     }
@@ -48,6 +52,9 @@ export function localCopy(block: StyledNode): Record<string, unknown> {
   if (block.type === "line") return { ref: null };
   return {
     ref: null,
+    refPage: null,
+    componentRef: null,
+    lostRef: null,
     type: block.type,
     kind: block.kind ?? null,
     text: block.text,
@@ -58,6 +65,7 @@ export function localCopy(block: StyledNode): Record<string, unknown> {
 }
 
 export interface Referrer {
+  page?: string;
   id: string;
   // The block (or sheet) it refers to.
   target: string;

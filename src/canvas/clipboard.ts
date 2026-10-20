@@ -201,6 +201,13 @@ export function assignCopyIds(
             // is kept (the editor checks it still holds the copy).
             {
               ...node,
+              ...(node.bundle?.edgeIds && {
+                bundle: {
+                  ...node.bundle,
+                  edgeIds: node.bundle.edgeIds.flatMap((id) => ids.get(id) ?? []),
+                  excludedEdgeIds: node.bundle.excludedEdgeIds?.flatMap((id) => ids.get(id) ?? []),
+                },
+              }),
               ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }),
             },
   }));

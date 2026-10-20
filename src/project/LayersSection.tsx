@@ -23,6 +23,7 @@ import { cn } from "cn";
 import { Fragment, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useActivePage } from "@/canvas/active-page";
+import { isDiagramKind } from "@/canvas/diagram";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { chainOf } from "@/canvas/groups";
 import {
@@ -51,8 +52,10 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   steps: IconListNumbers,
   callout: IconMessage2,
   zone: IconShield,
+  container: IconSquare,
   lanes: IconLayoutRows,
   table: IconTableColumn,
+  datamodel: IconTableColumn,
   sequence: IconArrowsLeftRight,
   mindmap: IconBinaryTree2,
 };
@@ -206,6 +209,7 @@ export function LayersList() {
     const target = part.pick;
     if (!editor || !target) return;
     if ("node" in target) editor.selectMind(target.node);
+    else if ("table" in target) editor.pickEr(target.table, target.column ?? null);
     else editor.selectSeq(target);
   };
   const partRows = (row: LayerRow) =>
@@ -232,6 +236,14 @@ export function LayersList() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => pickPart(part)}
+                  onDoubleClick={() => {
+                    pickPart(part);
+                    if (!editor || !part.pick) return;
+                    if ("node" in part.pick) editor.startMindEdit(part.pick.node);
+                    else if ("participant" in part.pick)
+                      editor.startSeqLabel("participant", part.pick.participant);
+                    else if ("item" in part.pick) editor.startSeqLabel("message", part.pick.item);
+                  }}
                   className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
                 >
                   {icon && (
@@ -302,6 +314,16 @@ export function LayersList() {
                 type="button"
                 aria-pressed={active}
                 onClick={(event) => pick(event, row)}
+                onDoubleClick={() => {
+                  if (isDiagramKind(row.type)) editor?.enterDiagram(row.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isDiagramKind(row.type)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    editor?.enterDiagram(row.id);
+                  }
+                }}
                 className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
               >
                 {row.kind ? (

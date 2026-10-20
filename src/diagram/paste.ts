@@ -5,11 +5,11 @@
 // - A Mermaid sequenceDiagram: a sequence object; participants named like
 //   blocks of the page stand for them.
 // - A Mermaid mindmap: a mind map object.
-// - A Mermaid erDiagram or SQL DDL: tables (a `table` node each, until the
-//   data model is one object), their foreign keys pointing at the tables'
-//   nodes and columns, laid out by their relations.
+// - A Mermaid erDiagram or SQL DDL: one data-model object with internal
+//   tables and columns, laid out by their foreign-key relations.
 // - Anything else, or diagram code that does not read: the text itself (the
 //   first error's line is told).
+
 import { linkParticipants } from "../canvas/convert";
 import type { StyledNode } from "../canvas/doc";
 import {
@@ -21,6 +21,7 @@ import {
   type TableSettings,
   tableHeight,
 } from "../canvas/er";
+import { type ErSettings, erFromModel } from "../canvas/er-diagram";
 import { snapPoint } from "../canvas/geometry";
 import type { MindmapSettings } from "../canvas/mindmap";
 import { parseSequence, type SequenceSettings } from "../canvas/sequence";
@@ -45,7 +46,7 @@ export type Pasted =
   | { kind: "blocks"; format: DiagramFormat }
   | { kind: "sequence"; sequence: SequenceSettings }
   | { kind: "mindmap"; mindmap: MindmapSettings }
-  | { kind: "tables"; tables: PastedTable[]; width: number; height: number }
+  | { kind: "datamodel"; er: ErSettings }
   // `failed`: the line of the first error when the text is diagram code that
   // does not read; null for plain text.
   | { kind: "text"; failed: number | null };
@@ -75,7 +76,7 @@ export function readPaste(
   }
   const { model, errors } = format === "er" ? parseMermaidEr(text) : parseDdl(text);
   if (errors.length > 0 || model.tables.length === 0) return failed(errors);
-  return { kind: "tables", ...placeTables(modelTables(model, newId)) };
+  return { kind: "datamodel", er: erFromModel(model, newId) };
 }
 
 // The model's tables as `table` node settings, each with a node id: columns

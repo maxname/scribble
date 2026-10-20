@@ -1,7 +1,14 @@
 // Pieces of the «+ Вставить» palette and the smart block's list: key caps,
 // names with matched letters in bold, section titles and the tinted badges
 // of what can be put in.
-import { IconCode, IconSelectAll, IconSparkles, IconUpload } from "@tabler/icons-react";
+import {
+  IconBox,
+  IconCode,
+  IconComponents,
+  IconSelectAll,
+  IconSparkles,
+  IconUpload,
+} from "@tabler/icons-react";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { Icon } from "@/components/icon";
@@ -138,6 +145,10 @@ export function ItemGlyph({
     <ShapeGlyph id={kind} width={size + 6} height={size} mono />
   );
   switch (item.kind) {
+    case "component":
+      return <Icon icon={IconComponents} className="size-4" />;
+    case "container":
+      return <Icon icon={IconBox} className="size-4" />;
     case "block":
       return item.block.icon && iconifyEnabled() ? (
         <IconifyImage icon={item.block.icon} size={size} fallback={form(item.block.kind)} />

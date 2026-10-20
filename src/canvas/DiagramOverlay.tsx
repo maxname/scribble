@@ -2,7 +2,9 @@ import { IconChevronRight, IconFrame, IconPencil } from "@tabler/icons-react";
 import { useEffect, useRef } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { initials } from "@/shell/UserMenu";
 import { DIAGRAM_INFO, type DiagramKind } from "./diagram";
+import type { DiagramPeer } from "./diagram-presence";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
 
@@ -82,10 +84,12 @@ export function DiagramEditAction({ disabled, onEdit }: { disabled: boolean; onE
 export function DiagramCrumbs({
   kind,
   frame,
+  peers = [],
   onExit,
 }: {
   kind: DiagramKind;
   frame: string | null;
+  peers?: readonly DiagramPeer[];
   onExit(): void;
 }) {
   return (
@@ -108,6 +112,29 @@ export function DiagramCrumbs({
         <DiagramIcon kind={kind} />
       </span>
       <span className="flex-none font-semibold text-foreground">{DIAGRAM_INFO[kind].name}</span>
+      {peers.length > 0 && (
+        <span
+          className="ml-1 flex shrink-0 items-center -space-x-1"
+          title={`Правят эту диаграмму: ${peers.map((peer) => peer.name).join(", ")}`}
+        >
+          {peers.slice(0, 3).map((peer) => (
+            <span
+              key={peer.id}
+              role="img"
+              aria-label={`${peer.name} правит диаграмму`}
+              className="flex size-5 items-center justify-center rounded-full border-2 border-card text-[9px] font-semibold text-white"
+              style={{ background: peer.color }}
+            >
+              {initials(peer.name)}
+            </span>
+          ))}
+          {peers.length > 3 && (
+            <span className="flex size-5 items-center justify-center rounded-full border-2 border-card bg-muted text-[9px]">
+              +{peers.length - 3}
+            </span>
+          )}
+        </span>
+      )}
       <span className="ml-1 flex-none rounded-sm bg-muted px-1 font-mono text-[10.5px] text-muted-foreground">
         Esc — выйти
       </span>

@@ -50,9 +50,9 @@ export function unitsLabel(units: number, kinds: readonly StyledNode["type"][]):
 }
 
 // Why `kind` can't be made of `blocks` blocks (one line under the item);
-// null: it can. A data model needs table blocks, which come later.
-export function convertBlocked(kind: ConvertKind, blocks: number): string | null {
-  if (kind === "datamodel") return "нужны блоки-таблицы";
+// null: it can. A data model uses the separately counted legacy tables.
+export function convertBlocked(kind: ConvertKind, blocks: number, tables = 0): string | null {
+  if (kind === "datamodel") return tables >= 2 ? null : "нужны блоки-таблицы";
   if (blocks < 2) return "нужны два блока или больше";
   if (kind === "sequence" && blocks > MAX_PARTICIPANTS) {
     return `не больше ${MAX_PARTICIPANTS} блоков`;

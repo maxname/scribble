@@ -15,6 +15,8 @@ export class History {
   // How many steps were begun (a later write can tell whether its step is
   // still the current one: `stepCount`).
   private begun = 0;
+  private externalTravel: Y.UndoManager[] | undefined;
+  private readonly externalManagers = new Set<Y.UndoManager>();
   // Selection when the current step began. Captured in step(), not when Yjs
   // records the change: by then observers may already have dropped deleted
   // nodes from the selection.
@@ -47,6 +49,7 @@ export class History {
       if (!event.stackItem.meta.has("selection")) {
         event.stackItem.meta.set("selection", this.selectionBefore);
       }
+      if (this.externalTravel) event.stackItem.meta.set("external", this.externalTravel);
       onChange();
     });
     this.manager.on("stack-item-popped", (event) => {
@@ -76,14 +79,33 @@ export class History {
     this.lastStepAt = now;
   }
 
-  undo(): boolean {
-    this.step();
-    return this.manager.undo() !== null;
+  // A project action can edit several Yjs documents. Their local undo managers
+  // travel with the page's one visible history step, without tracking peers.
+  attachExternal(managers: Y.UndoManager[]): void {
+    const step = this.manager.undoStack.at(-1);
+    if (!step) {
+      for (const manager of managers) manager.destroy();
+      return;
+    }
+    step.meta.set("external", [...(step.meta.get("external") ?? []), ...managers]);
+    for (const manager of managers) this.externalManagers.add(manager);
   }
 
-  redo(): boolean {
+  private travel(direction: "undo" | "redo"): boolean {
     this.step();
-    return this.manager.redo() !== null;
+    const stack = direction === "undo" ? this.manager.undoStack : this.manager.redoStack;
+    this.externalTravel = stack.at(-1)?.meta.get("external");
+    const result = this.manager[direction]();
+    if (result) for (const manager of this.externalTravel ?? []) manager[direction]();
+    this.externalTravel = undefined;
+    return result !== null;
+  }
+
+  undo(): boolean {
+    return this.travel("undo");
+  }
+  redo(): boolean {
+    return this.travel("redo");
   }
 
   // Changes stay in the current step until the next one begins: a write
@@ -103,5 +125,6 @@ export class History {
 
   destroy(): void {
     this.manager.destroy();
+    for (const manager of this.externalManagers) manager.destroy();
   }
 }

@@ -103,6 +103,7 @@ export interface SequencePanelProps {
     density?: SeqDensity;
   }): void;
   onShowBlock(id: string): void;
+  onMakeBlock?(participant: string): void;
 }
 
 const PARTICIPANTS = ["участник", "участника", "участников"] as const;
@@ -566,6 +567,11 @@ function ParticipantSections({
         {moves}
       </Section>
       <Section title="Связь с блоком">
+        {participant.lostRef && (
+          <p role="status" className="rounded-md bg-warning/10 p-2 text-warning text-xs">
+            Исходный блок удалён. Сохранены последние имя и иконка; участник стал локальным.
+          </p>
+        )}
         {link ? (
           <>
             <BlockInfo name={participant.name} block={link} />
@@ -594,6 +600,16 @@ function ParticipantSections({
               onChange={(ref) => ref !== "none" && panel.onParticipant(participant.id, { ref })}
             />
           </Row>
+        )}
+        {!link && panel.onMakeBlock && (
+          <Button
+            variant="secondary"
+            className="w-full"
+            disabled={disabled}
+            onClick={() => panel.onMakeBlock?.(participant.id)}
+          >
+            Добавить на схему
+          </Button>
         )}
       </Section>
     </>

@@ -27,6 +27,7 @@ export interface MindmapPanelProps {
   textOpen: boolean;
   onText(open: boolean): void;
   onLayout(layout: MindLayout | null): void;
+  onSettings?(patch: Pick<Partial<MindmapSettings>, "colorByBranch" | "roundedBranches">): void;
   onNode(
     item: string,
     patch: {
@@ -84,6 +85,18 @@ export function MindmapSections({
             value={root.layout ?? "mindmap"}
             disabled={disabled}
             onChange={(layout) => panel.onNode(root.id, { layout })}
+          />
+          <SwitchRow
+            label="Цвет по веткам"
+            checked={settings.colorByBranch !== false}
+            disabled={disabled || !panel.onSettings}
+            onChange={(colorByBranch) => panel.onSettings?.({ colorByBranch })}
+          />
+          <SwitchRow
+            label="Скруглённые ветки"
+            checked={settings.roundedBranches !== false}
+            disabled={disabled || !panel.onSettings}
+            onChange={(roundedBranches) => panel.onSettings?.({ roundedBranches })}
           />
           <Button
             variant={panel.textOpen ? "secondary" : "outline"}

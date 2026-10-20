@@ -1,6 +1,7 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
+import { parseContainer } from "@/canvas/container";
 import { linkParticipants } from "@/canvas/convert";
 import { diagramScale } from "@/canvas/diagram";
 import {
@@ -17,6 +18,7 @@ import {
   updateNodeStyle,
   writeNodeFields,
 } from "@/canvas/doc";
+import { erFromModel, layoutEr } from "@/canvas/er-diagram";
 import { frameTree } from "@/canvas/frames";
 import { type Box, snap } from "@/canvas/geometry";
 import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
@@ -27,6 +29,9 @@ import { parseMermaidSequence } from "@/canvas/sequence-text";
 import { isShapeKind } from "@/canvas/shapes";
 import { STICKER_COLORS, type StickerNote } from "@/canvas/sticker";
 import { FRAME_STYLE, type NodeStyle } from "@/canvas/style";
+import { parseDdl } from "@/diagram/ddl";
+import { parseMermaidEr } from "@/diagram/er-mermaid";
+import { resultFrame, resultFrameId } from "./result-frame";
 
 // The agent's proposals: a block of edits at the end of its answer,
 //   <edits>[{"op":"set","id":"a1b2c3d4","text":"HTTPS"}, …]</edits>
@@ -56,15 +61,27 @@ export const agentEditSchema = z.discriminatedUnion("op", [
     // A sequence diagram's scenario as Mermaid, a mind map's outline.
     mermaid: z.string().max(20_000).optional(),
     outline: z.string().max(20_000).optional(),
+    ddl: z.string().max(20_000).optional(),
   }),
   z.object({
     op: z.literal("add"),
     key: ref,
-    type: z.enum(["rect", "ellipse", "shape", "frame", "sticker", "sequence", "mindmap"]),
+    type: z.enum([
+      "rect",
+      "ellipse",
+      "shape",
+      "frame",
+      "container",
+      "sticker",
+      "sequence",
+      "mindmap",
+      "datamodel",
+    ]),
     kind: z.string().optional(),
     // A sequence diagram's scenario (Mermaid), a mind map's outline.
     mermaid: z.string().max(20_000).optional(),
     outline: z.string().max(20_000).optional(),
+    ddl: z.string().max(20_000).optional(),
     // Stickers: their colour and the element they are about.
     color: z.enum(STICKER_COLORS).optional(),
     attach: ref.optional(),
@@ -260,7 +277,8 @@ export function writeEdits(
   // Boxes of the blocks (existing and added), for line ends and parents.
   const boxes = new Map<string, Box & { frame: boolean }>();
   for (const node of nodes) {
-    if (node.type !== "line") boxes.set(node.id, { ...node, frame: node.type === "frame" });
+    if (node.type !== "line")
+      boxes.set(node.id, { ...node, frame: node.type === "frame" || node.type === "container" });
   }
   // New lines look like the page's lines.
   const pageLine = nodes.findLast((node) => node.type === "line");
@@ -287,6 +305,13 @@ export function writeEdits(
       const id = resolve(edit.id);
       const node = id && !gone.has(id) ? nodeAt(id) : null;
       if (!id || !node) return "missing";
+      const erInput =
+        node.type === "datamodel" && (edit.mermaid !== undefined || edit.ddl !== undefined)
+          ? edit.ddl !== undefined
+            ? parseDdl(edit.ddl)
+            : parseMermaidEr(edit.mermaid ?? "erDiagram")
+          : null;
+      if (erInput && erInput.model.tables.length === 0) return "invalid";
       const was = fieldsOf(map, id) ?? {};
       if (node.type !== "line") {
         const geometry: Record<string, unknown> = {};
@@ -326,6 +351,13 @@ export function writeEdits(
           height: laid.height * scale,
         });
       }
+      if (node.type === "datamodel" && erInput) {
+        let serial = 0;
+        const er = erFromModel(erInput.model, () => `${id}:er:${++serial}`);
+        const laid = layoutEr(er);
+        const scale = diagramScale(node);
+        writeNodeFields(doc, id, { er, width: laid.width * scale, height: laid.height * scale });
+      }
       if (edit.text !== undefined) {
         const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
         if (node.rich) updateNodeRich(doc, id, null, words);
@@ -336,7 +368,27 @@ export function writeEdits(
       for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
         if (!same(was[key], now[key])) changed[key] = { before: was[key], after: now[key] };
       }
-      record(index, [{ kind: "set", id, fields: changed }]);
+      const changes: NodeChange[] = [{ kind: "set", id, fields: changed }];
+      const current = nodeAt(id);
+      const holder =
+        current && current.type !== "line" && current.parent ? nodeAt(current.parent) : null;
+      if (current && current.type !== "line" && holder?.type === "frame" && holder.agentCreated) {
+        const size = {
+          width: Math.max(holder.width, current.x - holder.x + current.width + 32),
+          height: Math.max(holder.height, current.y - holder.y + current.height + 32),
+        };
+        const fields: Record<string, { before: unknown; after: unknown }> = {};
+        if (size.width !== holder.width) fields.width = { before: holder.width, after: size.width };
+        if (size.height !== holder.height)
+          fields.height = { before: holder.height, after: size.height };
+        if (Object.keys(fields).length) {
+          writeNodeFields(doc, holder.id, size);
+          boxes.set(holder.id, { ...holder, ...size, frame: true });
+          touched.add(holder.id);
+          changes.push({ kind: "set", id: holder.id, fields });
+        }
+      }
+      record(index, changes);
       touched.add(id);
     } else if (edit.op === "add") {
       const id = ids[edit.key];
@@ -363,43 +415,71 @@ export function writeEdits(
         touched.add(id);
         return null;
       }
-      const parent = frameOf(edit.parent);
-      // A sequence diagram from its Mermaid, a mind map from its outline:
-      // laid out by themselves, so only the corner counts.
-      if (edit.type === "sequence" || edit.type === "mindmap") {
-        const at = { x: box.x, y: box.y };
-        const content =
+      let parent = frameOf(edit.parent);
+      // Text diagrams are self-contained objects inside a printable result
+      // frame. Existing explicitly chosen parents are kept.
+      if (edit.type === "sequence" || edit.type === "mindmap" || edit.type === "datamodel") {
+        let at = { x: box.x, y: box.y };
+        const content = (() => {
+          if (edit.type === "sequence") {
+            const sequence = linkParticipants(
+              parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
+                participants: [],
+                items: [],
+              }).settings,
+              readNodes(doc),
+            );
+            const laid = layoutSequence(sequence, at);
+            return { sequence, width: laid.width, height: laid.height };
+          }
+          if (edit.type === "mindmap") {
+            const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
+              root: { id: "root", text: "", children: [] },
+            }).settings;
+            const laid = layoutMindmap(mindmap, at);
+            return { mindmap, width: laid.width, height: laid.height };
+          }
+          const parsed =
+            edit.ddl !== undefined
+              ? parseDdl(edit.ddl)
+              : parseMermaidEr(edit.mermaid ?? "erDiagram");
+          if (parsed.model.tables.length === 0) return null;
+          let serial = 0;
+          const er = erFromModel(parsed.model, () => `${id}:er:${++serial}`);
+          const laid = layoutEr(er);
+          return { er, width: laid.width, height: laid.height };
+        })();
+        if (!content) return "invalid";
+        const name =
           edit.type === "sequence"
-            ? (() => {
-                const sequence = linkParticipants(
-                  parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
-                    participants: [],
-                    items: [],
-                  }).settings,
-                  readNodes(doc),
-                );
-                const laid = layoutSequence(sequence, at);
-                return { sequence, width: laid.width, height: laid.height };
-              })()
-            : (() => {
-                const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
-                  root: { id: "root", text: "", children: [] },
-                }).settings;
-                const laid = layoutMindmap(mindmap, at);
-                return { mindmap, width: laid.width, height: laid.height };
-              })();
-        addNode(
-          doc,
-          {
-            type: edit.type,
-            ...at,
-            ...content,
-            ...(parent && { parent }),
-            text: edit.type === "sequence" ? "Последовательность" : "Карта мыслей",
-          },
-          id,
-        );
-        added(index, id);
+            ? "Последовательность"
+            : edit.type === "mindmap"
+              ? "Карта мыслей"
+              : "Модель данных";
+        let madeFrame: string | null = null;
+        if (!parent) {
+          if (map.has(resultFrameId(id))) return "taken";
+          const frame = resultFrame(
+            id,
+            { ...at, width: content.width, height: content.height },
+            edit.text?.trim() || name,
+            readNodes(doc),
+          );
+          addNode(doc, frame.node, frame.id);
+          parent = frame.id;
+          madeFrame = frame.id;
+          at = frame.origin;
+          boxes.set(frame.id, { ...frame.node, frame: true });
+          touched.add(frame.id);
+        }
+        addNode(doc, { type: edit.type, ...at, ...content, parent, text: name }, id);
+        // Remove the child before its frame when this one edit is rolled back.
+        record(index, [
+          { kind: "add", id, fields: fieldsOf(map, id) ?? {} },
+          ...(madeFrame
+            ? [{ kind: "add" as const, id: madeFrame, fields: fieldsOf(map, madeFrame) ?? {} }]
+            : []),
+        ]);
         boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
         touched.add(id);
         return null;
@@ -409,6 +489,8 @@ export function writeEdits(
         type: edit.type === "shape" && !kind ? "rect" : edit.type,
         ...box,
         ...(kind && { kind }),
+        ...(edit.type === "container" && { container: parseContainer(null) }),
+        ...(edit.type === "frame" && { agentCreated: true as const }),
         ...(parent && { parent }),
         text:
           edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
@@ -417,7 +499,7 @@ export function writeEdits(
       };
       addNode(doc, node, id);
       added(index, id);
-      boxes.set(id, { ...box, frame: edit.type === "frame" });
+      boxes.set(id, { ...box, frame: edit.type === "frame" || edit.type === "container" });
       touched.add(id);
     } else if (edit.op === "connect") {
       const from = resolve(edit.from);
@@ -720,6 +802,8 @@ const ADDED_NAMES: Record<string, string> = {
   sticker: "стикер",
   sequence: "последовательность",
   mindmap: "карта мыслей",
+  datamodel: "модель данных",
+  container: "контейнер",
 };
 
 const short = (value: string, max = 28) =>

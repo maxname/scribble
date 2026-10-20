@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { addNode, deleteNode, readNodes } from "./doc";
+import { History } from "./history";
+import {
+  componentBlocks,
+  detachProjectReferences,
+  projectReferrers,
+  referenceSnapshots,
+  sourceBlocks,
+} from "./project-sources";
+import { resolveRefs } from "./refs";
+
+const block = {
+  type: "shape",
+  kind: "service",
+  x: 0,
+  y: 0,
+  width: 120,
+  height: 80,
+  text: "API",
+  icons: ["b1c138c1-0ced-49bf-9011-584775ac719c"],
+} as const;
+function setup() {
+  const a = new Y.Doc();
+  const b = new Y.Doc();
+  addNode(a, { ...block, icons: [...block.icons] }, "source");
+  addNode(
+    b,
+    {
+      type: "sequence",
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 300,
+      sequence: {
+        participants: [
+          { id: "p", name: "Old", kind: "service", tone: "blue", ref: "source", refPage: "a" },
+        ],
+        items: [],
+      },
+    },
+    "sequence",
+  );
+  return {
+    a,
+    b,
+    sources: {
+      pages: [
+        { id: "a", name: "Architecture", doc: a },
+        { id: "b", name: "Scenario", doc: b },
+      ],
+      components: [],
+    },
+  };
+}
+
+describe("project references", () => {
+  it("indexes usages on other pages and snapshots current names and icons", () => {
+    const { a, b, sources } = setup();
+    expect(projectReferrers(sources, "a", new Set(["source"]))[0]).toMatchObject({
+      page: "b",
+      kind: "participant",
+      target: "source",
+      frame: "Scenario",
+    });
+    const snapshots = referenceSnapshots(
+      readNodes(b),
+      sourceBlocks(sources),
+      new Set(["a", "b"]),
+      "b",
+    );
+    expect(snapshots[0]?.sequence.participants[0]).toMatchObject({
+      name: "API",
+      icons: ["b1c138c1-0ced-49bf-9011-584775ac719c"],
+      refPage: "a",
+    });
+    deleteNode(a, "source");
+    const cached = [{ ...readNodes(b)[0], sequence: snapshots[0]?.sequence }] as ReturnType<
+      typeof readNodes
+    >;
+    expect(referenceSnapshots(cached, [], new Set(["b"]), "b")).toEqual([]);
+    expect(
+      referenceSnapshots(cached, [], new Set(["a", "b"]), "b")[0]?.sequence.participants[0],
+    ).toMatchObject({
+      name: "API",
+      icons: ["b1c138c1-0ced-49bf-9011-584775ac719c"],
+      lostRef: "source",
+    });
+    expect(
+      referenceSnapshots(cached, [], new Set(["a", "b"]), "b")[0]?.sequence.participants[0]?.ref,
+    ).toBeUndefined();
+  });
+
+  it("undoes and redoes a multi-page removal as one step", () => {
+    const { a, b, sources } = setup();
+    const history = new History(a, { onChange() {}, getSelection: () => [], setSelection() {} });
+    const origin = Symbol("delete");
+    const external = new Y.UndoManager([b.getMap("nodes"), b.getArray("order")], {
+      trackedOrigins: new Set([origin]),
+    });
+    const refs = projectReferrers(sources, "a", new Set(["source"]));
+    const targets = new Map(readNodes(a).map((node) => [node.id, node]));
+    history.step();
+    b.transact(() => detachProjectReferences(b, refs, targets, "everywhere"), origin);
+    deleteNode(a, "source");
+    history.attachExternal([external]);
+    expect(readNodes(b)[0]).toMatchObject({ sequence: { participants: [] } });
+    history.undo();
+    expect(readNodes(a)).toHaveLength(1);
+    expect(readNodes(b)[0]).toMatchObject({ sequence: { participants: [{ ref: "source" }] } });
+    history.redo();
+    expect(readNodes(a)).toHaveLength(0);
+    expect(readNodes(b)[0]).toMatchObject({ sequence: { participants: [] } });
+    history.undo();
+    expect(readNodes(b)[0]).toMatchObject({ sequence: { participants: [{ ref: "source" }] } });
+    history.destroy();
+  });
+
+  it("local deletion preserves a participant's icon and name", () => {
+    const { a, b, sources } = setup();
+    detachProjectReferences(
+      b,
+      projectReferrers(sources, "a", new Set(["source"])),
+      new Map(readNodes(a).map((n) => [n.id, n])),
+      "local",
+    );
+    const node = readNodes(b)[0];
+    expect(node).toMatchObject({
+      sequence: {
+        participants: [
+          { name: "API", icons: ["b1c138c1-0ced-49bf-9011-584775ac719c"], lostRef: "source" },
+        ],
+      },
+    });
+    expect(node?.type === "sequence" && node.sequence?.participants[0]?.ref).toBeUndefined();
+  });
+
+  it("resolves a component instance while retaining its placement", () => {
+    const { a, b } = setup();
+    addNode(b, { ...block, icons: [], x: 400, text: "old", componentRef: "master" }, "instance");
+    const components = componentBlocks({
+      pages: [],
+      components: [{ id: "master", name: "Shared API", doc: a }],
+    });
+    expect(
+      resolveRefs(readNodes(b), [], components).find((n) => n.id === "instance"),
+    ).toMatchObject({
+      text: "Shared API",
+      icons: ["b1c138c1-0ced-49bf-9011-584775ac719c"],
+      x: 400,
+      componentRef: "master",
+    });
+  });
+});

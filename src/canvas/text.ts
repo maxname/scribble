@@ -23,11 +23,13 @@ export function textBox(node: ShapeNode): Box {
     case "table":
     case "sequence":
     case "mindmap":
+    case "datamodel":
       // Drawn from their rows and fields, no label of their own.
       return node;
     case "rect":
     case "frame":
     case "zone":
+    case "container":
     case "lanes":
       box = node;
       break;

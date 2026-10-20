@@ -4,6 +4,7 @@
 // after every document change; it depends on the nodes alone.
 import { type BundleResult, bundleRoutes } from "./bundle";
 import { resolveConnectors } from "./connectors";
+import { containerLayoutPatches } from "./container";
 import type { StyledNode } from "./doc";
 import { drawOrder, type FrameTree, frameTree } from "./frames";
 import { type Gap, LineCrossings } from "./jumps";
@@ -24,14 +25,31 @@ export interface Scene {
 export function deriveScene(
   read: readonly StyledNode[],
   crossings: LineCrossings = new LineCrossings(),
+  external: readonly StyledNode[] = [],
+  components: ReadonlyMap<string, StyledNode> = new Map(),
 ): Scene {
-  const routed = resolveConnectors(resolveRefs(read));
+  const layout = containerLayoutPatches(read, frameTree(read));
+  const laidOut = read.map((node) => {
+    const patch = layout.get(node.id);
+    return patch ? ({ ...node, ...patch } as StyledNode) : node;
+  });
+  const routed = resolveConnectors(resolveRefs(laidOut, external, components));
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
   const bundles = bundleRoutes(routed, tree);
   const resolved = routed.map((node) => {
     const bundled = node.type === "line" ? bundles.lines.get(node.id) : undefined;
-    return bundled && node.type === "line" ? { ...node, ...bundled } : node;
+    return bundled && node.type === "line"
+      ? {
+          ...node,
+          ...bundled,
+          style: {
+            ...node.style,
+            routing: "orthogonal" as const,
+            radius: bundles.radii.get(node.id) ?? 0,
+          },
+        }
+      : node;
   });
   // Drawing order: each frame's content right after it.
   // Stickers lie on top of the diagram (and are hit first).

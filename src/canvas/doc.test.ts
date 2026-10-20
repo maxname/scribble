@@ -508,3 +508,75 @@ describe("canvas document", () => {
     expect(updates).toHaveBeenCalledOnce();
   });
 });
+
+describe("bundle document lifecycle", () => {
+  const makeBundle = () => {
+    const doc = new Y.Doc();
+    addNode(
+      doc,
+      {
+        ...square,
+        bundle: { mode: "tree", groupBy: "contour", edgeIds: ["one", "two"], autoCollect: true },
+        bundleSuggestionDismissed: true,
+      },
+      "source",
+    );
+    for (const id of ["a", "b", "c"]) addNode(doc, square, id);
+    for (const [id, to] of [
+      ["one", "a"],
+      ["two", "b"],
+    ])
+      addNode(
+        doc,
+        {
+          type: "line",
+          x1: 0,
+          y1: 0,
+          x2: 100,
+          y2: 100,
+          startBinding: { nodeId: "source", side: null },
+          endBinding: { nodeId: to as string, side: null },
+          points: [{ x: 20, y: 30 }],
+          channels: { x: 0.2 },
+        },
+        id,
+      );
+    return doc;
+  };
+
+  it("persists dismissed suggestions and appends newly created edges", () => {
+    const doc = makeBundle();
+    addNode(
+      doc,
+      {
+        type: "line",
+        x1: 0,
+        y1: 0,
+        x2: 100,
+        y2: 100,
+        startBinding: { nodeId: "source", side: null },
+        endBinding: { nodeId: "c", side: null },
+      },
+      "three",
+    );
+    expect(readNodes(doc).find((node) => node.id === "source")).toMatchObject({
+      bundleSuggestionDismissed: true,
+      bundle: { edgeIds: ["one", "two", "three"] },
+    });
+  });
+
+  it("dissolves a singleton and restores it atomically on undo", () => {
+    const doc = makeBundle();
+    const undo = new Y.UndoManager([doc.getMap(NODES), doc.getArray(ORDER)]);
+    const before = readNodes(doc).find((node) => node.id === "one");
+    deleteNode(doc, "two");
+    const source = readNodes(doc).find((node) => node.id === "source");
+    expect(source && source.type !== "line" && source.bundle).toBeUndefined();
+    expect(readNodes(doc).find((node) => node.id === "one")).toEqual(before);
+    undo.undo();
+    expect(readNodes(doc).find((node) => node.id === "source")).toMatchObject({
+      bundle: { edgeIds: ["one", "two"] },
+    });
+    expect(readNodes(doc).find((node) => node.id === "two")).toBeDefined();
+  });
+});

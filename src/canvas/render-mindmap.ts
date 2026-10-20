@@ -6,6 +6,7 @@ import { type Container, type FillGradient, Graphics, Text, TextStyle } from "pi
 import type { Point } from "./geometry";
 import { MIND_TEXT, mindMarksX, mindTextPlace } from "./label-layout";
 import { type LaidMindNode, MIND_COLOR_INFO, type MindEdge, type MindmapLayout } from "./mindmap";
+import { roundedPolyline } from "./outline";
 import { FONT_STACKS, resolveColor } from "./style";
 
 const VIOLET = 0x6d28d9;
@@ -33,7 +34,7 @@ export function drawMindmap(
   const marks = new Graphics();
   decor.addChild(branches, shapes);
   const words: Text[] = [];
-  for (const edge of layout.edges) drawEdge(branches, edge);
+  for (const edge of layout.edges) drawEdge(branches, edge, layout.roundedBranches !== false);
   const label = (value: string, size: number, weight: string, fill: number) => {
     const t = new Text({
       text: value,
@@ -238,7 +239,7 @@ function bezier(a: Point, b: Point, steps = 16): Point[] {
   return points;
 }
 
-function drawEdge(g: Graphics, edge: MindEdge): void {
+function drawEdge(g: Graphics, edge: MindEdge, rounded: boolean): void {
   const tone = color(MIND_COLOR_INFO[edge.color].line);
   switch (edge.kind) {
     case "taper": {
@@ -255,11 +256,11 @@ function drawEdge(g: Graphics, edge: MindEdge): void {
       break;
     }
     case "line":
-      g.poly(flat(edge.points), false).stroke({
+      g.poly(flat(roundedPolyline(edge.points, rounded ? 8 : 0)), false).stroke({
         width: edge.width,
         color: tone,
-        join: "round",
-        cap: "round",
+        join: rounded ? "round" : "miter",
+        cap: rounded ? "round" : "butt",
       });
       break;
     case "brace": {

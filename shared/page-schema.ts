@@ -90,6 +90,12 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     name: "stamps and legends belong to their frame",
     run: sheetDecorIntoFrames,
   },
+  {
+    to: 3,
+    name: "containers, ER objects and project references",
+    // Additive model: preserve old frames, zones, lanes and tables verbatim.
+    run() {},
+  },
 ];
 
 // Schema 2: the sheet's stamp and legend are no longer nodes of their own

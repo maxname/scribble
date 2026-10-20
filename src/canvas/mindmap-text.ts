@@ -93,5 +93,5 @@ export function parseOutline(
     count++;
   });
   const center: MindNode = root ?? { ...previous.root, children: [] };
-  return { settings: { root: center }, ids };
+  return { settings: { ...previous, root: center }, ids };
 }

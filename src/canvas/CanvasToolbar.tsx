@@ -104,6 +104,24 @@ interface DiagramAction {
 }
 
 const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
+  datamodel: [
+    {
+      id: "er:table",
+      label: "Таблица",
+      shortcut: "T",
+      icon: IconCirclePlus,
+      priority: 66,
+      run: (e) => e.addErTable(),
+    },
+    {
+      id: "er:column",
+      label: "Колонка",
+      shortcut: "Enter",
+      icon: IconCirclePlus,
+      priority: 62,
+      run: (e) => e.addErColumn(),
+    },
+  ],
   sequence: [
     {
       id: "seq:participant",

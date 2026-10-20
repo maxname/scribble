@@ -66,3 +66,57 @@ export function smartKey(key: string, active: number, options: number): SmartKey
   if (key === "Tab") return active < options ? { apply: active } : { plain: true };
   return null;
 }
+
+export type SmartProjectOption =
+  | ({ kind: "block" } & CatalogMatch)
+  | { kind: "component"; component: { id: string; name: string }; marks: [number, number][] };
+
+// Reusable project components precede generic catalog matches. The list
+// keeps both actions explicit: Enter creates an instance, Tab chooses a form.
+export function smartProjectOptions(
+  text: string,
+  components: readonly { id: string; name: string }[],
+): SmartProjectOption[] {
+  const typed = text.trim(),
+    query = foldText(typed);
+  if (/\n/.test(typed) || typed.replace(/[^\p{L}\p{N}]/gu, "").length < SMART_MIN) return [];
+  const matches = components
+    .flatMap((component) => {
+      const at = foldText(component.name).indexOf(query);
+      return at < 0
+        ? []
+        : [
+            {
+              kind: "component" as const,
+              component,
+              marks: [[at, at + query.length]] as [number, number][],
+            },
+          ];
+    })
+    .sort(
+      (a, b) =>
+        Number(foldText(b.component.name) === query) - Number(foldText(a.component.name) === query),
+    )
+    .slice(0, SMART_OPTIONS);
+  return [
+    ...matches,
+    ...smartOptions(text).map((option) => ({ kind: "block" as const, ...option })),
+  ];
+}
+
+export function smartProjectKey(
+  key: string,
+  active: number,
+  options: readonly SmartProjectOption[],
+): SmartKey {
+  if (key === "Enter") return options[active]?.kind === "component" ? { apply: active } : null;
+  if (key === "Tab") {
+    if (active === options.length) return { plain: true };
+    const catalog =
+      options[active]?.kind === "block"
+        ? active
+        : options.findIndex((option) => option.kind === "block");
+    return catalog >= 0 ? { apply: catalog } : { plain: true };
+  }
+  return smartKey(key, active, options.length);
+}

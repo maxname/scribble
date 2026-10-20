@@ -54,6 +54,32 @@ describe("boundaryCrossings", () => {
   });
 });
 
+describe("boundary vertices", () => {
+  const box = { x: 0, y: 0, width: 100, height: 100 };
+  it("marks an exact route vertex once and ignores a tangent corner", () => {
+    expect(
+      boundaryCrossings(
+        [
+          { x: -20, y: 50 },
+          { x: 0, y: 50 },
+          { x: 50, y: 50 },
+        ],
+        box,
+      ),
+    ).toEqual([{ x: 0, y: 50 }]);
+    expect(
+      boundaryCrossings(
+        [
+          { x: -20, y: 20 },
+          { x: 0, y: 0 },
+          { x: 20, y: -20 },
+        ],
+        box,
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("lockLabel", () => {
   it("reads the protocol from the label or the port", () => {
     expect(lockLabel("HTTPS")).toBe("TLS");

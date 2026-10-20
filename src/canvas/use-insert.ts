@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
-import { useAssets, useUploadAssets } from "@/api/queries";
+import { useAssets, useComponents, useUploadAssets } from "@/api/queries";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
 import type { Point } from "./geometry";
@@ -48,6 +48,7 @@ export function useInsert({
   onImport(): void;
 }) {
   const assets = useAssets(projectId).data;
+  const components = useComponents(projectId).data ?? [];
   const assetsRef = useRef(assets ?? []);
   assetsRef.current = assets ?? [];
   const upload = useUploadAssets(projectId);
@@ -107,6 +108,14 @@ export function useInsert({
     const target = editor();
     if (!target) return;
     switch (item.kind) {
+      case "component":
+        target.insertComponent(item.component, drop);
+        remember(itemKey(item));
+        return;
+      case "container":
+        target.setTool("container");
+        remember(itemKey(item));
+        return;
       case "block": {
         const { block } = item;
         const known = block.icon
@@ -134,8 +143,7 @@ export function useInsert({
         });
         return;
       case "diagram":
-        if (item.diagram === "datamodel") target.insertTable(drop);
-        else target.insertDiagram(item.diagram, drop);
+        target.insertDiagram(item.diagram, drop);
         remember(itemKey(item));
         return;
       case "icon": {
@@ -184,6 +192,7 @@ export function useInsert({
     recent,
     // The project's library (what a dragged icon's key stands for).
     assets: assetsRef.current,
+    components,
     // For the editor's `iconifyIcon`.
     iconify: (id: string) => iconifyRef.current(id),
     // The upload's hidden file input (rendered by the page).

@@ -62,6 +62,9 @@ export interface MindNode {
 
 export interface MindmapSettings {
   root: MindNode;
+  // Absent in existing documents: both options are enabled.
+  colorByBranch?: boolean;
+  roundedBranches?: boolean;
 }
 
 export const MAX_MIND_NODES = 600;
@@ -75,7 +78,11 @@ const clean = (value: unknown, max: number) =>
     : "";
 
 export function parseMindmap(value: unknown): MindmapSettings {
-  const raw = (typeof value === "object" && value !== null ? value : {}) as { root?: unknown };
+  const raw = (typeof value === "object" && value !== null ? value : {}) as {
+    root?: unknown;
+    colorByBranch?: unknown;
+    roundedBranches?: unknown;
+  };
   const seen = new Set<string>();
   let count = 0;
   const node = (input: unknown, depth: number): MindNode | null => {
@@ -114,7 +121,11 @@ export function parseMindmap(value: unknown): MindmapSettings {
     };
   };
   const root = node(raw.root, 0) ?? { id: "root", text: "Тема", children: [] };
-  return { root: { ...root, layout: root.layout ?? "mindmap" } };
+  return {
+    root: { ...root, layout: root.layout ?? "mindmap" },
+    ...(typeof raw.colorByBranch === "boolean" && { colorByBranch: raw.colorByBranch }),
+    ...(typeof raw.roundedBranches === "boolean" && { roundedBranches: raw.roundedBranches }),
+  };
 }
 
 // --- the tree ---
@@ -244,6 +255,7 @@ export interface MindmapLayout {
   height: number;
   nodes: LaidMindNode[];
   edges: MindEdge[];
+  roundedBranches?: boolean;
 }
 
 const LEVEL_FONT: Record<
@@ -660,6 +672,25 @@ export function layoutMindmap(settings: MindmapSettings, origin: Point): Mindmap
     block = measure(root, 0, "grey", 1, rootLayout === "mindmap" ? "logic" : rootLayout);
   }
   block.emit(origin.x + 16, origin.y + 16, out);
+  if (settings.colorByBranch === false) {
+    // This is a view option: individual colours stay on the nodes so that
+    // re-enabling branch colours restores the author's choices.
+    out.nodes = out.nodes.map((node) => ({ ...node, color: "grey" }));
+    out.edges = out.edges.map((edge) => ({ ...edge, color: "grey" }));
+  }
+  if (settings.roundedBranches === false) {
+    out.roundedBranches = false;
+    out.edges = out.edges.map((edge) => {
+      if (edge.kind !== "taper") return edge;
+      const mid = (edge.from.x + edge.to.x) / 2;
+      return {
+        kind: "line",
+        points: [edge.from, { x: mid, y: edge.from.y }, { x: mid, y: edge.to.y }, edge.to],
+        width: (edge.widths[0] + edge.widths[1]) / 2,
+        color: edge.color,
+      };
+    });
+  }
   out.width = Math.ceil(block.width + 32);
   out.height = Math.ceil(block.height + 32);
   return out;

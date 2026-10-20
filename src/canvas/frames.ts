@@ -25,10 +25,19 @@ const contains = (box: Box, p: Point) =>
 export function frameTree(nodes: readonly StyledNode[]): FrameTree {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const isFrame = (id: string | null | undefined): id is string =>
-    !!id && byId.get(id)?.type === "frame";
+    !!id && (byId.get(id)?.type === "frame" || byId.get(id)?.type === "container");
   const parent = new Map<string, string>();
   for (const node of nodes) {
     if (node.type !== "line" && isFrame(node.parent)) {
+      const holder = byId.get(node.parent);
+      if (
+        holder?.type === "container" &&
+        (node.type === "frame" ||
+          node.type === "sequence" ||
+          node.type === "mindmap" ||
+          node.type === "datamodel")
+      )
+        continue;
       parent.set(node.id, node.parent);
     }
   }
@@ -45,13 +54,22 @@ export function frameTree(nodes: readonly StyledNode[]): FrameTree {
       at = up;
     }
   }
+  // Malformed remote nesting never exceeds four visible container levels.
+  for (const node of nodes) {
+    if (node.type !== "container") continue;
+    let depth = 1;
+    for (let up = parent.get(node.id); up !== undefined; up = parent.get(up)) {
+      if (byId.get(up)?.type === "container") depth++;
+    }
+    if (depth > 4) parent.delete(node.id);
+  }
   const depth = (id: string) => {
     let d = 0;
     for (let up = parent.get(id); up !== undefined; up = parent.get(up)) d++;
     return d;
   };
   // Lines: the deepest frame (topmost among equals) holding both ends.
-  const frames = nodes.filter((node) => node.type === "frame");
+  const frames = nodes.filter((node) => node.type === "frame" || node.type === "container");
   for (const line of nodes) {
     if (line.type !== "line") continue;
     const a = { x: line.x1, y: line.y1 };

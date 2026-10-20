@@ -89,3 +89,37 @@ describe("referrersOf", () => {
     expect(referrersOf(nodes, tree, new Set(["api", "copy"]), "p1")).toEqual([]);
   });
 });
+
+describe("component references", () => {
+  it("resolves a project master by component id and updates its name and icon live", () => {
+    const instance = block("instance", { componentRef: "component", text: "cached", x: 320 });
+    const master = block("master", { kind: "database", text: "Orders", icons: ["asset"] });
+    const components = new Map([["component", master]]);
+    expect(resolveRefs([instance], [], components)[0]).toMatchObject({
+      componentRef: "component",
+      text: "Orders",
+      kind: "database",
+      icons: ["asset"],
+      x: 320,
+    });
+    components.set(
+      "component",
+      block("master", { kind: "service", text: "Payments", icons: ["new-asset"] }),
+    );
+    expect(resolveRefs([instance], [], components)[0]).toMatchObject({
+      text: "Payments",
+      kind: "service",
+      icons: ["new-asset"],
+    });
+  });
+  it("keeps a missing component's snapshot and detaches into an independent copy", () => {
+    const instance = block("instance", { componentRef: "missing", text: "Cached name" });
+    expect(resolveRefs([instance])[0]).toBe(instance);
+    expect(localCopy(instance)).toMatchObject({
+      componentRef: null,
+      ref: null,
+      refPage: null,
+      text: "Cached name",
+    });
+  });
+});

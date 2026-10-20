@@ -166,3 +166,36 @@ describe("assignCopyIds", () => {
     expect(copies[2]?.node).toMatchObject({ parent: "other-frame" });
   });
 });
+
+it("remaps explicit bundle members when their source and edges are copied", () => {
+  let next = 0;
+  const copies = assignCopyIds(
+    [
+      {
+        ...box,
+        sourceId: "a",
+        bundle: {
+          mode: "metro",
+          groupBy: "contour",
+          edgeIds: ["b", "missing"],
+          excludedEdgeIds: ["excluded"],
+        },
+      },
+      { ...line, sourceId: "b", startBinding: { nodeId: "a", side: null } },
+    ],
+    () => `copy-${++next}`,
+  );
+  expect(copies[0]?.node).toMatchObject({ bundle: { edgeIds: ["copy-2"], excludedEdgeIds: [] } });
+  expect(copies[1]?.node).toMatchObject({ startBinding: { nodeId: "copy-1" } });
+});
+
+it("retains a component master reference while assigning new canvas instance ids", () => {
+  const instance: StyledNode = { ...box, componentRef: "master-component" };
+  const decoded = readClipboard(serializeNodes([instance])).nodes;
+  expect(decoded[0]).toMatchObject({ componentRef: "master-component" });
+  const copies = assignCopyIds(placeCopies(decoded, viewport, 1), () => "new-instance");
+  expect(copies[0]).toMatchObject({
+    id: "new-instance",
+    node: { componentRef: "master-component" },
+  });
+});

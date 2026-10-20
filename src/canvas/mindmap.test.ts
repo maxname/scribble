@@ -151,3 +151,50 @@ describe("outline", () => {
     expect(back.settings.root.children[0]?.children[0]?.text).toBe("Рост");
   });
 });
+
+describe("global mind map appearance", () => {
+  it("validates options and keeps previous documents' colourful rounded defaults", () => {
+    expect(parseMindmap({ root, colorByBranch: false, roundedBranches: false })).toMatchObject({
+      colorByBranch: false,
+      roundedBranches: false,
+    });
+    expect(parseMindmap({ root, colorByBranch: "false", roundedBranches: 0 })).not.toHaveProperty(
+      "colorByBranch",
+    );
+    const layout = layoutMindmap(parseMindmap({ root }), { x: 0, y: 0 });
+    expect(new Set(layout.nodes.map((node) => node.color)).size).toBeGreaterThan(1);
+    expect(layout.edges.some((edge) => edge.kind === "taper")).toBe(true);
+  });
+
+  it("uses neutral colours across every structure without losing explicit branch colours", () => {
+    const coloredRoot = {
+      ...root,
+      children: root.children.map((node) => ({ ...node, color: "orange" as const })),
+    };
+    for (const layout of MIND_LAYOUTS) {
+      const settings = { root: { ...coloredRoot, layout }, colorByBranch: false };
+      const laid = layoutMindmap(settings, { x: 0, y: 0 });
+      expect(laid.nodes.every((node) => node.color === "grey")).toBe(true);
+      expect(laid.edges.every((edge) => edge.color === "grey")).toBe(true);
+      expect(settings.root.children[0]?.color).toBe("orange");
+      const enabled = layoutMindmap({ ...settings, colorByBranch: true }, { x: 0, y: 0 });
+      expect(enabled.nodes.some((node) => node.color === "orange")).toBe(true);
+    }
+  });
+
+  it("turns curved branches into sharp right angles without moving nodes", () => {
+    const rounded = layoutMindmap({ root }, { x: 0, y: 0 });
+    const sharp = layoutMindmap({ root, roundedBranches: false }, { x: 0, y: 0 });
+    expect(sharp.nodes).toEqual(rounded.nodes);
+    expect(sharp.roundedBranches).toBe(false);
+    expect(sharp.edges.some((edge) => edge.kind === "taper")).toBe(false);
+    expect(sharp.edges.some((edge) => edge.kind === "line" && edge.points.length === 4)).toBe(true);
+  });
+
+  it("preserves both settings when the text outline is edited", () => {
+    const previous = { root, colorByBranch: false, roundedBranches: false };
+    const parsed = parseOutline(`${toOutline(previous).text}\n- Новая ветка`, previous);
+    expect(parsed.settings).toMatchObject({ colorByBranch: false, roundedBranches: false });
+    expect(countNodes(parsed.settings.root)).toBe(countNodes(root) + 1);
+  });
+});

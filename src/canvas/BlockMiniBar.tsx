@@ -74,10 +74,12 @@ export function BlockMiniBar({
   editor,
   projectId,
   selection,
+  onSaveComponent,
 }: {
   editor: CanvasEditor;
   projectId: string;
   selection: Selection;
+  onSaveComponent?: () => void;
 }) {
   const barRef = useOverSelection(editor);
   const [iconsOpen, setIconsOpen] = useState(false);
@@ -186,13 +188,21 @@ export function BlockMiniBar({
         <TooltipContent>Провести связь к другому блоку — щёлкните по нему</TooltipContent>
       </Tooltip>
       <Divider />
-      <MoreMenu editor={editor} />
+      <MoreMenu editor={editor} onSaveComponent={onSaveComponent} />
     </div>
   );
 }
 
 // «⋯»: the rest of what the selection can do (several units: grouping too).
-function MoreMenu({ editor, group = false }: { editor: CanvasEditor; group?: boolean }) {
+function MoreMenu({
+  editor,
+  group = false,
+  onSaveComponent,
+}: {
+  editor: CanvasEditor;
+  group?: boolean;
+  onSaveComponent?: () => void;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -205,6 +215,9 @@ function MoreMenu({ editor, group = false }: { editor: CanvasEditor; group?: boo
           <DropdownMenuItem onClick={() => editor.groupSelection()}>
             Сгруппировать <DropdownMenuShortcut>⌘G</DropdownMenuShortcut>
           </DropdownMenuItem>
+        )}
+        {onSaveComponent && (
+          <DropdownMenuItem onClick={onSaveComponent}>Сохранить как компонент</DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={() => editor.duplicateSelection()}>
           Дублировать <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>
@@ -265,7 +278,9 @@ export function SelectionMiniBar({
         {unitsLabel(selection.shapes, selection.kinds)}
       </span>
       <Divider />
-      {/* «В контейнер» comes first here (the containers' stage). */}
+      <button type="button" className={button} onClick={() => editor.wrapInContainer()}>
+        В контейнер
+      </button>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={button} />}>
           Превратить
@@ -273,13 +288,17 @@ export function SelectionMiniBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={8} className="w-80">
           {CONVERSIONS.map(({ kind, name, hint }) => {
-            const reason = convertBlocked(kind, blocks);
+            const reason = convertBlocked(
+              kind,
+              blocks,
+              selection.kinds.filter((type) => type === "table").length,
+            );
             return (
               <DropdownMenuItem
                 key={kind}
                 disabled={reason !== null}
                 className="flex-col items-start gap-0 py-1.5 data-disabled:opacity-45"
-                onClick={() => kind !== "datamodel" && editor.convertSelection(kind)}
+                onClick={() => editor.convertSelection(kind)}
               >
                 <span>{name}</span>
                 <span className="w-full truncate text-muted-foreground text-xs">

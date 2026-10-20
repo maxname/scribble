@@ -1,3 +1,5 @@
+import { type BoundaryMark, parseContainer } from "./container";
+import type { Participant } from "./sequence";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/400-italic.css";
 import "@fontsource/ibm-plex-mono/600.css";
@@ -46,6 +48,7 @@ import {
   tableTone,
   visibleColumns,
 } from "./er";
+import { type ErPick, parseEr } from "./er-diagram";
 import { type SheetCorner, sheetDecorBoxes } from "./frames";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
@@ -77,6 +80,7 @@ import {
   ZONE_RADIUS,
 } from "./outline";
 import { RefCache } from "./ref-cache";
+import { drawEr } from "./render-er";
 import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
@@ -444,18 +448,23 @@ export interface DrawOptions {
   table?: { relations: readonly Relation[]; highlight: readonly string[] };
   // Sequence diagrams: participants' names from their blocks, and what is
   // picked in it.
-  sequence?: { names: Readonly<Record<string, string>>; selection: SequenceSelection | null };
+  sequence?: {
+    names: Readonly<Record<string, string>>;
+    participants?: readonly Participant[];
+    selection: SequenceSelection | null;
+  };
   // Lines in a metro bundle: a white casing under them.
   casing?: boolean;
   // A bundle's source: its tree's trunk and branches, in the links' colour.
   bundle?: { trunks: readonly Trunk[]; color: number };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
+  er?: ErPick | null;
   // Swimlanes: the lane picked on the canvas (a violet frame and its
   // height handle).
   lanes?: { selected: number | null };
   // Lines: locks where they cross a security zone's boundary.
-  locks?: readonly { x: number; y: number; label: string }[];
+  locks?: readonly BoundaryMark[];
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -728,6 +737,12 @@ export class NodeView {
     const sequenceExtras = options.sequence ?? null;
     const mindExtras = options.mindmap ?? null;
     const bundleExtras = options.bundle ?? null;
+    const sequenceIcons =
+      node.type === "sequence"
+        ? (sequenceExtras?.participants ?? node.sequence?.participants ?? []).map(
+            (participant) => participant.icons?.map((id) => image?.(id)?.uid ?? null) ?? [],
+          )
+        : [];
     const labelKey = JSON.stringify([
       node,
       bearing,
@@ -747,7 +762,9 @@ export class NodeView {
       selectedLane,
       tableExtras,
       sequenceExtras,
+      sequenceIcons,
       mindExtras,
+      options.er,
       bundleExtras,
     ]);
     if (labelKey !== this.labelKey) {
@@ -765,12 +782,16 @@ export class NodeView {
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawZoneTag(node, textResolution);
+      this.drawContainerTag(node, textResolution);
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
       if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
       // A diagram is laid out in its own units from its corner and drawn
       // scaled about it (diagram.ts), its words rasterized for that scale.
-      const diagram = node.type === "sequence" || node.type === "mindmap" ? node : null;
+      const diagram =
+        node.type === "sequence" || node.type === "mindmap" || node.type === "datamodel"
+          ? node
+          : null;
       const scale = diagram ? diagramScale(diagram) : 1;
       const corner = diagram && scale !== 1 ? { x: diagram.x, y: diagram.y } : { x: 0, y: 0 };
       this.decor.pivot.set(corner.x, corner.y);
@@ -779,6 +800,15 @@ export class NodeView {
       const decorResolution = Math.min(16, Math.max(1, textResolution * scale));
       // (Their old drawing went with the decor's children in drawDecor.)
       this.decorGradients = this.redraw(this.decorGradients, () => {
+        if (node.type === "datamodel")
+          drawEr(
+            this.decor,
+            node.er ?? parseEr(null),
+            node,
+            decorResolution,
+            dark,
+            options.er ?? null,
+          );
         if (node.type === "mindmap") {
           drawMindmap(
             this.decor,
@@ -793,9 +823,11 @@ export class NodeView {
           const names = sequenceExtras?.names ?? {};
           const named = {
             ...settings,
-            participants: settings.participants.map((p) =>
-              names[p.id] ? { ...p, name: names[p.id] as string } : p,
-            ),
+            participants: sequenceExtras?.participants
+              ? [...sequenceExtras.participants]
+              : settings.participants.map((p) =>
+                  names[p.id] ? { ...p, name: names[p.id] as string } : p,
+                ),
           };
           drawSequence(
             this.decor,
@@ -803,6 +835,7 @@ export class NodeView {
             decorResolution,
             sequenceExtras?.selection ?? null,
             this.gradient,
+            image,
           );
         }
       });
@@ -902,10 +935,12 @@ export class NodeView {
       (hidden && !editingLine) ||
       node.type === "frame" ||
       node.type === "zone" ||
+      node.type === "container" ||
       node.type === "lanes" ||
       node.type === "table" ||
       node.type === "sequence" ||
-      node.type === "mindmap"
+      node.type === "mindmap" ||
+      node.type === "datamodel"
     ) {
       this.label.visible = false;
       return;
@@ -1083,6 +1118,10 @@ export class NodeView {
       this.drawCalloutBox(node);
       return;
     }
+    if (node.type === "container") {
+      this.drawContainer(node);
+      return;
+    }
     if (node.type === "zone") {
       this.drawZone(node);
       return;
@@ -1095,7 +1134,12 @@ export class NodeView {
       this.drawTableBox(node);
       return;
     }
-    if (node.type === "steps" || node.type === "sequence" || node.type === "mindmap") {
+    if (
+      node.type === "steps" ||
+      node.type === "sequence" ||
+      node.type === "mindmap" ||
+      node.type === "datamodel"
+    ) {
       for (const graphics of [
         this.shadow,
         this.fill,
@@ -1380,6 +1424,65 @@ export class NodeView {
     }
   }
 
+  private drawContainer(node: StyledNode & ShapeNode): void {
+    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke])
+      graphics.clear();
+    this.shadow.visible = false;
+    this.pattern.mask = null;
+    this.patternMask.visible = false;
+    this.fill.alpha = 1;
+    this.stroke.alpha = 1;
+    const settings = parseContainer(node.container);
+    const color = resolveColor(settings.color, false);
+    const outline = nodeOutline(node, 8);
+    if (settings.fill) this.fill.poly(flat(outline.points)).fill({ color, alpha: 0.07 });
+    if (settings.border === "dashed") {
+      for (const dash of dashSegments(outline, [6, 4])) this.stroke.poly(flat(dash), false);
+    } else if (settings.border === "solid") this.stroke.poly(flat(outline.points), true);
+    if (settings.border !== "none") this.stroke.stroke({ width: 1.5, color, cap: "butt" });
+  }
+
+  private drawContainerTag(node: StyledNode, resolution: number): void {
+    if (node.type !== "container") return;
+    const settings = parseContainer(node.container);
+    const color = resolveColor(settings.color, false);
+    const zone =
+      settings.cornerLabel && settings.zone !== "none" ? ZONE_INFO[settings.zone].name : "";
+    const text = new Text({
+      text: node.text.trim().split("\n")[0] || "Контейнер",
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: 12,
+        fontWeight: "600",
+        fill: 0x3b3430,
+      }),
+    });
+    text.resolution = resolution;
+    const tag = zone
+      ? new Text({
+          text: zone,
+          style: new TextStyle({ fontFamily: FONT_STACKS.mono, fontSize: 10, fill: color }),
+        })
+      : null;
+    if (tag)
+      while (tag.width > Math.max(24, node.width * 0.4) && tag.text.length > 2)
+        tag.text = `${tag.text.slice(0, -2)}…`;
+    const available = Math.max(24, node.width - 32 - (tag ? tag.width + 20 : 0));
+    const full = text.text;
+    while (text.width > available && text.text.length > 2) text.text = `${text.text.slice(0, -2)}…`;
+    if (full !== text.text) text.eventMode = "none";
+    text.position.set(node.x + 16, node.y + 12);
+    this.decor.addChild(text);
+    if (tag) {
+      tag.resolution = resolution;
+      tag.position.set(node.x + node.width - tag.width - 16, node.y + 13);
+      const pill = new Graphics()
+        .roundRect(tag.x - 6, tag.y - 3, tag.width + 12, tag.height + 6, 4)
+        .fill({ color, alpha: 0.1 });
+      this.decor.addChild(pill, tag);
+    }
+  }
+
   // A security zone: its kind's tint inside a dashed boundary.
   private drawZone(node: StyledNode & ShapeNode): void {
     for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
@@ -1399,46 +1502,21 @@ export class NodeView {
     this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
   }
 
-  // A bundle's tree: the trunk and the branches, as thick as the links they
-  // carry, with the count on each.
+  // A bus has a uniform stroke, without junction dots or link counters.
   private drawTrunks(
     bundle: { trunks: readonly Trunk[]; color: number },
-    resolution: number,
+    _resolution: number,
   ): void {
     const g = new Graphics();
-    const chips = new Graphics();
-    const texts: Text[] = [];
     for (const trunk of bundle.trunks) {
-      g.poly(flat(trunk.points), false).stroke({
+      g.poly(flat(roundedPolyline(trunk.points, trunk.radius ?? 0)), false).stroke({
         width: trunkWidth(trunk.count),
         color: bundle.color,
         join: "round",
         cap: "round",
       });
     }
-    for (const trunk of bundle.trunks) {
-      const a = trunk.points.at(-2) ?? trunk.points[0];
-      const b = trunk.points.at(-1);
-      if (!a || !b || trunk.count < 2) continue;
-      const t = new Text({
-        text: String(trunk.count),
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.mono,
-          fontSize: 10,
-          fontWeight: "600",
-          fill: bundle.color,
-        }),
-      });
-      t.resolution = resolution;
-      const at = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      chips
-        .roundRect(at.x - t.width / 2 - 5, at.y - 8, t.width + 10, 16, 8)
-        .fill(0xffffff)
-        .stroke({ width: 1, color: bundle.color });
-      t.position.set(at.x - t.width / 2, at.y - t.height / 2);
-      texts.push(t);
-    }
-    this.decor.addChild(g, chips, ...texts);
+    this.decor.addChild(g);
   }
 
   // A table: white with a tinted header, hairlines between the rows, a
@@ -1732,7 +1810,7 @@ export class NodeView {
   private drawLocks(
     node: StyledNode,
     resolution: number,
-    locks: readonly { x: number; y: number; label: string }[] | null,
+    locks: readonly BoundaryMark[] | null,
   ): void {
     if (node.type !== "line" || !locks?.length) return;
     const green = resolveColor("#2f8f5b", false);
@@ -1748,7 +1826,7 @@ export class NodeView {
         }),
       });
       text.resolution = resolution;
-      const width = text.width + 23;
+      const width = text.width + (lock.lock === false ? 12 : 23);
       const x = lock.x - width / 2;
       const y = lock.y - 9;
       const g = new Graphics()
@@ -1756,13 +1834,14 @@ export class NodeView {
         .fill(0xffffff)
         .stroke({ width: 1, color: green, alignment: 1 });
       // The padlock: a body and its shackle.
-      g.roundRect(x + 6.5, y + 8.5, 7, 5, 1)
-        .moveTo(x + 8, y + 8.5)
-        .lineTo(x + 8, y + 7)
-        .arc(x + 10, y + 7, 2, Math.PI, 0)
-        .lineTo(x + 12, y + 8.5)
-        .stroke({ width: 1.2, color: dark, cap: "round" });
-      text.position.set(x + 17, y + (18 - text.height) / 2);
+      if (lock.lock !== false)
+        g.roundRect(x + 6.5, y + 8.5, 7, 5, 1)
+          .moveTo(x + 8, y + 8.5)
+          .lineTo(x + 8, y + 7)
+          .arc(x + 10, y + 7, 2, Math.PI, 0)
+          .lineTo(x + 12, y + 8.5)
+          .stroke({ width: 1.2, color: dark, cap: "round" });
+      text.position.set(x + (lock.lock === false ? 6 : 17), y + (18 - text.height) / 2);
       this.decor.addChild(g, text);
     }
   }

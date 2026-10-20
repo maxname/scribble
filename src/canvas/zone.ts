@@ -64,11 +64,26 @@ export function boundaryCrossings(path: readonly Point[], box: Box): Point[] {
     const b = path[i] as Point;
     const hits: { t: number; p: Point }[] = [];
     const check = (t: number) => {
-      if (t <= 0 || t >= 1) return;
+      if (t < 0 || t > 1 || (i === 1 && t === 0) || (i === path.length - 1 && t === 1)) return;
       const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
       const inX = p.x >= left - 0.5 && p.x <= right + 0.5;
       const inY = p.y >= top - 0.5 && p.y <= bottom + 0.5;
-      if (inX && inY) hits.push({ t, p });
+      if (!inX || !inY) return;
+      const inside = (point: Point) =>
+        point.x > left && point.x < right && point.y > top && point.y < bottom;
+      const along = (from: Point, to: Point, fraction: number): Point => ({
+        x: from.x + (to.x - from.x) * fraction,
+        y: from.y + (to.y - from.y) * fraction,
+      });
+      const before =
+        t === 0 && i > 1
+          ? along(a, path[i - 2] as Point, 0.0001)
+          : along(a, b, Math.max(0, t - 0.0001));
+      const after =
+        t === 1 && i + 1 < path.length
+          ? along(b, path[i + 1] as Point, 0.0001)
+          : along(a, b, Math.min(1, t + 0.0001));
+      if (inside(before) !== inside(after)) hits.push({ t, p });
     };
     if (b.x !== a.x) {
       check((left - a.x) / (b.x - a.x));

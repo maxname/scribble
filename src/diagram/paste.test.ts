@@ -99,10 +99,10 @@ describe("readPaste", () => {
       "erDiagram\n  customers {\n    bigint id PK\n  }\n  orders {\n    bigint id PK\n    bigint customer_id FK\n  }\n  customers ||--o{ orders : places",
     ]) {
       const pasted = readPaste(text, [], counter());
-      expect(pasted.kind).toBe("tables");
-      if (pasted.kind !== "tables") continue;
-      const customers = pasted.tables.find((table) => table.table.name === "customers");
-      const orders = pasted.tables.find((table) => table.table.name === "orders");
+      expect(pasted.kind).toBe("datamodel");
+      if (pasted.kind !== "datamodel") continue;
+      const customers = pasted.er.tables.find((table) => table.table.name === "customers");
+      const orders = pasted.er.tables.find((table) => table.table.name === "orders");
       const key = orders?.table.columns.find((column) => column.name === "customer_id");
       expect(key?.fk).toEqual({
         table: customers?.id,

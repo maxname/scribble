@@ -36,10 +36,12 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   steps: "Описание шагов",
   callout: "Выноска",
   zone: "Зона",
+  container: "Контейнер",
   lanes: "Дорожки",
   table: "Таблица",
   sequence: "Последовательность",
   mindmap: "Карта мыслей",
+  datamodel: "Модель данных",
 };
 
 // A node's name: the first line of its label, else its type.
@@ -140,7 +142,7 @@ export function layerRows(
         type: node.type,
         name: layerName(node),
         depth,
-        count: node.type === "frame" ? children.length : 0,
+        count: node.type === "frame" || node.type === "container" ? children.length : 0,
         groups: path,
         ...(node.type === "shape" && node.kind && { kind: node.kind }),
       });
@@ -202,7 +204,12 @@ export interface DiagramRow {
   // one more a level down.
   depth: number;
   // What a click picks in the diagram (null: a heading).
-  pick: { participant: string } | { item: string } | { node: string } | null;
+  pick:
+    | { participant: string }
+    | { item: string }
+    | { node: string }
+    | { table: string; column?: string }
+    | null;
   // A heading's rows, a map node's children.
   count: number;
 }
@@ -247,6 +254,23 @@ export function diagramRows(diagram: StyledNode, nodes: readonly StyledNode[]): 
       }),
     ];
   }
+  if (diagram.type === "datamodel")
+    return (diagram.er?.tables ?? []).flatMap((table) => [
+      {
+        key: table.id,
+        name: table.table.name,
+        depth: 0,
+        pick: { table: table.id },
+        count: table.table.columns.length,
+      },
+      ...table.table.columns.map((column) => ({
+        key: column.id,
+        name: column.name,
+        depth: 1,
+        pick: { table: table.id, column: column.id },
+        count: 0,
+      })),
+    ]);
   if (diagram.type === "mindmap") {
     const rows: DiagramRow[] = [];
     const visit = (node: MindNode, depth: number) => {

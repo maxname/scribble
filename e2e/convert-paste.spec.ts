@@ -151,7 +151,7 @@ test("a pasted sequenceDiagram becomes a sequence object", async ({ page, api, c
     .toEqual({ participants: ["Клиент", "api"], items: 2 });
 });
 
-test("pasted DDL becomes tables joined by their foreign key", async ({
+test("pasted DDL becomes one diagram with internal tables joined by their foreign key", async ({
   page,
   api,
   createProject,
@@ -172,19 +172,22 @@ test("pasted DDL becomes tables joined by their foreign key", async ({
   );
   await expect
     .poll(async () => {
-      const tables = ((await storedOf(api, project)) as TableNode[]).filter(
-        (node) => node.type === "table",
-      );
+      const nodes = await storedOf(api, project);
+      const diagram = nodes.find((node) => node.type === "datamodel") as
+        | (StoredNode & { er?: { tables: TableNode[] } })
+        | undefined;
+      const tables = diagram?.er?.tables ?? [];
       const customers = tables.find((node) => node.table?.name === "customers");
       const orders = tables.find((node) => node.table?.name === "orders");
       const key = orders?.table?.columns.find((column) => column.name === "customer_id")?.fk;
       const id = customers?.table?.columns.find((column) => column.name === "id")?.id;
       return {
+        diagrams: nodes.filter((node) => node.type === "datamodel").length,
         tables: tables.length,
         joined: !!key && key.table === customers?.id && key.column === id,
       };
     }, STORED)
-    .toEqual({ tables: 2, joined: true });
+    .toEqual({ diagrams: 1, tables: 2, joined: true });
 });
 
 test("Mermaid that does not read is pasted as text, with the line it stopped at", async ({

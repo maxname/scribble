@@ -27,6 +27,8 @@ export function nodeTypeName(node: StyledNode): string | null {
       return "Стикер";
     case "zone":
       return "Зона";
+    case "container":
+      return "Контейнер";
     case "lanes":
       return "Дорожки";
     case "steps":
@@ -35,6 +37,7 @@ export function nodeTypeName(node: StyledNode): string | null {
       return node.callout?.footnote ? "Сноска" : "Выноска";
     case "sequence":
     case "mindmap":
+    case "datamodel":
       return DIAGRAM_INFO[node.type].name;
   }
 }

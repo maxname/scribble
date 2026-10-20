@@ -1,4 +1,5 @@
 import { IconLock } from "@tabler/icons-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
@@ -15,7 +16,9 @@ import { useAgentBackground } from "@/agent/useAgentBackground";
 import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
+  keys,
   useAgentStatus,
+  useComponents,
   useMembers,
   usePage,
   usePresets,
@@ -23,10 +26,11 @@ import {
   useSetProjectCover,
   useUploadAssets,
 } from "@/api/queries";
-import type { Project } from "@/api/types";
-import { readNodes } from "@/canvas/doc";
+import type { Component, Project } from "@/api/types";
+import { addNode, readNodes } from "@/canvas/doc";
 import type { Box } from "@/canvas/geometry";
 import { COLLAB_URL } from "@/collab/config";
+import { openProjectDoc } from "@/collab/open-page";
 import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
@@ -45,6 +49,7 @@ import { useOutline } from "@/project/outline-store";
 import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
 import { BlockMiniBar, SelectionMiniBar } from "./BlockMiniBar";
+import { BundleSuggestion } from "./BundleSuggestion";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
@@ -52,6 +57,7 @@ import { canvasPrefsOf, useCanvasPrefs } from "./canvas-prefs";
 import { DeleteUsedDialog } from "./DeleteUsedDialog";
 import { DiagramCrumbs, DiagramEditButton } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
+import { ErOverlay } from "./ErOverlay";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Selection, SheetState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
@@ -74,6 +80,7 @@ import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
 import { useInsert } from "./use-insert";
+import { useProjectSources } from "./use-project-sources";
 
 // How far the agent's bubble moves up when the toolbar reaches its corner:
 // the bubble (bottom-4) then clears the toolbar (bottom-4, 42 px high).
@@ -114,6 +121,20 @@ export function PageCanvas({
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const project = useProject(projectId).data;
+  const components = useComponents(projectId).data;
+  const { sources, error: sourcesError } = useProjectSources(
+    project?.pages ?? [],
+    components ?? [],
+    { id: pageId, doc },
+  );
+  const sourcesRef = useRef(sources);
+  sourcesRef.current = sources;
+  useEffect(() => {
+    editorRef.current?.setProjectSources(sources);
+  }, [sources]);
+  useEffect(() => {
+    if (sourcesError) toast.error(sourcesError);
+  }, [sourcesError]);
   // The project's named styles: a legend lists the blocks that wear one.
   const presetData = usePresets(projectId).data;
   const presets = useMemo(
@@ -150,6 +171,47 @@ export function PageCanvas({
   }, [presets]);
   const setCover = useSetProjectCover(projectId);
   const api = useApi();
+  const queryClient = useQueryClient();
+  const auth = useAuth();
+  const savingComponent = useRef(false);
+  const saveComponent = async () => {
+    if (savingComponent.current || locked || !doc) return;
+    const selected = editorRef.current?.selectedNodesForComponent();
+    if (!selected) return;
+    savingComponent.current = true;
+    let component: Component | undefined;
+    let master: Awaited<ReturnType<typeof openProjectDoc>> | undefined;
+    try {
+      const name = selected.text.trim().split("\n")[0]?.slice(0, 120) || "Компонент";
+      component = await api.post<Component>(`/projects/${projectId}/components`, { name });
+      master = await openProjectDoc(
+        `component:${component.id}`,
+        () => auth.user?.access_token ?? "",
+      );
+      const {
+        id: _id,
+        parent: _parent,
+        ref: _ref,
+        refPage: _page,
+        lostRef: _lost,
+        componentRef: _component,
+        ...snapshot
+      } = selected;
+      addNode(master.doc, { ...snapshot, x: 0, y: 0 });
+      await master.flush();
+      await queryClient.invalidateQueries({ queryKey: keys.components(projectId), exact: true });
+      toast.success(`«${name}» добавлен в компоненты проекта`);
+    } catch (error) {
+      if (component)
+        await api
+          .delete(`/projects/${projectId}/components/${component.id}`)
+          .catch(() => undefined);
+      toastError(error, "Не удалось сохранить компонент");
+    } finally {
+      master?.close();
+      savingComponent.current = false;
+    }
+  };
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
   const agentWindow = useOutline((state) => state.agent.open);
@@ -169,6 +231,7 @@ export function PageCanvas({
   const userIdRef = useRef<string | undefined>(undefined);
   userIdRef.current = useAuth().user?.profile.sub;
   // The «+ Вставить» palette: the section it is open on (null: closed).
+  const [containerCapture, setContainerCapture] = useState(true);
   const [palette, setPalette] = useState<PaletteTab | null>(null);
   // «Экспорт» → «Проект целиком…», and the diagram import («Из текста»).
   const [projectExport, setProjectExport] = useState(false);
@@ -271,6 +334,7 @@ export function PageCanvas({
       editorRef.current = editor;
       editor.setPresets(presetsRef.current);
       editor.setProjectInfo(projectInfoRef.current);
+      editor.setProjectSources(sourcesRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount().then(() => {
@@ -592,7 +656,7 @@ export function PageCanvas({
                   const editor = editorRef.current;
                   if (key && editor && !locked) {
                     event.preventDefault();
-                    const item = itemFromKey(key, inserting.assets);
+                    const item = itemFromKey(key, inserting.assets, inserting.components);
                     if (item) inserting.insert(item, editor.worldAt(event.clientX, event.clientY));
                     setPalette(null);
                     return;
@@ -627,6 +691,7 @@ export function PageCanvas({
           <DiagramCrumbs
             kind={state.diagram.kind}
             frame={state.diagram.frame}
+            peers={state.diagram.peers}
             onExit={() => editorRef.current?.exitDiagram()}
           />
         )}
@@ -687,6 +752,29 @@ export function PageCanvas({
             sequence={state.selection?.sequence ?? null}
             textOpen={sequenceText}
             onOpenText={() => setSequenceText(true)}
+          />
+        )}
+        {state.diagram?.kind === "datamodel" && editorRef.current && !locked && (
+          <ErOverlay editor={editorRef.current} />
+        )}
+        {state.tool === "container" && !locked && (
+          <label className="absolute top-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-xl border bg-popover px-3 py-2 text-sm shadow-float">
+            <input
+              type="checkbox"
+              checked={containerCapture}
+              onChange={(event) => {
+                setContainerCapture(event.target.checked);
+                editorRef.current?.setContainerCapture(event.target.checked);
+              }}
+            />
+            Захватить блоки
+          </label>
+        )}
+        {state.bundleSuggestion && !locked && !state.editing && !state.diagram && (
+          <BundleSuggestion
+            suggestion={state.bundleSuggestion}
+            onCollect={(id) => editorRef.current?.collectBundle(id)}
+            onDismiss={(id) => editorRef.current?.dismissBundleSuggestion(id)}
           />
         )}
         {inserting.uploadInput}
@@ -759,6 +847,7 @@ export function PageCanvas({
               editor={editorRef.current}
               projectId={projectId}
               selection={state.selection}
+              onSaveComponent={() => void saveComponent()}
             />
           )}
         {!locked &&
@@ -880,6 +969,37 @@ export function PageCanvas({
               ? (op) => editorRef.current?.arrangeSelection(op)
               : undefined
           }
+          container={
+            state.selection?.container
+              ? {
+                  ...state.selection.container,
+                  name: state.selection.text,
+                  onChange: (patch) => editorRef.current?.setContainer(patch),
+                  onRelease: () => editorRef.current?.releaseContainer(),
+                  onAddChild: () => editorRef.current?.addChildContainer(),
+                }
+              : undefined
+          }
+          er={
+            state.selection?.er
+              ? {
+                  ...state.selection.er,
+                  editing: state.selection.diagram?.editing === true,
+                  onEdit: () => editorRef.current?.enterDiagram(),
+                  onChange: (patch) => editorRef.current?.setEr(patch),
+                  onSelect: (table, column) => editorRef.current?.pickEr(table, column),
+                  onTable: (table, patch) => editorRef.current?.setErTable(table, patch),
+                  onColumn: (table, column, patch) =>
+                    editorRef.current?.setErColumn(table, column, patch),
+                  onAddTable: () => editorRef.current?.addErTable(),
+                  onAddColumn: (table) => editorRef.current?.addErColumn(table),
+                  onRemoveTable: (table) => editorRef.current?.removeErTable(table),
+                  onRemoveColumn: (table, column) =>
+                    editorRef.current?.removeErColumn(table, column),
+                  onLayout: () => editorRef.current?.arrangeErTables(),
+                }
+              : undefined
+          }
           frame={
             state.selection?.types.every((type) => type === "frame")
               ? {
@@ -976,6 +1096,7 @@ export function PageCanvas({
               ? {
                   ...state.selection.bundle,
                   onChange: (patch) => editorRef.current?.setBundle(patch),
+                  onToggleLine: () => editorRef.current?.toggleBundleLine(),
                 }
               : undefined
           }
@@ -1009,6 +1130,7 @@ export function PageCanvas({
                   textOpen: mindText,
                   onText: setMindText,
                   onLayout: (layout) => editorRef.current?.setMindLayout(layout),
+                  onSettings: (patch) => editorRef.current?.setMindSettings(patch),
                   onNode: (item, patch) => editorRef.current?.setMindNode(item, patch),
                   onAddChild: () => editorRef.current?.addMindChild(),
                   onAddBranch: () => editorRef.current?.addMindBranch(),
@@ -1040,10 +1162,8 @@ export function PageCanvas({
                   onRemove: (id) => editorRef.current?.removeSeq(id),
                   onNumbered: (numbered) => editorRef.current?.setSeqNumbered(numbered),
                   onDisplay: (patch) => editorRef.current?.setSeqDisplay(patch),
-                  onShowBlock: (id) => {
-                    editorRef.current?.selectIds([id]);
-                    editorRef.current?.reveal([id]);
-                  },
+                  onShowBlock: (id) => editorRef.current?.showReference(id),
+                  onMakeBlock: (id) => editorRef.current?.makeParticipantBlock(id),
                 }
               : undefined
           }
@@ -1245,11 +1365,19 @@ function panelTarget({ selection, tool }: EditorState): StyleTarget {
 // редактирования», or what is picked in it with its words («Сообщение» /
 // «5 · INSERT payment»). Null for anything else.
 function diagramHeading(selection: Selection): { title: string; caption: string } | null {
-  const { diagram, sequence, mindmap } = selection;
+  const { diagram, sequence, mindmap, er } = selection;
   if (!diagram) return null;
   const kind = DIAGRAM_INFO[diagram.kind].name;
   if (!diagram.editing) {
     return { title: "Диаграмма", caption: diagram.frame ? `${kind} · ${diagram.frame}` : kind };
+  }
+  if (er?.picked) {
+    const table = er.settings.tables.find((table) => table.id === er.picked?.table);
+    const column = table?.table.columns.find((column) => column.id === er.picked?.column);
+    return {
+      title: column ? "Колонка" : "Таблица",
+      caption: column ? `${table?.table.name} · ${column.name}` : (table?.table.name ?? "Таблица"),
+    };
   }
   if (sequence?.participant) {
     const name = sequence.participant.name;

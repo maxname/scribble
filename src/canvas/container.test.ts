@@ -1,0 +1,260 @@
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { readClipboard, serializeNodes } from "./clipboard";
+import {
+  canContain,
+  capturedChildren,
+  centerOf,
+  containerBoundaryMarks,
+  containerBounds,
+  containerCrossingCount,
+  containerDepth,
+  containerLayoutPatches,
+  containerWeight,
+  holderAt,
+  parseContainer,
+  patchContainer,
+} from "./container";
+import { addNode, readNodes, type StyledNode } from "./doc";
+import { ancestors, descendants, frameTree } from "./frames";
+import { hitTest, type ShapeNode } from "./geometry";
+import { layerRows } from "./layers";
+import { deriveScene } from "./scene";
+import { DEFAULT_STYLE } from "./style";
+
+const box = (
+  id: string,
+  type: ShapeNode["type"] = "container",
+  parent?: string,
+  patch: Partial<ShapeNode> = {},
+): StyledNode & ShapeNode => ({
+  id,
+  type,
+  x: 0,
+  y: 0,
+  width: 800,
+  height: 600,
+  parent,
+  style: DEFAULT_STYLE,
+  text: id,
+  ...(type === "container" && { container: parseContainer(null) }),
+  ...patch,
+});
+const line = (id: string, from?: string, to?: string): StyledNode => ({
+  id,
+  type: "line",
+  x1: -20,
+  y1: 100,
+  x2: 900,
+  y2: 100,
+  style: DEFAULT_STYLE,
+  text: "",
+  ...(from && { startBinding: { nodeId: from, side: null } }),
+  ...(to && { endBinding: { nodeId: to, side: null } }),
+});
+
+describe("container model and hierarchy", () => {
+  it("has safe defaults and validates remote settings", () => {
+    expect(parseContainer(null)).toMatchObject({
+      layout: "free",
+      zone: "none",
+      weight: 1,
+      encryption: { on: false, protocol: "TLS", lockMarks: true },
+    });
+    expect(
+      parseContainer({
+        layout: "weird",
+        weight: Infinity,
+        color: "url(x)",
+        zone: "unknown",
+        encryption: { protocol: "FTP" },
+      }),
+    ).toEqual(parseContainer(null));
+    expect(parseContainer({ weight: -5 }).weight).toBe(0);
+  });
+  it("zone applies default tint while protocol toggles keep other settings", () => {
+    const next = patchContainer(parseContainer(null), {
+      zone: "dmz",
+      encryption: { on: true, protocol: "mTLS" },
+    });
+    expect(next.color).toBe("#de8a84");
+    expect(patchContainer(next, { encryption: { lockMarks: false } }).encryption).toEqual({
+      on: true,
+      protocol: "mTLS",
+      lockMarks: false,
+    });
+  });
+  it("round trips settings, parent and children through Yjs and clipboard", () => {
+    const doc = new Y.Doc();
+    addNode(doc, box("c"), "c");
+    addNode(doc, box("child", "rect", "c"), "child");
+    const read = readNodes(doc);
+    expect(read[0]?.type).toBe("container");
+    expect(frameTree(read).parent.get("child")).toBe("c");
+    const pasted = readClipboard(serializeNodes(read)).nodes;
+    expect(pasted).toEqual(read);
+  });
+  it("orders nested containers and children as real layers", () => {
+    const nodes = [
+      box("sheet", "frame"),
+      box("outer", "container", "sheet"),
+      box("inner", "container", "outer"),
+      box("block", "rect", "inner"),
+    ];
+    const tree = frameTree(nodes);
+    expect(ancestors(tree, "block")).toEqual(["inner", "outer", "sheet"]);
+    expect([...descendants(tree, ["outer"])]).toEqual(["inner", "block"]);
+    expect(layerRows(nodes, tree).map((row) => [row.name, row.depth, row.count])).toEqual([
+      ["sheet", 0, 1],
+      ["outer", 1, 1],
+      ["inner", 2, 1],
+      ["block", 3, 0],
+    ]);
+  });
+  it("prevents cycles and caps container depth independent of frame levels", () => {
+    const nodes = [
+      box("sheet", "frame"),
+      box("one", "container", "sheet"),
+      box("two", "container", "one"),
+      box("three", "container", "two"),
+      box("four", "container", "three"),
+      box("fifth"),
+    ];
+    const tree = frameTree(nodes);
+    expect(containerDepth(nodes, tree, "four")).toBe(4);
+    expect(canContain(nodes, tree, "four", ["fifth"])).toBe(false);
+    expect(canContain(nodes, tree, "four", ["one"])).toBe(false);
+    expect(canContain(nodes, tree, "three", ["fifth"])).toBe(true);
+    const malformed = [box("a", "container", "b"), box("b", "container", "a")];
+    expect(ancestors(frameTree(malformed), "a").length).toBeLessThan(2);
+  });
+  it("drops invalid remote fifth-level parents", () => {
+    const nodes = [
+      box("a"),
+      box("b", "container", "a"),
+      box("c", "container", "b"),
+      box("d", "container", "c"),
+      box("e", "container", "d"),
+    ];
+    expect(frameTree(nodes).parent.has("e")).toBe(false);
+  });
+  it("keeps printable frames and diagram objects out of containers", () => {
+    const nodes = [box("c"), box("sheet", "frame"), box("seq", "sequence"), box("er", "datamodel")];
+    const tree = frameTree(nodes);
+    for (const id of ["sheet", "seq", "er"]) expect(canContain(nodes, tree, "c", [id])).toBe(false);
+  });
+  it("uses block centre for entering and leaving, without clipping children", () => {
+    const nodes = [
+      box("sheet", "frame", undefined, { width: 1200, height: 900 }),
+      box("c", "container", "sheet", { x: 100, y: 100, width: 300, height: 250 }),
+      box("b", "rect", "c", { x: 370, y: 140, width: 80, height: 40 }),
+    ];
+    const tree = frameTree(nodes);
+    expect(holderAt(nodes, tree, centerOf(nodes[2] as ShapeNode), new Set(["b"]), ["b"])).toBe(
+      "sheet",
+    );
+    expect(holderAt(nodes, tree, { x: 390, y: 160 }, new Set(["b"]), ["b"])).toBe("c");
+  });
+  it("drawing captures only complete eligible siblings, not outside blocks or sheets", () => {
+    const nodes = [
+      box("f", "frame"),
+      box("full", "rect", "f", { x: 40, y: 40, width: 80, height: 60 }),
+      box("partial", "rect", "f", { x: 250, y: 40, width: 80, height: 60 }),
+      box("wrong-level", "rect", undefined, { x: 40, y: 40, width: 80, height: 60 }),
+    ];
+    expect(
+      capturedChildren(nodes, frameTree(nodes), { x: 20, y: 20, width: 280, height: 180 }, "f"),
+    ).toEqual(["full"]);
+    expect(containerBounds([nodes[1] as StyledNode])).toMatchObject({
+      x: 24,
+      y: 0,
+      width: 160,
+      height: 116,
+    });
+  });
+  it("selects its header/border while interior permits child selection and marquee", () => {
+    const c = box("c");
+    expect(hitTest(c, { x: 200, y: 20 }, 3)).toBe(true);
+    expect(hitTest(c, { x: 1, y: 200 }, 3)).toBe(true);
+    expect(hitTest(c, { x: 200, y: 200 }, 3)).toBe(false);
+  });
+});
+
+describe("automatic container layouts", () => {
+  const family = (layout: "free" | "rows" | "treemap") => [
+    box("root", "container", undefined, { container: parseContainer({ layout }) }),
+    box("a", "container", "root", { x: 30, y: 50, width: 200, height: 200 }),
+    box("b", "container", "root", { x: 260, y: 50, width: 200, height: 200 }),
+    box("ab", "rect", "a", { x: 60, y: 90, width: 80, height: 40 }),
+    box("bb", "rect", "b", { x: 300, y: 90, width: 80, height: 40 }),
+  ];
+  it("leaves the free layout untouched", () =>
+    expect(containerLayoutPatches(family("free"), frameTree(family("free"))).size).toBe(0));
+  it("lays child containers in full-width rows and translates descendants", () => {
+    const nodes = family("rows"),
+      patches = containerLayoutPatches(nodes, frameTree(nodes));
+    expect(patches.get("a")).toMatchObject({ x: 16, y: 40, width: 768 });
+    expect(patches.get("b")?.width).toBe(768);
+    expect(patches.get("ab")).toEqual({ x: 46, y: 80 });
+    expect(patches.get("bb")?.y).toBeGreaterThan(patches.get("ab")?.y ?? 0);
+  });
+  it("counts descendant blocks and every touching edge, and supports zero manual weight", () => {
+    const nodes = [...family("treemap"), line("edge", "ab", "bb"), line("edge2", "ab", "outside")];
+    const tree = frameTree(nodes);
+    expect(containerWeight(nodes, tree, "a", "blocks")).toBe(1);
+    expect(containerWeight(nodes, tree, "a", "edges")).toBe(2);
+    expect(containerWeight(nodes, tree, "b", "edges")).toBe(1);
+    const a = nodes.find((node) => node.id === "a") as StyledNode & ShapeNode;
+    a.container = parseContainer({ weight: 0 });
+    expect(containerWeight(nodes, tree, "a", "manual")).toBe(0);
+  });
+  it("retains name area for zero weight and recalculates after child count changes", () => {
+    const nodes = family("treemap");
+    const root = nodes[0] as StyledNode & ShapeNode;
+    root.container = parseContainer({ layout: "treemap", treemapWeight: "manual" });
+    const a = nodes[1] as StyledNode & ShapeNode;
+    a.container = parseContainer({ weight: 0 });
+    const b = nodes[2] as StyledNode & ShapeNode;
+    b.container = parseContainer({ weight: 100 });
+    const first = containerLayoutPatches(nodes, frameTree(nodes));
+    expect((first.get("a")?.width ?? 0) * (first.get("a")?.height ?? 0)).toBeGreaterThan(6000);
+    const added = [...nodes, box("c", "container", "root")];
+    expect(containerLayoutPatches(added, frameTree(added)).get("b")).not.toEqual(first.get("b"));
+  });
+  it("derives the same layout on remote open without mutating stored nodes", () => {
+    const nodes = family("rows");
+    const before = structuredClone(nodes);
+    const first = deriveScene(nodes);
+    const remote = deriveScene(structuredClone(nodes));
+    expect(first.nodes).toEqual(remote.nodes);
+    expect(nodes).toEqual(before);
+    expect(first.nodes.find((node) => node.id === "a")).toMatchObject({ x: 16, width: 768 });
+  });
+});
+
+describe("independent encrypted boundaries", () => {
+  it("marks every crossed nested boundary and keeps protocol pills when locks are hidden", () => {
+    const outer = box("outer", "container", undefined, {
+      container: parseContainer({ zone: "dmz", encryption: { on: true, protocol: "TLS" } }),
+    });
+    const inner = box("inner", "container", "outer", {
+      x: 100,
+      y: 50,
+      width: 300,
+      height: 200,
+      container: parseContainer({ encryption: { on: true, protocol: "mTLS", lockMarks: false } }),
+    });
+    const nodes = [outer, inner, line("edge")];
+    const marks = containerBoundaryMarks(nodes).get("edge");
+    expect(marks).toHaveLength(4);
+    expect(
+      marks?.filter((mark) => mark.label === "mTLS").every((mark) => mark.lock === false),
+    ).toBe(true);
+    expect(containerCrossingCount(nodes, outer)).toBe(1);
+  });
+  it("does not mark plain containers and counts edges independently of encryption", () => {
+    const nodes = [box("plain"), line("edge")];
+    expect(containerBoundaryMarks(nodes).size).toBe(0);
+    expect(containerCrossingCount(nodes, nodes[0] as ShapeNode)).toBe(1);
+  });
+});

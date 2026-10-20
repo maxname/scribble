@@ -78,6 +78,9 @@ export interface Participant {
   tone: SeqTone;
   // The block of the page it stands for: its name comes from it.
   ref?: string;
+  refPage?: string;
+  lostRef?: string;
+  icons?: string[];
 }
 
 export type SeqItem =
@@ -159,6 +162,13 @@ export function parseSequence(value: unknown): SequenceSettings {
       kind: pick(PARTICIPANT_KINDS, p.kind, "service"),
       tone: pick(SEQ_TONES, p.tone, "blue"),
       ...(ref && { ref }),
+      ...(text(p.refPage, 100) && { refPage: text(p.refPage, 100) }),
+      ...(text(p.lostRef, 100) && { lostRef: text(p.lostRef, 100) }),
+      ...(Array.isArray(p.icons) && {
+        icons: p.icons
+          .filter((id): id is string => typeof id === "string" && id.length <= 100)
+          .slice(0, 8),
+      }),
     });
   }
   const items: SeqItem[] = [];

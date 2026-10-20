@@ -37,7 +37,13 @@ export function nodesTouchingBox<T extends CanvasNode>(nodes: readonly T[], box:
   const whole = new Set(nodesInBox(nodes, box));
   return nodes.filter((node) => {
     if (whole.has(node)) return true;
-    if (node.type === "frame" || node.type === "zone" || node.type === "lanes") return false;
+    if (
+      node.type === "frame" ||
+      node.type === "container" ||
+      node.type === "zone" ||
+      node.type === "lanes"
+    )
+      return false;
     if (node.type === "line") {
       const path = linePath(node);
       return path.some((a, i) => {

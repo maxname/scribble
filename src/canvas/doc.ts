@@ -2,10 +2,12 @@ import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
-import { parseBundle } from "./bundle";
+import { bundleEdges, parseBundle } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
+import { parseContainer } from "./container";
 import { parseDiagramScale } from "./diagram";
 import { parseTable } from "./er";
+import { parseEr } from "./er-diagram";
 import { parseOrientation, parsePrintMargins, parseSheetFormat } from "./frames";
 import {
   type Binding,
@@ -234,10 +236,12 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "steps" ||
     type === "callout" ||
     type === "zone" ||
+    type === "container" ||
     type === "lanes" ||
     type === "table" ||
     type === "sequence" ||
-    type === "mindmap"
+    type === "mindmap" ||
+    type === "datamodel"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -266,10 +270,12 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       type === "steps" ||
       type === "callout" ||
       type === "zone" ||
+      type === "container" ||
       type === "lanes" ||
       type === "table" ||
       type === "sequence" ||
-      type === "mindmap"
+      type === "mindmap" ||
+      type === "datamodel"
     ) {
       return {
         id,
@@ -280,12 +286,14 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         height,
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
+        ...(type === "container" && { container: parseContainer(get("container")) }),
         ...(type === "zone" && { zone: parseZone(get("zone")) }),
         ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
         ...(type === "table" && { table: parseTable(get("table")) }),
         ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
         ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
-        ...((type === "sequence" || type === "mindmap") &&
+        ...(type === "datamodel" && { er: parseEr(get("er")) }),
+        ...((type === "sequence" || type === "mindmap" || type === "datamodel") &&
           parseDiagramScale(get("scale")) !== 1 && { scale: parseDiagramScale(get("scale")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
@@ -304,7 +312,16 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && type !== "frame" && { step }),
       ...(sheetLink && type !== "frame" && { link: sheetLink }),
       ...(ref && ref !== id && type !== "frame" && { ref }),
+      ...(parseRef(get("refPage")) && { refPage: parseRef(get("refPage")) as string }),
+      ...(parseRef(get("componentRef")) && {
+        componentRef: parseRef(get("componentRef")) as string,
+      }),
+      ...(parseRef(get("lostRef")) && { lostRef: parseRef(get("lostRef")) as string }),
+      ...(type === "frame" && get("agentCreated") === true && { agentCreated: true as const }),
       ...(bundle && { bundle }),
+      ...(get("bundleSuggestionDismissed") === true && {
+        bundleSuggestionDismissed: true as const,
+      }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&
@@ -434,6 +451,13 @@ export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUI
   doc.transact(() => {
     nodesMap(doc).set(id, new Y.Map<unknown>(Object.entries(fields)));
     orderArray(doc).push([id]);
+    if (node.type === "line" && node.startBinding?.nodeId) {
+      const source = nodesMap(doc).get(node.startBinding.nodeId);
+      const bundle = source && parseBundle(source.get("bundle"));
+      if (bundle?.edgeIds && bundle.autoCollect && !bundle.excludedEdgeIds?.includes(id)) {
+        source?.set("bundle", { ...bundle, edgeIds: [...new Set([...bundle.edgeIds, id])] });
+      }
+    }
   });
   return id;
 }
@@ -562,6 +586,19 @@ export function deleteNode(doc: Y.Doc, id: string): void {
     const ids = order.toArray();
     for (let index = ids.length - 1; index >= 0; index--) {
       if (ids[index] === id) order.delete(index, 1);
+    }
+    const remaining = readNodes(doc);
+    for (const source of remaining) {
+      if (source.type === "line" || !source.bundle) continue;
+      const edgeIds = bundleEdges(remaining, source.id, source.bundle).map((line) => line.id);
+      const map = nodesMap(doc).get(source.id);
+      if (edgeIds.length < 2) map?.delete("bundle");
+      else if (
+        source.bundle.edgeIds &&
+        JSON.stringify(source.bundle.edgeIds) !== JSON.stringify(edgeIds)
+      ) {
+        map?.set("bundle", { ...source.bundle, edgeIds });
+      }
     }
   });
 }

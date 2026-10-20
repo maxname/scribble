@@ -1,4 +1,4 @@
-// Diagrams (pure): a sequence diagram or a mind map is one object on a sheet.
+// Diagrams (pure): sequences, mind maps and data models are one object on a sheet.
 // Outside it is picked, moved and scaled as a whole; its items are reached
 // only in its edit mode (editor.ts). Its layout (sequence.ts, mindmap.ts)
 // stays in unscaled units from the node's top-left corner: `scale` maps it
@@ -6,7 +6,7 @@
 
 import { type Box, type BoxHandle, GRID, type Point, snap } from "./geometry";
 
-export const DIAGRAM_KINDS = ["sequence", "mindmap"] as const;
+export const DIAGRAM_KINDS = ["sequence", "mindmap", "datamodel"] as const;
 export type DiagramKind = (typeof DIAGRAM_KINDS)[number];
 
 export const DIAGRAM_INFO: Record<
@@ -19,6 +19,11 @@ export const DIAGRAM_INFO: Record<
     icon: string;
   }
 > = {
+  datamodel: {
+    name: "Модель данных",
+    text: "Открыть как DDL",
+    icon: "M3 4h8v7H3zM13 13h8v7h-8zM3 7h8M13 16h8M7 11v5h6",
+  },
   sequence: {
     name: "Последовательность",
     text: "Открыть как Mermaid",

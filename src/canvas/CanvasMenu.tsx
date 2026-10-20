@@ -91,6 +91,13 @@ export function CanvasMenu({
         <Icon icon={IconShield} />
         Обвести зоной безопасности
       </ContextMenuItem>
+      {bundle && !bundle.settings && (
+        <ContextMenuItem onClick={() => onBundle({ mode: "tree" })}>
+          <Icon icon={IconArrowsSplit2} />
+          Собрать в пучок
+          <ContextMenuShortcut>B</ContextMenuShortcut>
+        </ContextMenuItem>
+      )}
       {bundle && (
         // A block with several links, or lines sharing a block: their bundle.
         <ContextMenuSub>
@@ -106,7 +113,7 @@ export function CanvasMenu({
               }
             >
               <ContextMenuRadioItem value="apart">Отдельно</ContextMenuRadioItem>
-              <ContextMenuRadioItem value="tree">Дерево</ContextMenuRadioItem>
+              <ContextMenuRadioItem value="tree">Шина</ContextMenuRadioItem>
               <ContextMenuRadioItem value="metro">Метро</ContextMenuRadioItem>
             </ContextMenuRadioGroup>
           </ContextMenuSubContent>

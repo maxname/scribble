@@ -19,6 +19,7 @@ const TYPE_NAMES: Record<string, string> = {
   mindmap: "карта мыслей",
   table: "таблица",
   zone: "зона безопасности",
+  container: "контейнер",
   lanes: "дорожки",
   steps: "описание шагов",
   callout: "выноска",

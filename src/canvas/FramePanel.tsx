@@ -149,7 +149,7 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
           </SelectContent>
         </Select>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-1">
         <span className={LABEL}>Ориентация</span>
         <Segmented
           label="Ориентация листа"
