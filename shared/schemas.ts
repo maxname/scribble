@@ -289,6 +289,9 @@ export const agentConversationSchema = z.object({
         selected: z.number().int().min(0).max(100_000).optional(),
         error: z.string().max(500).optional(),
         attachments: attachmentsSchema(false).optional(),
+        // {edits, ids, skipped, schema — the page schema the edits were
+        // made for}: kept as the client has it, checked again when opened
+        // (src/agent/edits.ts restoreProposal).
         proposal: z.unknown().optional(),
         decision: z
           .enum(["pending", "applied", "partial", "rolledback", "rejected", "dropped"])

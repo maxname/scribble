@@ -10,13 +10,20 @@ import {
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useMemo, useRef } from "react";
+import { useActivePage } from "@/canvas/active-page";
 import type { StyledNode } from "@/canvas/doc";
 import { useMe } from "@/collab/usePresence";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { agentWork } from "./activity";
-import { type AgentMessage, canRollBack, useAgent } from "./agent-store";
+import {
+  type AgentMessage,
+  canRollBack,
+  currentPageSchema,
+  reapplyBlocked,
+  useAgent,
+} from "./agent-store";
 import { type AgentEdit, describeProposal, type ProposalRow, rollbackNote } from "./edits";
 import type { AgentAsk, AgentWorkText, StepState } from "./work";
 import { stepStates } from "./work";
@@ -77,6 +84,7 @@ export function ResultCard({
   const rollBack = useAgent((state) => state.rollBack);
   const reapply = useAgent((state) => state.reapply);
   const show = useAgent((state) => state.show);
+  const pageDoc = useActivePage((state) => state.doc);
   const proposal = message.proposal;
   const fresh = useMemo(
     () => (proposal ? grouped(describeProposal([...nodes.values()], proposal)) : []),
@@ -92,6 +100,10 @@ export function ResultCard({
   const back = new Set(message.rolledBack ?? []);
   const live = message.decision === "applied" || message.decision === "partial";
   const undoable = canEdit && live && canRollBack(message.id);
+  // «Применить снова» (a conversation from history has one for all), not
+  // for edits made for another version of the page (with why).
+  const again = message.decision !== "applied" && !message.restored;
+  const stale = reapplyBlocked(message, currentPageSchema(pageDoc));
   const by = me?.name ?? "Вы";
   // What the last rollback had to leave («… не тронул: его изменили после ответа»).
   const leftNote = message.lastRollback ? rollbackNote(message.lastRollback) : null;
@@ -198,16 +210,21 @@ export function ResultCard({
                 Откатить всё
               </Button>
             ) : (
-              // A conversation from history has one «Применить снова» for all.
-              message.decision !== "applied" &&
-              !message.restored && (
-                <Button variant="outline" onClick={() => reapply(pageId, message.id)}>
+              again && (
+                <Button
+                  variant="outline"
+                  disabled={stale !== null}
+                  onClick={() => reapply(pageId, message.id)}
+                >
                   <Icon icon={IconRotate} data-icon="inline-start" />
                   Применить снова
                 </Button>
               )
             )}
           </div>
+        )}
+        {canEdit && !message.streaming && count > 0 && !undoable && again && stale && (
+          <div className="px-1.5 pt-1 text-[12px] text-muted-foreground leading-snug">{stale}</div>
         )}
       </div>
       {undoable && (
