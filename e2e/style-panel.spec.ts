@@ -1,9 +1,77 @@
-// The properties panel: number fields commit a typed 0 (audit C6), and the
-// frame section's switch rows with hints stay apart when a hint wraps (D2).
+// The properties panel: number fields commit a typed 0 (audit C6), the
+// frame section's switch rows with hints stay apart (D2), the panel rules
+// (segments of three or more under their label, no grey paragraphs) and the
+// selection chip «Тип · W × H».
 
 import type { Locator } from "@playwright/test";
 import { openPage } from "./support/canvas.ts";
 import { expect, test } from "./support/fixtures.ts";
+
+test("the chip under a drawn rectangle names it: «Прямоугольник · W × H»", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  await canvas.pickTool("r", "Прямоугольник");
+  await canvas.dragWorld({ x: 0, y: 0 }, { x: 320, y: 64 });
+  // The chip is drawn on the canvas; the canvas describes it as well.
+  await expect(canvas.host).toHaveAttribute("aria-description", "Прямоугольник · 320 × 64");
+  // Nothing selected (a click on an empty spot): no chip.
+  const away = await canvas.world({ x: -32, y: 320 });
+  await page.mouse.click(away.x, away.y);
+  await expect(canvas.host).not.toHaveAttribute("aria-description", /×/);
+});
+
+test("the block panel: «Порядок» under its label across the panel, no grey paragraphs", {
+  tag: "@layout",
+}, async ({ page, createProject }) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await canvas.drawRect();
+
+  const label = canvas.panel.getByText("Порядок", { exact: true });
+  const order = canvas.panel.getByRole("group", { name: "Порядок" });
+  await expect(order).toBeVisible();
+  const [labelBox, orderBox, panelBox] = [
+    await label.boundingBox(),
+    await order.boundingBox(),
+    await canvas.panel.boundingBox(),
+  ];
+  if (!labelBox || !orderBox || !panelBox) throw new Error("The panel is not on screen");
+  // Under its label, not beside it, and across the panel (12px in on each side).
+  expect(orderBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height - 0.5);
+  expect(orderBox.x).toBeLessThanOrEqual(labelBox.x + 0.5);
+  expect(orderBox.width).toBeGreaterThan(panelBox.width - 2 * 12 - 4);
+  // Its four buttons share it equally.
+  const widths = await order
+    .getByRole("button")
+    .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().width));
+  expect(widths).toHaveLength(4);
+  expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(1);
+
+  // Every segmented control with three options or more sits under its label
+  // at the panel's width: «Шрифт», «Начертание», «Тип границы».
+  for (const name of ["Шрифт", "Начертание", "Тип границы"]) {
+    const group = canvas.panel.getByRole("group", { name, exact: true });
+    await expect(group, `«${name}»`).toBeVisible();
+    expect((await group.boundingBox())?.width ?? 0, `«${name}» across the panel`).toBeGreaterThan(
+      panelBox.width - 2 * 12 - 4,
+    );
+  }
+
+  // Grey text is labels, values and one-line hints — no paragraphs.
+  await expect(canvas.panel.locator("p")).toHaveCount(0);
+  const grey = await canvas.panel
+    .locator(".text-muted-foreground")
+    .evaluateAll((elements) =>
+      elements
+        .map((element) => element.textContent?.trim() ?? "")
+        .filter((text) => text.length > 40),
+    );
+  expect(grey, "grey text longer than a hint").toEqual([]);
+});
 
 test("a typed 0 in «Между абзацами» is kept", async ({ page, createProject }) => {
   const project = await createProject();
@@ -34,14 +102,14 @@ test("a typed 0 in «Между абзацами» is kept", async ({ page, crea
   await expect(spacing).toHaveValue("0");
 });
 
-test("«Обрезать содержимое» and «Обложка проекта» keep apart when a hint wraps", {
+test("«Обрезать содержимое» and «Обложка проекта» keep apart, their hints on one line", {
   tag: "@layout",
 }, async ({ page, api, createProject }) => {
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.drawFrame();
   // Once the page's thumbnail has the frame, the project counts it as its
-  // cover by default — the longer hint, on two lines; a fresh load shows it.
+  // cover by default — the longer hint; a fresh load shows it.
   await expect
     .poll(async () => (await api.getProject(project.id)).pages[0]?.preview?.frames?.length, {
       timeout: 20_000,
@@ -64,8 +132,9 @@ test("«Обрезать содержимое» and «Обложка проек�
   await expect(clip.getByText("Скрывать всё, что за краем")).toBeVisible();
   const hint = cover.getByText("Первый фрейм — обложка по умолчанию");
   await expect(hint).toBeVisible();
-  // The case under test: the hint takes two lines (14px each).
-  expect((await hint.boundingBox())?.height, "the cover hint wraps").toBeGreaterThan(20);
+  // A hint under an item is one line (14px; cut when longer, whole in its
+  // tooltip).
+  expect((await hint.boundingBox())?.height, "the cover hint is one line").toBeLessThan(20);
 
   // The rows do not overlap, and neither does their text…
   const [clipBox, coverBox] = [await clip.boundingBox(), await cover.boundingBox()];
