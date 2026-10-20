@@ -206,8 +206,6 @@ export function PageCanvas({
   const [state, setState] = useState<EditorState>({
     tool: "select",
     shapeKind: "database",
-    frameType: "schema",
-    sheetType: "schema",
     sheetHover: null,
     deleteUsed: null,
     mindEdit: null,
@@ -746,7 +744,6 @@ export function PageCanvas({
           frame={
             state.selection?.types.every((type) => type === "frame")
               ? {
-                  type: state.selection.frameType ?? "schema",
                   onAddSteps:
                     state.selection.canAddSteps && state.selection.ids.length === 1
                       ? () =>
@@ -870,15 +867,6 @@ export function PageCanvas({
                   ...state.selection.sheetLink,
                   line: state.selection.types[0] === "line",
                   onChange: (link) => editorRef.current?.setSheetLink(link),
-                }
-              : undefined
-          }
-          flowStep={
-            state.selection?.flowStep && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.flowStep,
-                  onKind: (kind) => editorRef.current?.setFlowKind(kind),
-                  onLane: (index) => editorRef.current?.moveToLane(index),
                 }
               : undefined
           }

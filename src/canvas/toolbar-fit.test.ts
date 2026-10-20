@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { fitToolbar, reachesCorner, type ToolbarSlot, toolbarWidth } from "./toolbar-fit";
+import {
+  fitToolbar,
+  reachesCorner,
+  TOOLBAR_METRICS,
+  type ToolbarSlot,
+  toolbarWidth,
+} from "./toolbar-fit";
 
 // The schema sheet's bar, as the toolbar builds it (tools 36 px wide, the
 // shape buttons 32, «100%» 48, «PNG» 68).
@@ -37,6 +43,16 @@ describe("toolbarWidth", () => {
     // −3 controls and their separator, + «⋯» and its separator.
     expect(toolbarWidth(SLOTS, width, hidden)).toBe(all - (32 + 48 + 32) - 3 * 2 + 32 + 2);
   });
+
+  it("counts «⋯» when the menu is there anyway, once", () => {
+    const all = toolbarWidth(SLOTS, width, new Set());
+    // + «⋯», its separator and the gaps round them.
+    expect(toolbarWidth(SLOTS, width, new Set(), TOOLBAR_METRICS, true)).toBe(all + 32 + 9 + 2 * 2);
+    const hidden = new Set(["zoom-out", "zoom", "zoom-in"]);
+    expect(toolbarWidth(SLOTS, width, hidden, TOOLBAR_METRICS, true)).toBe(
+      toolbarWidth(SLOTS, width, hidden),
+    );
+  });
 });
 
 describe("fitToolbar", () => {
@@ -44,6 +60,12 @@ describe("fitToolbar", () => {
 
   it("keeps everything when it fits", () => {
     expect(fitToolbar(SLOTS, width, full).size).toBe(0);
+  });
+
+  it("makes room for a menu that is there anyway", () => {
+    expect(fitToolbar(SLOTS, width, full, TOOLBAR_METRICS, true).size).toBeGreaterThan(0);
+    const room = toolbarWidth(SLOTS, width, new Set(), TOOLBAR_METRICS, true);
+    expect(fitToolbar(SLOTS, width, room, TOOLBAR_METRICS, true).size).toBe(0);
   });
 
   it("sends zoom first, whole", () => {

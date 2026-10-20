@@ -190,3 +190,9 @@ export function dropGroup(
 export function toFront(order: readonly string[], group: ReadonlySet<string>): string[] {
   return [...order.filter((id) => !group.has(id)), ...order.filter((id) => group.has(id))];
 }
+
+// The name a new frame gets: «Фрейм 3» when there are two (a frame is a
+// sheet of no kind: what is on it makes it a schema or a diagram).
+export function newFrameName(frames: number): string {
+  return `Фрейм ${frames + 1}`;
+}

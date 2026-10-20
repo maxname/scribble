@@ -43,42 +43,21 @@ export function lineLabelPatch(
 // Names above top-level frames (screen px: they keep their size at any zoom).
 export const FRAME_LABEL_SIZE = 12;
 export const FRAME_LABEL_GAP = 4;
-// The type icon before a frame's name (screen px), shown when the frame is at
-// least FRAME_ICON_ROOM wide on screen.
-export const FRAME_ICON = 12;
-export const FRAME_ICON_GAP = 6;
-export const FRAME_ICON_ROOM = 64;
 
 export interface FrameLabelPlace {
   // The words' top-left (screen px).
   x: number;
   y: number;
-  // Room the icon takes before the words (0: no icon), and the room left for
-  // the words (they are cut with an ellipsis to it).
-  iconRoom: number;
+  // The room the words have (they are cut with an ellipsis to it): the
+  // frame's width on screen.
   room: number;
-  // The icon's top-left.
-  icon: Point;
-}
-
-// The room the icon takes before the name of a frame `width` screen px wide.
-export function frameIconRoom(width: number): number {
-  return width >= FRAME_ICON_ROOM ? FRAME_ICON + FRAME_ICON_GAP : 0;
 }
 
 // A frame's name over its top-left `corner` (screen px), for a frame `width`
-// screen px wide and words `textHeight` tall: the icon first when there is
-// room for it, the words after it, `FRAME_LABEL_GAP` above the frame.
+// screen px wide and words `textHeight` tall: from the frame's left edge,
+// `FRAME_LABEL_GAP` above it.
 export function frameLabelPlace(corner: Point, width: number, textHeight: number): FrameLabelPlace {
-  const iconRoom = frameIconRoom(width);
-  const y = corner.y - textHeight - FRAME_LABEL_GAP;
-  return {
-    x: corner.x + iconRoom,
-    y,
-    iconRoom,
-    room: width - iconRoom,
-    icon: { x: corner.x, y: y + (textHeight - FRAME_ICON) / 2 },
-  };
+  return { x: corner.x, y: corner.y - textHeight - FRAME_LABEL_GAP, room: width };
 }
 
 // Room for the caret after a frame's name being renamed (screen px).

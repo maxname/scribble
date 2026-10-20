@@ -2,7 +2,8 @@
 // toolbar measures them and its room). What does not fit goes to its «⋯»
 // menu, a whole unit at a time, the lowest priority first: zoom, then undo
 // and redo, then «PNG», then the shapes, then the rarer tools. The pointer
-// tool and the active tool always stay; every tool keeps its key.
+// tool and the active tool always stay; every tool keeps its key. The menu
+// may be there anyway (`menu`: it holds more than what did not fit).
 
 export interface ToolbarSlot {
   id: string;
@@ -31,17 +32,19 @@ export const TOOLBAR_METRICS: ToolbarMetrics = { padding: 10, gap: 2, separator:
 // The space kept between the bar and the canvas' sides.
 export const TOOLBAR_GUTTER = 8;
 
-// The bar's width with `hidden` slots in the menu.
+// The bar's width with `hidden` slots in the menu (and «⋯» shown anyway
+// with `menu`).
 export function toolbarWidth(
   slots: readonly ToolbarSlot[],
   width: (id: string) => number,
   hidden: ReadonlySet<string>,
   metrics: ToolbarMetrics = TOOLBAR_METRICS,
+  menu = false,
 ): number {
   const shown = slots.filter((slot) => !hidden.has(slot.id));
   const groups = new Set(shown.map((slot) => slot.group)).size;
   // «⋯» is one more control after one more separator.
-  const more = shown.length < slots.length ? 1 : 0;
+  const more = menu || shown.length < slots.length ? 1 : 0;
   const controls = shown.length + more;
   const separators = Math.max(0, groups - 1) + (groups > 0 ? more : 0);
   if (controls === 0) return metrics.padding;
@@ -62,6 +65,7 @@ export function fitToolbar(
   width: (id: string) => number,
   available: number,
   metrics: ToolbarMetrics = TOOLBAR_METRICS,
+  menu = false,
 ): Set<string> {
   const hidden = new Set<string>();
   const units = new Map<string, { priority: number; last: number; ids: string[] }>();
@@ -80,7 +84,7 @@ export function fitToolbar(
     .filter((unit) => Number.isFinite(unit.priority))
     .sort((a, b) => a.priority - b.priority || b.last - a.last);
   for (const unit of order) {
-    if (toolbarWidth(slots, width, hidden, metrics) <= available) break;
+    if (toolbarWidth(slots, width, hidden, metrics, menu) <= available) break;
     for (const id of unit.ids) hidden.add(id);
   }
   return hidden;

@@ -23,7 +23,6 @@ import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
-import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
 import { chainOf } from "@/canvas/groups";
 import { type LayerRow, layerRows, pageTree, revealSelection } from "@/canvas/layers";
 import { resolveRefs } from "@/canvas/refs";
@@ -211,11 +210,7 @@ export function LayersList() {
               onClick={(event) => pick(event, row)}
               className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
             >
-              {row.frameType ? (
-                <span className={active ? "text-ring" : "text-muted-foreground"}>
-                  <FrameTypeIcon type={row.frameType} size={14} />
-                </span>
-              ) : row.kind ? (
+              {row.kind ? (
                 <ShapeGlyph
                   id={row.kind}
                   width={14}

@@ -5,7 +5,6 @@ import type { BlockPort } from "./block-ports";
 import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
 import type { TableSettings } from "./er";
-import type { FrameType } from "./frame-types";
 import type { IconLook } from "./icon-look";
 import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
 import type { LegendSettings } from "./legend";
@@ -74,8 +73,6 @@ export interface ShapeNode extends Box {
   parent?: string | null;
   // Frames: whether content is cut off at the frame's edge (default true).
   clip?: boolean;
-  // Frames: what kind of sheet (frame-types.ts; absent: a schema).
-  frameType?: FrameType;
   // Library shapes (type "shape"): which outline (shapes.ts).
   kind?: ShapeKind;
   // Stickers (type "sticker"): colour, size, author… (sticker.ts).
@@ -100,6 +97,9 @@ export interface ShapeNode extends Box {
   // Mind maps (type "mindmap"): the tree of ideas (mindmap.ts), laid out
   // by its structure.
   mindmap?: MindmapSettings;
+  // Sequence diagrams and mind maps: how big their layout is drawn (absent:
+  // 1; diagram.ts). The box is the scaled one.
+  scale?: number;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).

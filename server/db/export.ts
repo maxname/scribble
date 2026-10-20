@@ -20,11 +20,11 @@ export interface ExportSummary {
   documentBytes: number;
 }
 
-// A page's top-level frame, from its stored thumbnail.
+// A page's top-level frame, from its stored thumbnail (thumbnails stored
+// while frames had types may still carry one: it is not read).
 export interface SummaryFrame {
   id: string;
   name: string;
-  type?: string;
   width?: number;
   height?: number;
 }
@@ -33,13 +33,12 @@ const summaryFrames = (value: unknown): SummaryFrame[] =>
   Array.isArray(value)
     ? value.flatMap((frame) => {
         if (typeof frame !== "object" || frame === null) return [];
-        const { id, name, type, width, height } = frame as Record<string, unknown>;
+        const { id, name, width, height } = frame as Record<string, unknown>;
         if (typeof id !== "string") return [];
         return [
           {
             id,
             name: typeof name === "string" ? name : "",
-            ...(typeof type === "string" && { type }),
             ...(typeof width === "number" && { width }),
             ...(typeof height === "number" && { height }),
           },

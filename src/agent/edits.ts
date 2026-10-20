@@ -1,6 +1,7 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
+import { diagramScale } from "@/canvas/diagram";
 import {
   addNode,
   deleteNode,
@@ -15,7 +16,6 @@ import {
   updateNodeStyle,
   writeNodeFields,
 } from "@/canvas/doc";
-import { FRAME_TYPES } from "@/canvas/frame-types";
 import { frameTree } from "@/canvas/frames";
 import { type Box, snap } from "@/canvas/geometry";
 import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
@@ -83,8 +83,6 @@ export const agentEditSchema = z.discriminatedUnion("op", [
     key: ref,
     type: z.enum(["rect", "ellipse", "shape", "frame", "sticker", "sequence", "mindmap"]),
     kind: z.string().optional(),
-    // Frames: their type (a schema when left out).
-    frameType: z.enum(FRAME_TYPES).optional(),
     // A sequence diagram's scenario (Mermaid), a mind map's outline.
     mermaid: z.string().max(20_000).optional(),
     outline: z.string().max(20_000).optional(),
@@ -324,13 +322,24 @@ export function writeEdits(
       if (edit.mermaid !== undefined && node.type === "sequence") {
         const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
         const sequence = linkParticipants(parsed.settings, readNodes(doc));
+        // Laid out in its own units, drawn at its scale (diagram.ts).
         const laid = layoutSequence(sequence, node);
-        writeNodeFields(doc, id, { sequence, width: laid.width, height: laid.height });
+        const scale = diagramScale(node);
+        writeNodeFields(doc, id, {
+          sequence,
+          width: laid.width * scale,
+          height: laid.height * scale,
+        });
       }
       if (edit.outline !== undefined && node.type === "mindmap") {
         const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
         const laid = layoutMindmap(mindmap, node);
-        writeNodeFields(doc, id, { mindmap, width: laid.width, height: laid.height });
+        const scale = diagramScale(node);
+        writeNodeFields(doc, id, {
+          mindmap,
+          width: laid.width * scale,
+          height: laid.height * scale,
+        });
       }
       if (edit.text !== undefined) {
         const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
@@ -416,9 +425,6 @@ export function writeEdits(
         ...box,
         ...(kind && { kind }),
         ...(parent && { parent }),
-        ...(edit.type === "frame" &&
-          edit.frameType &&
-          edit.frameType !== "schema" && { frameType: edit.frameType }),
         text:
           edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
         // Frames are sheets, like the ones the frame tool draws.

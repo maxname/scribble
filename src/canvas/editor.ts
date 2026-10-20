@@ -71,6 +71,7 @@ import {
   sidePoint,
 } from "./connectors";
 import { drawExtent, overlaps, staleViews, viewBox } from "./cull";
+import { DIAGRAM_INFO, type DiagramKind, freeSpot } from "./diagram";
 import {
   addNode,
   deleteNode,
@@ -105,22 +106,14 @@ import {
   tableRelations,
 } from "./er";
 import { DEFAULT_EXPORT_SCALE, exportOutput } from "./export-size";
-import {
-  decisionLabel,
-  FLOW_INFO,
-  FLOW_KINDS,
-  FLOW_LINK,
-  type FlowKind,
-  flowStyle,
-  isFlowKind,
-} from "./flow";
-import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./frame-types";
+import { decisionLabel, FLOW_INFO, flowStyle, isFlowKind } from "./flow";
 import {
   ancestors,
   descendants,
   dropGroup,
   type FrameTree,
   frameAt,
+  newFrameName,
   outermost,
   toFront,
   visibleAt,
@@ -176,10 +169,8 @@ import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, LineCrossings, lineGaps } from "./jumps";
 import {
-  FRAME_ICON,
   FRAME_LABEL_GAP,
   FRAME_LABEL_SIZE,
-  frameIconRoom,
   frameLabelPlace,
   frameNameFieldWidth,
   MIND_TEXT,
@@ -320,7 +311,6 @@ import {
   withAlpha,
 } from "./style";
 import { type DocumentSurface, documentSurface } from "./surface";
-import { parsePath } from "./svg-path";
 import {
   blockOrigin,
   ellipsize,
@@ -367,8 +357,6 @@ export interface Selection {
   iconUses: Record<string, number>;
   // The topmost selected frame cuts off its content.
   clip: boolean;
-  // The topmost selected frame's type.
-  frameType: FrameType | null;
   // The topmost selected node's label, first line (the panel's caption).
   text: string;
   // The topmost selected line has hand-made bends or moved runs.
@@ -389,7 +377,7 @@ export interface Selection {
   note: StickerNote | null;
   // The topmost selected legend: its settings and every row its frame offers.
   legend: { settings: LegendSettings; rows: LegendRow[] } | null;
-  // The topmost selected schema frame has no legend yet.
+  // The topmost selected frame has no legend yet.
   canAddLegend: boolean;
   // The topmost selected frame has no stamp yet.
   canAddStamp: boolean;
@@ -422,12 +410,9 @@ export interface Selection {
     selected: string | null;
     targets: { id: string; name: string; columns: { id: string; name: string }[] }[];
   } | null;
-  // The topmost selected data-model frame, or a table in one: its tables can
-  // be laid out by their relations.
+  // The topmost selected frame, or a table in one, holds two tables or more:
+  // they can be laid out by their relations.
   canLayoutTables: boolean;
-  // The topmost selected step of a flowchart: its kind and the lanes of its
-  // frame (the one it is in, by its centre).
-  flowStep: { kind: FlowKind; lanes: string[]; lane: number | null } | null;
   // The topmost selected sequence diagram: its scenario (names from the
   // participants' blocks), what is picked in it, the blocks a participant
   // may stand for and the scenario as Mermaid with each item's line.
@@ -478,15 +463,9 @@ export interface EditorState {
   tool: Tool;
   // The library shape the shape tool draws (the «last used» button).
   shapeKind: ShapeKind;
-  // The type of frame the frame tool draws.
-  frameType: FrameType;
   // A link to another sheet under the pointer (its thumbnail is shown), at
   // the tag's bottom-left on screen.
   sheetHover: { pageId: string; frameId: string; x: number; y: number } | null;
-  // The type of the sheet being worked on: the top-level frame holding the
-  // selection (or selected); a schema on the page itself. It picks the
-  // bottom toolbar's tools.
-  sheetType: FrameType;
   selection: Selection | null;
   zoom: number;
   // A label being edited; `rich`: a block's, with the formatting toolbar.
@@ -801,8 +780,6 @@ export class CanvasEditor {
   // they are (screen) for hit tests.
   private readonly frameLabels = new Container();
   private readonly frameLabelTexts = new Map<string, Text>();
-  // Each frame's type icon before its name, and what it was drawn as.
-  private readonly frameLabelIcons = new Map<string, { icon: Graphics; key: string }>();
   // Behind the name of the frame nodes are being dropped into.
   private readonly frameLabelChip = new Graphics();
   // Smart guides' chips (names, gap sizes) while dragging.
@@ -836,7 +813,6 @@ export class CanvasEditor {
   });
   // What the shape tool draws, and where the pointer last was (canvas px).
   private shapeKind: ShapeKind = "database";
-  private frameType: FrameType = "schema";
   private lastPointer: Point | null = null;
   // Whether the pointer is over the canvas (`lastPointer` stays after it left).
   private pointerInside = false;
@@ -1141,18 +1117,14 @@ export class CanvasEditor {
 
   // --- public controls (toolbar) ---
 
-  // `kind`: the library shape the shape tool draws; `frameType`: the type
-  // of frame the frame tool draws.
-  setTool(tool: Tool, kind?: ShapeKind, frameType?: FrameType): void {
+  // `kind`: the library shape the shape tool draws.
+  setTool(tool: Tool, kind?: ShapeKind): void {
     if (this.locked && tool !== "select") {
       return;
     }
     this.tool = tool;
     if (kind) {
       this.shapeKind = kind;
-    }
-    if (tool === "frame") {
-      this.frameType = frameType ?? "schema";
     }
     if (tool !== "select") {
       this.selectedIds = [];
@@ -2608,49 +2580,11 @@ export class CanvasEditor {
     return { node, item: this.selectedMind?.item as string };
   }
 
-  // The map the toolbar works on: the selected one, or the one in the
-  // selected (or last) mind-map frame — made when there is none.
+  // The map the toolbar and the panel work on: the selected one.
   private ensureMindmap(): (StyledNode & ShapeNode) | null {
     if (this.locked) return null;
     const selected = this.selectedNodes().find((node) => node.type === "mindmap");
-    if (selected?.type === "mindmap") return selected;
-    const first = this.selectedIds[0];
-    const frameId =
-      (first && [first, ...ancestors(this.tree, first)].at(-1)) ?? this.lastSheetFrame;
-    const frame = frameId ? this.nodes.find((node) => node.id === frameId) : undefined;
-    if (frame?.type !== "frame") return null;
-    const inside = descendants(this.tree, [frame.id]);
-    const found = this.nodes.find((node) => node.type === "mindmap" && inside.has(node.id));
-    if (found?.type === "mindmap") return found;
-    const id = this.addMindmap(frame);
-    const node = this.nodes.find((other) => other.id === id);
-    return node?.type === "mindmap" ? node : null;
-  }
-
-  // A new map in a frame: a centre and three branches.
-  private addMindmap(frame: StyledNode & ShapeNode): string {
-    const branch = (text: string): MindNode => ({ id: crypto.randomUUID(), text, children: [] });
-    const settings = parseMindmap({
-      root: {
-        id: crypto.randomUUID(),
-        text: "Тема",
-        layout: "mindmap",
-        children: [branch("Цели"), branch("Идеи"), branch("Риски")],
-      },
-    });
-    const at = snapPoint({ x: frame.x + 48, y: frame.y + 64 });
-    const layout = layoutMindmap(settings, at);
-    const id = addNode(this.doc, {
-      type: "mindmap",
-      ...at,
-      width: layout.width,
-      height: layout.height,
-      parent: frame.id,
-      mindmap: settings,
-      text: "Карта мыслей",
-    });
-    this.sync();
-    return id;
+    return selected?.type === "mindmap" ? selected : null;
   }
 
   private pickMind(nodeId: string, item: string | null): void {
@@ -2994,7 +2928,8 @@ export class CanvasEditor {
   // A diagram's frame grows to keep it inside when the scenario grows (it
   // never shrinks by itself).
   private growFrame(node: StyledNode & ShapeNode, layout: { width: number; height: number }): void {
-    const frame = this.nodes.find((other) => other.id === this.tree.parent.get(node.id));
+    const parent = this.tree.parent.get(node.id) ?? node.parent;
+    const frame = this.nodes.find((other) => other.id === parent);
     if (frame?.type !== "frame") return;
     const right = snap(node.x + layout.width + 32);
     const bottom = snap(node.y + layout.height + 32);
@@ -3006,65 +2941,11 @@ export class CanvasEditor {
     }
   }
 
-  // The sequence diagram the toolbar works on: the selected one, the one in
-  // the selected (or last) sequence frame — made when there is none.
+  // The sequence diagram the toolbar and the panel work on: the selected one.
   private ensureSequence(): (StyledNode & ShapeNode) | null {
     if (this.locked) return null;
     const selected = this.selectedNodes().find((node) => node.type === "sequence");
-    if (selected?.type === "sequence") return selected;
-    const first = this.selectedIds[0];
-    const frameId =
-      (first && [first, ...ancestors(this.tree, first)].at(-1)) ?? this.lastSheetFrame;
-    const frame = frameId ? this.nodes.find((node) => node.id === frameId) : undefined;
-    if (frame?.type !== "frame") return null;
-    const inside = descendants(this.tree, [frame.id]);
-    const found = this.nodes.find((node) => node.type === "sequence" && inside.has(node.id));
-    if (found?.type === "sequence") return found;
-    const id = this.addSequence(frame);
-    const node = this.nodes.find((other) => other.id === id);
-    return node?.type === "sequence" ? node : null;
-  }
-
-  // A new diagram in a frame: two participants and a call between them.
-  private addSequence(frame: StyledNode & ShapeNode): string {
-    const ids = [crypto.randomUUID(), crypto.randomUUID()];
-    const sequence: SequenceSettings = {
-      participants: [
-        { id: ids[0] as string, name: "Клиент", kind: "actor", tone: "orange" },
-        { id: ids[1] as string, name: "Сервис", kind: "service", tone: "blue" },
-      ],
-      items: [
-        {
-          type: "message",
-          id: crypto.randomUUID(),
-          from: ids[0] as string,
-          to: ids[1] as string,
-          text: "запрос()",
-          kind: "sync",
-        },
-        {
-          type: "message",
-          id: crypto.randomUUID(),
-          from: ids[1] as string,
-          to: ids[0] as string,
-          text: "ответ",
-          kind: "reply",
-        },
-      ],
-    };
-    const at = snapPoint({ x: frame.x + 32, y: frame.y + 48 });
-    const layout = layoutSequence(sequence, at);
-    const id = addNode(this.doc, {
-      type: "sequence",
-      ...at,
-      width: layout.width,
-      height: layout.height,
-      parent: frame.id,
-      sequence,
-      text: "Последовательность",
-    });
-    this.sync();
-    return id;
+    return selected?.type === "sequence" ? selected : null;
   }
 
   private writeSequence(
@@ -3376,90 +3257,6 @@ export class CanvasEditor {
     return null;
   }
 
-  // --- flowcharts ---
-
-  // The top-level frame the sheet type comes from.
-  private lastSheetFrame: string | null = null;
-
-  private flowLanes(frameId: string): (StyledNode & ShapeNode) | null {
-    const inside = descendants(this.tree, [frameId]);
-    const lanes = this.nodes.find((node) => node.type === "lanes" && inside.has(node.id));
-    return lanes?.type === "lanes" ? lanes : null;
-  }
-
-  private flowStepInfo(node: StyledNode): Selection["flowStep"] {
-    if (node.type !== "shape" || !isFlowKind(node.kind)) return null;
-    const frame = ancestors(this.tree, node.id).at(-1);
-    const top = frame ? this.nodes.find((other) => other.id === frame) : undefined;
-    if (top?.type !== "frame" || frameTypeOf(top) !== "flow") return null;
-    const lanes = this.flowLanes(top.id);
-    const settings = lanes?.lanes ?? parseLanes(null);
-    return {
-      kind: node.kind,
-      lanes: lanes ? settings.items.map((lane, i) => lane.title || `Дорожка ${i + 1}`) : [],
-      lane: lanes ? (this.laneMembersOf(lanes).get(node.id) ?? null) : null,
-    };
-  }
-
-  // A step's kind changed: its form, size kept, in the new kind's tone.
-  setFlowKind(kind: FlowKind): void {
-    const node = this.selectedNode();
-    if (node?.type !== "shape" || this.locked) return;
-    this.history?.step();
-    this.doc.transact(() => {
-      writeNodeFields(this.doc, node.id, { type: "shape", kind });
-      updateNodeStyle(this.doc, node.id, flowStyle(kind));
-    });
-  }
-
-  // A step moved into a lane (its centre to the lane's middle across it).
-  moveToLane(index: number): void {
-    const node = this.selectedNode();
-    if (!node || node.type === "line" || this.locked) return;
-    const frame = ancestors(this.tree, node.id).at(-1);
-    const lanes = frame ? this.flowLanes(frame) : null;
-    if (!lanes) return;
-    const settings = lanes.lanes ?? parseLanes(null);
-    const lane = laneBoxes(lanes, settings)[index];
-    if (!lane) return;
-    const box = nodeBounds(node);
-    const dx = settings.vertical ? lane.body.x + lane.body.width / 2 - (box.x + box.width / 2) : 0;
-    const dy = settings.vertical
-      ? 0
-      : lane.body.y + lane.body.height / 2 - (box.y + box.height / 2);
-    const [x, y] = [snap(dx), snap(dy)];
-    this.history?.step();
-    this.doc.transact(() => {
-      for (const moved of this.withContent([node.id])) {
-        updateNode(
-          this.doc,
-          moved.id,
-          positionOf(translateNode(moved, x, y), { x: x !== 0, y: y !== 0 }),
-        );
-      }
-    });
-  }
-
-  // «Дорожка» on a flowchart: one more lane, or the first lanes across the
-  // frame.
-  addFlowLane(): void {
-    const frameId =
-      (this.selectedIds[0] && ancestors(this.tree, this.selectedIds[0]).at(-1)) ??
-      this.selectedNodes().find((node) => node.type === "frame")?.id ??
-      this.lastSheetFrame;
-    const frame = frameId ? this.nodes.find((node) => node.id === frameId) : undefined;
-    if (frame?.type !== "frame" || this.locked) return;
-    const lanes = this.flowLanes(frame.id);
-    this.tool = "select";
-    if (lanes) {
-      this.selectedIds = [lanes.id];
-      this.addLane();
-      return;
-    }
-    this.selectedIds = [frame.id];
-    this.addLanes();
-  }
-
   // --- data models ---
 
   private selectedRelation: { table: string; column: string } | null = null;
@@ -3615,16 +3412,17 @@ export class CanvasEditor {
     this.emit();
   }
 
-  // The data-model frame the selection is about (selected, or holding a
-  // selected table), with at least one table.
+  // The frame the selection is about (selected, or holding a selected
+  // table) when it holds two tables or more.
   private tablesFrame(): (StyledNode & ShapeNode) | null {
     const top = this.selectedNodes().at(-1);
     if (!top) return null;
     const id = top.type === "frame" ? top.id : ancestors(this.tree, top.id).at(-1);
     const frame = id ? this.nodes.find((node) => node.id === id) : undefined;
-    if (frame?.type !== "frame" || frameTypeOf(frame) !== "er") return null;
+    if (frame?.type !== "frame") return null;
     const inside = descendants(this.tree, [frame.id]);
-    return this.nodes.some((node) => node.type === "table" && inside.has(node.id)) ? frame : null;
+    const tables = this.nodes.filter((node) => node.type === "table" && inside.has(node.id));
+    return tables.length >= 2 ? frame : null;
   }
 
   // «Разложить по связям»: the frame's tables in layers by their relations,
@@ -3654,6 +3452,140 @@ export class CanvasEditor {
         );
       }
     });
+  }
+
+  // --- inserting diagrams and tables (the toolbar's «Ещё») ---
+
+  // Where something new of `size` goes: on the frame holding the selection
+  // (or the selected frame), else on the top-level frame under the middle of
+  // the view, else on the page; in the free space there nearest the frame's
+  // top-left corner (on the page, the middle of the view).
+  private insertPlace(size: { width: number; height: number }): {
+    at: Point;
+    frame: (StyledNode & ShapeNode) | null;
+  } {
+    const view = this.visibleWorld();
+    const centre = { x: view.x + view.width / 2, y: view.y + view.height / 2 };
+    const top = this.selectedNodes().at(-1);
+    const holder = top?.type === "frame" ? top.id : top && this.tree.parent.get(top.id);
+    let found = holder ? this.nodes.find((node) => node.id === holder) : undefined;
+    if (found?.type !== "frame") {
+      found = [...this.nodes]
+        .reverse()
+        .find(
+          (node) =>
+            node.type === "frame" &&
+            !this.tree.parent.has(node.id) &&
+            hitTest(node, centre, 0) &&
+            !this.agentLocked(node.id),
+        );
+    }
+    const frame = found?.type === "frame" ? found : null;
+    const level = frame?.id ?? null;
+    const obstacles = this.nodes
+      .filter(
+        (node) =>
+          node.type !== "line" &&
+          node.type !== "sticker" &&
+          node.id !== level &&
+          (this.tree.parent.get(node.id) ?? null) === level,
+      )
+      .map(nodeBounds);
+    if (!frame) {
+      return {
+        at: freeSpot(
+          size,
+          obstacles,
+          { x: centre.x - size.width / 2, y: centre.y - size.height / 2 },
+          null,
+        ),
+        frame: null,
+      };
+    }
+    const area = {
+      x: frame.x + 32,
+      y: frame.y + 48,
+      width: frame.width - 64,
+      height: frame.height - 80,
+    };
+    return { at: freeSpot(size, obstacles, area, area), frame };
+  }
+
+  // «Последовательность» / «Карта мыслей»: a new diagram with its starter
+  // content (two participants and a call; a theme and three branches) where
+  // `insertPlace` finds room, selected and brought into view.
+  insertDiagram(kind: DiagramKind): void {
+    if (!this.ready || this.locked) return;
+    const content =
+      kind === "sequence"
+        ? { sequence: starterSequence() }
+        : { mindmap: parseMindmap({ root: starterMindmap() }) };
+    const origin = { x: 0, y: 0 };
+    const laid =
+      kind === "sequence"
+        ? layoutSequence(content.sequence as SequenceSettings, origin)
+        : layoutMindmap(content.mindmap as MindmapSettings, origin);
+    const size = { width: laid.width, height: laid.height };
+    const { at, frame } = this.insertPlace(size);
+    this.history?.step();
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type: kind,
+          ...at,
+          ...size,
+          ...(frame && { parent: frame.id }),
+          ...content,
+          text: DIAGRAM_INFO[kind].name,
+        },
+        id,
+      );
+      if (frame) this.growFrame({ ...frame, id, x: at.x, y: at.y, parent: frame.id }, size);
+    });
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [id];
+    this.reveal([id]);
+    this.render();
+    this.emit();
+  }
+
+  // «Таблица»: a table with its key, as the table tool puts one.
+  insertTable(): void {
+    if (!this.ready || this.locked) return;
+    const count = this.nodes.filter((node) => node.type === "table").length;
+    const table: TableSettings = {
+      name: `table_${count + 1}`,
+      columns: [{ id: crypto.randomUUID(), name: "id", type: "bigint", pk: true }],
+    };
+    const size = { width: TABLE_WIDTH, height: tableHeight(table) };
+    const { at, frame } = this.insertPlace(size);
+    this.history?.step();
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type: "table",
+          ...at,
+          ...size,
+          ...(frame && { parent: frame.id }),
+          table,
+          style: this.options.defaultStyle,
+          text: table.name,
+        },
+        id,
+      );
+      if (frame) this.growFrame({ ...frame, id, x: at.x, y: at.y, parent: frame.id }, size);
+    });
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [id];
+    this.reveal([id]);
+    this.render();
+    this.emit();
   }
 
   // --- references ---
@@ -4598,14 +4530,15 @@ export class CanvasEditor {
 
   // Puts a new block of form `id` centred on `world` (the quick insert, a
   // drop from the library), optionally with library images in it, and
-  // selects it.
+  // selects it. A flowchart's step comes in its kind's tone.
   insertShape(id: ShapeId, world: Point, icons: readonly string[] = []): void {
     if (!this.ready || this.locked) {
       return;
     }
-    const [width, height] = shapeInfo(id).size;
-    const at = snapPoint({ x: world.x - width / 2, y: world.y - height / 2 });
     const basic = id === "rect" || id === "ellipse" || id === "triangle";
+    const flow = !basic && isFlowKind(id) ? id : null;
+    const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(id).size;
+    const at = snapPoint({ x: world.x - width / 2, y: world.y - height / 2 });
     const into = frameAt(this.nodes, this.tree, world, this.agentLocks);
     const iconStyle = this.options.iconStyle?.();
     this.history?.step();
@@ -4622,7 +4555,9 @@ export class CanvasEditor {
         !isPlain(iconStyle) && {
           iconLooks: Object.fromEntries(icons.map((icon) => [icon, iconStyle])),
         }),
-      style: this.options.defaultStyle,
+      style: flow
+        ? { ...this.options.defaultStyle, ...flowStyle(flow) }
+        : this.options.defaultStyle,
     });
     if (!basic) {
       this.shapeKind = id;
@@ -4820,8 +4755,6 @@ export class CanvasEditor {
     const state: EditorState = {
       tool: this.tool,
       shapeKind: this.shapeKind,
-      frameType: this.frameType,
-      sheetType: this.sheetType(),
       sheetHover: this.sheetHover,
       mindEdit: this.mindEditState(),
       deleteUsed: this.deleteUsed && {
@@ -4846,7 +4779,6 @@ export class CanvasEditor {
             iconLooks: top.type === "line" ? {} : (top.iconLooks ?? {}),
             iconUses: top.type === "line" ? {} : this.iconUses(top.icons ?? []),
             clip: top.type === "frame" && top.clip !== false,
-            frameType: top.type === "frame" ? frameTypeOf(top) : null,
             text: top.text.trim().split("\n")[0] ?? "",
             // Orthogonal routes are computed: hand edits live in channels;
             // straight lines keep hand bends as points.
@@ -4900,7 +4832,6 @@ export class CanvasEditor {
                 : null,
             zone: top.type === "zone" ? this.zoneInfo(top) : null,
             table: top.type === "table" ? this.tableInfo(top) : null,
-            flowStep: this.flowStepInfo(top),
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
             bundle: this.bundleInfo(),
@@ -4926,7 +4857,6 @@ export class CanvasEditor {
                 : null,
             canAddLegend:
               top.type === "frame" &&
-              frameTypeOf(top) === "schema" &&
               !this.nodes.some(
                 (node) => node.type === "legend" && this.tree.parent.get(node.id) === top.id,
               ),
@@ -5555,21 +5485,6 @@ export class CanvasEditor {
     return this.textarea instanceof HTMLDivElement ? this.textarea : null;
   }
 
-  // The type of the top-level frame holding the selection (or selected).
-  // While a drawing tool is on (the selection is dropped when it is picked)
-  // the sheet stays the one it was picked on.
-  private lastSheet: FrameType = "schema";
-
-  private sheetType(): FrameType {
-    const first = this.selectedIds[0];
-    if (!first) return this.tool === "select" ? "schema" : this.lastSheet;
-    const chain = [first, ...ancestors(this.tree, first)];
-    const top = this.nodes.find((node) => node.id === chain.at(-1));
-    this.lastSheet = top?.type === "frame" ? frameTypeOf(top) : "schema";
-    this.lastSheetFrame = top?.type === "frame" ? top.id : null;
-    return this.lastSheet;
-  }
-
   private editingSticker(): StickerColor | null {
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
     return node?.type === "sticker" ? (node.note?.color ?? "yellow") : null;
@@ -5699,11 +5614,10 @@ export class CanvasEditor {
     textarea.style.top = `${top}px`;
   }
 
-  // A frame's name being renamed: where its label is drawn (renderFrameLabels
-  // — after the type icon, which stays), in its font, as tall as it and as
-  // wide as the words with room for the caret, within the room the drawn
-  // name has (longer words scroll in it, the caret kept in view by the
-  // browser); the field paints nothing.
+  // A frame's name being renamed: where its label is drawn (renderFrameLabels),
+  // in its font, as tall as it and as wide as the words with room for the
+  // caret, within the frame's width (longer words scroll in it, the caret
+  // kept in view by the browser); the field paints nothing.
   private positionFrameName(field: HTMLElement, frame: StyledNode & ShapeNode): void {
     const label = this.frameLabelTexts.get(frame.id);
     const style = label?.style ?? frameLabelStyle("600", this.ring);
@@ -5758,12 +5672,6 @@ export class CanvasEditor {
         this.frameLabelTexts.delete(id);
       }
     }
-    for (const [id, { icon }] of this.frameLabelIcons) {
-      if (!alive.has(id)) {
-        icon.destroy();
-        this.frameLabelIcons.delete(id);
-      }
-    }
     // While moving nodes: the frame they would be dropped into gets its name
     // on a ring-coloured chip.
     const moving = this.interaction;
@@ -5785,74 +5693,31 @@ export class CanvasEditor {
       if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
         text.style = frameLabelStyle(fontWeight, fill);
       }
-      // No wider than the frame on screen, so neighbours' names never overlap
-      // (the type icon goes first when there is room for it).
+      // No wider than the frame on screen, so neighbours' names never overlap.
       const width = frame.width * this.camera.zoom;
       const name = this.fitFrameLabel(
         frame.text.trim().split("\n")[0] || "Фрейм",
-        width - frameIconRoom(width),
+        width,
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
       const place = frameLabelPlace(corner, width, text.height);
-      const { iconRoom } = place;
       text.position.set(place.x, place.y);
-      // While renamed the field takes the words' place (positionTextarea);
-      // the icon stays.
-      const renaming = frame.id === this.editingId;
-      text.visible = !renaming && name !== "";
-      this.drawFrameIcon(frame, fill, iconRoom > 0 && (text.visible || renaming), place.icon);
+      // While renamed the field takes the words' place (positionTextarea).
+      text.visible = frame.id !== this.editingId && name !== "";
       if (dropping && text.visible) {
         this.frameLabelChip
-          .roundRect(
-            text.x - 8 - iconRoom,
-            text.y - (20 - text.height) / 2 - 2,
-            text.width + 16 + iconRoom,
-            20,
-            5,
-          )
+          .roundRect(text.x - 8, text.y - (20 - text.height) / 2 - 2, text.width + 16, 20, 5)
           .fill({ color: this.ring });
         text.position.y -= 2;
       }
       if (text.visible) {
-        rects.set(frame.id, {
-          x: text.x - iconRoom,
-          y: text.y,
-          width: text.width + iconRoom,
-          height: text.height,
-        });
+        rects.set(frame.id, { x: text.x, y: text.y, width: text.width, height: text.height });
       }
     }
     this.frameLabelRects = rects;
-  }
-
-  // A frame's type icon before its name (screen-sized, the label's colour).
-  private drawFrameIcon(frame: StyledShape, color: number, visible: boolean, at: Point): void {
-    let entry = this.frameLabelIcons.get(frame.id);
-    if (!entry) {
-      entry = { icon: new Graphics(), key: "" };
-      this.frameLabelIcons.set(frame.id, entry);
-      this.frameLabels.addChild(entry.icon);
-    }
-    entry.icon.visible = visible;
-    if (!visible) return;
-    const type = frameTypeOf(frame);
-    const key = `${type}:${color}`;
-    if (entry.key !== key) {
-      entry.key = key;
-      entry.icon.clear();
-      const scale = FRAME_ICON / 24;
-      for (const path of parsePath(FRAME_TYPE_INFO[type].icon)) {
-        entry.icon.poly(
-          path.points.flatMap((p) => [p.x * scale, p.y * scale]),
-          path.closed,
-        );
-      }
-      entry.icon.stroke({ width: 1.1, color, join: "round", cap: "round" });
-    }
-    entry.icon.position.set(Math.round(at.x), Math.round(at.y));
   }
 
   // A frame's name cut with an ellipsis to `maxWidth` screen px (cached:
@@ -7050,22 +6915,17 @@ export class CanvasEditor {
         y2: end.y,
         startBinding: this.bindingFor(draw.startBinding),
         endBinding: this.bindingFor(draw.endBinding),
-        style: this.sheetType() === "flow" ? { ...style, ...FLOW_LINK } : style,
+        style,
         text: "",
       };
     }
     if (draw.tool === "frame") {
-      const type = this.frameType;
-      const count = this.nodes.filter(
-        (node) => node.type === "frame" && frameTypeOf(node) === type,
-      ).length;
       return {
         id: "draft",
         type: "frame",
-        ...(type !== "schema" && { frameType: type }),
         ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
         style: FRAME_STYLE,
-        text: newFrameName(type, count),
+        text: newFrameName(this.nodes.filter((node) => node.type === "frame").length),
       };
     }
     if (draw.tool === "sticker") {
@@ -7093,11 +6953,11 @@ export class CanvasEditor {
       };
     }
     if (draw.tool === "shape") {
-      // A click puts the shape at its usual size; a drag draws its box.
+      // A click puts the shape at its usual size; a drag draws its box. A
+      // flowchart's step comes in its kind's tone.
       const a = snapPoint(draw.start);
       const b = snapPoint(draw.current);
-      const flow =
-        isFlowKind(this.shapeKind) && this.sheetType() === "flow" ? this.shapeKind : null;
+      const flow = isFlowKind(this.shapeKind) ? this.shapeKind : null;
       const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(this.shapeKind).size;
       const box =
         a.x === b.x && a.y === b.y
@@ -7902,19 +7762,8 @@ export class CanvasEditor {
         this.selectedIds = [addNode(this.doc, node)];
       });
       this.tool = "select"; // like Figma: back to selection after drawing
-      // A new sequence frame starts with a diagram in it.
-      const made = this.nodes.find((other) => other.id === this.selectedIds[0]);
-      if (made?.type === "frame" && frameTypeOf(made) === "sequence") {
-        this.addSequence(made);
-      }
-      if (made?.type === "frame" && frameTypeOf(made) === "mindmap") {
-        this.addMindmap(made);
-      }
-      // A new sticker, or a flowchart's step, is written straight away.
-      if (
-        node.type === "sticker" ||
-        (node.type === "shape" && isFlowKind(node.kind) && this.sheetType() === "flow")
-      ) {
+      // A new sticker is written straight away.
+      if (node.type === "sticker") {
         this.startEditing(this.selectedIds[0] as string);
       }
     }
@@ -8191,31 +8040,7 @@ export class CanvasEditor {
       return;
     }
     if (!letter) return;
-    // On a flowchart P is a step and D a decision.
-    const flowKey =
-      this.sheetType() === "flow" && !event.repeat
-        ? FLOW_KINDS.find((kind) => FLOW_INFO[kind].key === letter)
-        : undefined;
-    if (flowKey) {
-      this.setTool("shape", flowKey);
-      return;
-    }
-    // On a sequence diagram: P a participant, M a message, G a fragment, N a note.
-    if (this.sheetType() === "sequence" && !event.repeat) {
-      const action = {
-        p: () => this.addParticipant(),
-        m: () => this.addSeqMessage(),
-        g: () => this.wrapSeq("alt"),
-        n: () => this.addSeqNote(),
-      }[letter];
-      if (action) {
-        action();
-        return;
-      }
-    }
-    const key = TOOL_KEYS[letter];
-    // On a data model T is the table.
-    const tool = key === "triangle" && this.sheetType() === "er" ? "table" : key;
+    const tool = TOOL_KEYS[letter];
     if (tool && !event.repeat) {
       this.setTool(tool);
     }
@@ -8233,6 +8058,47 @@ export class CanvasEditor {
   private readonly onBlur = (): void => {
     this.spaceDown = false;
     this.shiftDown = false;
+  };
+}
+
+// A new sequence diagram's scenario: two participants and a call between
+// them, answered.
+function starterSequence(): SequenceSettings {
+  const [client, service] = [crypto.randomUUID(), crypto.randomUUID()];
+  return {
+    participants: [
+      { id: client, name: "Клиент", kind: "actor", tone: "orange" },
+      { id: service, name: "Сервис", kind: "service", tone: "blue" },
+    ],
+    items: [
+      {
+        type: "message",
+        id: crypto.randomUUID(),
+        from: client,
+        to: service,
+        text: "запрос()",
+        kind: "sync",
+      },
+      {
+        type: "message",
+        id: crypto.randomUUID(),
+        from: service,
+        to: client,
+        text: "ответ",
+        kind: "reply",
+      },
+    ],
+  };
+}
+
+// A new mind map's tree: a theme in the centre and three branches.
+function starterMindmap(): MindNode {
+  const branch = (text: string): MindNode => ({ id: crypto.randomUUID(), text, children: [] });
+  return {
+    id: crypto.randomUUID(),
+    text: "Тема",
+    layout: "mindmap",
+    children: [branch("Цели"), branch("Идеи"), branch("Риски")],
   };
 }
 

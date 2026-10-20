@@ -26,13 +26,6 @@ const TYPE_NAMES: Record<string, string> = {
   callout: "выноска",
 };
 
-const FRAME_TYPE_NAMES: Record<string, string> = {
-  sequence: "последовательность",
-  mindmap: "карта мыслей",
-  flow: "блок-схема",
-  er: "модель данных",
-};
-
 // Short names for a sequence diagram's participants, as the editor writes
 // them in Mermaid (src/canvas/sequence-text.ts `aliases` — keep in step).
 function aliases(names: readonly string[]): string[] {
@@ -133,12 +126,7 @@ function colour(value: unknown): string {
 }
 
 function shapeLine(node: RawNode, alias: (id: string) => string): string {
-  const kind =
-    node.type === "shape" && str(node.kind)
-      ? ` ${str(node.kind)}`
-      : node.type === "frame" && FRAME_TYPE_NAMES[str(node.frameType)]
-        ? ` (${FRAME_TYPE_NAMES[str(node.frameType)]})`
-        : "";
+  const kind = node.type === "shape" && str(node.kind) ? ` ${str(node.kind)}` : "";
   const parts = [
     `${alias(String(node.id))} · ${TYPE_NAMES[str(node.type)] ?? str(node.type)}${kind}`,
     label(node),

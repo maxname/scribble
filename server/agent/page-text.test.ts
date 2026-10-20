@@ -69,6 +69,7 @@ describe("diagrams laid out from text", () => {
       {
         id: "f",
         type: "frame",
+        // A frame type stored before frames lost theirs is not described.
         frameType: "sequence",
         x: 0,
         y: 0,
@@ -108,7 +109,8 @@ describe("diagrams laid out from text", () => {
         },
       },
     ]);
-    expect(text).toContain("(последовательность)");
+    expect(text).not.toContain("(последовательность)");
+    expect(text).toContain("диаграмма последовательности");
     expect(text).toContain("|   participant OA as Order API");
     expect(text).toContain("|   Клиент->>OA: pay");
     expect(text).toContain("| # Цели");
