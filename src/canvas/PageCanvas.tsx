@@ -42,7 +42,7 @@ import { userColor } from "@/lib/user-color";
 import { useOutline } from "@/project/outline-store";
 import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
-import { BlockMiniBar } from "./BlockMiniBar";
+import { BlockMiniBar, SelectionMiniBar } from "./BlockMiniBar";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
@@ -701,6 +701,19 @@ export function PageCanvas({
               key={state.selection.ids[0]}
               editor={editorRef.current}
               projectId={projectId}
+              selection={state.selection}
+            />
+          )}
+        {!locked &&
+          !state.editing &&
+          !state.diagram &&
+          state.tool === "select" &&
+          editorRef.current &&
+          state.selection &&
+          state.selection.shapes >= 2 && (
+            <SelectionMiniBar
+              key={state.selection.ids.join()}
+              editor={editorRef.current}
               selection={state.selection}
             />
           )}
