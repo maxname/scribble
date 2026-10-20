@@ -348,12 +348,64 @@ test("«Ещё» puts a new sequence on the selected frame and opens it", async 
   await canvas.insert("Последовательность");
   await expect(canvas.crumbs).toHaveText(/^Новый лист\s*Последовательность\s*Esc — выйти$/);
   await expect(canvas.diagramTool("Участник")).toBeVisible();
-  // On the frame, with its starter scenario: two participants.
+  // On the frame, empty: its card offers the first participants.
+  await expect(page.getByRole("region", { name: "Пустая последовательность" })).toBeVisible();
   await expect
     .poll(async () => {
       const nodes = (await api.storedNodes(project.id, project.pageId)) as Stored[];
       const made = nodes.find((node) => node.type === "sequence");
       return made ? [made.parent, made.sequence?.participants.length] : null;
     }, STORED)
-    .toEqual(["sheet", 2]);
+    .toEqual(["sheet", 0]);
+});
+
+test("entering a diagram brings it whole into view, clear of the toolbar", async ({
+  page,
+  createProject,
+}) => {
+  // An empty sequence (600 × 300) whose top shows at the bottom of the view
+  // and the rest is below it, under the toolbar.
+  const top = 560;
+  const project = await createProject({
+    pages: [
+      {
+        name: "Ниже",
+        nodes: [
+          {
+            id: "low",
+            type: "sequence",
+            x: 32,
+            y: top,
+            width: 600,
+            height: 300,
+            sequence: { participants: [], items: [] },
+            text: "Последовательность",
+          },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const host = await canvas.host.boundingBox();
+  const corner = await canvas.world({ x: 32, y: top });
+  expect(corner.y + 300).toBeGreaterThan((host?.y ?? 0) + (host?.height ?? 0));
+  // A press on what shows selects it (the view stays), Enter opens it.
+  await press(canvas, { x: 300, y: top + 24 });
+  await expect(heading(canvas, "Диаграмма")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(canvas.crumbs).toBeVisible();
+  // Its first participant's place is 16 px in from its top: the whole
+  // diagram, with its dashed frame, is above the toolbar now.
+  const place = page.getByTitle("Добавить участника · P");
+  await expect(place).toBeVisible();
+  const toolbar = await canvas.toolbar.boundingBox();
+  await expect
+    .poll(async () => {
+      const box = await place.boundingBox();
+      return box ? box.y - 16 + 300 + 10 : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThan(toolbar?.y ?? 0);
+  const crumbs = await canvas.crumbs.boundingBox();
+  const box = await place.boundingBox();
+  expect((box?.y ?? 0) - 16 - 10 - 10).toBeGreaterThan((crumbs?.y ?? 0) + (crumbs?.height ?? 0));
 });

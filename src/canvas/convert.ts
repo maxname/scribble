@@ -23,6 +23,7 @@ import {
   type Participant,
   type ParticipantKind,
   parseSequence,
+  participantKindOfShape,
   type SeqItem,
   type SequenceSettings,
 } from "./sequence";
@@ -62,12 +63,7 @@ export function convertBlocked(kind: ConvertKind, blocks: number): string | null
 
 // A participant's kind from the block it stands for.
 export function participantKindOf(block: StyledNode): ParticipantKind {
-  const kind = block.type === "shape" ? block.kind : undefined;
-  if (kind === "user" || kind === "users") return "actor";
-  if (kind === "database" || kind === "storage" || kind === "cache") return "database";
-  if (kind === "queue") return "queue";
-  if (kind === "cloud" || kind === "internet") return "external";
-  return "service";
+  return participantKindOfShape(block.type === "shape" ? block.kind : undefined);
 }
 
 // Participants named like a block of the page stand for it (its name and
