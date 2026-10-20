@@ -8,7 +8,7 @@
 //   are branches (breadth-first, either direction); blocks no line reaches
 //   hang off the centre with what they are joined to.
 // Also where the diagram goes: on the frame holding the blocks, in the free
-// space right of them, else below them.
+// space right of them, else below them; and where a pasted diagram goes.
 import { plural } from "@/lib/plural";
 import { freeSpot } from "./diagram";
 import type { StyledNode } from "./doc";
@@ -235,6 +235,30 @@ export function sharedFrame(
 // name.
 export function sheetArea(frame: Box): Box {
   return { x: frame.x + 32, y: frame.y + 48, width: frame.width - 64, height: frame.height - 80 };
+}
+
+// Where something pasted of `size` goes: centred on `point` when that is
+// free, else the free spot nearest it (diagram.ts `freeSpot`) — inside `area`
+// (a frame's) when given, the search starting within it.
+export function pasteSpot(
+  size: { width: number; height: number },
+  point: Point,
+  obstacles: readonly Box[],
+  area: Box | null,
+): Point {
+  const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high));
+  const start = { x: point.x - size.width / 2, y: point.y - size.height / 2 };
+  return freeSpot(
+    size,
+    obstacles,
+    area
+      ? {
+          x: clamp(start.x, area.x, area.x + area.width - size.width),
+          y: clamp(start.y, area.y, area.y + area.height - size.height),
+        }
+      : start,
+    area,
+  );
 }
 
 // How far a diagram made of blocks stands from them.

@@ -19,7 +19,8 @@ import {
   rollbackEdits,
   type WriteResult,
 } from "@/agent/edits";
-import { type DiagramFormat, detectFormat } from "../diagram/detect";
+import type { DiagramFormat } from "../diagram/detect";
+import { type Pasted, readPaste } from "../diagram/paste";
 import { offsetNodes } from "../diagram/to-nodes";
 import {
   type AlignOp,
@@ -78,6 +79,7 @@ import {
   convertBlocked,
   convertibleBlocks,
   participantKindOf,
+  pasteSpot,
   sharedFrame,
   sheetArea,
 } from "./convert";
@@ -108,6 +110,7 @@ import {
   type GeometryPatch,
   geometryOf,
   MAX_ICONS,
+  MAX_TEXT_LENGTH,
   makeFrame,
   type NewNode,
   NodeReader,
@@ -5014,27 +5017,42 @@ export class CanvasEditor {
     return true;
   }
 
-  // Text put on the page as a borderless block in the middle of the view
-  // («Как текст» for pasted code).
-  insertText(text: string): void {
+  // Text put on the page as a borderless block: in the middle of the view
+  // («Как текст» for pasted code), or from `at` (world px; pasted words), in
+  // the frame there when it lies in it whole. `code`: in the mono font.
+  insertText(text: string, { at, code = true }: { at?: Point | null; code?: boolean } = {}): void {
     if (!this.ready || this.locked) {
       return;
     }
-    const lines = text.split("\n");
+    const lines = text.slice(0, MAX_TEXT_LENGTH).split("\n");
     const longest = Math.max(...lines.map((line) => line.length));
     const width = Math.min(640, Math.max(160, Math.ceil((longest * 7.6 + 32) / GRID) * GRID));
-    const height = Math.max(48, Math.ceil((lines.length * 18 + 24) / GRID) * GRID);
+    // Long lines wrap.
+    const rows = lines.reduce(
+      (sum, line) => sum + Math.max(1, Math.ceil((line.length * 7.6) / (width - 32))),
+      0,
+    );
+    const height = Math.max(48, Math.ceil((rows * 18 + 24) / GRID) * GRID);
     const view = this.visibleWorld();
-    const at = snapPoint({
-      x: view.x + (view.width - width) / 2,
-      y: view.y + (view.height - height) / 2,
-    });
+    const corner = snapPoint(
+      at ?? { x: view.x + (view.width - width) / 2, y: view.y + (view.height - height) / 2 },
+    );
+    const holder = at ? frameAt(this.nodes, this.tree, at, this.agentLocks) : null;
+    const frame = holder ? this.nodes.find((node) => node.id === holder) : undefined;
+    const box = frame && nodeBounds(frame);
+    const inside =
+      !!box &&
+      corner.x >= box.x &&
+      corner.y >= box.y &&
+      corner.x + width <= box.x + box.width &&
+      corner.y + height <= box.y + box.height;
     this.history?.step();
     const id = addNode(this.doc, {
       type: "rect",
-      ...at,
+      ...corner,
       width,
       height,
+      ...(inside && holder && { parent: holder }),
       text,
       style: {
         ...this.options.defaultStyle,
@@ -5042,7 +5060,7 @@ export class CanvasEditor {
         strokeStyle: "none",
         textAlign: "left",
         verticalAlign: "top",
-        fontFamily: "mono",
+        ...(code && { fontFamily: "mono" as const }),
       },
     });
     this.tool = "select";
@@ -5629,10 +5647,16 @@ export class CanvasEditor {
     const data = event.clipboardData?.getData(CLIPBOARD_TYPE);
     if (!data && !this.locked && this.ownsClipboard()) {
       const text = event.clipboardData?.getData("text/plain") ?? "";
-      const format = text ? detectFormat(text) : null;
-      if (format && this.options.onDiagramPaste) {
+      const pasted = text.trim() ? readPaste(text, this.nodes) : null;
+      if (pasted?.kind === "blocks" && this.options.onDiagramPaste) {
         event.preventDefault();
-        this.options.onDiagramPaste(text, format);
+        this.options.onDiagramPaste(text, pasted.format);
+        return;
+      }
+      // Outside a diagram's edit mode: a diagram object, tables or the words.
+      if (pasted && pasted.kind !== "blocks" && !this.diagramEditing) {
+        event.preventDefault();
+        this.pasteText(text, pasted);
         return;
       }
     }
@@ -5650,6 +5674,79 @@ export class CanvasEditor {
     this.lastPaste = data;
     this.addCopies(placeCopies(nodes, this.visibleWorld(), this.pasteStep));
   };
+
+  // Pasted text that is not block-diagram code (paste.ts): a sequence or a
+  // mind map object, or tables, in the frame under the pointer (else on the
+  // page) where there is room; anything else — diagram code that does not
+  // read too, with a notice of its line — as a text block at the pointer.
+  // Selected; one undo step.
+  private pasteText(text: string, pasted: Exclude<Pasted, { kind: "blocks" }>): void {
+    const pointer =
+      this.pointerInside && this.lastPointer ? screenToWorld(this.camera, this.lastPointer) : null;
+    if (pasted.kind === "text") {
+      if (pasted.failed !== null) {
+        this.options.onNotice?.(`Не удалось разобрать, строка ${pasted.failed}`);
+      }
+      this.insertText(text, { at: pointer, code: pasted.failed !== null });
+      return;
+    }
+    const origin = { x: 0, y: 0 };
+    let items: { id: string; node: NewNode }[];
+    let size: { width: number; height: number };
+    if (pasted.kind === "tables") {
+      items = pasted.tables.map(({ id, table, ...box }) => ({
+        id,
+        node: {
+          type: "table" as const,
+          ...box,
+          table,
+          style: this.options.defaultStyle,
+          text: table.name,
+        },
+      }));
+      size = { width: pasted.width, height: pasted.height };
+    } else {
+      const laid =
+        pasted.kind === "sequence"
+          ? layoutSequence(pasted.sequence, origin)
+          : layoutMindmap(pasted.mindmap, origin);
+      size = { width: laid.width, height: laid.height };
+      items = [
+        {
+          id: crypto.randomUUID(),
+          node: {
+            type: pasted.kind,
+            ...origin,
+            ...size,
+            ...(pasted.kind === "sequence"
+              ? { sequence: pasted.sequence }
+              : { mindmap: pasted.mindmap }),
+            text: DIAGRAM_INFO[pasted.kind].name,
+          },
+        },
+      ];
+    }
+    const view = this.visibleWorld();
+    const point = pointer ?? { x: view.x + view.width / 2, y: view.y + view.height / 2 };
+    const holder = frameAt(this.nodes, this.tree, point, this.agentLocks);
+    const found = holder ? this.nodes.find((node) => node.id === holder) : undefined;
+    const frame = found?.type === "frame" ? found : null;
+    const at = pasteSpot(size, point, this.levelBoxes(holder), frame && sheetArea(frame));
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const { id, node } of offsetNodes(items, at.x, at.y)) {
+        addNode(this.doc, frame && node.type !== "line" ? { ...node, parent: frame.id } : node, id);
+      }
+      // As one box in the frame (an id the frame tree doesn't know).
+      if (frame) this.growFrame({ ...frame, id: "", x: at.x, y: at.y, parent: frame.id }, size);
+    });
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = items.map((item) => item.id);
+    this.reveal(this.selectedIds);
+    this.render();
+    this.emit();
+  }
 
   private addCopies(copies: Copy[]): void {
     if (copies.length === 0) {

@@ -7,6 +7,7 @@ import {
   convertibleBlocks,
   linkParticipants,
   participantKindOf,
+  pasteSpot,
   sharedFrame,
   sheetArea,
   unitsLabel,
@@ -267,5 +268,29 @@ describe("where the diagram goes", () => {
   it("stays right of the blocks when the frame is full (it grows)", () => {
     const frame = sheetArea({ x: -32, y: -48, width: 544, height: 224 });
     expect(besideSpot(size, around, [around], frame)).toEqual({ x: 544, y: 0 });
+  });
+});
+
+describe("where something pasted goes", () => {
+  const size = { width: 320, height: 160 };
+
+  it("is centred on the point when that is free", () => {
+    expect(pasteSpot(size, { x: 400, y: 400 }, [], null)).toEqual({ x: 240, y: 320 });
+  });
+
+  it("keeps clear of what is there", () => {
+    const taken = { x: 200, y: 300, width: 400, height: 200 };
+    const at = pasteSpot(size, { x: 400, y: 400 }, [taken], null);
+    const clear =
+      at.x + size.width <= taken.x ||
+      at.x >= taken.x + taken.width ||
+      at.y + size.height <= taken.y ||
+      at.y >= taken.y + taken.height;
+    expect(clear).toBe(true);
+  });
+
+  it("stays inside the frame's area, starting from its edge for a point near it", () => {
+    const area = sheetArea({ x: 0, y: 0, width: 800, height: 600 });
+    expect(pasteSpot(size, { x: 40, y: 60 }, [], area)).toEqual({ x: 32, y: 48 });
   });
 });
