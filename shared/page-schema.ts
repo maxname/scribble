@@ -85,7 +85,102 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
       }
     },
   },
+  {
+    to: 2,
+    name: "stamps and legends belong to their frame",
+    run: sheetDecorIntoFrames,
+  },
 ];
+
+// Schema 2: the sheet's stamp and legend are no longer nodes of their own
+// but fields of the frame they belong to (`stamp`, `legend`; src/canvas/
+// stamp.ts, legend.ts), pinned to its bottom-left or bottom-right corner —
+// the one whose half holds the old node's centre. They belong to the sheet:
+// the node's frame, or the top-level frame holding it; one on the page goes
+// to the top-level frame nearest to it, and with no frame at all it goes.
+// The first per frame (in z-order) wins; every old node is removed.
+const STAMP_TEXTS = ["title", "project", "version", "status", "date", "author", "approver"];
+
+function sheetDecorIntoFrames({ list, write, remove }: MigrationContext): void {
+  const nodes = list();
+  const byId = new Map(nodes);
+  const isFrame = (id: unknown): id is string =>
+    typeof id === "string" && byId.get(id)?.get("type") === "frame";
+  const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  const box = (node: Y.Map<unknown>) => ({
+    x: num(node.get("x")),
+    y: num(node.get("y")),
+    width: Math.max(0, num(node.get("width"))),
+    height: Math.max(0, num(node.get("height"))),
+  });
+  // The top-level frame a frame is in (itself when on the page; a cycle
+  // stops where it closes).
+  const sheetOf = (frame: string): string => {
+    const seen = new Set([frame]);
+    let at = frame;
+    for (let up = byId.get(at)?.get("parent"); isFrame(up) && !seen.has(up); ) {
+      seen.add(up);
+      at = up;
+      up = byId.get(at)?.get("parent");
+    }
+    return at;
+  };
+  const sheets = nodes.flatMap(([id, node]) =>
+    node.get("type") === "frame" && !isFrame(node.get("parent")) ? [id] : [],
+  );
+  // From a point to a frame's box (0 inside it).
+  const distance = (p: { x: number; y: number }, frame: string) => {
+    const b = box(byId.get(frame) as Y.Map<unknown>);
+    const dx = Math.max(b.x - p.x, 0, p.x - (b.x + b.width));
+    const dy = Math.max(b.y - p.y, 0, p.y - (b.y + b.height));
+    return Math.hypot(dx, dy);
+  };
+  const taken = new Set<string>();
+  for (const [id, node] of nodes) {
+    const type = node.get("type");
+    if (type !== "stamp" && type !== "legend") continue;
+    // Read before it goes (a removed map reads empty).
+    const b = box(node);
+    const centre = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    const parent = node.get("parent");
+    const raw = node.get(type);
+    remove(id);
+    let host: string | null = isFrame(parent) ? sheetOf(parent) : null;
+    if (!host) {
+      let best = Number.POSITIVE_INFINITY;
+      for (const sheet of sheets) {
+        const d = distance(centre, sheet);
+        if (d < best) {
+          best = d;
+          host = sheet;
+        }
+      }
+    }
+    const frame = host ? byId.get(host) : undefined;
+    if (!host || !frame || taken.has(`${host}/${type}`) || frame.has(type)) continue;
+    taken.add(`${host}/${type}`);
+    const hostBox = box(frame);
+    const corner = centre.x > hostBox.x + hostBox.width / 2 ? "right" : "left";
+    const old = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+    if (type === "stamp") {
+      const stamp: Record<string, unknown> = { corner };
+      if (old.line === true) stamp.line = true;
+      for (const key of STAMP_TEXTS) {
+        if (typeof old[key] === "string" && old[key]) stamp[key] = old[key];
+      }
+      write(host, { stamp });
+    } else {
+      write(host, {
+        legend: {
+          corner,
+          ...(old.narrow === true && { view: "brief" }),
+          ...(Array.isArray(old.hidden) && old.hidden.length > 0 && { hidden: [...old.hidden] }),
+          ...(Array.isArray(old.rows) && { rows: [...old.rows] }),
+        },
+      });
+    }
+  }
+}
 
 // The schema this version of scribble reads and writes.
 export const PAGE_SCHEMA: number = PAGE_MIGRATIONS.at(-1)?.to ?? 0;
