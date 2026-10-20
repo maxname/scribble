@@ -391,8 +391,10 @@ test("an archive too big for memory is refused before anything is drawn, unless 
   let dialog = await openPngExport(page);
   const start = dialog.getByRole("button", { name: "Экспортировать" });
   const refusal = dialog.getByRole("alert");
-  await expect(dialog.getByText("· 60 PNG · 2×")).toBeVisible();
-  await expect(dialog.getByText("≈ 8192 × 8192 px").first()).toBeVisible();
+  await expect(dialog.getByText("· 60 PNG · 2× · ≈ 576 МБ")).toBeVisible();
+  // Each frame's row: its format and its size on the canvas.
+  await expect(dialog.getByText("Свой размер").first()).toBeVisible();
+  await expect(dialog.getByText("4096 × 4096").first()).toBeVisible();
   await expect(refusal).toHaveText(
     "Архив получится около 576 МБ — больше, чем можно собрать в памяти браузера (до 512 МБ). " +
       "Выберите меньше фреймов или масштаб 1×.",
