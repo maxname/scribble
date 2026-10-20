@@ -1,12 +1,16 @@
-// The legend (pure, the design's sheet 11): «Условные обозначения» of a
-// frame, gathered from what is on it — its contours (the frames inside it,
-// one row per colour), the kinds of connection its lines carry
-// (line-kinds.ts) and the blocks styled with one of the project's named
-// styles. Rows can be hidden; with «Собирать автоматически» off the legend
-// keeps the rows it had. Wide (sections side by side, along the bottom of a
-// sheet) or narrow (stacked, at its side).
+// The legend (pure, the design's sheets 11 and 5.4): «Условные обозначения»
+// of a frame — a field of the frame (`legend`, present = on), drawn by it in
+// its bottom-left or bottom-right corner —, gathered from what is on it: its
+// contours (the frames inside it, one row per colour), the kinds of
+// connection its lines carry (line-kinds.ts) and the blocks styled with one
+// of the project's named styles. Rows can be hidden; with «Собирать
+// автоматически» off the legend keeps the rows it had (`rows`). «Полная»
+// (sections side by side, with their titles) or «Краткая» (one compact
+// column, no titles). «На каждом листе» (`repeat`): the page's other sheets
+// without a legend of their own show one with these settings, each with
+// its own rows.
 import type { StyledNode } from "./doc";
-import { descendants, type FrameTree } from "./frames";
+import { descendants, type FrameTree, type SheetCorner } from "./frames";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import type { NodeStyle, StylePreset } from "./style";
 
@@ -34,12 +38,16 @@ export interface LegendRow {
 }
 
 export interface LegendSettings {
-  // Stacked sections (at the side of a sheet) instead of side by side.
-  narrow?: true;
+  // The sheet's bottom corner it is pinned to.
+  corner: SheetCorner;
+  // «Краткая»: one compact column without section titles.
+  view?: "brief";
   // Rows left out.
   hidden?: string[];
   // «Собирать автоматически» off: the rows as they were frozen.
   rows?: LegendRow[];
+  // «На каждом листе»: shown on the page's sheets without a legend.
+  repeat?: true;
 }
 
 export const LEGEND_TITLE = "Условные обозначения";
@@ -56,18 +64,15 @@ function wears(style: NodeStyle, preset: StylePreset): boolean {
   return entries.length > 0 && entries.every(([key, value]) => style[key] === value);
 }
 
-// Every row the legend's frame offers (hidden ones too), in section order.
+// Every row a frame's legend offers (hidden ones too), in section order.
 export function gatherLegend(
-  legend: StyledNode,
+  frame: string,
   nodes: readonly StyledNode[],
   tree: FrameTree,
   presets: readonly StylePreset[],
 ): LegendRow[] {
-  const frame = tree.parent.get(legend.id);
-  const inside = frame
-    ? descendants(tree, [frame])
-    : new Set(nodes.filter((node) => !tree.parent.has(node.id)).map((node) => node.id));
-  const content = nodes.filter((node) => inside.has(node.id) && node.id !== legend.id);
+  const inside = descendants(tree, [frame]);
+  const content = nodes.filter((node) => inside.has(node.id));
   const rows: LegendRow[] = [];
   // Contours: one row per colour, named after the first of them.
   const contours = new Map<string, LegendRow>();
@@ -187,9 +192,10 @@ function parseRow(value: unknown): LegendRow | null {
     : null;
 }
 
-// Settings from untrusted data.
-export function parseLegend(value: unknown): LegendSettings {
-  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+// A frame's legend from untrusted data (null: none).
+export function parseLegend(value: unknown): LegendSettings | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
   const hidden = Array.isArray(raw.hidden)
     ? raw.hidden.filter((key): key is string => typeof key === "string").slice(0, 100)
     : [];
@@ -197,8 +203,22 @@ export function parseLegend(value: unknown): LegendSettings {
     ? raw.rows.slice(0, 100).flatMap((row) => parseRow(row) ?? [])
     : null;
   return {
-    ...(raw.narrow === true && { narrow: true as const }),
+    corner: raw.corner === "right" ? "right" : "left",
+    ...((raw.view === "brief" || raw.narrow === true) && { view: "brief" as const }),
     ...(hidden.length > 0 && { hidden }),
     ...(rows && { rows }),
+    ...(raw.repeat === true && { repeat: true as const }),
   };
+}
+
+// The legend a sheet without its own shows: the first of the page's sheets
+// (in z-order) whose legend is «На каждом листе» — its settings, with the
+// sheet's own rows (frozen ones belong to the sheet they were frozen on).
+export function repeatedLegend(
+  sheets: readonly { id: string; legend?: LegendSettings }[],
+): { from: string; settings: LegendSettings } | null {
+  const source = sheets.find((sheet) => sheet.legend?.repeat);
+  if (!source?.legend) return null;
+  const { rows: _frozen, ...settings } = source.legend;
+  return { from: source.id, settings };
 }

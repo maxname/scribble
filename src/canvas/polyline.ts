@@ -3,6 +3,7 @@ import {
   type Box,
   constrainAngle,
   distanceToSegment,
+  GRID,
   type LineNode,
   linePath,
   type Point,
@@ -58,13 +59,13 @@ export function moveBend(
   line: LineNode,
   index: number,
   pointer: Point,
-  { constrain = false } = {},
+  { constrain = false, grid = GRID } = {},
 ): LineNode {
   const points = [...(line.points ?? [])];
   const previous = linePath(line)[index] as Point; // path[index] precedes points[index]
-  let at = snapPoint(pointer);
+  let at = snapPoint(pointer, grid);
   if (constrain) {
-    at = snapPoint(constrainAngle(previous, at));
+    at = snapPoint(constrainAngle(previous, at), grid);
   }
   points[index] = at;
   return { ...line, points };

@@ -2,6 +2,7 @@
 import {
   type Box,
   type CanvasNode,
+  GRID,
   linePath,
   nodeBounds,
   normalizeBox,
@@ -103,11 +104,12 @@ export function translateNode<T extends CanvasNode>(node: T, dx: number, dy: num
     : { ...node, x: node.x + dx, y: node.y + dy };
 }
 
-// Drag delta for a group: the grabbed node snaps to the grid and everything
-// else moves by the same amount, so the group keeps its exact layout.
-export function groupDelta(grabbed: CanvasNode, dx: number, dy: number): Point {
+// Drag delta for a group: the grabbed node snaps to the grid (`grid`: its
+// step, 1 with snapping off) and everything else moves by the same amount,
+// so the group keeps its exact layout.
+export function groupDelta(grabbed: CanvasNode, dx: number, dy: number, grid = GRID): Point {
   const [x, y] = grabbed.type === "line" ? [grabbed.x1, grabbed.y1] : [grabbed.x, grabbed.y];
-  return { x: snap(x + dx) - x, y: snap(y + dy) - y };
+  return { x: snap(x + dx, grid) - x, y: snap(y + dy, grid) - y };
 }
 
 export function toggled(ids: readonly string[], id: string): string[] {

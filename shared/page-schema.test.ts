@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { pageDoc, pageNodes } from "./page-doc.ts";
+import { migrateNodes, pageDoc, pageNodes } from "./page-doc.ts";
 import {
   isNewerPage,
   META,
@@ -54,7 +54,7 @@ describe("the registry", () => {
       PAGE_MIGRATIONS.map((_, index) => index + 1),
     );
     expect(PAGE_SCHEMA).toBe(PAGE_MIGRATIONS.length);
-    expect(PAGE_SCHEMA).toBe(1);
+    expect(PAGE_SCHEMA).toBe(2);
     for (const step of PAGE_MIGRATIONS) expect(step.name).not.toBe("");
   });
 });
@@ -298,5 +298,144 @@ describe("two replicas converting one page at once", () => {
       expect(pageNodes(doc).map((node) => node.id)).toEqual(["f", legend, "a"]);
       expect(pageNodes(doc)[1]).toMatchObject({ type: "legend", parent: "f" });
     }
+  });
+});
+
+describe("step 2: stamps and legends belong to their frame", () => {
+  // A sheet 1000 × 800 at the origin (a second one further right).
+  const sheet = (id: string, x = 0, extra: Record<string, unknown> = {}) =>
+    frame(id, { x, y: 0, width: 1000, height: 800, ...extra });
+  const stamp = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: "stamp",
+    x: 600,
+    y: 624,
+    width: 400,
+    height: 176,
+    ...extra,
+  });
+  const legend = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: "legend",
+    x: 32,
+    y: 656,
+    width: 480,
+    height: 112,
+    ...extra,
+  });
+  const upTo = (schema: number) => PAGE_MIGRATIONS.filter((step) => step.to <= schema);
+  // A page of schema 1 converted, its nodes by id.
+  const converted = (nodes: Record<string, unknown>[]) => {
+    const doc = pageDoc(nodes, 1);
+    migratePage(doc);
+    return Object.fromEntries(pageNodes(doc).map((node) => [String(node.id), node]));
+  };
+
+  it("moves a stamp into its frame with every field, in the corner of its half", () => {
+    const fields = {
+      line: true,
+      title: "Схема",
+      project: "ИС ПАД",
+      version: "1.4",
+      status: "approved",
+      date: "2026-10-13",
+      author: "М. Комлев",
+      approver: "И. Козлова",
+    };
+    const nodes = converted([sheet("f"), stamp("s", { parent: "f", stamp: fields })]);
+    expect(nodes.s).toBeUndefined();
+    expect(nodes.f?.stamp).toEqual({ corner: "right", ...fields });
+    // Its centre in the left half: the left corner.
+    const left = converted([sheet("f"), stamp("s", { parent: "f", x: 32, stamp: {} })]);
+    expect(left.f?.stamp).toEqual({ corner: "left" });
+  });
+
+  it("keeps a legend's hidden and frozen rows; a narrow one becomes brief", () => {
+    const rows = [{ key: "line:sync", section: "links", label: "Синхронный вызов", count: 2 }];
+    const nodes = converted([
+      sheet("f"),
+      legend("l", { parent: "f", legend: { narrow: true, hidden: ["port"], rows } }),
+    ]);
+    expect(nodes.l).toBeUndefined();
+    expect(nodes.f?.legend).toEqual({ corner: "left", view: "brief", hidden: ["port"], rows });
+    const plain = converted([sheet("f"), legend("l", { parent: "f", x: 700, legend: {} })]);
+    expect(plain.f?.legend).toEqual({ corner: "right" });
+  });
+
+  it("puts one in a nested frame on its sheet, one on the page on the nearest sheet", () => {
+    const nodes = converted([
+      sheet("a"),
+      sheet("b", 1200),
+      frame("inner", { parent: "b", x: 1300, y: 100, width: 300, height: 200 }),
+      legend("nested", { parent: "inner", x: 1310, y: 110, width: 100, height: 60 }),
+      // On the page, nearer to «a»: its centre is 80 px from «a», 120 from «b».
+      stamp("loose", { x: 1060, y: 100, width: 40, height: 40 }),
+    ]);
+    expect(nodes.nested).toBeUndefined();
+    expect(nodes.loose).toBeUndefined();
+    expect(nodes.inner?.legend).toBeUndefined();
+    // «nested»'s centre (1360) is in the left half of «b» (1200–2200).
+    expect(nodes.b?.legend).toEqual({ corner: "left" });
+    expect(nodes.a?.stamp).toEqual({ corner: "right" });
+  });
+
+  it("drops them when there is no frame, and keeps the first of each per frame", () => {
+    const none = converted([block("a"), stamp("s"), legend("l")]);
+    expect(Object.keys(none)).toEqual(["a"]);
+    const nodes = converted([
+      sheet("f"),
+      stamp("first", { parent: "f", stamp: { title: "Первый" } }),
+      stamp("second", { parent: "f", x: 0, stamp: { title: "Второй" } }),
+      legend("l1", { parent: "f", legend: { hidden: ["a"] } }),
+      legend("l2", { parent: "f", legend: { hidden: ["b"] } }),
+    ]);
+    expect(Object.keys(nodes)).toEqual(["f"]);
+    expect(nodes.f?.stamp).toEqual({ corner: "right", title: "Первый" });
+    expect(nodes.f?.legend).toEqual({ corner: "left", hidden: ["a"] });
+  });
+
+  it("leaves pages without them as they were, and finds nothing to do a second time", () => {
+    const doc = pageDoc([sheet("f"), block("a", { parent: "f" })], 1);
+    const before = pageNodes(doc);
+    migratePage(doc);
+    expect(pageNodes(doc)).toEqual(before);
+    // The step run again on what it made changes nothing.
+    const twice = pageDoc([sheet("f"), stamp("s", { parent: "f" })], 1);
+    migratePage(twice, { steps: upTo(2) });
+    const once = pageNodes(twice);
+    const step = PAGE_MIGRATIONS[1] as MigrationStep;
+    migratePage(twice, { steps: [...upTo(2), { ...step, to: 3 }] });
+    expect(pageNodes(twice)).toEqual(once);
+  });
+
+  it("converts copied nodes too (the clipboard, a .scribble v1 page)", () => {
+    const nodes = migrateNodes([sheet("f"), stamp("s", { parent: "f", stamp: { line: true } })], 0);
+    expect(nodes).toEqual([{ ...sheet("f"), stamp: { corner: "right", line: true } }]);
+  });
+
+  it("gives the same page on two replicas converting at once", () => {
+    const stored = pageDoc(
+      [
+        sheet("f"),
+        sheet("g", 1200),
+        stamp("s", { parent: "f", stamp: { title: "Лист" } }),
+        legend("l", { parent: "g", x: 1232, legend: { narrow: true } }),
+        block("a", { parent: "f" }),
+      ],
+      1,
+    );
+    const [a, b] = [replica(stored), replica(stored)];
+    migratePage(a);
+    migratePage(b);
+    merge(a, b);
+    for (const doc of [a, b]) {
+      expect(pageSchema(doc)).toBe(PAGE_SCHEMA);
+      expect(pageNodes(doc).map((node) => node.id)).toEqual(["f", "g", "a"]);
+    }
+    expect(pageNodes(a)).toEqual(pageNodes(b));
+    const [f, g] = pageNodes(a);
+    expect(f?.stamp).toEqual({ corner: "right", title: "Лист" });
+    expect(g?.legend).toEqual({ corner: "left", view: "brief" });
+    expect(migratePage(a)).toBe(false);
   });
 });

@@ -21,6 +21,7 @@ import {
   exportOutput,
   formatPixels,
 } from "@/canvas/export-size";
+import { formatLabel, frameOrientation, parseOrientation, parseSheetFormat } from "@/canvas/frames";
 import { reducedNote, ScalePicker } from "@/canvas/PngExport";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -373,9 +374,14 @@ export function ExportDialog({
                             checked={!excluded.has(frame.id)}
                             onCheckedChange={(next) => toggle([frame.id], next === true)}
                           />
-                          <Icon icon={IconFrame} className="size-3.75 text-muted-foreground" />
-                          <span className="min-w-0 flex-1 truncate">{frame.name}</span>
-                          <FramePicture picture={pictureOf(frame)} />
+                          <Icon
+                            icon={IconFrame}
+                            className="size-3.75 flex-none text-muted-foreground"
+                          />
+                          <span className="min-w-0 flex-1 truncate" title={frame.name}>
+                            {frame.name}
+                          </span>
+                          <FrameSheet frame={frame} picture={pictureOf(frame)} />
                         </label>
                       ))}
                     </div>
@@ -458,7 +464,9 @@ export function ExportDialog({
                 {/* The name gives way first: the count and size stay. */}
                 <span className="min-w-0 truncate">{fileName}</span>
                 <span className="shrink-0">
-                  {kind === "file" ? `· ≈ ${formatBytes(estimate)}` : `· ${frames} PNG · ${scale}×`}
+                  {kind === "file"
+                    ? `· ≈ ${formatBytes(estimate)}`
+                    : `· ${frames} PNG · ${scale}× · ≈ ${formatBytes(archiveBytes)}`}
                 </span>
               </>
             )}
@@ -496,21 +504,44 @@ export function ExportDialog({
   );
 }
 
-// A frame's picture size at the scale («≈ 3200 × 1800 px»; the content is
-// cropped, so it may come out smaller), marked when it had to be reduced.
-function FramePicture({ picture }: { picture: ExportOutput | null }) {
-  if (!picture) return null;
+// A frame's sheet: its format («A3 · альбом», «Свой размер») and its size
+// on the canvas («1587 × 1123»); marked when its picture at the scale has to
+// be reduced (the tooltip says to what).
+function FrameSheet({
+  frame,
+  picture,
+}: {
+  frame: { width?: number; height?: number; format?: string; orientation?: string };
+  picture: ExportOutput | null;
+}) {
+  const format = parseSheetFormat(frame.format);
+  const orientation =
+    parseOrientation(frame.orientation) ??
+    frameOrientation({ width: frame.width ?? 1, height: frame.height ?? 1, format });
   return (
-    <span
-      title={picture.reduced ? reducedNote(picture) : "Размер картинки: по содержимому фрейма"}
-      className={cn(
-        "flex w-32 shrink-0 items-center justify-end gap-1 font-mono text-[11px]",
-        picture.reduced ? "text-warning" : "text-muted-foreground",
-      )}
-    >
-      {picture.reduced && <Icon icon={IconAlertTriangle} className="size-3" />}≈{" "}
-      {formatPixels(picture)}
-    </span>
+    <>
+      <span className="w-24 flex-none truncate text-muted-foreground text-xs">
+        {formatLabel(format, orientation)}
+      </span>
+      {frame.width && frame.height ? (
+        <span
+          title={
+            picture?.reduced
+              ? reducedNote(picture)
+              : picture
+                ? `Картинка ≈ ${formatPixels(picture)}`
+                : undefined
+          }
+          className={cn(
+            "flex w-24 flex-none items-center justify-end gap-1 font-mono text-[11px] tabular-nums",
+            picture?.reduced ? "text-warning" : "text-muted-foreground",
+          )}
+        >
+          {picture?.reduced && <Icon icon={IconAlertTriangle} className="size-3 flex-none" />}
+          {Math.round(frame.width)} × {Math.round(frame.height)}
+        </span>
+      ) : null}
+    </>
   );
 }
 

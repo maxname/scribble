@@ -46,16 +46,19 @@ import { BlockMiniBar, SelectionMiniBar } from "./BlockMiniBar";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
+import { canvasPrefsOf, useCanvasPrefs } from "./canvas-prefs";
 import { DeleteUsedDialog } from "./DeleteUsedDialog";
 import { DiagramCrumbs, DiagramEditButton } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
-import type { CanvasEditor, CursorUser, EditorState, Selection } from "./editor";
+import type { CanvasEditor, CursorUser, EditorState, Selection, SheetState, Tool } from "./editor";
 import { pngFileName } from "./export-name";
 import { useExportPrefs } from "./export-prefs";
+import type { SheetPanel } from "./FramePanel";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { MindEditInput } from "./MindEditInput";
+import { PagePanel } from "./PagePanel";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
 import { SequenceText } from "./SequenceText";
@@ -221,6 +224,7 @@ export function PageCanvas({
     editing: null,
     canUndo: false,
     canRedo: false,
+    frames: [],
   });
 
   useEffect(() => {
@@ -256,6 +260,7 @@ export function PageCanvas({
         // Opens where this page was left.
         camera: useOutline.getState().views[pageId],
         onCamera: (camera) => useOutline.getState().setView(pageId, camera),
+        canvas: canvasPrefsOf(useCanvasPrefs.getState()),
       });
       editorRef.current = editor;
       editor.setPresets(presetsRef.current);
@@ -469,6 +474,14 @@ export function PageCanvas({
     editorRef.current?.setDefaultStyle(defaultStyle);
   }, [defaultStyle]);
 
+  // The canvas as the user likes it (the page panel's «Холст»).
+  const background = useCanvasPrefs((prefs) => prefs.background);
+  const snapToGrid = useCanvasPrefs((prefs) => prefs.snap);
+  const guides = useCanvasPrefs((prefs) => prefs.guides);
+  useEffect(() => {
+    editorRef.current?.setCanvasPrefs({ background, snap: snapToGrid, guides });
+  }, [background, snapToGrid, guides]);
+
   // «Обложка проекта» for one selected top-level frame.
   const selected = state.selection;
   const coverFrame =
@@ -492,8 +505,11 @@ export function PageCanvas({
         })()
       : undefined;
 
-  // The properties panel (editors); the agent floats over the canvas.
+  // The properties panel (editors); the agent floats over the canvas. With
+  // nothing selected it is the page's, unless a shape tool is on (then the
+  // style new shapes get).
   const showProperties = canEdit && !readOnly && properties !== null;
+  const pagePanel = !state.selection && !SHAPE_TOOLS.has(state.tool);
   const overlay = showProperties && properties === "overlay";
   // The toolbar reaches the bottom-right corner (the agent's bubble moves up).
   const [cornerTaken, setCornerTaken] = useState(false);
@@ -784,7 +800,20 @@ export function PageCanvas({
           )}
         </div>
       </div>
-      {showProperties && (
+      {showProperties && pagePanel && (
+        <PagePanel
+          className={overlay ? "absolute inset-y-0 right-0 z-30 shadow-float" : undefined}
+          pageName={pageName ?? "Страница"}
+          pageId={pageId}
+          project={project}
+          frames={state.frames}
+          onSelectFrame={(id) => {
+            editorRef.current?.selectIds([id]);
+            editorRef.current?.reveal([id]);
+          }}
+        />
+      )}
+      {showProperties && !pagePanel && (
         <ProjectStylePanel
           className={overlay ? "absolute inset-y-0 right-0 z-30 shadow-float" : undefined}
           projectId={projectId}
@@ -808,12 +837,6 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addSteps(state.selection.ids[0] as string)
                       : undefined,
-                  onAddStamp:
-                    state.selection.canAddStamp && state.selection.ids.length === 1
-                      ? () =>
-                          state.selection &&
-                          editorRef.current?.addStamp(state.selection.ids[0] as string)
-                      : undefined,
                   onLayoutTables: state.selection.canLayoutTables
                     ? () => editorRef.current?.layoutTables()
                     : undefined,
@@ -825,15 +848,13 @@ export function PageCanvas({
                     state.selection.ids.length === 1
                       ? () => editorRef.current?.addZone()
                       : undefined,
-                  onAddLegend:
-                    state.selection.canAddLegend && state.selection.ids.length === 1
-                      ? () =>
-                          state.selection &&
-                          editorRef.current?.addLegend(state.selection.ids[0] as string)
-                      : undefined,
                   clip: state.selection.clip,
                   onClip: (clip) => editorRef.current?.setClip(clip),
                   cover: coverControl,
+                  sheet:
+                    state.selection.sheet && state.selection.ids.length === 1
+                      ? sheetPanel(state.selection.sheet, () => editorRef.current)
+                      : undefined,
                 }
               : undefined
           }
@@ -879,11 +900,9 @@ export function PageCanvas({
                     ? state.selection.lanes.settings.items
                         .map((lane, i) => lane.title || `Дорожка ${i + 1}`)
                         .join(" · ")
-                    : state.selection?.legend
-                      ? state.selection.legend.settings.rows
-                        ? "Условные обозначения"
-                        : "Условные обозначения · авто"
-                      : state.selection?.text
+                    : state.selection
+                      ? state.selection.text
+                      : "Стиль для новых фигур"
           }
           meta={
             state.selection?.meta
@@ -1062,22 +1081,6 @@ export function PageCanvas({
                 }
               : undefined
           }
-          stamp={
-            state.selection?.stamp && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.stamp,
-                  onChange: (patch) => editorRef.current?.setStamp(patch),
-                }
-              : undefined
-          }
-          legend={
-            state.selection?.legend && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.legend,
-                  onChange: (patch) => editorRef.current?.setLegend(patch),
-                }
-              : undefined
-          }
           sticker={
             state.selection?.note && state.selection.types.every((type) => type === "sticker")
               ? {
@@ -1148,6 +1151,32 @@ function stickerCaption(note: StickerNote, me: string | null): string {
   return ["Заметка", [who, noteWhen(note.at, Date.now())].filter(Boolean).join(", ")]
     .filter(Boolean)
     .join(" · ");
+}
+
+// Tools whose new shapes take the default style: with one of them on and
+// nothing selected the panel shows that style («Стиль для новых фигур»).
+const SHAPE_TOOLS: ReadonlySet<Tool> = new Set<Tool>([
+  "rect",
+  "ellipse",
+  "triangle",
+  "shape",
+  "line",
+]);
+
+// The frame panel's sheet sections, wired to the editor (frames.ts).
+function sheetPanel(sheet: SheetState, editor: () => CanvasEditor | null): SheetPanel {
+  return {
+    ...sheet,
+    onFormat: (format) => editor()?.setFrameFormat(format),
+    onOrientation: (orientation) => editor()?.setFrameOrientation(orientation),
+    onSize: (size) => editor()?.setFrameSize(size),
+    onBounds: (on) => editor()?.setSheetBounds(on),
+    onMargins: (mm) => editor()?.setPrintMargins(mm),
+    onStamp: (on) => editor()?.setFrameStamp(on),
+    onStampChange: (patch) => editor()?.setStamp(patch),
+    onLegend: (on) => editor()?.setFrameLegend(on),
+    onLegendChange: (patch) => editor()?.setLegend(patch),
+  };
 }
 
 function panelTarget({ selection, tool }: EditorState): StyleTarget {

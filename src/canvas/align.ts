@@ -71,16 +71,23 @@ export function distributeDeltas(boxes: readonly Box[], axis: "x" | "y"): Point[
   return deltas;
 }
 
-// The box after dragging one of its handles to `pointer` (on the grid);
-// `keepRatio` (Shift) keeps its proportions from a corner.
-export function scaleBox(box: Box, handle: BoxHandle, pointer: Point, keepRatio = false): Box {
-  const next = resizeBox(box, handle, pointer);
+// The box after dragging one of its handles to `pointer` (on the grid —
+// `grid`: its step, 1 with snapping off); `keepRatio` (Shift) keeps its
+// proportions from a corner.
+export function scaleBox(
+  box: Box,
+  handle: BoxHandle,
+  pointer: Point,
+  keepRatio = false,
+  grid = GRID,
+): Box {
+  const next = resizeBox(box, handle, pointer, { grid });
   if (!keepRatio || handle.length !== 2 || box.width <= 0 || box.height <= 0) {
     return next;
   }
   const scale = Math.max(next.width / box.width, next.height / box.height);
-  const width = Math.max(GRID, snap(box.width * scale));
-  const height = Math.max(GRID, snap(box.height * scale));
+  const width = Math.max(GRID, snap(box.width * scale, grid));
+  const height = Math.max(GRID, snap(box.height * scale, grid));
   // Anchored at the opposite corner.
   const right = box.x + box.width;
   const bottom = box.y + box.height;
@@ -95,11 +102,16 @@ export function scaleBox(box: Box, handle: BoxHandle, pointer: Point, keepRatio 
 // The nodes laid out from box `from` into box `to`: positions and sizes
 // scaled (each edge on the grid, shapes at least a grid step), line ends and
 // bends moved along. Strokes, text and icons keep their size.
-export function scaleNodes<T extends CanvasNode>(nodes: readonly T[], from: Box, to: Box): T[] {
+export function scaleNodes<T extends CanvasNode>(
+  nodes: readonly T[],
+  from: Box,
+  to: Box,
+  grid = GRID,
+): T[] {
   const sx = from.width > 0 ? to.width / from.width : 1;
   const sy = from.height > 0 ? to.height / from.height : 1;
-  const mapX = (x: number) => snap(to.x + (x - from.x) * sx);
-  const mapY = (y: number) => snap(to.y + (y - from.y) * sy);
+  const mapX = (x: number) => snap(to.x + (x - from.x) * sx, grid);
+  const mapY = (y: number) => snap(to.y + (y - from.y) * sy, grid);
   return nodes.map((node) => {
     if (node.type === "line") {
       return {

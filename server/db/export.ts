@@ -27,13 +27,17 @@ export interface SummaryFrame {
   name: string;
   width?: number;
   height?: number;
+  // The sheet's format and orientation (shared/preview.ts; absent: «Свой
+  // размер»).
+  format?: string;
+  orientation?: string;
 }
 
 const summaryFrames = (value: unknown): SummaryFrame[] =>
   Array.isArray(value)
     ? value.flatMap((frame) => {
         if (typeof frame !== "object" || frame === null) return [];
-        const { id, name, width, height } = frame as Record<string, unknown>;
+        const { id, name, width, height, format, orientation } = frame as Record<string, unknown>;
         if (typeof id !== "string") return [];
         return [
           {
@@ -41,6 +45,8 @@ const summaryFrames = (value: unknown): SummaryFrame[] =>
             name: typeof name === "string" ? name : "",
             ...(typeof width === "number" && { width }),
             ...(typeof height === "number" && { height }),
+            ...(typeof format === "string" && { format }),
+            ...(typeof orientation === "string" && { orientation }),
           },
         ];
       })

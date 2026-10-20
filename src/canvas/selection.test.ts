@@ -71,6 +71,8 @@ describe("marquee selection", () => {
 describe("group moves", () => {
   it("snaps the grabbed node and moves the rest by the same delta", () => {
     expect(groupDelta(rect("a", 16, 16), 10, 26)).toEqual({ x: 16, y: 32 });
+    // «Привязка к сетке» off: by whole px.
+    expect(groupDelta(rect("a", 16, 16), 7.4, 4.6, 1)).toEqual({ x: 7, y: 5 });
     const offGrid = rect("b", 5, 5);
     expect(translateNode(offGrid, 16, 32)).toMatchObject({ x: 21, y: 37 });
     expect(translateNode(line, 16, -16)).toMatchObject({ x1: 80, y1: 48, x2: 16, y2: 80 });

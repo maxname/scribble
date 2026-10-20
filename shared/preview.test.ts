@@ -81,6 +81,24 @@ describe("buildPagePreview", () => {
     expect(preview.shapes.length).toBe(5);
   });
 
+  it("keeps a frame's sheet format and orientation (for the export's rows)", () => {
+    const sheet = { type: "frame", x: 0, y: 0, width: 1587, height: 1123 };
+    const preview = buildPagePreview([
+      { ...sheet, id: "a3", format: "a3", orientation: "landscape" },
+      { ...sheet, id: "slide", x: 2000, format: "slide169" },
+      { ...sheet, id: "own", x: 4000, format: "custom", orientation: "portrait" },
+      { ...sheet, id: "odd", x: 6000, format: "b5", orientation: "sideways" },
+    ]);
+    expect(
+      preview.frames?.map(({ id, format, orientation }) => ({ id, format, orientation })),
+    ).toEqual([
+      { id: "a3", format: "a3", orientation: "landscape" },
+      { id: "slide", format: "slide169", orientation: undefined },
+      { id: "own", format: undefined, orientation: undefined },
+      { id: "odd", format: undefined, orientation: undefined },
+    ]);
+  });
+
   it("gives an empty preview for an empty page", () => {
     expect(buildPagePreview([])).toEqual({
       aspect: 1,

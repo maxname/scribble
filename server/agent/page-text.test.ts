@@ -117,3 +117,29 @@ describe("diagrams laid out from text", () => {
     expect(text).toContain("| - [x] Рост");
   });
 });
+
+describe("a frame as a sheet", () => {
+  it("names its format, print margins, stamp and legend in its line", () => {
+    const text = describePage("P", [
+      {
+        id: "f",
+        type: "frame",
+        x: 0,
+        y: 0,
+        width: 1587,
+        height: 1123,
+        text: "Схема",
+        format: "a3",
+        orientation: "landscape",
+        printMargins: 10,
+        stamp: { corner: "right", title: "Платежи", version: "1.4", status: "approved" },
+        legend: { corner: "left", view: "brief", repeat: true },
+      },
+      { id: "g", type: "frame", x: 2000, y: 0, width: 1920, height: 1080, format: "slide169" },
+    ]);
+    expect(text).toContain(
+      "- f · фрейм «Схема» (0, 0, 1587×1123) лист A3 альбомный поля 10 мм штамп справа («Платежи», v1.4, согласовано) легенда слева (краткая, на каждом листе)",
+    );
+    expect(text).toContain("- g · фрейм (2000, 0, 1920×1080) лист слайд 16:9 альбомный");
+  });
+});

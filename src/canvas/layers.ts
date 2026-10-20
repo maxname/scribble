@@ -33,8 +33,6 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   frame: "Фрейм",
   line: "Линия",
   sticker: "Стикер",
-  legend: "Легенда",
-  stamp: "Штамп",
   steps: "Описание шагов",
   callout: "Выноска",
   zone: "Зона",

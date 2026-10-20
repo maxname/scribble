@@ -196,3 +196,221 @@ export function toFront(order: readonly string[], group: ReadonlySet<string>): s
 export function newFrameName(frames: number): string {
   return `Фрейм ${frames + 1}`;
 }
+
+// --- the sheet: format, orientation, print margins (the design's 5.1–5.3) ---
+//
+// A frame may follow a paper or screen format (`format`, absent: «Свой
+// размер»): its size is the format's at 96 dpi in its `orientation`, set
+// exactly (not on the grid). Choosing one resizes the frame from its
+// top-left corner; dragging an edge makes it «Свой размер» again (the
+// orientation stays). Print margins (`printMargins`, mm) are an inner band
+// the stamp and the legend keep inside, tinted on the canvas while
+// «Показывать границы листа» (`sheetBounds`) is on — an editing aid, never
+// printed.
+
+export const SHEET_FORMATS = [
+  "a5",
+  "a4",
+  "a3",
+  "a2",
+  "a1",
+  "letter",
+  "slide169",
+  "slide43",
+] as const;
+export type PaperFormat = (typeof SHEET_FORMATS)[number];
+export type SheetFormat = PaperFormat | "custom";
+export type Orientation = "landscape" | "portrait";
+
+export interface FormatInfo {
+  name: string;
+  group: "paper" | "screen";
+  // Width × height in px at 96 dpi, in its natural orientation.
+  size: readonly [number, number];
+  natural: Orientation;
+  // Paper: width × height in mm, portrait.
+  mm?: readonly [number, number];
+}
+
+export const FORMAT_INFO: Record<PaperFormat, FormatInfo> = {
+  a5: { name: "A5", group: "paper", size: [559, 794], natural: "portrait", mm: [148, 210] },
+  a4: { name: "A4", group: "paper", size: [794, 1123], natural: "portrait", mm: [210, 297] },
+  a3: { name: "A3", group: "paper", size: [1123, 1587], natural: "portrait", mm: [297, 420] },
+  a2: { name: "A2", group: "paper", size: [1587, 2245], natural: "portrait", mm: [420, 594] },
+  a1: { name: "A1", group: "paper", size: [2245, 3179], natural: "portrait", mm: [594, 841] },
+  letter: {
+    name: "Letter",
+    group: "paper",
+    size: [816, 1056],
+    natural: "portrait",
+    mm: [216, 279],
+  },
+  slide169: { name: "Слайд 16:9", group: "screen", size: [1920, 1080], natural: "landscape" },
+  slide43: { name: "Слайд 4:3", group: "screen", size: [1024, 768], natural: "landscape" },
+};
+
+export const ORIENTATION_NAMES: Record<Orientation, string> = {
+  landscape: "альбом",
+  portrait: "книжный",
+};
+
+export const parseSheetFormat = (value: unknown): SheetFormat =>
+  (SHEET_FORMATS as readonly unknown[]).includes(value) ? (value as PaperFormat) : "custom";
+
+export const parseOrientation = (value: unknown): Orientation | null =>
+  value === "landscape" || value === "portrait" ? value : null;
+
+// A format's size in an orientation (px); null for «Свой размер».
+export function sheetSize(
+  format: SheetFormat,
+  orientation: Orientation,
+): { width: number; height: number } | null {
+  if (format === "custom") return null;
+  const { size, natural } = FORMAT_INFO[format];
+  const [a, b] = orientation === natural ? size : [size[1], size[0]];
+  return { width: a, height: b };
+}
+
+interface SheetLike {
+  width: number;
+  height: number;
+  format?: SheetFormat;
+  orientation?: Orientation;
+}
+
+// How a frame stands: a format's as chosen (its natural one when none was
+// kept); «Свой размер» by its sides.
+export function frameOrientation(frame: SheetLike): Orientation {
+  const format = frame.format ?? "custom";
+  if (format !== "custom") return frame.orientation ?? FORMAT_INFO[format].natural;
+  return frame.width >= frame.height ? "landscape" : "portrait";
+}
+
+// What choosing a format writes: the format, its orientation (the frame's
+// own) and its size — from the top-left corner, which stays. «Свой размер»
+// keeps the size.
+export function formatPatch(
+  frame: SheetLike,
+  format: SheetFormat,
+): { format: SheetFormat; orientation: Orientation; width?: number; height?: number } {
+  const orientation = frameOrientation(frame);
+  return { format, orientation, ...sheetSize(format, orientation) };
+}
+
+// What turning the sheet writes: a format's size the other way round, or
+// «Свой размер»'s sides swapped (nothing when it already stands so).
+export function orientationPatch(
+  frame: SheetLike,
+  orientation: Orientation,
+): { orientation: Orientation; width?: number; height?: number } {
+  const format = frame.format ?? "custom";
+  const size = sheetSize(format, orientation);
+  if (size) return { orientation, ...size };
+  if (frameOrientation(frame) === orientation) return { orientation };
+  return { orientation, width: frame.height, height: frame.width };
+}
+
+// A frame's edge or corner dragged: it no longer follows its format (the
+// orientation stays as it was).
+export const resizedFormat = (frame: { format?: SheetFormat }): { format?: "custom" } =>
+  frame.format && frame.format !== "custom" ? { format: "custom" } : {};
+
+// «A3 · альбом», «Свой размер».
+export function formatLabel(format: SheetFormat, orientation: Orientation): string {
+  return format === "custom"
+    ? "Свой размер"
+    : `${FORMAT_INFO[format].name} · ${ORIENTATION_NAMES[orientation]}`;
+}
+
+// The page panel's short form: «A3», «Свой».
+export const formatShort = (format: SheetFormat): string =>
+  format === "custom" ? "Свой" : FORMAT_INFO[format].name;
+
+// The panel's format field: «A3 · 420 × 297» (mm as the sheet stands),
+// «Слайд 16:9 · 1920 × 1080» (px), «Свой размер».
+export function formatFieldLabel(format: SheetFormat, orientation: Orientation): string {
+  if (format === "custom") return "Свой размер";
+  const info = FORMAT_INFO[format];
+  const [w, h] = info.mm ?? info.size;
+  const [a, b] = orientation === (info.mm ? "portrait" : info.natural) ? [w, h] : [h, w];
+  return `${info.name} · ${a} × ${b}`;
+}
+
+// The list's size beside each format: paper in mm, portrait; screens in px.
+export function formatListSize(format: PaperFormat): string {
+  const info = FORMAT_INFO[format];
+  const [w, h] = info.mm ?? info.size;
+  return `${w} × ${h}`;
+}
+
+export const PRINT_MARGINS = { default: 10, min: 5, max: 25, step: 5 } as const;
+
+// Print margins (mm) from untrusted data: null when off.
+export function parsePrintMargins(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(PRINT_MARGINS.max, Math.max(PRINT_MARGINS.min, Math.round(value)));
+}
+
+// Millimetres on the sheet in px (96 dpi).
+export const mmToPx = (mm: number): number => (mm * 96) / 25.4;
+
+// «A3 · альбом · поля 10 мм», above a sheet whose bounds are shown.
+export function sheetCaption(
+  format: SheetFormat,
+  orientation: Orientation,
+  margins: number | null,
+): string {
+  const label = formatLabel(format, orientation);
+  return margins ? `${label} · поля ${margins} мм` : label;
+}
+
+// --- the stamp and the legend on the sheet ---
+
+export type SheetCorner = "left" | "right";
+
+// Without print margins the legend stands this far in from the sheet's
+// edges (the stamp sits right in its corner: the edges close its table);
+// a legend in the stamp's way stands this far above it.
+export const LEGEND_INSET = 32;
+export const DECOR_GAP = 16;
+
+interface DecorSize {
+  corner: SheetCorner;
+  width: number;
+  height: number;
+}
+
+// Where the stamp and the legend go on a sheet: in their bottom corner,
+// inside the print margins (`inset`, px) — a stamp drawn as one line across
+// the bottom —, a legend in the stamp's way above it.
+export function sheetDecorBoxes(
+  sheet: Box,
+  inset: number,
+  stamp: (DecorSize & { line: boolean }) | null,
+  legend: DecorSize | null,
+): { stamp: Box | null; legend: Box | null } {
+  const left = sheet.x + inset;
+  const right = sheet.x + sheet.width - inset;
+  const bottom = sheet.y + sheet.height - inset;
+  const stampBox = stamp
+    ? stamp.line
+      ? { x: left, y: bottom - stamp.height, width: right - left, height: stamp.height }
+      : {
+          x: stamp.corner === "right" ? right - stamp.width : left,
+          y: bottom - stamp.height,
+          width: stamp.width,
+          height: stamp.height,
+        }
+    : null;
+  if (!legend) return { stamp: stampBox, legend: null };
+  const off = inset > 0 ? 0 : LEGEND_INSET;
+  const x = legend.corner === "right" ? right - off - legend.width : left + off;
+  let foot = bottom - off;
+  if (stampBox && x < stampBox.x + stampBox.width && x + legend.width > stampBox.x) {
+    foot = Math.min(foot, stampBox.y - DECOR_GAP);
+  }
+  return {
+    stamp: stampBox,
+    legend: { x, y: foot - legend.height, width: legend.width, height: legend.height },
+  };
+}

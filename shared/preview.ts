@@ -4,8 +4,9 @@
 // thumbnail size the boxes carry the picture).
 import { PAGE_SCHEMA } from "./page-schema.ts";
 
-// Raised when what a thumbnail holds changes (its format, what it shows).
-const PREVIEW_FORMAT = 0;
+// Raised when what a thumbnail holds changes (its format, what it shows):
+// 1 — frames carry their sheet's format and orientation.
+const PREVIEW_FORMAT = 1;
 // What a stored thumbnail was computed at: raised by a new format and by
 // every page schema step (stored pages are read converted, so what they show
 // may change). Thumbnails stored at an older one (or none: before versions)
@@ -37,6 +38,10 @@ export interface FramePreview extends ShapesPreview {
   // Its size (world px).
   width?: number;
   height?: number;
+  // The sheet's format and orientation (src/canvas/frames.ts; absent:
+  // «Свой размер»).
+  format?: string;
+  orientation?: "landscape" | "portrait";
 }
 
 // The whole page (null when empty) and each top-level frame, in z-order.
@@ -145,6 +150,19 @@ export function buildPreview(nodes: readonly RawNode[]): ShapesPreview | null {
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
+// The sheet formats a frame may follow (src/canvas/frames.ts SHEET_FORMATS).
+const SHEET_FORMATS = new Set(["a5", "a4", "a3", "a2", "a1", "letter", "slide169", "slide43"]);
+
+// A frame's sheet format and orientation, when it follows one.
+function sheetOf(node: RawNode): Pick<FramePreview, "format" | "orientation"> {
+  const format = typeof node.format === "string" && SHEET_FORMATS.has(node.format);
+  const orientation =
+    node.orientation === "landscape" || node.orientation === "portrait"
+      ? node.orientation
+      : undefined;
+  return format ? { format: node.format as string, ...(orientation && { orientation }) } : {};
+}
+
 function frameName(node: RawNode): string {
   const text = typeof node.text === "string" ? node.text.trim().split("\n")[0]?.trim() : "";
   return text || "Фрейм";
@@ -201,6 +219,7 @@ export function buildFramePreviews(nodes: readonly RawNode[]): FramePreview[] {
         name: frameName(node),
         width: Math.round(frame.width),
         height: Math.round(frame.height),
+        ...sheetOf(node),
         aspect: round(frame.width / frame.height),
         shapes,
       },

@@ -20,8 +20,6 @@ const TYPE_NAMES: Record<string, string> = {
   table: "таблица",
   zone: "зона безопасности",
   lanes: "дорожки",
-  legend: "легенда",
-  stamp: "штамп",
   steps: "описание шагов",
   callout: "выноска",
 };
@@ -138,7 +136,68 @@ function shapeLine(node: RawNode, alias: (id: string) => string): string {
   else if (node.strokeColor && node.strokeColor !== "ink")
     parts.push(`граница ${colour(node.strokeColor)}`);
   if (Array.isArray(node.icons) && node.icons.length > 0) parts.push(`иконок ${node.icons.length}`);
+  if (node.type === "frame") parts.push(...sheetParts(node));
   return parts.filter(Boolean).join(" ");
+}
+
+// The sheet a frame is (src/canvas/frames.ts, stamp.ts, legend.ts — keep in
+// step): its format, print margins, stamp and legend.
+const FORMAT_NAMES: Record<string, string> = {
+  a5: "A5",
+  a4: "A4",
+  a3: "A3",
+  a2: "A2",
+  a1: "A1",
+  letter: "Letter",
+  slide169: "слайд 16:9",
+  slide43: "слайд 4:3",
+};
+const STAMP_STATUS: Record<string, string> = {
+  draft: "черновик",
+  review: "на согласовании",
+  approved: "согласовано",
+  archived: "в архиве",
+};
+const record = (value: unknown) =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+function sheetParts(frame: RawNode): string[] {
+  const parts: string[] = [];
+  const format = FORMAT_NAMES[str(frame.format)];
+  if (format) {
+    const landscape =
+      frame.orientation === "landscape" ||
+      (frame.orientation === undefined && str(frame.format).startsWith("slide"));
+    const turned = landscape ? "альбомный" : "книжный";
+    parts.push(`лист ${format} ${turned}`);
+  }
+  if (typeof frame.printMargins === "number") parts.push(`поля ${frame.printMargins} мм`);
+  const corner = (value: unknown) => (record(value)?.corner === "left" ? "слева" : "справа");
+  const stamp = record(frame.stamp);
+  if (stamp) {
+    const fields = [
+      stamp.line === true ? "строкой" : "",
+      str(stamp.title) && `«${str(stamp.title)}»`,
+      str(stamp.version) && `v${str(stamp.version)}`,
+      STAMP_STATUS[str(stamp.status)] ?? "",
+      str(stamp.date),
+      str(stamp.author) && `автор ${str(stamp.author)}`,
+      str(stamp.approver) && `согласовал ${str(stamp.approver)}`,
+    ].filter(Boolean);
+    parts.push(`штамп ${corner(stamp)}${fields.length > 0 ? ` (${fields.join(", ")})` : ""}`);
+  }
+  const legend = record(frame.legend);
+  if (legend) {
+    const how = [
+      legend.view === "brief" ? "краткая" : "",
+      legend.repeat === true ? "на каждом листе" : "",
+      Array.isArray(legend.rows) ? "строки зафиксированы" : "",
+    ].filter(Boolean);
+    parts.push(`легенда ${corner(legend)}${how.length > 0 ? ` (${how.join(", ")})` : ""}`);
+  }
+  return parts;
 }
 
 interface Binding {
