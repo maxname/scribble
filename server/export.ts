@@ -1,4 +1,5 @@
 import { strToU8, Zip, ZipDeflate, ZipPassThrough } from "fflate";
+import { PAGE_SCHEMA } from "../shared/page-schema.ts";
 import type { RawNode } from "../shared/preview.ts";
 import {
   PROJECT_FILE_FORMAT,
@@ -22,7 +23,8 @@ export interface ExportStyles {
 
 export interface ExportData extends ExportStyles {
   name: string;
-  pages: { name: string; nodes: RawNode[] }[];
+  // `schema`: the one the nodes follow (PAGE_SCHEMA when not said).
+  pages: { name: string; nodes: RawNode[]; schema?: number }[];
   assets: ExportAsset[];
 }
 
@@ -127,10 +129,10 @@ const EXTENSIONS = { "image/png": "png", "image/svg+xml": "svg" } as const;
 // Characters of page JSON compressed at a time.
 const JSON_PIECE = 1024 * 1024;
 
-// A page file, `{"nodes":[…]}`, a piece at a time: the same text as
-// JSON.stringify({ nodes }), never held whole.
-function* pageJson(nodes: readonly RawNode[]): Generator<string> {
-  let piece = '{"nodes":[';
+// A page file, `{"schema":1,"nodes":[…]}`, a piece at a time: the same text
+// as JSON.stringify({ schema, nodes }), never held whole.
+function* pageJson(nodes: readonly RawNode[], schema: number): Generator<string> {
+  let piece = `{"schema":${JSON.stringify(schema)},"nodes":[`;
   for (const [index, node] of nodes.entries()) {
     piece += `${index > 0 ? "," : ""}${JSON.stringify(node) ?? "null"}`;
     if (piece.length >= JSON_PIECE) {
@@ -142,7 +144,8 @@ function* pageJson(nodes: readonly RawNode[]): Generator<string> {
 }
 
 export interface ProjectFileWriter {
-  page(name: string, nodes: readonly RawNode[]): void;
+  // `schema`: the one the nodes follow (the page's, converted).
+  page(name: string, nodes: readonly RawNode[], schema: number): void;
   asset(asset: ExportAsset): void;
   // The manifest (of what was written), then the end of the archive.
   end(): void;
@@ -172,10 +175,10 @@ export function projectFileWriter(
     file.push(new Uint8Array(0), true);
   };
   return {
-    page(name, nodes) {
+    page(name, nodes, schema) {
       const file = `pages/${pages.length + 1}.json`;
       pages.push({ name, file });
-      deflated(file, pageJson(nodes));
+      deflated(file, pageJson(nodes, schema));
     },
     asset({ id, name, mime, data }) {
       const path = `icons/${id}.${EXTENSIONS[mime]}`;
@@ -218,7 +221,7 @@ export function joinChunks(chunks: readonly Uint8Array[]): Uint8Array {
 export function buildProjectFile(data: ExportData, now = new Date()): Uint8Array {
   const chunks: Uint8Array[] = [];
   const writer = projectFileWriter(data, now, (chunk) => chunks.push(chunk));
-  for (const page of data.pages) writer.page(page.name, page.nodes);
+  for (const page of data.pages) writer.page(page.name, page.nodes, page.schema ?? PAGE_SCHEMA);
   for (const asset of data.assets) writer.asset(asset);
   writer.end();
   return joinChunks(chunks);

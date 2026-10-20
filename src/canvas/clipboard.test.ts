@@ -1,10 +1,11 @@
+import { PAGE_SCHEMA } from "@shared/page-schema";
 import { describe, expect, it } from "vitest";
 import {
   assignCopyIds,
   clipboardText,
-  parseClipboard,
   placeBeside,
   placeCopies,
+  readClipboard,
   serializeNodes,
 } from "./clipboard";
 import type { StyledNode } from "./doc";
@@ -32,12 +33,16 @@ const line: StyledNode = {
 };
 const viewport = { x: 0, y: 0, width: 800, height: 600 };
 
+const parseClipboard = (data: string) => readClipboard(data).nodes;
+
 describe("clipboard payload", () => {
   it("round-trips nodes, keeping the original id as a reference", () => {
     const data = serializeNodes([box, line]);
+    expect(JSON.parse(data)).toMatchObject({ scribble: 1, schema: PAGE_SCHEMA });
     expect(parseClipboard(data).map((n) => n.id)).toEqual(["a", "b"]);
     const withoutId = ({ id: _id, ...node }: StyledNode) => node;
     expect(parseClipboard(data).map(withoutId)).toEqual([box, line].map(withoutId));
+    expect(readClipboard(data).newer).toBe(false);
   });
 
   it("ignores foreign or malformed data", () => {
@@ -46,6 +51,37 @@ describe("clipboard payload", () => {
     expect(
       parseClipboard(JSON.stringify({ scribble: 1, nodes: [{ type: "rect", x: 0 }, 5, null] })),
     ).toEqual([]);
+  });
+
+  // A tab not reloaded since a page schema step copies what its pages held
+  // then: converted as the page would be (here: a frame's type dropped).
+  it("converts a copy from an older page schema (none said: 0)", () => {
+    const { id: _, style, ...fields } = box;
+    const frame = { type: "frame", x: 0, y: 0, width: 320, height: 240, text: "Вход" };
+    const old = (extra: Record<string, unknown>) =>
+      JSON.stringify({
+        scribble: 1,
+        ...extra,
+        nodes: [
+          { ...frame, frameType: "sequence", ref: "f" },
+          { ...fields, ...style, ref: "a" },
+        ],
+      });
+    for (const data of [old({}), old({ schema: 0 })]) {
+      const pasted = readClipboard(data);
+      expect(pasted.newer).toBe(false);
+      expect(pasted.nodes.map((node) => [node.id, node.type])).toEqual([
+        ["f", "frame"],
+        ["a", "rect"],
+      ]);
+      expect(pasted.nodes[0]).not.toHaveProperty("frameType");
+      expect(pasted.nodes[1]).toEqual(box);
+    }
+  });
+
+  it("refuses a copy from a newer page schema", () => {
+    const data = JSON.stringify({ ...JSON.parse(serializeNodes([box])), schema: PAGE_SCHEMA + 1 });
+    expect(readClipboard(data)).toEqual({ nodes: [], newer: true });
   });
 
   it("exposes labels as plain text", () => {

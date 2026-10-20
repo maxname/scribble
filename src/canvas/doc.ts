@@ -323,7 +323,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
 }
 
 // Nodes in z-order. Nodes missing from `order` (concurrent edits) go on top
-// instead of disappearing; order entries without a node are ignored.
+// instead of disappearing; order entries without a node are ignored, and a
+// node listed twice (concurrent rewrites of the order, replicas converting a
+// page at once: shared/page-schema.ts) is read where it comes first.
 export function readNodes(doc: Y.Doc): StyledNode[] {
   return new NodeReader(doc).read();
 }
@@ -550,13 +552,15 @@ export function setOrder(doc: Y.Doc, ids: readonly string[]): void {
   });
 }
 
+// The node and every z-order entry of it (replicas that added the same node
+// at once — a page conversion: shared/page-schema.ts — list it twice).
 export function deleteNode(doc: Y.Doc, id: string): void {
   doc.transact(() => {
     nodesMap(doc).delete(id);
     const order = orderArray(doc);
-    const index = order.toArray().indexOf(id);
-    if (index !== -1) {
-      order.delete(index, 1);
+    const ids = order.toArray();
+    for (let index = ids.length - 1; index >= 0; index--) {
+      if (ids[index] === id) order.delete(index, 1);
     }
   });
 }

@@ -2,6 +2,15 @@
 // coordinates of their union, with the colours they print in. Built on the
 // server whenever a page document is stored (lines are left out: at
 // thumbnail size the boxes carry the picture).
+import { PAGE_SCHEMA } from "./page-schema.ts";
+
+// Raised when what a thumbnail holds changes (its format, what it shows).
+const PREVIEW_FORMAT = 0;
+// What a stored thumbnail was computed at: raised by a new format and by
+// every page schema step (stored pages are read converted, so what they show
+// may change). Thumbnails stored at an older one (or none: before versions)
+// are computed again when the server starts (server/db/previews.ts).
+export const PREVIEW_VERSION = PAGE_SCHEMA + PREVIEW_FORMAT;
 
 export interface PreviewShape {
   // rect, ellipse, triangle, frame
@@ -33,6 +42,8 @@ export interface FramePreview extends ShapesPreview {
 // The whole page (null when empty) and each top-level frame, in z-order.
 export interface PagePreview extends ShapesPreview {
   frames?: FramePreview[];
+  // PREVIEW_VERSION when it was computed (absent: before versions).
+  version?: number;
 }
 
 export const MAX_FRAME_SHAPES = 48;
@@ -197,9 +208,18 @@ export function buildFramePreviews(nodes: readonly RawNode[]): FramePreview[] {
   });
 }
 
-// What a page document's thumbnail stores: the whole page plus its frames.
-// Empty pages give an empty preview (not null), so they are not recomputed.
+// What a page document's thumbnail stores: the whole page plus its frames,
+// and the version it was computed at. Empty pages give an empty preview (not
+// null), so they are not recomputed. A node listed twice (an id twice in the
+// z-order) counts where it comes first.
 export function buildPagePreview(nodes: readonly RawNode[]): PagePreview {
-  const page = buildPreview(nodes) ?? { aspect: 1, shapes: [] };
-  return { ...page, frames: buildFramePreviews(nodes) };
+  const seen = new Set<unknown>();
+  const once = nodes.filter((node) => {
+    if (node.id === undefined) return true;
+    if (seen.has(node.id)) return false;
+    seen.add(node.id);
+    return true;
+  });
+  const page = buildPreview(once) ?? { aspect: 1, shapes: [] };
+  return { ...page, frames: buildFramePreviews(once), version: PREVIEW_VERSION };
 }

@@ -119,12 +119,17 @@ export interface Proposal {
   // Edits that did not validate or could not be written (their elements
   // were gone): `edits` are the ones written.
   skipped: number;
+  // The page schema the edits were made for (shared/page-schema.ts): the
+  // page's when they were written. Absent on answers from before it was
+  // recorded: they count as made for schema 0. Applied again only on a page
+  // at the same schema (`reapplyBlocked` in agent-store.ts).
+  schema?: number;
 }
 
 // A proposal saved with a conversation, checked again (null: unusable).
 export function restoreProposal(value: unknown): Proposal | null {
   if (typeof value !== "object" || value === null) return null;
-  const { edits, ids, skipped } = value as Record<string, unknown>;
+  const { edits, ids, skipped, schema } = value as Record<string, unknown>;
   if (!Array.isArray(edits) || typeof ids !== "object" || ids === null) return null;
   const valid = edits.flatMap((edit) => {
     const parsed = agentEditSchema.safeParse(edit);
@@ -138,6 +143,7 @@ export function restoreProposal(value: unknown): Proposal | null {
     edits: valid.slice(0, MAX_EDITS),
     ids: Object.fromEntries(keys),
     skipped: (typeof skipped === "number" ? skipped : 0) + edits.length - valid.length,
+    ...(typeof schema === "number" && Number.isInteger(schema) && schema >= 0 && { schema }),
   };
 }
 

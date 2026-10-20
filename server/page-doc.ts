@@ -1,53 +1,53 @@
 import * as Y from "yjs";
+import { pageDoc, pageNodes } from "../shared/page-doc.ts";
+import { migratePage, PAGE_SCHEMA, pageSchema } from "../shared/page-schema.ts";
 import type { RawNode } from "../shared/preview.ts";
 
-// Page documents as plain data and back (layout as in src/canvas/doc.ts:
-// `nodes` maps ids to flat field maps, `order` is the z-order).
+// Page documents as plain data and back (shared/page-doc.ts; layout as in
+// src/canvas/doc.ts: `nodes` maps ids to flat field maps, `order` is the
+// z-order).
 
-// The nodes in z-order, each with its id. Nodes missing from `order`
-// (concurrent edits) come last, as the canvas draws them.
-export function documentNodes(doc: Y.Doc): RawNode[] {
-  const nodes = doc.getMap<Y.Map<unknown>>("nodes");
-  const seen = new Set<string>();
-  const raw: RawNode[] = [];
-  const add = (id: string) => {
-    const node = nodes.get(id);
-    if (!seen.has(id) && node instanceof Y.Map) {
-      seen.add(id);
-      raw.push({ ...(node.toJSON() as RawNode), id });
-    }
-  };
-  for (const id of doc.getArray<string>("order").toArray()) add(id);
-  for (const id of nodes.keys()) add(id);
-  return raw;
-}
+// The nodes in z-order, each with its id, as the document holds them (an
+// open page was converted when it was loaded: server/collab.ts).
+export const documentNodes = pageNodes;
 
+// The nodes of a stored page document as stored, not converted: for tests
+// and for what converts them itself. Readers use `migratedNodes`.
 export function stateNodes(state: Uint8Array): RawNode[] {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, state);
-    return documentNodes(doc);
+    return pageNodes(doc);
   } finally {
     doc.destroy();
   }
 }
 
-// A page document holding these nodes (in this z-order), encoded.
-export function nodesState(nodes: readonly RawNode[]): Uint8Array {
+// A stored page document read as this version of scribble has pages: a
+// copy converted in memory (migratePage) — never stored from here (the
+// server stores a page converted when it loads it) — with the schema it
+// follows then (PAGE_SCHEMA, or a newer one it was saved with: read as it
+// is). For the export, the agent and thumbnails.
+export function migratedPage(state: Uint8Array): { schema: number; nodes: RawNode[] } {
   const doc = new Y.Doc();
   try {
-    doc.transact(() => {
-      const map = doc.getMap<Y.Map<unknown>>("nodes");
-      const order = doc.getArray<string>("order");
-      for (const { id, ...fields } of nodes) {
-        const node = new Y.Map<unknown>();
-        for (const [key, value] of Object.entries(fields)) {
-          if (value !== undefined) node.set(key, value);
-        }
-        map.set(String(id), node);
-        order.push([String(id)]);
-      }
-    });
+    Y.applyUpdate(doc, state);
+    migratePage(doc, { scratch: true });
+    return { schema: pageSchema(doc), nodes: pageNodes(doc) };
+  } finally {
+    doc.destroy();
+  }
+}
+
+export function migratedNodes(state: Uint8Array): RawNode[] {
+  return migratedPage(state).nodes;
+}
+
+// A page document holding these nodes (in this z-order), encoded, marked as
+// following `schema` (theirs: PAGE_SCHEMA unless said otherwise).
+export function nodesState(nodes: readonly RawNode[], schema = PAGE_SCHEMA): Uint8Array {
+  const doc = pageDoc(nodes, schema);
+  try {
     return Y.encodeStateAsUpdate(doc);
   } finally {
     doc.destroy();

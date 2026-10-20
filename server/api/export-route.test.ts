@@ -1,5 +1,6 @@
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
+import { PAGE_SCHEMA } from "../../shared/page-schema.ts";
 import type { ExportOptions } from "../db/export.ts";
 import { buildProjectFile, type ExportSource } from "../export.ts";
 import { nodesState } from "../page-doc.ts";
@@ -133,6 +134,7 @@ describe("GET /api/projects/:pid/export", () => {
     expect(Number(response.headers.get("content-length"))).toBe(body.length);
     const files = unzipSync(body);
     expect(JSON.parse(strFromU8(files["pages/1.json"] as Uint8Array))).toEqual({
+      schema: PAGE_SCHEMA,
       nodes: [{ id: "a", type: "rect", x: 0, y: 0, width: 16, height: 16 }],
     });
   });

@@ -1,6 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { strToU8, zipSync } from "fflate";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { PAGE_SCHEMA, pageSchema } from "../../shared/page-schema.ts";
+import { type PagePreview, PREVIEW_VERSION } from "../../shared/preview.ts";
 import type { AuthUser } from "../auth.ts";
 import { formatDocumentName } from "../documents.ts";
 import { buildProjectFile } from "../export.ts";
@@ -550,6 +554,50 @@ describe("project import", () => {
     });
     expect(await listPresets(pool, result.projectId)).toEqual([]);
     expect((await listColors(pool, result.projectId)).map((c) => c.color)).toEqual(["#e6eefb"]);
+  });
+
+  // A version 1 file (before page schemas): its pages are schema 0, stored
+  // converted, with their thumbnails at the current version.
+  it("converts the pages of a version 1 file", async () => {
+    const owner = await newUser();
+    const manifest = {
+      format: "scribble",
+      version: 1,
+      exportedAt: "",
+      project: { name: "Old" },
+      pages: [{ name: "Схема", file: "pages/1.json" }],
+      assets: [],
+      presets: [],
+      colors: [],
+    };
+    const frame = { id: "f", type: "frame", x: 0, y: 0, width: 200, height: 100, text: "Вход" };
+    const legacy = zipSync({
+      "manifest.json": strToU8(JSON.stringify(manifest)),
+      "pages/1.json": strToU8(JSON.stringify({ nodes: [{ ...frame, frameType: "sequence" }] })),
+    });
+    const result = await importProject(
+      pool,
+      owner.id,
+      readProjectFile(legacy),
+      "Old",
+      () => {},
+      () => false,
+    );
+    expect(result).toMatchObject({ pages: 1, frames: 1 });
+    const [page] = await listPages(pool, result.projectId);
+    const doc = await pool.query<{ data: Buffer }>("select data from documents where name = $1", [
+      `page:${page?.id}`,
+    ]);
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, doc.rows[0]?.data as Buffer);
+    expect(pageSchema(stored)).toBe(PAGE_SCHEMA);
+    expect(stateNodes(doc.rows[0]?.data as Buffer)).toEqual([frame]);
+    const preview = await pool.query<{ preview: PagePreview }>(
+      "select preview from pages where id = $1",
+      [page?.id],
+    );
+    expect(preview.rows[0]?.preview.version).toBe(PREVIEW_VERSION);
+    expect(preview.rows[0]?.preview.frames?.[0]?.type).toBeUndefined();
   });
 
   it("refuses a page whose document would be over the document limit", async () => {

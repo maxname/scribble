@@ -1,3 +1,4 @@
+import { PAGE_SCHEMA, pageSchema } from "@shared/page-schema";
 import {
   type AgentAttachment,
   isImageAttachment,
@@ -138,6 +139,26 @@ const backgrounds = new Map<string, Background>();
 // «Правки не применены: нет доступа к странице.» on the answer.
 const NOT_APPLIED = "Правки не применены";
 const notApplied = (reason: string) => `${NOT_APPLIED}: ${reason}.`;
+
+// An answer's edits refer to elements and fields as the page had them at
+// the schema they were made for (Proposal.schema; none recorded: 0). On a
+// page converted since (shared/page-schema.ts), they may mean something
+// else: «Применить снова» is not offered there. Rolling them back goes on
+// while their elements are there (conflicts say what is left).
+export const STALE_EDITS = "Правки сделаны для прежней версии страницы";
+export function reapplyBlocked(
+  message: Pick<AgentMessage, "proposal">,
+  schema: number,
+): string | null {
+  return (message.proposal?.schema ?? 0) === schema ? null : STALE_EDITS;
+}
+
+// The schema of the page open on the canvas: its own once synced (every
+// page the server loads has one), else this tab's.
+export function currentPageSchema(doc: Y.Doc | null): number {
+  const schema = doc ? pageSchema(doc) : 0;
+  return schema > 0 ? schema : PAGE_SCHEMA;
+}
 const withoutNotApplied = (error: string | undefined) =>
   error?.startsWith(NOT_APPLIED) ? error.slice(error.indexOf(".") + 1).trim() || undefined : error;
 // Why a page could not be opened or saved (open-page says it in Russian).
@@ -850,6 +871,9 @@ export const useAgent = create<AgentState>()((set, get) => {
       let notWritten: string | undefined;
       const touched = new Set<string>();
       let skipped = 0;
+      // The schema of the page the edits are written into (this tab's until
+      // one is written: the agent read the page as the server has it).
+      let schema: number | undefined;
       // The conversation once it was replaced on the page while the answer
       // worked (`abandon`).
       let away: Away | null = null;
@@ -878,7 +902,7 @@ export const useAgent = create<AgentState>()((set, get) => {
       };
       const update = () =>
         change(() => ({
-          proposal: { edits: [...edits], ids: { ...ids }, skipped },
+          proposal: { edits: [...edits], ids: { ...ids }, skipped, schema: schema ?? PAGE_SCHEMA },
           // Nothing written (only invalid edits so far): not applied.
           decision:
             edits.length > 0 && unwritten.length === 0
@@ -899,6 +923,7 @@ export const useAgent = create<AgentState>()((set, get) => {
         write: (applier, block, newStep) => {
           const result = applier.write(block, ids, edits.length, newStep);
           if (!result) return null;
+          schema ??= pageSchema(applier.doc);
           // The proposal lists what is on the page; the rest is counted.
           const missed = new Set(result.skipped.map((skip) => skip.index));
           edits.push(...block.filter((_, index) => !missed.has(index)));
@@ -1086,6 +1111,13 @@ export const useAgent = create<AgentState>()((set, get) => {
       onPage(
         pageId,
         (applier) => {
+          // Made for another version of the page: not written (the panel
+          // does not offer it; this keeps it so).
+          const stale = reapplyBlocked({ proposal }, pageSchema(applier.doc));
+          if (stale) {
+            patch(pageId, messageId, () => ({ error: `${stale}.` }));
+            return;
+          }
           const result = applier.write(proposal.edits, ids, 0, true);
           if (!result) return;
           keepRecords(messageId, result.records);
@@ -1095,6 +1127,7 @@ export const useAgent = create<AgentState>()((set, get) => {
               edits: proposal.edits.filter((_, index) => !missed.has(index)),
               ids,
               skipped: proposal.skipped + missed.size,
+              ...(proposal.schema !== undefined && { schema: proposal.schema }),
             },
             decision: "applied",
             rolledBack: [],

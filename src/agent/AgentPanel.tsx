@@ -33,7 +33,13 @@ import { projectPath } from "@/tabs/model";
 import { AttachmentChip, imageUrl, MentionButton } from "./AgentAttach";
 import { HistoryView, when } from "./AgentHistory";
 import { agentWork, partialEdits } from "./activity";
-import { type AgentMessage, useAgent } from "./agent-store";
+import {
+  type AgentMessage,
+  currentPageSchema,
+  reapplyBlocked,
+  STALE_EDITS,
+  useAgent,
+} from "./agent-store";
 import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
 import type { AgentEdit } from "./edits";
@@ -345,9 +351,15 @@ export function AgentPanel({
       : past && first?.author && first.at
         ? `${first.author.id === me?.id ? "Вы" : first.author.name} · ${when(new Date(first.at).toISOString(), Date.now()).group.toLowerCase()}, ${new Date(first.at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`
         : "Видит страницу и выделение";
-  const notApplied = messages.filter(
+  // What «Применить снова» applies: answers not on the page, made for the
+  // page as it is now (others were made for its earlier version).
+  const pageDoc = useActivePage((state) => state.doc);
+  const notOnPage = messages.filter(
     (message) => (message.proposal?.edits.length ?? 0) > 0 && message.decision !== "applied",
   );
+  const schema = currentPageSchema(pageDoc);
+  const notApplied = notOnPage.filter((message) => !reapplyBlocked(message, schema));
+  const staleNote = notApplied.length < notOnPage.length ? STALE_EDITS : null;
 
   // The latest saved conversation on this page comes back after a reload.
   const restore = useAgent((state) => state.restore);
@@ -670,6 +682,11 @@ export function AgentPanel({
                 <Button variant="ghost" onClick={() => field.current?.focus()}>
                   Продолжить диалог
                 </Button>
+                {canEdit && staleNote && (
+                  <span className="w-full text-[12px] text-muted-foreground leading-snug">
+                    {staleNote}: применить снова нельзя.
+                  </span>
+                )}
               </div>
             )}
             <div ref={end} />

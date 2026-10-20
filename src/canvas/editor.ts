@@ -48,9 +48,10 @@ import {
   CLIPBOARD_TYPE,
   type Copy,
   clipboardText,
-  parseClipboard,
+  NEWER_CLIPBOARD,
   placeBeside,
   placeCopies,
+  readClipboard,
   serializeNodes,
 } from "./clipboard";
 import {
@@ -5576,7 +5577,12 @@ export class CanvasEditor {
       return;
     }
     event.preventDefault();
-    const nodes = parseClipboard(data);
+    // Copied in a newer scribble: not pasted (an older copy is converted).
+    const { nodes, newer } = readClipboard(data);
+    if (newer) {
+      this.options.onNotice?.(NEWER_CLIPBOARD);
+      return;
+    }
     this.pasteStep = data === this.lastPaste ? this.pasteStep + 1 : 1;
     this.lastPaste = data;
     this.addCopies(placeCopies(nodes, this.visibleWorld(), this.pasteStep));

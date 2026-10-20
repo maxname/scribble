@@ -103,17 +103,20 @@ function readFile(file: File, onProgress: (loaded: number) => void): Promise<Uin
 
 const BROKEN = "Файл повреждён или создан в несовместимой версии scribble. Проект не создан.";
 const UNPACKED_TOO_LARGE = localizeApiError(413, "unpacked_too_large", "");
+const TOO_NEW = "Файл сохранён более новой версией scribble — обновите страницу.";
 
 // The file checked in the browser before anything is sent — within the same
 // bounds as the server, so a hostile file cannot hang the tab: what it
-// holds, or why it will not do.
+// holds (either file version: shared/project-file.ts), or why it will not do.
 function inspect(bytes: Uint8Array): ProjectFileSummary | { error: string } {
   try {
     const { manifest, pages } = readProjectArchive(bytes, { icons: false });
     return summarizeProjectFile(manifest, pages);
   } catch (error) {
-    const tooLarge = error instanceof ProjectFileError && error.code === "too_large";
-    return { error: tooLarge ? UNPACKED_TOO_LARGE : BROKEN };
+    const code = error instanceof ProjectFileError ? error.code : null;
+    return {
+      error: code === "too_large" ? UNPACKED_TOO_LARGE : code === "too_new" ? TOO_NEW : BROKEN,
+    };
   }
 }
 

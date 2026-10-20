@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildPagePreview, buildPreview, MAX_PREVIEW_SHAPES } from "./preview";
+import { PAGE_SCHEMA } from "./page-schema";
+import { buildPagePreview, buildPreview, MAX_PREVIEW_SHAPES, PREVIEW_VERSION } from "./preview";
 
 const rect = (x: number, y: number, width: number, height: number, extra = {}) => ({
   type: "rect",
@@ -81,6 +82,28 @@ describe("buildPagePreview", () => {
   });
 
   it("gives an empty preview for an empty page", () => {
-    expect(buildPagePreview([])).toEqual({ aspect: 1, shapes: [], frames: [] });
+    expect(buildPagePreview([])).toEqual({
+      aspect: 1,
+      shapes: [],
+      frames: [],
+      version: PREVIEW_VERSION,
+    });
+  });
+
+  // Replicas that converted one page at once may list a node twice in its
+  // z-order (shared/page-schema.ts): it counts once, where it comes first.
+  it("counts a node listed twice once", () => {
+    const frame = { id: "f", type: "frame", x: 0, y: 0, width: 100, height: 100 };
+    const block = { id: "a", type: "rect", x: 10, y: 10, width: 20, height: 20, parent: "f" };
+    expect(buildPagePreview([frame, block, { ...block, x: 50 }, frame])).toEqual(
+      buildPagePreview([frame, block]),
+    );
+  });
+
+  // Stored thumbnails older than this are computed again at start
+  // (server/db/previews.ts): every page schema step raises it.
+  it("is versioned with the page schema", () => {
+    expect(buildPagePreview([]).version).toBe(PREVIEW_VERSION);
+    expect(PREVIEW_VERSION).toBeGreaterThanOrEqual(PAGE_SCHEMA);
   });
 });
