@@ -4,6 +4,9 @@ import { zipEntries } from "../../shared/zip.ts";
 import { crc32, StoredZip } from "./stored-zip";
 
 const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
+// Byte for byte (toEqual walks megabytes element by element, slowly).
+const same = (a: Uint8Array | undefined, b: Uint8Array) =>
+  a !== undefined && Buffer.from(a).equals(Buffer.from(b));
 
 // Not quite random, not compressible either: a stand-in for PNG data.
 function noise(length: number): Uint8Array<ArrayBuffer> {
@@ -44,7 +47,7 @@ describe("StoredZip", () => {
 
     const files = unzipSync(bytes);
     expect(Object.keys(files)).toEqual(["Страница 1/Схема.png", "plain.png"]);
-    expect(files["Страница 1/Схема.png"]).toEqual(big);
+    expect(same(files["Страница 1/Схема.png"], big)).toBe(true);
     expect(files["plain.png"]).toEqual(small);
 
     const entries = zipEntries(bytes, 10);
