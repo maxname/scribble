@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { BUDGET_UNAVAILABLE, DOCUMENT_TOO_LARGE } from "../shared/collab-limits.ts";
+import { META, PAGE_SCHEMA, SCHEMA_KEY } from "../shared/page-schema.ts";
 import { type CollabContext, createCollabHooks } from "./collab.ts";
 import {
   type BudgetStore,
@@ -395,7 +396,7 @@ function replica(
   };
   const doc = new Y.Doc();
   // What it was loaded with (all replicas load the same stored state).
-  if (content || text) Y.applyUpdate(doc, stored(content, text));
+  Y.applyUpdate(doc, stored(content, text));
   return open(doc);
 }
 
@@ -409,12 +410,15 @@ function edit(copy: Y.Doc, change: (nodes: Y.Map<unknown>) => void): Uint8Array 
 const stateVector = (doc: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 
 const storedStates = new Map<string, Uint8Array>();
-// A page as stored: a long value, and a text of `text` characters.
+// A page as stored: a long value, and a text of `text` characters. Stored
+// at the current page schema (as every page is once a server has loaded it):
+// loading it converts nothing.
 function stored(content: string, text = 0): Uint8Array {
   const key = `${text} ${content}`;
   let state = storedStates.get(key);
   if (!state) {
     const doc = new Y.Doc();
+    doc.getMap(META).set(SCHEMA_KEY, PAGE_SCHEMA);
     if (content) doc.getMap("nodes").set("old", content);
     if (text) doc.getText("t").insert(0, "d".repeat(text));
     state = Y.encodeStateAsUpdate(doc);

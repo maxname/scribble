@@ -21,7 +21,7 @@ import { getDocumentAccess } from "./db/access.ts";
 import { backfillPreviews } from "./db/previews.ts";
 import type { DocumentRef } from "./documents.ts";
 import { runMigrations } from "./migrate.ts";
-import { documentNodes, stateNodes } from "./page-doc.ts";
+import { documentNodes, migratedNodes } from "./page-doc.ts";
 import { documentPreview } from "./preview.ts";
 import { createDocumentStore } from "./storage.ts";
 
@@ -116,7 +116,8 @@ const notifier = createCollabNotifier({
 });
 
 // The agent reads a page from the open document when someone has it open
-// (fresher than what was last stored), else from the database. Its limits
+// (fresher than what was last stored; converted when it was loaded), else
+// from the database (a copy converted in memory: migratedNodes). Its limits
 // are kept in Redis, shared by every instance.
 const agent = config.agent && {
   provider: config.agent.provider,
@@ -128,7 +129,7 @@ const agent = config.agent && {
     const open = collabServer.hocuspocus.documents.get(name);
     if (open) return documentNodes(open);
     const state = await documents.fetch(name);
-    return state ? stateNodes(state) : [];
+    return state ? migratedNodes(state) : [];
   },
 };
 if (config.agent) {

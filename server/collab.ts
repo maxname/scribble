@@ -10,6 +10,7 @@ import {
   MAX_UNSHARED_GROWTH_BYTES,
   UPDATE_TOO_LARGE,
 } from "../shared/collab-limits.ts";
+import { MIGRATION_ORIGIN, migratePage, pageSchema } from "../shared/page-schema.ts";
 import type { AuthUser, VerifiedToken } from "./auth.ts";
 import { type BudgetStore, type BudgetVerdict, sharedBudget } from "./collab-budget.ts";
 import type { DocumentAccess } from "./db/access.ts";
@@ -565,6 +566,33 @@ export function createCollabHooks({
     return null;
   }
 
+  // Converts a page document just loaded to the current page schema (see
+  // afterLoadDocument); its growth goes to the shared total.
+  function convert(document: Y.Doc, documentName: string): void {
+    const grown: { bytes: number; clocks: Map<number, number> }[] = [];
+    const onUpdate = (update: Uint8Array, origin: unknown, _: Y.Doc, tx: Y.Transaction) => {
+      if (origin !== MIGRATION_ORIGIN) return;
+      const clocks = new Map<number, number>();
+      for (const [client, clock] of tx.afterState) {
+        if (tx.beforeState.get(client) !== clock) clocks.set(client, clock);
+      }
+      grown.push({ bytes: update.byteLength, clocks });
+    };
+    document.on("update", onUpdate);
+    const from = pageSchema(document);
+    try {
+      migratePage(document);
+    } catch (error) {
+      warn(`could not convert "${documentName}" from page schema ${from}: ${String(error)}`);
+      throw error;
+    } finally {
+      document.off("update", onUpdate);
+    }
+    for (const { bytes, clocks } of grown) {
+      shared?.grew(documentName, bytes, clocks, sizes.estimate(document));
+    }
+  }
+
   // The token verified and the access looked up: `access` is undefined when
   // the lookup failed (the database is unavailable), null for no access.
   async function authorize(token: string, documentName: string) {
@@ -736,6 +764,18 @@ export function createCollabHooks({
     // Given the shared budget, what waited and is applied at last (in any
     // transaction) is added to the total: its reservation may have aged out
     // meanwhile (collab-budget.ts).
+    //
+    // A page stored before the latest page schema step is converted here
+    // (shared/page-schema.ts migratePage), before any client syncs — after
+    // the other instances' copy was merged in (the Redis extension's own
+    // afterLoadDocument runs first and waits for it), so a page another
+    // instance converted already is left as it is. The conversion is the
+    // server's own change: Hocuspocus stores it (debounced, as any change
+    // not from Redis) and sends it to the other instances; its growth,
+    // which no client's message reserved, is added to the shared total
+    // (`grew`) until that store re-bases it. A step that fails leaves the
+    // page as it was and the load fails (logged): nobody edits a page half
+    // converted.
     async afterLoadDocument({ document, documentName }: LoadData): Promise<void> {
       const bound = () => {
         const why = overheld(document);
@@ -758,6 +798,7 @@ export function createCollabHooks({
         }
         if (!fromConnection(transaction.origin)) bound();
       });
+      if (parseDocumentName(documentName)?.kind === "page") convert(document, documentName);
     },
 
     // Called with every state stored (index.ts), synchronously after it was
