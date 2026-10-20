@@ -24,7 +24,7 @@ import { offsetNodes } from "../diagram/to-nodes";
 import { type AlignOp, alignDeltas, distributeDeltas, scaleBox, scaleNodes } from "./align";
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
-import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
+import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
 import type { BundleResult, BundleSettings } from "./bundle";
 import {
   CALLOUT_FONT,
@@ -2178,6 +2178,7 @@ export class CanvasEditor {
     const icons = nodes.flatMap((node) => (node.type === "line" ? [] : (node.icons ?? [])));
     await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
+    const ports = this.portDecor(nodes);
     const layer = new Container();
     const views = new Map<string, NodeView>();
     for (const node of nodes) {
@@ -2186,6 +2187,11 @@ export class CanvasEditor {
         textResolution,
         gaps: gaps.get(node.id),
         image: this.image,
+        ...(node.type !== "line" &&
+          node.ports?.length && {
+            ports: { used: ports.used.get(node.id) ?? [], selected: null },
+          }),
+        ...(ports.tags.has(node.id) && { portTags: ports.tags.get(node.id) }),
         // Printed on paper: labels outside frames sit on white.
         surface:
           node.type === "line"
@@ -5318,16 +5324,8 @@ export class CanvasEditor {
             (relation) => relation.from.column === picked.column,
           )
         : undefined;
-    // Ports with a line on them (drawn filled).
-    const usedPorts = new Map<string, string[]>();
-    for (const node of this.nodes) {
-      if (node.type !== "line") continue;
-      for (const binding of [node.startBinding, node.endBinding]) {
-        if (binding?.port) {
-          usedPorts.set(binding.nodeId, [...(usedPorts.get(binding.nodeId) ?? []), binding.port]);
-        }
-      }
-    }
+    // Ports with a line on them (drawn filled), their numbers on the lines.
+    const { used: usedPorts, tags: portTags } = this.portDecor(this.nodes);
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
@@ -5359,6 +5357,7 @@ export class CanvasEditor {
               selected: this.selectedPort?.nodeId === node.id ? this.selectedPort.portId : null,
             },
           }),
+        ...(portTags.has(node.id) && { portTags: portTags.get(node.id) }),
         ...(node.type === "legend" && {
           legend: {
             rows: legendRows(node.legend ?? {}, this.gatherLegend(node)),
@@ -6236,6 +6235,35 @@ export class CanvasEditor {
     this.selectedPort = null;
     this.render();
     this.emit();
+  }
+
+  // Among `nodes`: the ports lines are on, by block (drawn filled), and what
+  // each such line shows by its ends there (block-ports.ts `portTag`).
+  private portDecor(nodes: readonly StyledNode[]): {
+    used: Map<string, string[]>;
+    tags: Map<string, { start?: string; end?: string }>;
+  } {
+    const used = new Map<string, string[]>();
+    const tags = new Map<string, { start?: string; end?: string }>();
+    const blocks = new Map(nodes.map((node) => [node.id, node]));
+    for (const node of nodes) {
+      if (node.type !== "line") continue;
+      for (const [end, binding] of [
+        ["start", node.startBinding],
+        ["end", node.endBinding],
+      ] as const) {
+        if (!binding?.port) continue;
+        used.set(binding.nodeId, [...(used.get(binding.nodeId) ?? []), binding.port]);
+        const block = blocks.get(binding.nodeId);
+        const port =
+          block && block.type !== "line"
+            ? block.ports?.find((candidate) => candidate.id === binding.port)
+            : undefined;
+        const tag = port && portTag(port, node.text);
+        if (tag) tags.set(node.id, { ...tags.get(node.id), [end]: tag });
+      }
+    }
+    return { used, tags };
   }
 
   // The lines on a port, as «Airflow → Postgres · SQL».

@@ -1,9 +1,11 @@
-// Block ports (pure, the design's sheet 11): a point on a block's edge with
-// a number or a protocol (:5432, SQL). A line attaches to the port itself —
-// it keeps its place on the side whatever the other line ends there do — and
-// takes the protocol as its label. Drawn as a dot (filled when a line uses
-// it, hollow when free) with a mono chip outside the block.
-import type { Side } from "./geometry";
+// Block ports (pure, the design's sheets 11 and 5.5): a point on a block's
+// edge with a number or a protocol (:5432, SQL). A line attaches to the port
+// itself — it keeps its place on the side whatever the other line ends there
+// do — and takes the protocol as its label. Drawn as a small dot on the
+// outline: a free one white, ringed in the block's border tone, with a mono
+// chip outside («:5432 SQL»); a used one filled, its number on the line just
+// out from the block («:5432»).
+import type { Box, Point, Side } from "./geometry";
 import { SIDES } from "./geometry";
 
 export interface BlockPort {
@@ -54,6 +56,63 @@ export function portLabel(port: BlockPort, used: boolean): string {
   const number = port.number ? `:${port.number}` : "";
   if (used) return number || port.protocol || "";
   return [number, port.protocol].filter(Boolean).join(" ");
+}
+
+// How far out from the block a used port's number sits on its line.
+export const PORT_TAG_DISTANCE = 18;
+
+// What a line on a port shows by the port: its number, else its protocol —
+// unless that is already the line's label (a line drawn to a port takes it).
+export function portTag(port: BlockPort, lineText: string): string {
+  if (port.number) return `:${port.number}`;
+  return port.protocol && port.protocol !== lineText.trim() ? port.protocol : "";
+}
+
+// Where on its line a port's number is centred: `distance` along the path
+// from the end at the port, at most halfway along it.
+export function portTagPlace(
+  path: readonly Point[],
+  end: "start" | "end",
+  distance = PORT_TAG_DISTANCE,
+): Point {
+  const points = end === "start" ? path : [...path].reverse();
+  const lengths = points.slice(1).map((b, i) => {
+    const a = points[i] as Point;
+    return Math.hypot(b.x - a.x, b.y - a.y);
+  });
+  const total = lengths.reduce((sum, l) => sum + l, 0);
+  let left = Math.min(distance, total / 2);
+  for (let i = 0; i < lengths.length; i++) {
+    const l = lengths[i] as number;
+    const a = points[i] as Point;
+    const b = points[i + 1] as Point;
+    if (left <= l && l > 0) {
+      return { x: a.x + ((b.x - a.x) * left) / l, y: a.y + ((b.y - a.y) * left) / l };
+    }
+    left -= l;
+  }
+  return points[0] ?? { x: 0, y: 0 };
+}
+
+// A free port's chip (`size`) outside the block: beyond the dot, `gap`
+// away, on the far side from the block.
+export function portChipBox(
+  at: Point,
+  side: Side,
+  size: { width: number; height: number },
+  gap: number,
+): Box {
+  const { width, height } = size;
+  switch (side) {
+    case "left":
+      return { x: at.x - gap - width, y: at.y - height / 2, width, height };
+    case "right":
+      return { x: at.x + gap, y: at.y - height / 2, width, height };
+    case "top":
+      return { x: at.x - width / 2, y: at.y - gap - height, width, height };
+    case "bottom":
+      return { x: at.x - width / 2, y: at.y + gap, width, height };
+  }
 }
 
 // The side and spot of a point on a block's box (for «Добавить порт»): the
