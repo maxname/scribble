@@ -824,11 +824,6 @@ export function PageCanvas({
                 }
               : undefined
           }
-          onConvertToFrame={
-            state.selection?.types.every((type) => type === "rect")
-              ? () => editorRef.current?.convertToFrames()
-              : undefined
-          }
           icons={
             state.selection?.types.some((type) => type !== "line" && type !== "frame")
               ? {

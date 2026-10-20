@@ -541,8 +541,6 @@ export interface StylePanelProps {
     // A frame with steps and no list of them: put one under its content.
     onAddSteps?(): void;
   };
-  // Selected rectangles: turn them into frames.
-  onConvertToFrame?(): void;
   // Several shapes selected: line them up, even the gaps (three or more).
   layout?: {
     onAlign(op: AlignOp): void;
@@ -582,7 +580,6 @@ export function StylePanel({
   onDeletePreset,
   icons,
   frame,
-  onConvertToFrame,
   layout,
   onGroup,
   group,
@@ -1488,20 +1485,6 @@ export function StylePanel({
                         onChange={(shadow) => onChange({ shadow })}
                       />
                     </Section>
-                  )}
-
-                  {onConvertToFrame && !many && (
-                    <div className="border-sidebar-border border-t p-3">
-                      <Button
-                        variant="outline"
-                        className="w-full"
-                        disabled={disabled}
-                        onClick={onConvertToFrame}
-                      >
-                        <Icon icon={IconFrame} data-icon="inline-start" />
-                        Превратить в фрейм
-                      </Button>
-                    </div>
                   )}
                 </>
               )}

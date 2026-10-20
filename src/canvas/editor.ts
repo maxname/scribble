@@ -91,7 +91,6 @@ import {
   type GeometryPatch,
   geometryOf,
   MAX_ICONS,
-  makeFrame,
   type NewNode,
   NodeReader,
   observeNodes,
@@ -2258,41 +2257,6 @@ export class CanvasEditor {
         updateNode(this.doc, frame.id, { clip });
       }
     });
-  }
-
-  // Turns the selected rectangles into frames holding what lies on them: the
-  // shapes and frames fully inside, drawn above it, on the same level.
-  convertToFrames(): void {
-    const rects = this.selectedNodes().filter((node) => node.type === "rect");
-    if (rects.length === 0 || this.locked) {
-      return;
-    }
-    this.history?.step();
-    this.doc.transact(() => {
-      for (const rect of rects) {
-        const box = nodeBounds(rect);
-        const level = this.tree.parent.get(rect.id);
-        const index = this.nodes.indexOf(rect);
-        makeFrame(this.doc, rect.id);
-        this.nodes.forEach((node, i) => {
-          if (
-            i > index &&
-            node.type !== "line" &&
-            node.type !== "sticker" &&
-            node.id !== rect.id &&
-            this.tree.parent.get(node.id) === level &&
-            node.x >= box.x &&
-            node.y >= box.y &&
-            node.x + node.width <= box.x + box.width &&
-            node.y + node.height <= box.y + box.height
-          ) {
-            updateNode(this.doc, node.id, { parent: rect.id });
-          }
-        });
-      }
-    });
-    this.render();
-    this.emit();
   }
 
   // --- legends ---
