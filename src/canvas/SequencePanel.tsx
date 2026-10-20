@@ -6,11 +6,13 @@ import {
   IconCode,
   IconTrash,
 } from "@tabler/icons-react";
+import type { ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { DiagramEditAction } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
+import { ParticipantFigure } from "./SequenceOverlay";
 import { ChoiceSelect, FieldLabel, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
 import {
   FRAGMENT_INFO,
@@ -23,8 +25,11 @@ import {
   PARTICIPANT_KINDS,
   type Participant,
   type ParticipantKind,
+  SEQ_DENSITIES,
+  SEQ_DENSITY_INFO,
   SEQ_TONE_INFO,
   SEQ_TONES,
+  type SeqDensity,
   type SeqItem,
   type SeqTone,
   type SequenceSettings,
@@ -34,12 +39,26 @@ export interface SequencePanelProps {
   settings: SequenceSettings;
   item: SeqItem | null;
   participant: Participant | null;
-  blocks: readonly { id: string; name: string }[];
+  // The page's blocks a participant may stand for.
+  blocks: readonly {
+    id: string;
+    name: string;
+    kind: ParticipantKind;
+    form: string;
+    frame: string | null;
+  }[];
   // Each participant with the block it stands for (null: its own).
   links: readonly {
     participant: string;
     name: string;
-    block: { id: string; name: string; sheet: string | null; here: boolean } | null;
+    block: {
+      id: string;
+      name: string;
+      form: string;
+      sheet: string | null;
+      here: boolean;
+      formatted: boolean;
+    } | null;
   }[];
   // In its edit mode (else the diagram as an object).
   editing: boolean;
@@ -77,11 +96,53 @@ export interface SequencePanelProps {
   onMove(id: string, by: -1 | 1): void;
   onRemove(id: string): void;
   onNumbered(numbered: boolean): void;
+  // Activation bars, how replies are drawn, the spacing.
+  onDisplay(patch: {
+    activations?: boolean;
+    replies?: "dashed" | "solid";
+    density?: SeqDensity;
+  }): void;
   onShowBlock(id: string): void;
 }
 
 const PARTICIPANTS = ["участник", "участника", "участников"] as const;
 const MESSAGES = ["сообщение", "сообщения", "сообщений"] as const;
+
+const TONE_NAMES: Record<SeqTone, string> = {
+  orange: "Оранжевый",
+  blue: "Синий",
+  violet: "Фиолетовый",
+  green: "Зелёный",
+  yellow: "Жёлтый",
+  grey: "Серый",
+};
+
+const REPLY_ITEMS = [
+  { value: "dashed", label: "Пунктир", content: <span className="text-xs">Пунктир</span> },
+  { value: "solid", label: "Сплошные", content: <span className="text-xs">Сплошные</span> },
+];
+
+const DENSITY_ITEMS = SEQ_DENSITIES.map((density) => ({
+  value: density,
+  label: SEQ_DENSITY_INFO[density].name,
+  content: <span className="text-xs">{SEQ_DENSITY_INFO[density].name}</span>,
+}));
+
+const MESSAGE_ITEMS = MESSAGE_KINDS.map((kind) => ({
+  value: kind,
+  label: MESSAGE_INFO[kind].name,
+  content: <span className="text-xs">{MESSAGE_INFO[kind].name}</span>,
+}));
+
+// A row of the panel: its label in the 72 px column, the control beside it.
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="w-18 flex-none text-muted-foreground text-xs">{label}</span>
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
 
 // The panel of a sequence diagram. As an object: its settings, «Открыть как
 // Mermaid», «Редактировать» and its links to blocks. In its edit mode with
@@ -101,7 +162,8 @@ export function SequenceSections({
   const linked = panel.links.filter((link) => link.block !== null);
   const local = panel.links.filter((link) => link.block === null);
   const choices = settings.participants.map((p) => ({ value: p.id, label: p.name }));
-  const moves = (id: string, vertical = true) => (
+  const linkOf = (id: string) => panel.links.find((link) => link.participant === id);
+  const moves = (id: string, vertical = true, remove = "Удалить") => (
     <div className="flex gap-1">
       <Button
         variant="outline"
@@ -128,27 +190,53 @@ export function SequenceSections({
         onClick={() => panel.onRemove(id)}
       >
         <Icon icon={IconTrash} data-icon="inline-start" />
-        Удалить
+        {remove}
       </Button>
     </div>
   );
   return (
     <>
       {!picked && (
-        <Section
-          title={DIAGRAM_INFO.sequence.name}
-          aside={`${people} ${plural(people, PARTICIPANTS)} · ${messages} ${plural(messages, MESSAGES)}`}
-        >
+        <Section title={DIAGRAM_INFO.sequence.name}>
+          <span className="-mt-1 truncate text-[11px] text-muted-foreground">
+            {people} {plural(people, PARTICIPANTS)} · {messages} {plural(messages, MESSAGES)}
+          </span>
           <SwitchRow
             label="Номера шагов"
-            hint="Сквозная нумерация сообщений"
+            hint="сквозная нумерация сообщений"
             checked={settings.numbered !== false}
             disabled={disabled}
             onChange={panel.onNumbered}
           />
+          <SwitchRow
+            label="Активации"
+            hint="полосы на линиях жизни"
+            checked={settings.activations !== false}
+            disabled={disabled}
+            onChange={(activations) => panel.onDisplay({ activations })}
+          />
+          <Row label="Ответы">
+            <Segmented
+              label="Ответы"
+              value={[settings.replies === "solid" ? "solid" : "dashed"]}
+              disabled={disabled}
+              onChange={([replies]) =>
+                (replies === "dashed" || replies === "solid") && panel.onDisplay({ replies })
+              }
+              items={REPLY_ITEMS}
+            />
+          </Row>
+          <FieldLabel>Шаг</FieldLabel>
+          <Segmented
+            label="Шаг"
+            value={[settings.density ?? "normal"]}
+            disabled={disabled}
+            onChange={([density]) => density && panel.onDisplay({ density: density as SeqDensity })}
+            items={DENSITY_ITEMS}
+          />
           <Button
             variant={panel.textOpen ? "secondary" : "outline"}
-            className="w-full"
+            className="mt-1 w-full"
             onClick={() => panel.onText(!panel.textOpen)}
           >
             <Icon icon={IconCode} data-icon="inline-start" />
@@ -227,149 +315,97 @@ export function SequenceSections({
       )}
 
       {participant && (
-        <Section title="Участник" aside={PARTICIPANT_INFO[participant.kind].name}>
-          <ChoiceSelect
-            label="Вид"
-            showLabel
-            items={PARTICIPANT_KINDS.map((kind) => ({
-              value: kind,
-              label: PARTICIPANT_INFO[kind].name,
-            }))}
-            value={participant.kind}
-            disabled={disabled || !!participant.ref}
-            onChange={(kind) => panel.onParticipant(participant.id, { kind })}
-          />
-          <TextField
-            key={`${participant.id}-name`}
-            label="Имя"
-            value={participant.name}
-            disabled={disabled || !!participant.ref}
-            onCommit={(name) => panel.onParticipant(participant.id, { name })}
-          />
-          <TextField
-            key={`${participant.id}-caption`}
-            label="Подпись"
-            value={participant.caption ?? ""}
-            placeholder={PARTICIPANT_INFO[participant.kind].name.toLowerCase()}
-            mono
-            disabled={disabled}
-            onCommit={(caption) => panel.onParticipant(participant.id, { caption })}
-          />
-          <div className="flex items-center gap-2">
-            <span className="w-18 shrink-0 text-muted-foreground text-xs">Цвет</span>
-            <div className="flex flex-1 gap-1">
-              {SEQ_TONES.map((tone) => (
-                <button
-                  key={tone}
-                  type="button"
-                  aria-label={tone}
-                  aria-pressed={participant.tone === tone}
-                  disabled={disabled}
-                  onClick={() => panel.onParticipant(participant.id, { tone })}
-                  className="size-6 rounded-full border-2 outline-none aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
-                  style={{
-                    background: SEQ_TONE_INFO[tone].fill,
-                    borderColor: SEQ_TONE_INFO[tone].border,
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-          <ChoiceSelect
-            label="Связь с блоком"
-            showLabel
-            items={[
-              { value: "none", label: "Нет — свой участник" },
-              ...panel.blocks.map((b) => ({ value: b.id, label: b.name })),
-            ]}
-            value={participant.ref ?? "none"}
-            disabled={disabled}
-            onChange={(ref) =>
-              panel.onParticipant(participant.id, { ref: ref === "none" ? null : ref })
-            }
-          />
-          {participant.ref && (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => participant.ref && panel.onShowBlock(participant.ref)}
-            >
-              Показать на схеме
-            </Button>
-          )}
-          {moves(participant.id, false)}
-        </Section>
+        <ParticipantSections
+          panel={panel}
+          participant={participant}
+          link={linkOf(participant.id)?.block ?? null}
+          disabled={disabled}
+          moves={moves(participant.id, false)}
+        />
       )}
 
       {item?.type === "message" && (
-        <Section title="Сообщение" aside={MESSAGE_INFO[item.kind].name}>
-          <TextField
-            key={`${item.id}-text`}
-            label="Текст"
-            value={item.text}
-            mono
-            disabled={disabled}
-            onCommit={(text) => panel.onItem(item.id, { text })}
-          />
-          <FieldLabel>Тип</FieldLabel>
-          <Segmented
-            label="Тип сообщения"
-            value={[item.kind]}
-            disabled={disabled}
-            onChange={([kind]) => kind && panel.onItem(item.id, { kind: kind as MessageKind })}
-            items={MESSAGE_KINDS.map((kind) => ({
-              value: kind,
-              label: `${MESSAGE_INFO[kind].name} — ${MESSAGE_INFO[kind].hint}`,
-              content: <span className="text-xs">{MESSAGE_INFO[kind].name}</span>,
-            }))}
-          />
-          <ChoiceSelect
-            label="От"
-            showLabel
-            items={choices}
-            value={item.from}
-            disabled={disabled}
-            onChange={(from) => panel.onItem(item.id, { from })}
-          />
-          <ChoiceSelect
-            label="Кому"
-            showLabel
-            items={choices}
-            value={item.to}
-            disabled={disabled}
-            onChange={(to) => panel.onItem(item.id, { to })}
-          />
-          <span className="text-muted-foreground text-xs">Обернуть в…</span>
-          <div className="grid grid-cols-4 gap-1">
-            {FRAGMENT_OPS.map((op) => (
-              <Button
-                key={op}
-                variant="outline"
-                className="px-0 font-mono text-xs"
+        <>
+          <Section title="Сообщение">
+            <FieldLabel>Тип</FieldLabel>
+            <Segmented
+              label="Тип сообщения"
+              value={[item.kind]}
+              disabled={disabled}
+              onChange={([kind]) => kind && panel.onItem(item.id, { kind: kind as MessageKind })}
+              items={MESSAGE_ITEMS}
+            />
+            <TextField
+              key={`${item.id}-text`}
+              label="Подпись"
+              value={item.text}
+              mono
+              disabled={disabled}
+              onCommit={(text) => panel.onItem(item.id, { text })}
+            />
+            {moves(item.id)}
+          </Section>
+          <Section title="Участники">
+            <Row label="От">
+              <ChoiceSelect
+                label="От"
+                items={choices}
+                value={item.from}
                 disabled={disabled}
-                onClick={() => panel.onWrap(op)}
-              >
-                {op}
-              </Button>
-            ))}
-          </div>
-          {moves(item.id)}
-        </Section>
+                onChange={(from) => panel.onItem(item.id, { from })}
+              />
+            </Row>
+            <Row label="Кому">
+              <ChoiceSelect
+                label="Кому"
+                items={choices}
+                value={item.to}
+                disabled={disabled}
+                onChange={(to) => panel.onItem(item.id, { to })}
+              />
+            </Row>
+            {[...new Set([item.from, item.to])].map((id) => {
+              const link = linkOf(id);
+              return link?.block ? (
+                <BlockInfo
+                  key={id}
+                  name={link.name}
+                  block={link.block}
+                  onShow={() => link.block && panel.onShowBlock(link.block.id)}
+                />
+              ) : null;
+            })}
+          </Section>
+          <Section title="Фрагмент">
+            <FieldLabel>Обернуть в фрагмент</FieldLabel>
+            <div className="grid grid-cols-2 gap-1">
+              {FRAGMENT_OPS.map((op) => (
+                <FragmentButton
+                  key={op}
+                  op={op}
+                  disabled={disabled}
+                  onClick={() => panel.onWrap(op)}
+                />
+              ))}
+            </div>
+          </Section>
+        </>
       )}
 
       {item?.type === "start" && (
-        <Section title="Фрагмент" aside={FRAGMENT_INFO[item.op].name}>
-          <Segmented
-            label="Оператор"
-            value={[item.op]}
-            disabled={disabled}
-            onChange={([op]) => op && panel.onItem(item.id, { op: op as FragmentOp })}
-            items={FRAGMENT_OPS.map((op) => ({
-              value: op,
-              label: FRAGMENT_INFO[op].name,
-              content: <span className="font-mono text-xs">{op}</span>,
-            }))}
-          />
+        <Section title="Фрагмент">
+          <Row label="Вид">
+            <ChoiceSelect
+              label="Вид фрагмента"
+              items={FRAGMENT_OPS.map((op) => ({
+                value: op,
+                label: `${FRAGMENT_INFO[op].name} · ${op}`,
+              }))}
+              value={item.op}
+              disabled={disabled}
+              onChange={(op) => panel.onItem(item.id, { op })}
+            />
+          </Row>
           <TextField
             key={`${item.id}-cond`}
             label="Условие"
@@ -385,37 +421,10 @@ export function SequenceSections({
               disabled={disabled}
               onClick={panel.onAddElse}
             >
-              + {FRAGMENT_INFO[item.op].split === "и" ? "Ещё ветка «и»" : "Иначе"}
+              {FRAGMENT_INFO[item.op].split === "и" ? "+ Ещё ветка «и»" : "+ Иначе"}
             </Button>
           )}
-          <div className="flex gap-1">
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Выше"
-              disabled={disabled}
-              onClick={() => panel.onMove(item.id, -1)}
-            >
-              <Icon icon={IconArrowUp} />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Ниже"
-              disabled={disabled}
-              onClick={() => panel.onMove(item.id, 1)}
-            >
-              <Icon icon={IconArrowDown} />
-            </Button>
-            <Button
-              variant="outline"
-              className="flex-1"
-              disabled={disabled}
-              onClick={() => panel.onRemove(item.id)}
-            >
-              Снять фрагмент
-            </Button>
-          </div>
+          {moves(item.id, true, "Снять фрагмент")}
         </Section>
       )}
 
@@ -450,14 +459,15 @@ export function SequenceSections({
             disabled={disabled}
             onCommit={(text) => panel.onItem(item.id, { text })}
           />
-          <ChoiceSelect
-            label="Над участником"
-            showLabel
-            items={choices}
-            value={item.over}
-            disabled={disabled}
-            onChange={(over) => panel.onItem(item.id, { over })}
-          />
+          <Row label="Участник">
+            <ChoiceSelect
+              label="Над участником"
+              items={choices}
+              value={item.over}
+              disabled={disabled}
+              onChange={(over) => panel.onItem(item.id, { over })}
+            />
+          </Row>
           {moves(item.id)}
         </Section>
       )}
@@ -475,5 +485,182 @@ export function SequenceSections({
         </Section>
       )}
     </>
+  );
+}
+
+// A picked participant: its kind, name, caption and colour, then the block
+// it stands for (or a choice of one).
+function ParticipantSections({
+  panel,
+  participant,
+  link,
+  disabled,
+  moves,
+}: {
+  panel: SequencePanelProps;
+  participant: Participant;
+  link: SequencePanelProps["links"][number]["block"];
+  disabled: boolean;
+  moves: ReactNode;
+}) {
+  const caption = PARTICIPANT_INFO[participant.kind].caption;
+  return (
+    <>
+      <Section title="Участник">
+        <Row label="Вид">
+          <ChoiceSelect
+            label="Вид участника"
+            items={PARTICIPANT_KINDS.map((kind) => ({
+              value: kind,
+              label: PARTICIPANT_INFO[kind].name,
+            }))}
+            value={participant.kind}
+            disabled={disabled}
+            renderIcon={(kind) => (
+              <ParticipantFigure kind={kind} tone={participant.tone} width={18} height={14} />
+            )}
+            onChange={(kind) => panel.onParticipant(participant.id, { kind })}
+          />
+        </Row>
+        <TextField
+          key={`${participant.id}-name`}
+          label="Имя"
+          value={participant.name}
+          disabled={disabled || (link?.formatted ?? false)}
+          onCommit={(name) => name.trim() && panel.onParticipant(participant.id, { name })}
+        />
+        {link?.formatted && (
+          <span className="truncate text-[11px] text-muted-foreground">
+            Имя из блока с форматированием — правится на схеме
+          </span>
+        )}
+        <TextField
+          key={`${participant.id}-caption`}
+          label="Подпись"
+          value={participant.caption ?? ""}
+          placeholder={caption || "без подписи"}
+          mono
+          disabled={disabled}
+          onCommit={(value) => panel.onParticipant(participant.id, { caption: value })}
+        />
+        <Row label="Цвет">
+          <div className="flex gap-1">
+            {SEQ_TONES.map((tone) => (
+              <button
+                key={tone}
+                type="button"
+                title={TONE_NAMES[tone]}
+                aria-label={TONE_NAMES[tone]}
+                aria-pressed={participant.tone === tone}
+                disabled={disabled}
+                onClick={() => panel.onParticipant(participant.id, { tone })}
+                className="size-6 flex-none rounded-full border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
+                style={{
+                  background: SEQ_TONE_INFO[tone].fill,
+                  borderColor: SEQ_TONE_INFO[tone].border,
+                }}
+              />
+            ))}
+          </div>
+        </Row>
+        {moves}
+      </Section>
+      <Section title="Связь с блоком">
+        {link ? (
+          <>
+            <BlockInfo name={participant.name} block={link} />
+            <Button variant="outline" className="w-full" onClick={() => panel.onShowBlock(link.id)}>
+              Показать на схеме
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full"
+              disabled={disabled}
+              onClick={() => panel.onParticipant(participant.id, { ref: null })}
+            >
+              Отвязать от блока
+            </Button>
+          </>
+        ) : (
+          <Row label="Блок">
+            <ChoiceSelect
+              label="Блок со схемы"
+              items={[
+                { value: "none", label: "Не связан" },
+                ...panel.blocks.map((block) => ({ value: block.id, label: block.name })),
+              ]}
+              value={"none" as string}
+              disabled={disabled || panel.blocks.length === 0}
+              onChange={(ref) => ref !== "none" && panel.onParticipant(participant.id, { ref })}
+            />
+          </Row>
+        )}
+      </Section>
+    </>
+  );
+}
+
+// «Postgres» — блок / База данных · со схемы «Принципиальная схема».
+function BlockInfo({
+  name,
+  block,
+  onShow,
+}: {
+  name: string;
+  block: NonNullable<SequencePanelProps["links"][number]["block"]>;
+  onShow?(): void;
+}) {
+  const where = block.here
+    ? "с этого фрейма"
+    : block.sheet
+      ? `со схемы «${block.sheet}»`
+      : "на странице";
+  const words = (
+    <>
+      <span className="w-full truncate text-[12.5px]" title={name}>
+        «{name}» — блок
+      </span>
+      <span
+        className="w-full truncate text-[11px] text-muted-foreground"
+        title={`${block.form} · ${where}`}
+      >
+        {[block.form, where].filter(Boolean).join(" · ")}
+      </span>
+    </>
+  );
+  const box = "-mx-1 flex min-w-0 flex-col items-start rounded-md bg-muted/60 px-2 py-1 text-left";
+  return onShow ? (
+    <button
+      type="button"
+      onClick={onShow}
+      className={`${box} outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50`}
+    >
+      {words}
+    </button>
+  ) : (
+    <div className={box}>{words}</div>
+  );
+}
+
+// A fragment by its name («Ветвление»; its keyword in the tooltip).
+function FragmentButton({
+  op,
+  disabled,
+  onClick,
+}: {
+  op: FragmentOp;
+  disabled: boolean;
+  onClick(): void;
+}) {
+  return (
+    <Button
+      variant="outline"
+      className="min-w-0 px-2 text-xs"
+      title={`${FRAGMENT_INFO[op].name} · ${op}`}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {FRAGMENT_INFO[op].name}
+    </Button>
   );
 }

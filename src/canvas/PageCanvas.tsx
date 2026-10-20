@@ -58,6 +58,7 @@ import { loadIconStyle } from "./icon-style";
 import { MindEditInput } from "./MindEditInput";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
+import { SequenceOverlay } from "./SequenceOverlay";
 import { SequenceText } from "./SequenceText";
 import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
@@ -645,6 +646,15 @@ export function PageCanvas({
             onDone={(text, then) => editorRef.current?.finishMindEdit(text, then)}
           />
         )}
+        {state.seqEdit && state.diagram?.kind === "sequence" && editorRef.current && !locked && (
+          <SequenceOverlay
+            editor={editorRef.current}
+            edit={state.seqEdit}
+            sequence={state.selection?.sequence ?? null}
+            textOpen={sequenceText}
+            onOpenText={() => setSequenceText(true)}
+          />
+        )}
         {state.deleteUsed && (
           <DeleteUsedDialog
             ask={state.deleteUsed}
@@ -958,6 +968,7 @@ export function PageCanvas({
                   onMove: (id, by) => editorRef.current?.moveSeq(id, by),
                   onRemove: (id) => editorRef.current?.removeSeq(id),
                   onNumbered: (numbered) => editorRef.current?.setSeqNumbered(numbered),
+                  onDisplay: (patch) => editorRef.current?.setSeqDisplay(patch),
                   onShowBlock: (id) => {
                     editorRef.current?.selectIds([id]);
                     editorRef.current?.reveal([id]);
@@ -1159,7 +1170,10 @@ function diagramHeading(selection: Selection): { title: string; caption: string 
   if (!diagram.editing) {
     return { title: "Диаграмма", caption: diagram.frame ? `${kind} · ${diagram.frame}` : kind };
   }
-  if (sequence?.participant) return { title: "Участник", caption: sequence.participant.name };
+  if (sequence?.participant) {
+    const name = sequence.participant.name;
+    return { title: "Участник", caption: diagram.frame ? `${name} · ${diagram.frame}` : name };
+  }
   const item = sequence?.item;
   if (sequence && item) {
     switch (item.type) {

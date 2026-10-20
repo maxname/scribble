@@ -78,6 +78,7 @@ import {
   DIAGRAM_INFO,
   type DiagramKind,
   diagramScale,
+  EDIT_FRAME_PAD,
   EDIT_FRAME_RADIUS,
   EDIT_TAG_HEIGHT,
   editFrame,
@@ -254,6 +255,7 @@ import {
   unhintCanvasText,
 } from "./render";
 import { mindMarksWidth } from "./render-mindmap";
+import type { SequenceSelection } from "./render-sequence";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import { deriveScene } from "./scene";
@@ -269,18 +271,24 @@ import {
 import {
   type FragmentOp,
   insertIndex,
+  insertParticipant,
   itemSpan,
   layoutSequence,
   lifelineAt,
   MAX_PARTICIPANTS,
   type MessageKind,
   moveItem,
+  moveItemTo,
+  moveParticipantTo,
   nextTone,
   type Participant,
   type ParticipantKind,
   parseSequence,
+  participantKindOfShape,
+  participantsFromBlocks,
   removeItem,
   removeParticipant,
+  type SeqDensity,
   type SeqItem,
   type SeqTone,
   type SequenceLayout,
@@ -289,7 +297,24 @@ import {
   wrapItem,
 } from "./sequence";
 import {
+  boundaryY,
+  emptyCardArea,
+  emptyPlace,
+  gapAt,
+  gripPlace,
+  HEAD_NAME,
+  headGaps,
+  headSlot,
+  type MessageDraft,
+  messageLabelAnchor,
+  type SeqEditState,
+  type SeqPlaces,
+  settleDraft,
+  slotX,
+} from "./sequence-edit";
+import {
   aliases,
+  isMermaidSequence,
   parseMermaidSequence,
   plantUmlToMermaid,
   type TextError,
@@ -445,14 +470,32 @@ export interface Selection {
     settings: SequenceSettings;
     item: SeqItem | null;
     participant: Participant | null;
-    blocks: { id: string; name: string }[];
+    // The page's blocks a participant may stand for: the kind it would take
+    // from the block, the block's form and the frame holding it (null: the
+    // page).
+    blocks: {
+      id: string;
+      name: string;
+      kind: ParticipantKind;
+      form: string;
+      frame: string | null;
+    }[];
     // Each participant with the block it stands for (null: its own): the
-    // block's name, the sheet it is on (null: the page) and whether that is
-    // the diagram's sheet.
+    // block's name and form, the sheet it is on (null: the page) and whether
+    // that is the diagram's sheet.
     links: {
       participant: string;
       name: string;
-      block: { id: string; name: string; sheet: string | null; here: boolean } | null;
+      block: {
+        id: string;
+        name: string;
+        form: string;
+        sheet: string | null;
+        here: boolean;
+        // Its words are formatted: the participant's name is not changed
+        // from the diagram.
+        formatted: boolean;
+      } | null;
     }[];
     text: string;
     lines: Record<string, number>;
@@ -528,6 +571,9 @@ export interface EditorState {
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только со схемы» / «везде» / cancel.
   deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
+  // The sequence being edited: what the page shows over it (its places:
+  // `seqPlaces`, read after each frame). Absent or null: none.
+  seqEdit?: SeqEditState | null;
 }
 
 export interface EditorOptions {
@@ -672,6 +718,11 @@ const ADD_PORT_REACH = 5;
 const RUBBER_BAND = -1;
 const PLUS_OFFSET = 15;
 const PLUS_GAP = 64;
+// A sequence being edited: how near (screen px) a press must come to a
+// picked item's ⋮⋮ grip, and the band (screen px) a pulled message's target
+// lifeline is shown with.
+const SEQ_GRIP_REACH = 9;
+const SEQ_TARGET_BAND = 12;
 // The dashed ghost of where dragged blocks started.
 const GHOST_COLOR = 0xa39a94;
 
@@ -681,12 +732,15 @@ const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
 
 // A participant's kind from the block it stands for.
 function participantKindOf(block: StyledNode): ParticipantKind {
-  const kind = block.type === "shape" ? block.kind : undefined;
-  if (kind === "user" || kind === "users") return "actor";
-  if (kind === "database" || kind === "storage" || kind === "cache") return "database";
-  if (kind === "queue") return "queue";
-  if (kind === "cloud" || kind === "internet") return "external";
-  return "service";
+  return participantKindOfShape(block.type === "shape" ? block.kind : undefined);
+}
+
+// A block's form by name («База данных», «Прямоугольник»).
+function blockForm(block: StyledNode): string {
+  if (block.type === "shape") return shapeInfo(block.kind ?? "rect").name;
+  return block.type === "rect" || block.type === "ellipse" || block.type === "triangle"
+    ? shapeInfo(block.type).name
+    : "";
 }
 
 const TOOL_KEYS: Record<string, Tool> = {
@@ -750,6 +804,17 @@ type Interaction =
       from: string;
       start: Point;
       current: Point;
+    }
+  // Dragging a participant of the sequence being edited by its head, or a
+  // picked item by its grip, to another place (`moved`: past a click).
+  | {
+      kind: "seqHead" | "seqItem";
+      pointerId: number;
+      id: string;
+      target: string;
+      start: Point;
+      current: Point;
+      moved: boolean;
     }
   // Pulling a lane's far edge: the lanes after it move with their blocks.
   | {
@@ -2994,9 +3059,20 @@ export class CanvasEditor {
       settings,
       item: settings.items.find((item) => item.id === picked?.item) ?? null,
       participant: settings.participants.find((p) => p.id === picked?.participant) ?? null,
-      blocks: this.nodes.flatMap((other) =>
-        this.plusBlock(other.id) ? [{ id: other.id, name: layerName(other) }] : [],
-      ),
+      blocks: this.nodes.flatMap((other) => {
+        const block = this.plusBlock(other.id);
+        return block
+          ? [
+              {
+                id: block.id,
+                name: layerName(block),
+                kind: participantKindOf(block),
+                form: blockForm(block),
+                frame: this.holderName(block.id),
+              },
+            ]
+          : [];
+      }),
       links: settings.participants.map((participant) => {
         const block = participant.ref ? this.plusBlock(participant.ref) : null;
         const on = block ? sheetOf(block.id) : null;
@@ -3006,8 +3082,10 @@ export class CanvasEditor {
           block: block && {
             id: block.id,
             name: layerName(block),
+            form: blockForm(block),
             sheet: on ? this.frameName(on) : null,
             here: on === sheet,
+            formatted: !this.seqNameBlock(block),
           },
         };
       }),
@@ -3226,7 +3304,7 @@ export class CanvasEditor {
 
   setParticipant(
     id: string,
-    patch: {
+    change: {
       name?: string;
       caption?: string;
       kind?: ParticipantKind;
@@ -3237,6 +3315,24 @@ export class CanvasEditor {
     const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
     if (node?.type !== "sequence" || this.locked) return;
     const settings = node.sequence ?? parseSequence(null);
+    let patch = change;
+    // A participant standing for a block takes its name from it: the block's
+    // words change (their first line; formatted words stay as they are).
+    const linked = settings.participants.find((p) => p.id === id)?.ref;
+    const named = linked ? this.plusBlock(linked) : null;
+    if (patch.name !== undefined && named) {
+      const source = this.seqNameBlock(named);
+      const name = patch.name.trim();
+      if (source && name && name !== layerName(source)) {
+        const lines = source.text.split("\n");
+        lines[0] = name;
+        this.history?.step(`rename:${source.id}`);
+        updateNodeText(this.doc, source.id, lines.join("\n"));
+      }
+      const { name: _name, ...rest } = patch;
+      if (Object.keys(rest).length === 0) return;
+      patch = rest;
+    }
     const participants = settings.participants.map((p) => {
       if (p.id !== id) return p;
       const next: Participant = { ...p };
@@ -3350,6 +3446,685 @@ export class CanvasEditor {
     return lifeline ? { lifeline } : null;
   }
 
+  // --- editing a sequence on the canvas (sequence-edit.ts, the design's 2.1–2.5) ---
+
+  // The gap between heads under the pointer: its «+» shows.
+  private seqGap: { nodeId: string; index: number } | null = null;
+  // The «+» popover: a new participant for the gap before `index`.
+  private seqInsert: { nodeId: string; index: number } | null = null;
+  // A pulled message waiting for its words and type: its arrow at `y` (the
+  // diagram's own units) and the popover by it.
+  private seqDraft: (MessageDraft & { nodeId: string; y: number }) | null = null;
+  // Words typed in place: a message's, or a participant's name (`start`: as
+  // they were).
+  private seqLabel: {
+    nodeId: string;
+    kind: "message" | "participant";
+    id: string;
+    start: string;
+    text: string;
+  } | null = null;
+
+  private editedSequence(): (StyledNode & ShapeNode) | null {
+    const node = this.editedDiagram();
+    return node?.type === "sequence" ? node : null;
+  }
+
+  // A point and a box of a diagram's own layout on screen.
+  private seqScreen(node: StyledNode & ShapeNode, p: Point): Point {
+    return worldToScreen(this.camera, toWorld(node, diagramScale(node), p));
+  }
+
+  private seqScreenBox(node: StyledNode & ShapeNode, box: Box): Box {
+    return this.screenBox(toWorldBox(node, diagramScale(node), box));
+  }
+
+  // What a sequence being edited shows picked, and the head being dragged
+  // (drawn as its dashed place).
+  private seqSelection(node: StyledNode): SequenceSelection | null {
+    if (this.diagramEditing !== node.id) return null;
+    const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq : null;
+    const drag = this.interaction;
+    const moving =
+      drag.kind === "seqHead" && drag.id === node.id && drag.moved ? drag.target : null;
+    if (!picked && !moving) return null;
+    return {
+      ...(picked?.item && { item: picked.item }),
+      ...(picked?.participant && { participant: picked.participant }),
+      ...(moving && { moving }),
+    };
+  }
+
+  private seqEditState(): SeqEditState | null {
+    const node = this.editedSequence();
+    if (!node) return null;
+    const mine = <T extends { nodeId: string }>(value: T | null) =>
+      value?.nodeId === node.id ? value : null;
+    const insert = mine(this.seqInsert);
+    const draft = mine(this.seqDraft);
+    const label = mine(this.seqLabel);
+    const drag = this.interaction;
+    const dragged =
+      drag.kind === "seqHead" && drag.id === node.id && drag.moved
+        ? this.namedSequence(node).participants.find((p) => p.id === drag.target)
+        : undefined;
+    return {
+      empty: (node.sequence?.participants.length ?? 0) === 0,
+      insert: insert && { index: insert.index },
+      draft: draft && { kind: draft.kind, self: draft.from === draft.to },
+      label: label && { kind: label.kind, id: label.id, text: label.start },
+      drag: dragged ? { participant: dragged } : null,
+    };
+  }
+
+  // Where the sequence's overlays go now (screen px); null: none is edited.
+  seqPlaces(): SeqPlaces | null {
+    const node = this.editedSequence();
+    if (!node) return null;
+    const layout = this.seqLayout(node);
+    const size = { width: layout.width, height: layout.height };
+    let empty: SeqPlaces["empty"] = null;
+    if (layout.participants.length === 0) {
+      const place = emptyPlace(node, size);
+      const top = this.seqScreen(node, { x: place.lifeline.x, y: place.lifeline.top });
+      empty = {
+        head: this.seqScreenBox(node, place.head),
+        lifeline: {
+          x: top.x,
+          top: top.y,
+          bottom: this.seqScreen(node, { x: place.lifeline.x, y: place.lifeline.bottom }).y,
+        },
+        card: this.seqScreenBox(node, emptyCardArea(node, size)),
+      };
+    }
+    const open = this.seqInsert?.nodeId === node.id ? this.seqInsert : null;
+    const gap = open ? headGaps(layout).find((g) => g.index === open.index) : undefined;
+    const draft = this.seqDraft?.nodeId === node.id ? this.seqDraft : null;
+    const arrow = draft ? this.seqDraftArrow(layout, draft) : null;
+    let label: SeqPlaces["label"] = null;
+    const typing = this.seqLabel?.nodeId === node.id ? this.seqLabel : null;
+    if (typing?.kind === "message") {
+      const laid = layout.messages.find((message) => message.item.id === typing.id);
+      if (laid) {
+        const anchor = messageLabelAnchor(laid);
+        const at = this.seqScreen(node, anchor);
+        label = { x: at.x, y: at.y, align: anchor.align };
+      }
+    } else if (typing?.kind === "participant") {
+      const head = layout.participants.find((laid) => laid.participant.id === typing.id);
+      if (head) {
+        // The name's middle (its top is HEAD_NAME.top below the head's).
+        const at = this.seqScreen(node, {
+          x: head.x,
+          y: head.head.y + HEAD_NAME.top + HEAD_NAME.size * 0.65,
+        });
+        label = { x: at.x, y: at.y, align: "center" };
+      }
+    }
+    let drag: Box | null = null;
+    const dragging = this.interaction;
+    if (dragging.kind === "seqHead" && dragging.id === node.id && dragging.moved) {
+      const head = layout.participants.find((laid) => laid.participant.id === dragging.target);
+      if (head) {
+        const from = this.diagramLocal(node, dragging.start);
+        const to = this.diagramLocal(node, dragging.current);
+        drag = this.seqScreenBox(node, {
+          ...head.head,
+          x: head.head.x + to.x - from.x,
+          y: head.head.y + to.y - from.y,
+        });
+      }
+    }
+    return {
+      box: this.screenBox(nodeBounds(node)),
+      empty,
+      insert: gap ? this.seqScreen(node, { x: gap.x, y: (gap.top + gap.bottom) / 2 }) : null,
+      draft: arrow && draft ? this.seqScreen(node, { x: arrow.middle, y: draft.y }) : null,
+      label,
+      drag,
+    };
+  }
+
+  // A pulled message's arrow: from its sender's lifeline to its receiver's
+  // (a loop on one), and its middle.
+  private seqDraftArrow(
+    layout: SequenceLayout,
+    draft: MessageDraft,
+  ): { x1: number; x2: number; middle: number } | null {
+    const from = layout.participants.find((laid) => laid.participant.id === draft.from);
+    const to = layout.participants.find((laid) => laid.participant.id === draft.to);
+    if (!from || !to) return null;
+    return {
+      x1: from.x,
+      x2: to.x,
+      middle: from === to ? from.x + 18 : (from.x + to.x) / 2,
+    };
+  }
+
+  // Where a pull from a lifeline ends: the lifeline near the pointer, else
+  // the one it started on (a call to itself) once it moved; null: a click.
+  private seqPullTarget(
+    node: StyledNode & ShapeNode,
+    layout: SequenceLayout,
+    pull: { from: string; start: Point; current: Point },
+  ): string | null {
+    const moved = Math.hypot(pull.current.x - pull.start.x, pull.current.y - pull.start.y);
+    return (
+      lifelineAt(layout, this.diagramLocal(node, pull.current), 60) ??
+      (moved < 8 ? null : pull.from)
+    );
+  }
+
+  // A press in the sequence being edited, before what is under it is picked:
+  // what waits — a pulled message (it keeps its words), the «+» popover — is
+  // settled first and takes the press; then a gap's «+» opens its popover,
+  // the picked item's grip and a head start a drag. True when taken.
+  private seqPress(
+    node: StyledNode & ShapeNode,
+    world: Point,
+    screen: Point,
+    pointerId: number,
+    hit: ReturnType<CanvasEditor["seqAt"]>,
+  ): boolean {
+    const release = () => {
+      if (this.app.canvas.hasPointerCapture(pointerId)) {
+        this.app.canvas.releasePointerCapture(pointerId);
+      }
+      this.render();
+      this.emit();
+    };
+    if (this.seqDraft) {
+      this.commitSeqDraft();
+      release();
+      return true;
+    }
+    if (this.seqInsert) {
+      this.seqInsert = null;
+      release();
+      return true;
+    }
+    if (node.type !== "sequence" || this.agentLocked(node.id)) return false;
+    const layout = this.seqLayout(node);
+    const gap = gapAt(layout, this.diagramLocal(node, world));
+    if (gap) {
+      this.seqInsert = { nodeId: node.id, index: gap.index };
+      this.selectedSeq = null;
+      release();
+      return true;
+    }
+    const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq.item : undefined;
+    const grip = picked ? gripPlace(layout, picked) : null;
+    if (picked && grip) {
+      const at = this.seqScreen(node, grip);
+      if (Math.hypot(at.x - screen.x, at.y - screen.y) <= SEQ_GRIP_REACH) {
+        this.interaction = {
+          kind: "seqItem",
+          pointerId,
+          id: node.id,
+          target: picked,
+          start: world,
+          current: world,
+          moved: false,
+        };
+        this.render();
+        this.emit();
+        return true;
+      }
+    }
+    if (hit && "pick" in hit && hit.pick.participant) {
+      this.selectedSeq = { nodeId: node.id, participant: hit.pick.participant };
+      this.interaction = {
+        kind: "seqHead",
+        pointerId,
+        id: node.id,
+        target: hit.pick.participant,
+        start: world,
+        current: world,
+        moved: false,
+      };
+      this.render();
+      this.emit();
+      return true;
+    }
+    return false;
+  }
+
+  // A head or an item dropped where it was dragged: the participant moves
+  // with its lifeline and messages (their order kept), the item (a fragment
+  // whole) to the row there. One undo step.
+  private dropSeq(drag: Extract<Interaction, { kind: "seqHead" | "seqItem" }>): void {
+    const node = this.nodes.find((other) => other.id === drag.id);
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const layout = this.seqLayout(node);
+    const at = this.diagramLocal(node, drag.current);
+    if (drag.kind === "seqHead") {
+      const participants = moveParticipantTo(
+        settings.participants,
+        drag.target,
+        headSlot(layout, at.x),
+      );
+      if (participants) this.writeSequence(node, { ...settings, participants });
+    } else {
+      const items = moveItemTo(settings.items, drag.target, insertIndex(layout, at.y));
+      if (items) this.writeSequence(node, { ...settings, items });
+    }
+  }
+
+  // The «+» of the gap under the pointer (hovered heads' gaps).
+  private updateSeqGap(screen: Point): void {
+    const node = this.editedSequence();
+    let next: { nodeId: string; index: number } | null = null;
+    if (node && !this.locked && this.tool === "select" && !this.agentLocked(node.id)) {
+      const local = this.diagramLocal(node, screenToWorld(this.camera, screen));
+      const gap = gapAt(this.seqLayout(node), local);
+      if (gap) next = { nodeId: node.id, index: gap.index };
+    }
+    if (next?.nodeId !== this.seqGap?.nodeId || next?.index !== this.seqGap?.index) {
+      this.seqGap = next;
+      this.render();
+    }
+  }
+
+  // The pointer over a sequence being edited: a gap's «+», a grip or a head
+  // to drag, a lifeline to pull a message from.
+  private seqCursor(screen: Point): string | null {
+    const node = this.editedSequence();
+    if (!node || this.agentLocked(node.id)) return null;
+    const world = screenToWorld(this.camera, screen);
+    const layout = this.seqLayout(node);
+    if (gapAt(layout, this.diagramLocal(node, world))) return "pointer";
+    const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq.item : undefined;
+    const grip = picked ? gripPlace(layout, picked) : null;
+    if (grip) {
+      const at = this.seqScreen(node, grip);
+      if (Math.hypot(at.x - screen.x, at.y - screen.y) <= SEQ_GRIP_REACH) return "grab";
+    }
+    const hit = this.seqAt(world, node);
+    if (hit && "lifeline" in hit) return "crosshair";
+    if (hit && "pick" in hit && hit.pick.participant) return "grab";
+    return null;
+  }
+
+  // The sequence's affordances over the canvas (screen px): the band of the
+  // lifeline a pull would end on and the arrow to the pointer, a pulled
+  // message waiting for its words, a gap's «+», the picked item's grip, and
+  // while something is dragged the place it would go.
+  private renderSeqEdit(): void {
+    const node = this.editedSequence();
+    if (!node || this.locked) return;
+    const layout = this.seqLayout(node);
+    const at = (p: Point) => this.seqScreen(node, p);
+    const ring = this.ring;
+    const interaction = this.interaction;
+    const arrow = (a: Point, b: Point, dashed = false) => {
+      if (dashed) {
+        const length = Math.abs(b.x - a.x);
+        const dir = Math.sign(b.x - a.x) || 1;
+        for (let t = 0; t < length; t += 9) {
+          this.overlay.moveTo(a.x + dir * t, a.y).lineTo(a.x + dir * Math.min(length, t + 5), a.y);
+        }
+        this.overlay.stroke({ width: 1.5, color: ring });
+      } else {
+        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1.5, color: ring });
+      }
+      const dir = Math.sign(b.x - a.x) || 1;
+      this.overlay.poly([b.x, b.y, b.x - 9 * dir, b.y - 4.5, b.x - 9 * dir, b.y + 4.5]).fill(ring);
+    };
+    const loop = (a: Point, dashed: boolean) => {
+      const z = this.camera.zoom * diagramScale(node);
+      const right = a.x + 36 * z;
+      const bottom = a.y + 18 * z;
+      this.overlay
+        .moveTo(a.x, a.y)
+        .lineTo(right, a.y)
+        .lineTo(right, bottom)
+        .lineTo(a.x + 2, bottom)
+        .stroke({ width: 1.5, color: ring, alpha: dashed ? 0.6 : 1 });
+      this.overlay
+        .poly([a.x + 2, bottom, a.x + 11, bottom - 4.5, a.x + 11, bottom + 4.5])
+        .fill(ring);
+    };
+
+    // Pulling a message: the lifeline it would end on, the arrow so far.
+    if (interaction.kind === "seqMessage" && interaction.id === node.id) {
+      const from = layout.participants.find((laid) => laid.participant.id === interaction.from);
+      const target = this.seqPullTarget(node, layout, interaction);
+      const to = layout.participants.find((laid) => laid.participant.id === target);
+      if (to) {
+        const top = at({ x: to.x, y: layout.lifelineTop });
+        const bottom = at({ x: to.x, y: layout.lifelineBottom });
+        this.overlay
+          .rect(top.x - SEQ_TARGET_BAND / 2, top.y, SEQ_TARGET_BAND, bottom.y - top.y)
+          .fill({ color: ring, alpha: 0.14 });
+      }
+      if (from) {
+        const y = this.diagramLocal(node, interaction.start).y;
+        const a = at({ x: from.x, y });
+        const b = worldToScreen(this.camera, interaction.current);
+        arrow(a, { x: b.x, y: a.y });
+      }
+    }
+
+    // A pulled message waiting for its words: its arrow, as it will be.
+    const draft = this.seqDraft?.nodeId === node.id ? this.seqDraft : null;
+    const drafted = draft ? this.seqDraftArrow(layout, draft) : null;
+    if (draft && drafted) {
+      const a = at({ x: drafted.x1, y: draft.y });
+      const reply = draft.kind === "reply";
+      if (drafted.x1 === drafted.x2) loop(a, reply);
+      else arrow(a, at({ x: drafted.x2, y: draft.y }), reply);
+    }
+
+    // The «+» of a gap between heads (hovered, or its popover open).
+    const gapIndex =
+      (this.seqInsert?.nodeId === node.id ? this.seqInsert.index : null) ??
+      (this.seqGap?.nodeId === node.id && interaction.kind === "idle" ? this.seqGap.index : null);
+    const gap = gapIndex !== null ? headGaps(layout).find((g) => g.index === gapIndex) : undefined;
+    if (gap) {
+      const top = at({ x: gap.x, y: gap.top });
+      const bottom = at({ x: gap.x, y: gap.bottom });
+      this.overlay
+        .moveTo(top.x, top.y)
+        .lineTo(bottom.x, bottom.y)
+        .stroke({ width: 2, color: ring, cap: "round" });
+      const middle = { x: top.x, y: (top.y + bottom.y) / 2 };
+      this.overlay.circle(middle.x, middle.y, 10).fill(ring);
+      const arm = 4.5;
+      this.overlay
+        .moveTo(middle.x - arm, middle.y)
+        .lineTo(middle.x + arm, middle.y)
+        .moveTo(middle.x, middle.y - arm)
+        .lineTo(middle.x, middle.y + arm)
+        .stroke({ width: 1.6, color: 0xffffff, cap: "round" });
+    }
+
+    // The picked item's grip (2 × 3 dots); while it is dragged, the row it
+    // would go to.
+    const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq.item : undefined;
+    const grip = picked ? gripPlace(layout, picked) : null;
+    const draggingItem = interaction.kind === "seqItem" && interaction.id === node.id;
+    if (grip && (interaction.kind === "idle" || draggingItem)) {
+      const g = at(grip);
+      this.overlay.roundRect(g.x - 5, g.y - 8, 10, 16, 3).fill({ color: 0xffffff, alpha: 0.9 });
+      for (const dx of [-2, 2]) {
+        for (const dy of [-4.5, 0, 4.5]) this.overlay.circle(g.x + dx, g.y + dy, 1.3);
+      }
+      this.overlay.fill(ring);
+    }
+    const first = layout.participants[0];
+    const last = layout.participants.at(-1);
+    if (draggingItem && interaction.moved && first && last) {
+      const settings = node.sequence ?? parseSequence(null);
+      const index = insertIndex(layout, this.diagramLocal(node, interaction.current).y);
+      if (moveItemTo(settings.items, interaction.target, index)) {
+        const y = boundaryY(layout, index);
+        const a = at({ x: first.head.x, y });
+        const b = at({ x: last.head.x + last.head.width, y });
+        this.overlay
+          .moveTo(a.x, a.y)
+          .lineTo(b.x, b.y)
+          .stroke({ width: 2, color: ring, cap: "round" });
+      }
+    }
+    // A head being dragged: the place it would go.
+    if (interaction.kind === "seqHead" && interaction.id === node.id && interaction.moved) {
+      const settings = node.sequence ?? parseSequence(null);
+      const slot = headSlot(layout, this.diagramLocal(node, interaction.current).x);
+      if (moveParticipantTo(settings.participants, interaction.target, slot) && first) {
+        const x = slotX(layout, slot);
+        const a = at({ x, y: first.head.y });
+        const b = at({ x, y: layout.lifelineBottom });
+        this.overlay
+          .moveTo(a.x, a.y)
+          .lineTo(b.x, b.y)
+          .stroke({ width: 2, color: ring, cap: "round" });
+      }
+    }
+  }
+
+  // Enter in the popover by a pulled message: it is written with its words
+  // and type (one undo step) and picked. Without arguments: as typed so far.
+  commitSeqDraft(text?: string, kind?: MessageKind): void {
+    const draft = this.seqDraft;
+    if (!draft) return;
+    this.seqDraft = null;
+    const node = this.nodes.find((other) => other.id === draft.nodeId);
+    if (node?.type === "sequence" && !this.locked) {
+      const settings = node.sequence ?? parseSequence(null);
+      const id = crypto.randomUUID();
+      const next = settleDraft(
+        settings,
+        { ...draft, text: text ?? draft.text, kind: kind ?? draft.kind },
+        "commit",
+        id,
+      );
+      if (next !== settings) {
+        this.writeSequence(node, next);
+        if (this.diagramEditing === node.id) this.selectedSeq = { nodeId: node.id, item: id };
+      }
+    }
+    this.render();
+    this.emit();
+  }
+
+  // Esc there: nothing is written.
+  cancelSeqDraft(): void {
+    if (!this.seqDraft) return;
+    this.seqDraft = null;
+    this.render();
+    this.emit();
+  }
+
+  // What is typed and picked there (kept should the press go elsewhere).
+  typeSeqDraft(text: string, kind: MessageKind): void {
+    if (!this.seqDraft) return;
+    const redraw = kind !== this.seqDraft.kind;
+    this.seqDraft.text = text;
+    this.seqDraft.kind = kind;
+    if (redraw) this.render();
+  }
+
+  // The «+» popover's choice: a participant standing for a block, or a new
+  // one of a kind, put in its gap (those right of it shift) and picked.
+  insertSeqParticipant(choice: { block: string } | { name: string; kind: ParticipantKind }): void {
+    const open = this.seqInsert;
+    this.seqInsert = null;
+    const node = open ? this.nodes.find((other) => other.id === open.nodeId) : undefined;
+    if (!open || node?.type !== "sequence" || this.locked) {
+      this.render();
+      this.emit();
+      return;
+    }
+    const settings = node.sequence ?? parseSequence(null);
+    let participant: Participant | undefined;
+    if (settings.participants.length >= MAX_PARTICIPANTS) {
+      participant = undefined;
+    } else if ("block" in choice) {
+      const block = this.plusBlock(choice.block);
+      participant = block
+        ? participantsFromBlocks([this.seqBlock(block)], settings.participants)[0]
+        : undefined;
+    } else {
+      participant = {
+        id: crypto.randomUUID(),
+        name: choice.name.trim() || `Участник ${settings.participants.length + 1}`,
+        kind: choice.kind,
+        tone: nextTone(settings.participants),
+      };
+    }
+    if (!participant) {
+      this.render();
+      this.emit();
+      return;
+    }
+    this.writeSequence(node, {
+      ...settings,
+      participants: insertParticipant(settings.participants, open.index, participant),
+    });
+    this.pickSeq(node.id, { participant: participant.id });
+  }
+
+  // The popover closed without a choice.
+  closeSeqInsert(): void {
+    if (!this.seqInsert) return;
+    this.seqInsert = null;
+    this.render();
+    this.emit();
+  }
+
+  // A block as a participant may take it.
+  private seqBlock(block: StyledNode & ShapeNode) {
+    return {
+      id: block.id,
+      name: layerName(block),
+      kind: block.type === "shape" ? block.kind : undefined,
+      ...nodeBounds(block),
+    };
+  }
+
+  // «Взять блоки со схемы»: participants standing for these blocks, left to
+  // right, after the others.
+  addSeqBlocks(ids: readonly string[]): void {
+    const node = this.ensureSequence();
+    if (!node) return;
+    const settings = node.sequence ?? parseSequence(null);
+    const blocks = ids.flatMap((id) => {
+      const block = this.plusBlock(id);
+      return block ? [this.seqBlock(block)] : [];
+    });
+    const made = participantsFromBlocks(blocks, settings.participants);
+    if (made.length === 0) return;
+    this.writeSequence(node, { ...settings, participants: [...settings.participants, ...made] });
+    this.tool = "select";
+    this.pickSeq(node.id, null);
+  }
+
+  // Display settings of the selected sequence (the panel, in and out of its
+  // edit mode): activation bars, how replies are drawn, the spacing.
+  setSeqDisplay(patch: {
+    activations?: boolean;
+    replies?: "dashed" | "solid";
+    density?: SeqDensity;
+  }): void {
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (node?.type !== "sequence" || this.locked) return;
+    const settings: SequenceSettings = { ...(node.sequence ?? parseSequence(null)) };
+    if (patch.activations === true) delete settings.activations;
+    if (patch.activations === false) settings.activations = false;
+    if (patch.replies === "dashed") delete settings.replies;
+    if (patch.replies === "solid") settings.replies = "solid";
+    if (patch.density === "normal") delete settings.density;
+    else if (patch.density) settings.density = patch.density;
+    this.writeSequence(node, settings);
+  }
+
+  // A double-click (or Enter, F2) on a message or a head of the sequence
+  // being edited: its words typed in place. A participant standing for a
+  // block takes its name from the block: the block's words change, unless
+  // they are formatted (then it says so and nothing opens).
+  startSeqLabel(kind: "message" | "participant", id: string): void {
+    const node = this.editedSequence();
+    if (!node || this.locked || this.agentLocked(node.id)) return;
+    const named = this.namedSequence(node);
+    let text: string;
+    if (kind === "message") {
+      const item = named.items.find((candidate) => candidate.id === id);
+      if (item?.type !== "message") return;
+      text = item.text;
+    } else {
+      const participant = named.participants.find((p) => p.id === id);
+      if (!participant) return;
+      const block = participant.ref ? this.plusBlock(participant.ref) : null;
+      if (block && !this.seqNameBlock(block)) {
+        this.options.onNotice?.(
+          `Имя «${participant.name}» берётся из блока с форматированным текстом — измените его подпись на схеме`,
+        );
+        return;
+      }
+      text = participant.name;
+    }
+    this.selectedSeq = {
+      nodeId: node.id,
+      ...(kind === "message" ? { item: id } : { participant: id }),
+    };
+    this.seqLabel = { nodeId: node.id, kind, id, start: text, text };
+    this.render();
+    this.emit();
+  }
+
+  typeSeqLabel(text: string): void {
+    if (this.seqLabel) this.seqLabel.text = text;
+  }
+
+  // Enter or a click elsewhere keeps the words (an empty name is not
+  // taken), Esc (null) drops the change.
+  finishSeqLabel(text: string | null): void {
+    const label = this.seqLabel;
+    if (!label) return;
+    this.seqLabel = null;
+    const value = text?.replace(/\s*\n\s*/g, " ").trim();
+    if (value !== undefined && value !== label.start && !this.locked) {
+      if (label.kind === "message") this.setSeqItem(label.id, { text: value });
+      else if (value) this.setParticipant(label.id, { name: value });
+    }
+    this.render();
+    this.emit();
+  }
+
+  // The block whose words a linked participant's name may be changed in:
+  // the block itself, or the one it refers to; null when its words are
+  // formatted.
+  private seqNameBlock(block: StyledNode & ShapeNode): (StyledNode & ShapeNode) | null {
+    const source = (block.ref && this.plusBlock(block.ref)) || block;
+    return source.rich ? null : source;
+  }
+
+  // Leaving the mode: a pulled message keeps what was typed, words typed in
+  // place are kept, the popover closes.
+  private settleSeqEdit(): void {
+    if (this.seqDraft) this.commitSeqDraft();
+    if (this.seqLabel) this.finishSeqLabel(this.seqLabel.text);
+    this.seqInsert = null;
+    this.seqGap = null;
+  }
+
+  // Ctrl V of Mermaid's sequenceDiagram while a sequence is edited: it
+  // replaces the scenario (what matches keeps its ids and blocks); text that
+  // does not read says where. True when taken.
+  private pasteIntoSequence(event: ClipboardEvent): boolean {
+    const node = this.editedSequence();
+    if (!node || this.locked || !this.ownsClipboard()) return false;
+    if (event.clipboardData?.getData(CLIPBOARD_TYPE)) return false;
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (!isMermaidSequence(text)) return false;
+    event.preventDefault();
+    const parsed = parseMermaidSequence(text, this.namedSequence(node));
+    const error = parsed.errors[0];
+    if (error) {
+      this.options.onNotice?.(`Не удалось разобрать, строка ${error.line}`);
+      return true;
+    }
+    this.seqDraft = null;
+    this.seqInsert = null;
+    this.writeSequence(node, parsed.settings);
+    this.selectedSeq = null;
+    this.render();
+    this.emit();
+    return true;
+  }
+
+  // The whole diagram in view on entering it, clear of the breadcrumbs and
+  // the toolbar (with its dashed frame and tag).
+  private revealDiagram(node: StyledNode & ShapeNode): void {
+    const pad = (EDIT_FRAME_PAD + EDIT_TAG_HEIGHT) / this.camera.zoom;
+    const box = nodeBounds(node);
+    this.revealBox(
+      { x: box.x - pad, y: box.y - pad, width: box.width + 2 * pad, height: box.height + 2 * pad },
+      { top: 40, bottom: 64 },
+    );
+  }
+
   // --- diagrams as objects, edited in their own mode ---
 
   // The diagram being edited (its items are picked and changed only then);
@@ -3403,6 +4178,11 @@ export class CanvasEditor {
     this.diagramEditing = node.id;
     this.selectedSeq = null;
     this.selectedMind = null;
+    this.seqGap = null;
+    this.seqInsert = null;
+    this.seqDraft = null;
+    this.seqLabel = null;
+    this.revealDiagram(node);
     if (at && node.type === "sequence") {
       const hit = this.seqAt(at, node);
       if (hit && "pick" in hit) this.selectedSeq = { nodeId: node.id, ...hit.pick };
@@ -3423,6 +4203,7 @@ export class CanvasEditor {
     const id = this.diagramEditing;
     if (!id) return;
     if (this.mindEditing) this.finishMindEdit(this.mindEditing.text);
+    this.settleSeqEdit();
     this.cancelInteraction();
     this.diagramEditing = null;
     this.selectedSeq = null;
@@ -3467,6 +4248,10 @@ export class CanvasEditor {
     this.selectedSeq = null;
     this.selectedMind = null;
     if (this.mindEditing?.nodeId === id) this.mindEditing = null;
+    this.seqGap = null;
+    this.seqInsert = null;
+    this.seqDraft = null;
+    this.seqLabel = null;
   }
 
   private diagramState(): EditorState["diagram"] {
@@ -3482,6 +4267,14 @@ export class CanvasEditor {
   private diagramKey(event: KeyboardEvent, letter: string | null): boolean {
     const node = this.editedDiagram();
     if (!node) return false;
+    if (event.key === "Escape" && (this.seqDraft || this.seqInsert)) {
+      // A pulled message is dropped, the «+» popover closes.
+      this.seqDraft = null;
+      this.seqInsert = null;
+      this.render();
+      this.emit();
+      return true;
+    }
     if (event.key === "Escape") {
       if (this.interaction.kind === "draw") {
         this.cancelInteraction();
@@ -3529,6 +4322,14 @@ export class CanvasEditor {
       if (picked?.item || picked?.participant) {
         this.removeSeq((picked.item ?? picked.participant) as string);
       }
+      return true;
+    }
+    // Enter or F2 on a picked message or participant: its words in place.
+    const pickedSeq = node.type === "sequence" ? this.selectedSeq : null;
+    if ((event.key === "Enter" || event.key === "F2") && pickedSeq) {
+      event.preventDefault();
+      if (pickedSeq.participant) this.startSeqLabel("participant", pickedSeq.participant);
+      else if (pickedSeq.item) this.startSeqLabel("message", pickedSeq.item);
       return true;
     }
     if (event.key === "Enter" || event.key === "Tab") {
@@ -3846,7 +4647,7 @@ export class CanvasEditor {
   }
 
   // «Последовательность» / «Карта мыслей»: a new diagram with its starter
-  // content (two participants and a call; a theme and three branches) where
+  // content (an empty sequence; a theme and three branches) where
   // `insertPlace` finds room, selected and brought into view.
   insertDiagram(kind: DiagramKind): void {
     if (!this.ready || this.locked) return;
@@ -5094,6 +5895,7 @@ export class CanvasEditor {
       sheetHover: this.sheetHover,
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
+      seqEdit: this.seqEditState(),
       deleteUsed: this.deleteUsed && {
         names: this.deleteUsed.names,
         referrers: this.deleteUsed.referrers.map((referrer) => ({
@@ -5417,10 +6219,7 @@ export class CanvasEditor {
         ...(node.type === "sequence" && {
           sequence: {
             names: this.seqNames(node),
-            selection:
-              this.selectedSeq?.nodeId === node.id && this.diagramEditing === node.id
-                ? this.selectedSeq
-                : null,
+            selection: this.seqSelection(node),
           },
         }),
         ...(node.type === "lanes" && {
@@ -5546,6 +6345,8 @@ export class CanvasEditor {
   };
 
   private readonly onPaste = (event: ClipboardEvent): void => {
+    // Mermaid while a sequence is edited replaces its scenario.
+    if (this.pasteIntoSequence(event)) return;
     // Pasted image files become icons of the selected shapes.
     const images = [...(event.clipboardData?.files ?? [])].filter((file) =>
       ["image/png", "image/svg+xml"].includes(file.type),
@@ -6601,25 +7402,7 @@ export class CanvasEditor {
         }
       }
     }
-    const pulling = this.interaction;
-    if (pulling.kind === "seqMessage") {
-      const node = this.nodes.find((other) => other.id === pulling.id);
-      const from =
-        node?.type === "sequence"
-          ? this.seqLayout(node).participants.find((p) => p.participant.id === pulling.from)
-          : undefined;
-      if (from && node?.type === "sequence") {
-        // The lifeline's x is in the diagram's own units.
-        const x = toWorld(node, diagramScale(node), { x: from.x, y: 0 }).x;
-        const a = worldToScreen(this.camera, { x, y: pulling.start.y });
-        const b = worldToScreen(this.camera, { x: pulling.current.x, y: pulling.start.y });
-        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1.5, color: this.ring });
-        const dir = Math.sign(b.x - a.x) || 1;
-        this.overlay
-          .poly([b.x, b.y, b.x - 9 * dir, b.y - 4.5, b.x - 9 * dir, b.y + 4.5])
-          .fill(this.ring);
-      }
-    }
+    this.renderSeqEdit();
     this.renderGuides();
     this.renderPlus();
     this.renderAddPort();
@@ -7472,6 +8255,12 @@ export class CanvasEditor {
       return handleCursor(interaction.handle);
     if (interaction.kind === "lane")
       return interaction.original.lanes?.vertical ? "col-resize" : "row-resize";
+    if (interaction.kind === "seqHead" || interaction.kind === "seqItem")
+      return interaction.moved ? "grabbing" : "grab";
+    if (screen && !this.locked && this.diagramEditing && interaction.kind === "idle") {
+      const cursor = this.seqCursor(screen);
+      if (cursor) return cursor;
+    }
     if (!screen || this.locked || this.diagramEditing) return "default";
     const laneEdge = this.laneEdgeAt(screenToWorld(this.camera, screen));
     if (laneEdge) return laneEdge.node.lanes?.vertical ? "col-resize" : "row-resize";
@@ -7520,6 +8309,7 @@ export class CanvasEditor {
     const seq = edited ? this.seqAt(world, edited) : null;
     const mind = edited ? this.mindAt(world, edited) : null;
     if (this.mindEditing) this.finishMindEdit(this.mindEditing.text);
+    if (this.seqLabel) this.finishSeqLabel(this.seqLabel.text);
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -7537,6 +8327,7 @@ export class CanvasEditor {
         this.exitDiagram();
         return;
       }
+      if (this.seqPress(edited, world, screen, event.pointerId, seq)) return;
       if (mind) {
         this.selectedMind = { nodeId: edited.id, item: mind };
         this.interaction = {
@@ -7825,6 +8616,7 @@ export class CanvasEditor {
       case "idle": {
         this.updateCursor(screen);
         this.updatePlus(screen);
+        this.updateSeqGap(screen);
         this.updateAddPort(screen);
         this.updateSheetHover(world);
         const found = this.tool === "line" ? this.connectionAt(screen) : null;
@@ -7932,6 +8724,18 @@ export class CanvasEditor {
         const { axis } = interaction;
         const t = channelFraction(line, shapeMap(this.nodes), axis, snap(world[axis]));
         updateNode(this.doc, line.id, { channels: { ...line.channels, [axis]: t } });
+        return;
+      }
+      case "seqHead":
+      case "seqItem": {
+        interaction.current = world;
+        const far = Math.hypot(world.x - interaction.start.x, world.y - interaction.start.y);
+        if (!interaction.moved && far * this.camera.zoom > 4) {
+          interaction.moved = true;
+          this.updateCursor(screen);
+          this.emit();
+        }
+        this.render();
         return;
       }
       case "seqMessage":
@@ -8094,15 +8898,34 @@ export class CanvasEditor {
       if (node?.type === "sequence") {
         const layout = this.seqLayout(node);
         // In the diagram's own units.
-        const end = this.diagramLocal(node, world);
         const start = this.diagramLocal(node, interaction.start);
-        const moved = Math.hypot(world.x - interaction.start.x, world.y - interaction.start.y);
-        const to = lifelineAt(layout, end, 60) ?? (moved < 8 ? null : interaction.from);
+        const to = this.seqPullTarget(node, layout, { ...interaction, current: world });
         if (to) {
+          // Not written yet: its words and type are asked for by its arrow
+          // (Enter writes it, Esc drops it).
           this.selectedIds = [node.id];
-          this.addSeqMessage(interaction.from, to, insertIndex(layout, start.y));
+          this.seqDraft = {
+            nodeId: node.id,
+            from: interaction.from,
+            to,
+            index: insertIndex(layout, start.y),
+            text: "",
+            kind: "sync",
+            y: start.y,
+          };
         }
       }
+      this.render();
+      this.emit();
+      return;
+    }
+    if (interaction.kind === "seqHead" || interaction.kind === "seqItem") {
+      this.cancelInteraction();
+      if (interaction.moved && event.type === "pointerup") {
+        interaction.current = screenToWorld(this.camera, this.localPoint(event));
+        this.dropSeq(interaction);
+      }
+      this.updateCursor(this.localPoint(event));
       this.render();
       this.emit();
       return;
@@ -8230,8 +9053,17 @@ export class CanvasEditor {
     }
     const screen = this.localPoint(event);
     const world = screenToWorld(this.camera, screen);
-    // Inside the diagram being edited: a map's node is typed in place.
+    // Inside the diagram being edited: a map's node, a message's words or a
+    // participant's name are typed in place.
     const edited = this.editedDiagram();
+    if (edited?.type === "sequence") {
+      const hit = this.seqAt(world, edited);
+      if (hit && "pick" in hit) {
+        if (hit.pick.participant) this.startSeqLabel("participant", hit.pick.participant);
+        else if (hit.pick.item) this.startSeqLabel("message", hit.pick.item);
+      }
+      return;
+    }
     if (edited) {
       const item = this.mindAt(world, edited);
       if (item) {
@@ -8483,34 +9315,11 @@ export class CanvasEditor {
   };
 }
 
-// A new sequence diagram's scenario: two participants and a call between
-// them, answered.
+// A new sequence diagram starts empty: its first participant's place and a
+// card offering participants (new ones, or blocks of the page) show in its
+// edit mode (sequence-edit.ts, SequenceOverlay.tsx).
 function starterSequence(): SequenceSettings {
-  const [client, service] = [crypto.randomUUID(), crypto.randomUUID()];
-  return {
-    participants: [
-      { id: client, name: "Клиент", kind: "actor", tone: "orange" },
-      { id: service, name: "Сервис", kind: "service", tone: "blue" },
-    ],
-    items: [
-      {
-        type: "message",
-        id: crypto.randomUUID(),
-        from: client,
-        to: service,
-        text: "запрос()",
-        kind: "sync",
-      },
-      {
-        type: "message",
-        id: crypto.randomUUID(),
-        from: service,
-        to: client,
-        text: "ответ",
-        kind: "reply",
-      },
-    ],
-  };
+  return { participants: [], items: [] };
 }
 
 // A new mind map's tree: a theme in the centre and three branches.
