@@ -47,11 +47,11 @@ export class CanvasPage {
   }
 
   // Mounted and synced: the status pill is gone once the document is synced,
-  // but so it is before it shows; «Сохранить в PNG» is enabled only when
-  // synced (for viewers too), so that is the signal.
+  // but so it is before it shows; «Экспорт» is enabled only when synced (for
+  // viewers too), so that is the signal.
   async waitReady(): Promise<void> {
     await expect(this.surface).toBeVisible({ timeout: READY_TIMEOUT });
-    await expect(this.page.getByRole("button", { name: "Сохранить в PNG" })).toBeEnabled({
+    await expect(this.toolbar.getByRole("button", { name: "Экспорт", exact: true })).toBeEnabled({
       timeout: READY_TIMEOUT,
     });
   }
@@ -184,12 +184,35 @@ export class CanvasPage {
     await this.drag(from, to);
   }
 
-  // «Ещё инструменты» → «Последовательность», «Карта мыслей» or «Таблица»:
-  // put on the frame holding the selection (else the one under the view's
-  // middle, else the page) where there is room; a diagram is then edited.
+  // The «+ Вставить» palette (open).
+  get palette(): Locator {
+    return this.page.getByRole("dialog", { name: "Вставить" });
+  }
+
+  // Opens the palette by its button (or «Ещё инструменты» → «Вставить…»
+  // where the bar has no room for it); its search field has the focus.
+  async openPalette(): Promise<Locator> {
+    const button = this.toolbar.getByRole("button", { name: "Вставить", exact: true });
+    if (await button.isVisible()) {
+      await button.click();
+    } else {
+      await this.toolbar.getByRole("button", { name: "Ещё инструменты" }).click();
+      await this.page.getByRole("menuitem", { name: "Вставить…" }).click();
+    }
+    await expect(this.palette.getByRole("textbox", { name: "Что вставить" })).toBeFocused();
+    return this.palette;
+  }
+
+  // «+ Вставить» → «Диаграммы» → «Последовательность», «Карта мыслей» or
+  // «Модель данных» (a table, «Таблица»): put on the frame holding the
+  // selection (else the one under the view's middle, else the page) where
+  // there is room; a diagram is then edited.
   async insert(label: "Последовательность" | "Карта мыслей" | "Таблица"): Promise<void> {
-    await this.toolbar.getByRole("button", { name: "Ещё инструменты" }).click();
-    await this.page.getByRole("menuitem", { name: label, exact: true }).click();
+    const palette = await this.openPalette();
+    await palette.getByRole("tab", { name: "Диаграммы" }).click();
+    const name = label === "Таблица" ? "Модель данных" : label;
+    await palette.getByRole("button", { name, exact: true }).click();
+    await expect(palette).toBeHidden();
   }
 
   // The breadcrumbs of the diagram being edited («Оплата заказа ›

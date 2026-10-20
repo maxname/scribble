@@ -1,6 +1,7 @@
 // The editor's layout at the window sizes it is laid out for (tagged @layout:
 // 1440×900, 1024×768 and 768×1024): the canvas toolbar inside the canvas
-// with the rest in «Ещё инструменты», the properties panel leaving the canvas
+// with the rest in «Ещё инструменты» and its «+ Вставить» palette inside the
+// window, the properties panel leaving the canvas
 // its minimum (workspace-layout.ts), the agent inside the canvas, and the
 // header and the project bar within the window; under 768 px a notice.
 
@@ -65,29 +66,49 @@ test.describe("the canvas toolbar", { tag: "@layout" }, () => {
       "Треугольник",
       "Линия",
       "Стикер",
+      "Вставить",
       "Отменить",
       "Повторить",
       "Отдалить",
       "Приблизить",
-      "Сохранить в PNG",
+      "Экспорт",
     ];
     const onBar: string[] = [];
     for (const name of actions) {
       if (await toolbar.getByRole("button", { name, exact: true }).isVisible()) onBar.push(name);
     }
     const inMenu = actions.filter((name) => !onBar.includes(name));
-    // «Ещё инструменты» is always there: it also puts diagrams and tables in.
-    await toolbar.getByRole("button", { name: "Ещё инструменты" }).click();
-    for (const name of inMenu) {
-      await expect(page.getByRole("menuitem", { name }), `«${name}» in the menu`).toBeVisible();
+    // «Ещё инструменты» is there when something did not fit.
+    const more = toolbar.getByRole("button", { name: "Ещё инструменты" });
+    if (inMenu.length === 0) {
+      await expect(more).toHaveCount(0);
+    } else {
+      await more.click();
+      for (const name of inMenu) {
+        await expect(page.getByRole("menuitem", { name }), `«${name}» in the menu`).toBeVisible();
+      }
+      await page.keyboard.press("Escape");
+      // Keys go to the canvas once the menu has closed (it keeps the focus
+      // while it fades out).
+      await expect(page.getByRole("menu")).toHaveCount(0);
     }
-    for (const name of ["Последовательность", "Карта мыслей", "Таблица"]) {
-      await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
+    // Diagrams and tables are put in from the «+ Вставить» palette, which
+    // stays inside the window.
+    const palette = await canvas.openPalette();
+    await palette.getByRole("tab", { name: "Диаграммы" }).click();
+    for (const name of ["Последовательность", "Карта мыслей", "Модель данных"]) {
+      await expect(palette.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    const viewport = page.viewportSize();
+    if (viewport) {
+      expectInside(
+        await boxOf(palette),
+        { x: 0, y: 0, width: viewport.width, height: viewport.height },
+        "the palette",
+      );
     }
     await page.keyboard.press("Escape");
-    // Keys go to the canvas once the menu has closed (it keeps the focus
-    // while it fades out).
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(palette).toBeHidden();
     // A tool picked by its key shows on the bar, whatever the room.
     await canvas.pickTool("s", "Стикер");
     await canvas.pickTool("v", "Выделение");
