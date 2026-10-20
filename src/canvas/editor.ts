@@ -316,7 +316,6 @@ import {
   type Participant,
   type ParticipantKind,
   parseSequence,
-  participantKindOfShape,
   participantsFromBlocks,
   removeItem,
   removeParticipant,
