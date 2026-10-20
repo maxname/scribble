@@ -29,7 +29,7 @@ import {
   stackDepth,
   VERSION_TONE,
 } from "./block-meta";
-import { portChipBox, portLabel, portTagPlace } from "./block-ports";
+import { portChipBox, portLabel, portTagDistance, portTagPlace } from "./block-ports";
 import { type Trunk, trunkWidth } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
@@ -2365,10 +2365,10 @@ export class NodeView {
     for (const end of ["start", "end"] as const) {
       const words = tags[end];
       if (!words) continue;
-      const at = portTagPlace(path, end);
       const text = portText(words, resolution);
       const width = text.width + 8;
       const height = 16;
+      const at = portTagPlace(path, end, portTagDistance(path, end, { width, height }));
       const box = { x: at.x - width / 2, y: at.y - height / 2, width, height };
       patches
         .roundRect(box.x, box.y, width, height, LABEL_PATCH_RADIUS)

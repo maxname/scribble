@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   nearestSide,
+  PORT_TAG_CLEAR,
   PORT_TAG_DISTANCE,
   parsePorts,
   portChipBox,
   portLabel,
   portTag,
+  portTagDistance,
   portTagPlace,
 } from "./block-ports";
 import { resolveConnectors } from "./connectors";
@@ -63,6 +65,22 @@ describe("block ports", () => {
         "start",
       ),
     ).toEqual({ x: 10, y: 0 });
+  });
+
+  it("keeps a wide number's patch off the block", () => {
+    const size = { width: 40, height: 16 };
+    // Down from a bottom port: the patch is 16 tall, 18px out is clear.
+    const down = [
+      { x: 0, y: 0 },
+      { x: 0, y: 100 },
+    ];
+    expect(portTagDistance(down, "start", size)).toBe(PORT_TAG_DISTANCE);
+    // Sideways from a left port: half its 40px plus PORT_TAG_CLEAR.
+    const left = [
+      { x: -100, y: 0 },
+      { x: 0, y: 0 },
+    ];
+    expect(portTagDistance(left, "end", size)).toBe(20 + PORT_TAG_CLEAR);
   });
 
   it("puts a free port's chip outside the block, beyond its dot", () => {

@@ -58,8 +58,25 @@ export function portLabel(port: BlockPort, used: boolean): string {
   return [number, port.protocol].filter(Boolean).join(" ");
 }
 
-// How far out from the block a used port's number sits on its line.
+// How far out from the block a used port's number sits on its line (its
+// middle), and the least room kept between the block and its patch.
 export const PORT_TAG_DISTANCE = 18;
+export const PORT_TAG_CLEAR = 6;
+
+// How far along its line from the port a number of `size` is centred:
+// PORT_TAG_DISTANCE, or further when its patch would reach back over the
+// block (a wide number on a line leaving a side sideways).
+export function portTagDistance(
+  path: readonly Point[],
+  end: "start" | "end",
+  size: { width: number; height: number },
+): number {
+  const [a, b] = end === "start" ? [path[0], path[1]] : [path.at(-1), path.at(-2)];
+  if (!a || !b) return PORT_TAG_DISTANCE;
+  const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const along = (Math.abs(b.x - a.x) * size.width + Math.abs(b.y - a.y) * size.height) / length;
+  return Math.max(PORT_TAG_DISTANCE, along / 2 + PORT_TAG_CLEAR);
+}
 
 // What a line on a port shows by the port: its number, else its protocol —
 // unless that is already the line's label (a line drawn to a port takes it).
