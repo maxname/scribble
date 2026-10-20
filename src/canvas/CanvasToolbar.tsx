@@ -2,27 +2,38 @@ import {
   IconArrowBackUp,
   IconArrowForwardUp,
   IconArrowRight,
-  IconArrowsLeftRight,
   IconBinaryTree2,
   IconBracketsContain,
   IconCircle,
   IconCirclePlus,
   IconDots,
+  IconDownload,
+  IconFileZip,
   IconFrame,
   IconLine,
   IconNote,
   IconNotes,
-  IconPhotoDown,
+  IconPhoto,
+  IconPlus,
   IconPointer,
   IconSquare,
-  IconTableColumn,
   IconTriangle,
   IconUserPlus,
   IconZoomIn,
   IconZoomOut,
   IconZoomReset,
+  type TablerIcon,
 } from "@tabler/icons-react";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cn } from "cn";
+import {
+  type ComponentProps,
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,7 +41,6 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
   DropdownMenuSub,
@@ -48,11 +58,10 @@ import type { DiagramKind } from "./diagram";
 import type { CanvasEditor, EditorState, Tool } from "./editor";
 import { useExportPrefs } from "./export-prefs";
 import type { Box } from "./geometry";
+import { InsertPalette, type InsertPaletteProps } from "./InsertPalette";
 import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
 import { PngExportForm } from "./PngExport";
-import { ShapeGlyph } from "./ShapeGlyph";
-import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
-import { shapeInfo } from "./shapes";
+import type { PaletteTab } from "./palette";
 import {
   fitToolbar,
   reachesCorner,
@@ -81,29 +90,6 @@ const TOOLS: ToolInfo[] = [
   { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle, priority: 61 },
   { tool: "line", label: "Линия", shortcut: "L", icon: IconLine, priority: 65 },
   { tool: "sticker", label: "Стикер", shortcut: "S", icon: IconNote, priority: 60 },
-];
-
-// What «⋯» puts on the page (until the insert palette): a diagram with its
-// starter content or a table, where there is room (editor.ts `insertPlace`).
-const INSERTS: {
-  id: "sequence" | "mindmap" | "table";
-  label: string;
-  icon: typeof IconPointer;
-  run(editor: CanvasEditor): void;
-}[] = [
-  {
-    id: "sequence",
-    label: "Последовательность",
-    icon: IconArrowsLeftRight,
-    run: (e) => e.insertDiagram("sequence"),
-  },
-  {
-    id: "mindmap",
-    label: "Карта мыслей",
-    icon: IconBinaryTree2,
-    run: (e) => e.insertDiagram("mindmap"),
-  },
-  { id: "table", label: "Таблица", icon: IconTableColumn, run: (e) => e.insertTable() },
 ];
 
 // Inside a diagram (its edit mode) its own tools, with their words, instead
@@ -172,7 +158,7 @@ const ZOOM_STEP = 1.25;
 
 // Widths before a control was ever on screen (px): tools are toggles (36),
 // the other icons buttons (32).
-const GUESS: Record<string, number> = { zoom: 48, png: 68 };
+const GUESS: Record<string, number> = { zoom: 48 };
 const guess = (id: string) => GUESS[id] ?? (id.startsWith("tool:") ? 36 : 32);
 
 // The agent's bubble in the canvas' bottom-right corner (right-4, 42 px) and
@@ -181,6 +167,40 @@ const BUBBLE_CORNER = 16 + 42 + 8;
 
 const PRESSED =
   "aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary";
+const OPEN =
+  "aria-expanded:bg-primary/13 aria-expanded:text-primary hover:aria-expanded:bg-primary/13 hover:aria-expanded:text-primary data-active:bg-primary/13 data-active:text-primary hover:data-active:bg-primary/13 hover:data-active:text-primary";
+
+// A toolbar button that opens a menu or a popover: its icon with a small
+// triangle in the bottom-right corner; pressed (the active tool's look)
+// while what it opens is open (`aria-expanded`), or `active` (something it
+// opened by way of its menu is).
+export function MenuButton({
+  icon,
+  active = false,
+  className,
+  ...props
+}: ComponentProps<typeof Button> & { icon: TablerIcon; active?: boolean }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      data-active={active || undefined}
+      className={cn("relative", OPEN, className)}
+      {...props}
+    >
+      <Icon icon={icon} />
+      <svg
+        width="7"
+        height="7"
+        viewBox="0 0 8 8"
+        className="absolute right-0.75 bottom-0.75"
+        aria-hidden
+      >
+        <path d="M7 1v6H1z" fill="currentColor" opacity=".7" />
+      </svg>
+    </Button>
+  );
+}
 
 // The canvas' floating bottom toolbar. It measures the room it has and its
 // controls, and moves what does not fit to «⋯» (toolbar-fit.ts); it tells
@@ -194,39 +214,50 @@ export function CanvasToolbar({
   canExport,
   exportWhat,
   measureExport,
-  libraryOpen,
-  onLibraryOpenChange,
+  insert,
   onSavePng,
+  onExportProject,
   onCorner,
 }: {
   editor(): CanvasEditor | null;
   state: EditorState;
   locked: boolean;
   // A viewer's page: the editing controls (disabled) go to «⋯» first, so
-  // zoom and «PNG» stay.
+  // zoom and «Экспорт» stay.
   viewOnly?: boolean;
-  // PNG export works once the page is synced (viewers too).
+  // «Экспорт» works once the page is synced (viewers too).
   canExport: boolean;
-  // What «PNG» saves («Вся страница», «Фрейм «PROD»»…) and how big it is
-  // drawn (world px; null: nothing).
+  // What «Картинка PNG…» saves («Вся страница», «Фрейм «PROD»»…) and how big
+  // it is drawn (world px; null: nothing).
   exportWhat: string;
   measureExport(): Promise<Box | null>;
-  libraryOpen: boolean;
-  onLibraryOpenChange(open: boolean): void;
+  // «+ Вставить»: the section its palette is open on (null: closed); what
+  // is chosen in it the page puts in.
+  insert: Omit<InsertPaletteProps, "tab"> & {
+    open: PaletteTab | null;
+    onOpenChange(tab: PaletteTab | null): void;
+  };
   // Saves at the remembered scale (export-prefs.ts).
   onSavePng(): void;
+  // «Экспорт» → «Проект целиком…»: the project's export dialog.
+  onExportProject?(): void;
   onCorner?(taken: boolean): void;
 }) {
-  // «PNG»: its scale and size, then «Сохранить».
+  // «Экспорт» → «Картинка PNG…»: its scale and size, then «Сохранить».
   const [exportOpen, setExportOpen] = useState(false);
   const [structureMenu, setStructureMenu] = useState(false);
   const scale = useExportPrefs((prefs) => prefs.scale);
   const setScale = useExportPrefs((prefs) => prefs.setScale);
   const bar = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const paletteSearch = useRef<HTMLInputElement>(null);
+  // The palette's section, kept while it closes.
+  const paletteTab = useRef<PaletteTab>("all");
+  if (insert.open) paletteTab.current = insert.open;
 
   // Inside a diagram: its own tools (with their words), the pointer and the
-  // sticker; else the shapes and «⋯» with the inserts.
+  // sticker; else the tools and «+ Вставить» (not inside a diagram).
   const diagram = state.diagram?.kind ?? null;
   const tools = diagram ? DIAGRAM_TOOLS : TOOLS;
   const actions = diagram ? DIAGRAM_ACTIONS[diagram] : [];
@@ -253,22 +284,14 @@ export function CanvasToolbar({
           : []),
         ...tools.filter((t) => t.tool !== "select").map(toolSlot),
       ]
-    : [
-        ...tools.map(toolSlot),
-        { id: "library", group: "shapes", priority: editing(50) },
-        {
-          id: "last",
-          group: "shapes",
-          priority: state.tool === "shape" && toolValue === "shape" ? NEVER : editing(40),
-        },
-      ];
+    : [...tools.map(toolSlot), { id: "insert", group: "insert", priority: editing(64) }];
   slots.push(
     { id: "undo", group: "history", unit: "history", priority: editing(20) },
     { id: "redo", group: "history", unit: "history", priority: editing(20) },
     { id: "zoom-out", group: "zoom", unit: "zoom", priority: 10 },
     { id: "zoom", group: "zoom", unit: "zoom", priority: 10 },
     { id: "zoom-in", group: "zoom", unit: "zoom", priority: 10 },
-    { id: "png", group: "export", priority: 30 },
+    { id: "export", group: "export", priority: 30 },
   );
 
   // Measured widths of the controls (by slot), and the room (the canvas').
@@ -277,10 +300,7 @@ export function CanvasToolbar({
   const [room, setRoom] = useState<number | null>(null);
   const widthOf = (id: string) => widths.current.get(id) ?? guess(id);
   const available = room === null ? Number.POSITIVE_INFINITY : room - 2 * TOOLBAR_GUTTER;
-  // «⋯» is there anyway on the canvas: it holds the inserts.
-  const inserts = diagram ? [] : INSERTS;
-  const menu = inserts.length > 0;
-  const hidden = fitToolbar(slots, widthOf, available, TOOLBAR_METRICS, menu);
+  const hidden = fitToolbar(slots, widthOf, available, TOOLBAR_METRICS);
   const shown = (id: string) => !hidden.has(id);
 
   // After every render: the widths of the controls on screen (a new one, or
@@ -309,7 +329,7 @@ export function CanvasToolbar({
 
   const corner =
     room !== null &&
-    reachesCorner(room, toolbarWidth(slots, widthOf, hidden, TOOLBAR_METRICS, menu), BUBBLE_CORNER);
+    reachesCorner(room, toolbarWidth(slots, widthOf, hidden, TOOLBAR_METRICS), BUBBLE_CORNER);
   useEffect(() => {
     onCorner?.(corner);
   }, [corner, onCorner]);
@@ -321,7 +341,7 @@ export function CanvasToolbar({
   const separator = (
     <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
   );
-  const groups = ["tools", "shapes", "history", "zoom", "export"].filter((group) =>
+  const groups = ["tools", "insert", "history", "zoom", "export"].filter((group) =>
     slots.some((slot) => slot.group === group && shown(slot.id)),
   );
   const between = (group: string) => (groups.indexOf(group) > 0 ? separator : null);
@@ -374,6 +394,21 @@ export function CanvasToolbar({
     </Tooltip>
   );
 
+  // «Экспорт»: a picture of the page (or the selection) or the whole project.
+  const exportItems = (
+    <DropdownMenuGroup>
+      <DropdownMenuItem disabled={!canExport} onClick={() => setExportOpen(true)}>
+        <Icon icon={IconPhoto} />
+        Картинка PNG…
+        <DropdownMenuShortcut>⇧⌘E</DropdownMenuShortcut>
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={!canExport || !onExportProject} onClick={onExportProject}>
+        <Icon icon={IconFileZip} />
+        Проект целиком…
+      </DropdownMenuItem>
+    </DropdownMenuGroup>
+  );
+
   // «⋯»: what did not fit, in the bar's order and groups.
   const menuGroups = groupsOf(slots.filter((slot) => hidden.has(slot.id)));
   const menuItem = (id: string): ReactNode => {
@@ -419,23 +454,12 @@ export function CanvasToolbar({
       );
     }
     switch (id) {
-      case "library":
+      case "insert":
         return (
-          <DropdownMenuItem key={id} disabled={locked} onClick={() => onLibraryOpenChange(true)}>
-            <Icon icon={IconSquare} />
-            Фигуры…
-            <DropdownMenuShortcut>⇧A</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        );
-      case "last":
-        return (
-          <DropdownMenuItem
-            key={id}
-            disabled={locked}
-            onClick={() => editor()?.setTool("shape", state.shapeKind)}
-          >
-            <ShapeGlyph id={state.shapeKind} width={20} height={14} mono />
-            Последняя: {shapeInfo(state.shapeKind).name}
+          <DropdownMenuItem key={id} disabled={locked} onClick={() => insert.onOpenChange("all")}>
+            <Icon icon={IconPlus} />
+            Вставить…
+            <DropdownMenuShortcut>/</DropdownMenuShortcut>
           </DropdownMenuItem>
         );
       case "undo":
@@ -494,13 +518,15 @@ export function CanvasToolbar({
             Приблизить
           </DropdownMenuItem>
         );
-      case "png":
+      case "export":
         return (
-          <DropdownMenuItem key={id} disabled={!canExport} onClick={() => setExportOpen(true)}>
-            <Icon icon={IconPhotoDown} />
-            Сохранить в PNG…
-            <DropdownMenuShortcut>⇧⌘E</DropdownMenuShortcut>
-          </DropdownMenuItem>
+          <DropdownMenuSub key={id}>
+            <DropdownMenuSubTrigger disabled={!canExport}>
+              <Icon icon={IconDownload} />
+              Экспорт
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>{exportItems}</DropdownMenuSubContent>
+          </DropdownMenuSub>
         );
       default:
         return null;
@@ -621,37 +647,60 @@ export function CanvasToolbar({
             </Tooltip>
           ))}
 
-      {between("shapes")}
-      {/* Opened by ⇧A too: by «⋯» while the button is in its menu. Not
-          inside a diagram. */}
+      {/* Opened by «/» and ⇧A too: by «⋯» while the button is in its menu.
+          Not inside a diagram. */}
       {!diagram && (
-        <div
-          data-toolbar-slot={shown("library") ? "library" : undefined}
-          className="flex empty:hidden"
+        <Popover
+          open={insert.open !== null}
+          onOpenChange={(open) => insert.onOpenChange(open ? "all" : null)}
         >
-          <ShapeLibraryButton
-            open={libraryOpen}
-            onOpenChange={onLibraryOpenChange}
-            active={state.tool === "shape"}
-            disabled={locked}
-            anchor={shown("library") ? undefined : more}
-            onPick={(id) =>
-              id === "rect" || id === "ellipse" || id === "triangle"
-                ? editor()?.setTool(id)
-                : editor()?.setTool("shape", id)
-            }
-          />
-        </div>
-      )}
-      {!diagram && shown("last") && (
-        <div data-toolbar-slot="last" className="flex">
-          <LastShapeButton
-            kind={state.shapeKind}
-            active={state.tool === "shape"}
-            disabled={locked}
-            onClick={() => editor()?.setTool("shape", state.shapeKind)}
-          />
-        </div>
+          {shown("insert") && (
+            <>
+              {between("insert")}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <PopoverTrigger
+                      render={
+                        <MenuButton
+                          icon={IconPlus}
+                          aria-label="Вставить"
+                          data-toolbar-slot="insert"
+                          disabled={locked}
+                        />
+                      }
+                    />
+                  }
+                />
+                <TooltipContent side="top">
+                  Вставить <Kbd>/</Kbd>
+                </TooltipContent>
+              </Tooltip>
+            </>
+          )}
+          <PopoverContent
+            anchor={shown("insert") ? undefined : more}
+            side="top"
+            sideOffset={10}
+            aria-label="Вставить"
+            initialFocus={paletteSearch}
+            // What is put in may be typed into straight away (its label):
+            // the focus is not taken back to the button.
+            finalFocus={false}
+            className="w-150 max-w-[calc(100vw-16px)] gap-0 rounded-[14px] p-3"
+          >
+            {/* Mounted while the popover is (its search starts empty each
+                time); the section it was on stays while it closes. */}
+            <InsertPalette
+              searchRef={paletteSearch}
+              projectId={insert.projectId}
+              tab={insert.open ?? paletteTab.current}
+              agent={insert.agent}
+              recent={insert.recent}
+              onChoose={insert.onChoose}
+            />
+          </PopoverContent>
+        </Popover>
       )}
 
       {shown("undo") && (
@@ -719,37 +768,46 @@ export function CanvasToolbar({
         </>
       )}
 
-      {shown("png") && between("export")}
-      {/* By «⋯» while the button is in its menu. */}
-      <Popover open={exportOpen} onOpenChange={setExportOpen}>
-        {shown("png") && (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <PopoverTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      aria-label="Сохранить в PNG"
-                      data-toolbar-slot="png"
-                      className="pr-2.5 pl-2 text-[13px] font-normal aria-expanded:bg-muted"
-                      disabled={!canExport}
-                    />
-                  }
-                />
-              }
+      {shown("export") && (
+        <>
+          {between("export")}
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <DropdownMenuTrigger
+                    render={
+                      <MenuButton
+                        ref={exportButton}
+                        icon={IconDownload}
+                        aria-label="Экспорт"
+                        active={exportOpen}
+                        data-toolbar-slot="export"
+                        disabled={!canExport}
+                      />
+                    }
+                  />
+                }
+              />
+              <TooltipContent side="top">Экспорт · PNG, файл проекта</TooltipContent>
+            </Tooltip>
+            {/* Its items open a popover or a dialog that takes the focus. */}
+            <DropdownMenuContent
+              side="top"
+              align="end"
+              sideOffset={10}
+              finalFocus={false}
+              className="min-w-52"
             >
-              <Icon icon={IconPhotoDown} data-icon="inline-start" />
-              PNG
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {state.selection ? "Сохранить выделенное в PNG" : "Сохранить страницу в PNG"}{" "}
-              <Kbd>⇧⌘E</Kbd>
-            </TooltipContent>
-          </Tooltip>
-        )}
+              {exportItems}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      )}
+      {/* «Картинка PNG…»: by «Экспорт», or by «⋯» while that is in its menu. */}
+      <Popover open={exportOpen} onOpenChange={setExportOpen}>
         <PopoverContent
-          anchor={shown("png") ? undefined : more}
+          anchor={shown("export") ? exportButton : more}
           side="top"
           align="end"
           sideOffset={10}
@@ -768,7 +826,7 @@ export function CanvasToolbar({
         </PopoverContent>
       </Popover>
 
-      {(menu || hidden.size > 0) && (
+      {hidden.size > 0 && (
         <>
           {groups.length > 0 && separator}
           <DropdownMenu>
@@ -786,21 +844,18 @@ export function CanvasToolbar({
               </TooltipTrigger>
               <TooltipContent side="top">Ещё инструменты</TooltipContent>
             </Tooltip>
-            <DropdownMenuContent side="top" align="end" sideOffset={10} className="min-w-56">
-              {inserts.length > 0 && (
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>Вставить</DropdownMenuLabel>
-                  {inserts.map((item) => (
-                    <DropdownMenuItem key={item.id} disabled={locked} onClick={run(item.run)}>
-                      <Icon icon={item.icon} />
-                      {item.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              )}
+            {/* Some items open a popover (the palette, «Картинка PNG…») that takes
+                the focus; the rest leave it on the canvas. */}
+            <DropdownMenuContent
+              side="top"
+              align="end"
+              sideOffset={10}
+              finalFocus={false}
+              className="min-w-56"
+            >
               {menuGroups.map((group, index) => (
                 <Fragment key={group[0]?.group}>
-                  {(index > 0 || inserts.length > 0) && <DropdownMenuSeparator />}
+                  {index > 0 && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>{group.map((slot) => menuItem(slot.id))}</DropdownMenuGroup>
                 </Fragment>
               ))}

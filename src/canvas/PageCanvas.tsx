@@ -32,6 +32,7 @@ import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DiagramImportDialog } from "@/diagram/DiagramImportDialog";
 import { DiagramPasteBar } from "@/diagram/DiagramPasteBar";
 import type { DiagramFormat } from "@/diagram/detect";
 import { ProjectPreview } from "@/home/ProjectPreview";
@@ -39,6 +40,7 @@ import { coverFrameId, projectFrames } from "@/home/thumbnails";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
+import { ExportDialog } from "@/project/ExportDialog";
 import { useOutline } from "@/project/outline-store";
 import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
@@ -57,16 +59,17 @@ import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { MindEditInput } from "./MindEditInput";
 import { ProjectStylePanel } from "./ProjectStylePanel";
-import { QuickInsert } from "./QuickInsert";
+import { INSERT_DRAG_TYPE, itemFromKey, type PaletteTab } from "./palette";
 import { SequenceText } from "./SequenceText";
-import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
+import { SmartBlockList } from "./SmartBlockList";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
-import { type ShapeId, shapeInfo } from "./shapes";
+import { shapeInfo } from "./shapes";
 import { noteWhen, type StickerNote } from "./sticker";
 import { type NodeStyle, parseStyleObject } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
+import { useInsert } from "./use-insert";
 
 // How far the agent's bubble moves up when the toolbar reaches its corner:
 // the bubble (bottom-4) then clears the toolbar (bottom-4, 42 px high).
@@ -161,9 +164,11 @@ export function PageCanvas({
   const [defaultStyle, updateDefaultStyle] = useDefaultStyle();
   const userIdRef = useRef<string | undefined>(undefined);
   userIdRef.current = useAuth().user?.profile.sub;
-  // The shape library popover and the quick insert (canvas px) are open.
-  const [libraryOpen, setLibraryOpen] = useState(false);
-  const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
+  // The «+ Вставить» palette: the section it is open on (null: closed).
+  const [palette, setPalette] = useState<PaletteTab | null>(null);
+  // «Экспорт» → «Проект целиком…», and the diagram import («Из текста»).
+  const [projectExport, setProjectExport] = useState(false);
+  const [diagramImport, setDiagramImport] = useState(false);
   // The agent's ⌘K bar (canvas px: under the selection).
   const [command, setCommand] = useState<{
     around: { x: number; y: number; width: number; height: number } | null;
@@ -246,8 +251,8 @@ export function PageCanvas({
         onNotice: (message) => toast.info(message),
         onOpenSheet: (page, frame) =>
           navigateRef.current(`/projects/${projectId}/pages/${page}?frame=${frame}`),
-        onShapeLibrary: () => setLibraryOpen(true),
-        onQuickInsert: (screen) => setQuickAt(screen),
+        onInsertPalette: (tab) => setPalette(tab),
+        iconifyIcon: (id) => iconifyRef.current(id),
         onCommand: () => {
           if (!agentOnRef.current || !editor) return;
           setCommand({ around: editor.selectionScreenBox() });
@@ -492,6 +497,16 @@ export function PageCanvas({
         })()
       : undefined;
 
+  // What the «+ Вставить» palette puts in, and its recent inserts.
+  const inserting = useInsert({
+    projectId,
+    editor: () => editorRef.current,
+    onAgent: () => openAgent(true),
+    onImport: () => setDiagramImport(true),
+  });
+  const iconifyRef = useRef(inserting.iconify);
+  iconifyRef.current = inserting.iconify;
+
   // The properties panel (editors); the agent floats over the canvas.
   const showProperties = canEdit && !readOnly && properties !== null;
   const overlay = showProperties && properties === "overlay";
@@ -542,24 +557,27 @@ export function PageCanvas({
                 aria-label="Холст страницы"
                 // The canvas is the diagram's paper in both themes (surface.ts).
                 className="document-surface absolute inset-0"
-                // Images dragged from the library (sidebar) onto a shape.
+                // Images dragged from the library (sidebar) onto a shape, what
+                // the «+ Вставить» palette has dragged onto the canvas.
                 onDragOver={(event) => {
                   const types = event.dataTransfer.types;
                   if (
                     !locked &&
-                    (types.includes(ASSET_DRAG_TYPE) || types.includes(SHAPE_DRAG_TYPE))
+                    (types.includes(ASSET_DRAG_TYPE) || types.includes(INSERT_DRAG_TYPE))
                   ) {
                     event.preventDefault();
                     event.dataTransfer.dropEffect = "copy";
                   }
                 }}
                 onDrop={(event) => {
-                  // A shape from the library: put it where it was dropped.
-                  const shape = event.dataTransfer.getData(SHAPE_DRAG_TYPE) as ShapeId;
-                  if (shape && !locked) {
+                  // From the palette: put in where it was dropped.
+                  const key = event.dataTransfer.getData(INSERT_DRAG_TYPE);
+                  const editor = editorRef.current;
+                  if (key && editor && !locked) {
                     event.preventDefault();
-                    editorRef.current?.dropShape(event.clientX, event.clientY, shape);
-                    setLibraryOpen(false);
+                    const item = itemFromKey(key, inserting.assets);
+                    if (item) inserting.insert(item, editor.worldAt(event.clientX, event.clientY));
+                    setPalette(null);
                     return;
                   }
                   const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
@@ -645,6 +663,22 @@ export function PageCanvas({
             onDone={(text, then) => editorRef.current?.finishMindEdit(text, then)}
           />
         )}
+        {inserting.uploadInput}
+        {project && (
+          <ExportDialog
+            project={project}
+            pageId={pageId}
+            open={projectExport}
+            onOpenChange={setProjectExport}
+          />
+        )}
+        {canEdit && (
+          <DiagramImportDialog
+            projectId={projectId}
+            open={diagramImport}
+            onOpenChange={setDiagramImport}
+          />
+        )}
         {state.deleteUsed && (
           <DeleteUsedDialog
             ask={state.deleteUsed}
@@ -666,16 +700,13 @@ export function PageCanvas({
           />
         )}
 
-        {quickAt && editorRef.current && !locked && (
-          <QuickInsert
+        {state.editing?.smart && editorRef.current && (
+          <SmartBlockList
+            key={state.editing.id}
+            editor={editorRef.current}
             projectId={projectId}
-            at={quickAt}
-            onInsert={(id, icons) => {
-              const editor = editorRef.current;
-              editor?.insertShape(id, editor.screenToWorld(quickAt), icons);
-              setQuickAt(null);
-            }}
-            onClose={() => setQuickAt(null)}
+            text={state.editing.smart.text}
+            active={state.editing.smart.active}
           />
         )}
 
@@ -754,9 +785,20 @@ export function PageCanvas({
             canExport={status === "synced"}
             exportWhat={exportWhat(state, editorRef.current)}
             measureExport={async () => (await editorRef.current?.exportBounds()) ?? null}
-            libraryOpen={libraryOpen}
-            onLibraryOpenChange={setLibraryOpen}
+            insert={{
+              // Not on a page that takes no edits, not inside a diagram.
+              open: locked || state.diagram ? null : palette,
+              onOpenChange: setPalette,
+              projectId,
+              agent: agentOn,
+              recent: inserting.recent,
+              onChoose: (item) => {
+                setPalette(null);
+                inserting.insert(item);
+              },
+            }}
             onSavePng={() => void savePng()}
+            onExportProject={project ? () => setProjectExport(true) : undefined}
             onCorner={setCornerTaken}
           />
           {/* Above the toolbar when that reaches the corner (a line with no
@@ -870,7 +912,9 @@ export function PageCanvas({
                       ? state.selection.legend.settings.rows
                         ? "Условные обозначения"
                         : "Условные обозначения · авто"
-                      : state.selection?.text
+                      : state.editing?.smart
+                        ? "Новый блок · тип по имени"
+                        : state.selection?.text
           }
           meta={
             state.selection?.meta

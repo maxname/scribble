@@ -43,6 +43,7 @@ import {
   leaderPath,
   parseCallout,
 } from "./callout";
+import type { CatalogBlock } from "./catalog";
 import {
   assignCopyIds,
   CLIPBOARD_TYPE,
@@ -232,6 +233,7 @@ import {
 } from "./mindmap";
 import { parseOutline, toOutline } from "./mindmap-text";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
+import type { PaletteTab } from "./palette";
 import { plusHintAt } from "./plus-hint";
 import {
   insertBend,
@@ -298,6 +300,7 @@ import {
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
+import { smartKey, smartOptions } from "./smart-block";
 import {
   parseStamp,
   projectSheets,
@@ -319,6 +322,7 @@ import {
   stickerTie,
 } from "./sticker";
 import {
+  BUILT_IN_PRESETS,
   colorAlpha,
   DEFAULT_STYLE,
   FONT_STACKS,
@@ -506,8 +510,15 @@ export interface EditorState {
   selection: Selection | null;
   zoom: number;
   // A label being edited; `rich`: a block's, with the formatting toolbar.
-  // `sticker`: the colour of the sticker being edited.
-  editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
+  // `sticker`: the colour of the sticker being edited. `smart`: the name of
+  // a block just made is typed and the catalog has blocks for it (listed
+  // under it — smart-block.ts `smartOptions` —, `active` highlighted).
+  editing: {
+    id: string;
+    rich: boolean;
+    sticker: StickerColor | null;
+    smart: { text: string; active: number } | null;
+  } | null;
   canUndo: boolean;
   canRedo: boolean;
   // A mind map node's words being typed, where the canvas draws them (screen
@@ -550,10 +561,12 @@ export interface EditorOptions {
   onNotice?(message: string): void;
   // A link to a sheet on another page: open that page on it.
   onOpenSheet?(pageId: string, frameId: string): void;
-  // Shift+A: open the shape library; «/»: quick insert at `screen` (canvas
-  // px, where the pointer was).
-  onShapeLibrary?(): void;
-  onQuickInsert?(screen: Point): void;
+  // «/»: the «+ Вставить» palette on «Всё»; Shift+A: on «Блоки».
+  onInsertPalette?(tab: PaletteTab): void;
+  // An Iconify icon («logos:postgresql») in the project's library, saved
+  // there unless it is already: its asset id; null when it cannot be had
+  // (no Iconify, offline). Catalog blocks get their icons through it.
+  iconifyIcon?(id: string): Promise<string | null>;
   // ⌘K on the canvas: the agent's command bar.
   onCommand?(): void;
   // Pasted text that is diagram code (Mermaid, PlantUML, draw.io): the page
@@ -919,6 +932,19 @@ export class CanvasEditor {
   private lastEmitted = "";
   // Label being edited in an HTML textarea laid over the shape.
   private editingId: string | null = null;
+  // A block just made (drawn, put in from the palette, added by a «+»):
+  // while it is the only selection, typing its label is the smart block's.
+  private fresh: string | null = null;
+  // The smart block while its name is typed: the words, the highlighted row;
+  // `typed` once a key went in, `done` once a type was chosen or the name
+  // ended (a new line).
+  private smart: {
+    id: string;
+    text: string;
+    active: number;
+    typed: boolean;
+    done: boolean;
+  } | null = null;
   // Repeated pastes of the same data cascade by one more grid step each.
   private lastPaste = "";
   private pasteStep = 0;
@@ -3535,7 +3561,7 @@ export class CanvasEditor {
       event.preventDefault();
       return true;
     }
-    // Tools: the pointer and the sticker only; no shapes, no quick insert.
+    // Tools: the pointer and the sticker only; no shapes, no palette.
     if (letter === "/" || (event.shiftKey && letter === "a")) return true;
     const tool = letter ? TOOL_KEYS[letter] : undefined;
     if (tool) {
@@ -3788,7 +3814,7 @@ export class CanvasEditor {
     });
   }
 
-  // --- inserting diagrams and tables (the toolbar's «Ещё») ---
+  // --- inserting diagrams, tables and blocks (the «+ Вставить» palette) ---
 
   // Where something new of `size` goes: on the frame holding the selection
   // (or the selected frame), else on the top-level frame under the middle of
@@ -3845,10 +3871,26 @@ export class CanvasEditor {
     return { at: freeSpot(size, obstacles, area, area), frame };
   }
 
+  // Where something new of `size` goes: centred on `drop` (a world point
+  // something was dropped on; in the frame there), else `insertPlace`.
+  private placeNew(
+    size: { width: number; height: number },
+    drop?: Point,
+  ): { at: Point; frame: (StyledNode & ShapeNode) | null } {
+    if (!drop) return this.insertPlace(size);
+    const into = frameAt(this.nodes, this.tree, drop, this.agentLocks);
+    const frame = this.nodes.find((node) => node.id === into);
+    return {
+      at: snapPoint({ x: drop.x - size.width / 2, y: drop.y - size.height / 2 }),
+      frame: frame?.type === "frame" ? frame : null,
+    };
+  }
+
   // «Последовательность» / «Карта мыслей»: a new diagram with its starter
   // content (two participants and a call; a theme and three branches) where
-  // `insertPlace` finds room, selected and brought into view.
-  insertDiagram(kind: DiagramKind): void {
+  // `insertPlace` finds room (or where it was dropped), selected and brought
+  // into view.
+  insertDiagram(kind: DiagramKind, drop?: Point): void {
     if (!this.ready || this.locked) return;
     const content =
       kind === "sequence"
@@ -3860,7 +3902,7 @@ export class CanvasEditor {
         ? layoutSequence(content.sequence as SequenceSettings, origin)
         : layoutMindmap(content.mindmap as MindmapSettings, origin);
     const size = { width: laid.width, height: laid.height };
-    const { at, frame } = this.insertPlace(size);
+    const { at, frame } = this.placeNew(size, drop);
     this.history?.step();
     const id = crypto.randomUUID();
     this.doc.transact(() => {
@@ -3885,7 +3927,7 @@ export class CanvasEditor {
   }
 
   // «Таблица»: a table with its key, as the table tool puts one.
-  insertTable(): void {
+  insertTable(drop?: Point): void {
     if (!this.ready || this.locked) return;
     const count = this.nodes.filter((node) => node.type === "table").length;
     const table: TableSettings = {
@@ -3893,7 +3935,7 @@ export class CanvasEditor {
       columns: [{ id: crypto.randomUUID(), name: "id", type: "bigint", pk: true }],
     };
     const size = { width: TABLE_WIDTH, height: tableHeight(table) };
-    const { at, frame } = this.insertPlace(size);
+    const { at, frame } = this.placeNew(size, drop);
     this.history?.step();
     const id = crypto.randomUUID();
     this.doc.transact(() => {
@@ -4862,45 +4904,103 @@ export class CanvasEditor {
     }
   }
 
-  // Puts a new block of form `id` centred on `world` (the quick insert, a
-  // drop from the library), optionally with library images in it, and
-  // selects it. A flowchart's step comes in its kind's tone.
-  insertShape(id: ShapeId, world: Point, icons: readonly string[] = []): void {
-    if (!this.ready || this.locked) {
-      return;
+  // A block from the «+ Вставить» palette: its form `kind`, a built-in
+  // style `preset` (a flowchart's step comes in its kind's tone), `name` as
+  // its label and library `icons` — or an Iconify icon fetched meanwhile
+  // (`iconify`: it joins the insert's undo step while that is the current
+  // one) —, where `insertPlace` finds room (the frame grows if needed) or
+  // centred where it was dropped, selected and brought into view. `edit`:
+  // its label is typed straight away, the words selected («all», to type
+  // over them) or the caret after them («end»); it is a block just made, so
+  // that is the smart block's (smart-block.ts). Its id; null when the page
+  // takes no edits.
+  insertBlock(block: {
+    kind: ShapeId;
+    name: string;
+    preset?: string;
+    icons?: readonly string[];
+    iconify?: string;
+    drop?: Point;
+    edit?: "all" | "end";
+  }): string | null {
+    if (!this.ready || this.locked || this.diagramEditing) {
+      return null;
     }
-    const basic = id === "rect" || id === "ellipse" || id === "triangle";
-    const flow = !basic && isFlowKind(id) ? id : null;
-    const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(id).size;
-    const at = snapPoint({ x: world.x - width / 2, y: world.y - height / 2 });
-    const into = frameAt(this.nodes, this.tree, world, this.agentLocks);
+    const { kind, icons = [] } = block;
+    const basic = kind === "rect" || kind === "ellipse" || kind === "triangle";
+    const flow = !basic && isFlowKind(kind) ? kind : null;
+    const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(kind).size;
+    const { at, frame } = this.placeNew({ width, height }, block.drop);
     const iconStyle = this.options.iconStyle?.();
+    this.finishEditing();
     this.history?.step();
-    const newId = addNode(this.doc, {
-      ...(basic ? { type: id } : { type: "shape" as const, kind: id }),
-      x: at.x,
-      y: at.y,
-      width,
-      height,
-      ...(into && { parent: into }),
-      ...(icons.length > 0 && { icons: [...icons] }),
-      ...(icons.length > 0 &&
-        iconStyle &&
-        !isPlain(iconStyle) && {
-          iconLooks: Object.fromEntries(icons.map((icon) => [icon, iconStyle])),
-        }),
-      style: flow
-        ? { ...this.options.defaultStyle, ...flowStyle(flow) }
-        : this.options.defaultStyle,
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          ...(basic ? { type: kind } : { type: "shape" as const, kind }),
+          ...at,
+          width,
+          height,
+          ...(frame && { parent: frame.id }),
+          ...(icons.length > 0 && { icons: [...icons] }),
+          ...(icons.length > 0 &&
+            iconStyle &&
+            !isPlain(iconStyle) && {
+              iconLooks: Object.fromEntries(icons.map((icon) => [icon, iconStyle])),
+            }),
+          style: { ...this.options.defaultStyle, ...this.catalogStyle(kind, block.preset) },
+          text: block.name,
+        },
+        id,
+      );
+      if (frame) {
+        this.growFrame({ ...frame, id, ...at, parent: frame.id }, { width, height });
+      }
     });
+    if (block.iconify) this.fetchIcon(id, block.iconify);
     if (!basic) {
-      this.shapeKind = id;
+      this.shapeKind = kind;
     }
     this.tool = "select";
     this.context = [];
-    this.selectedIds = [newId];
-    this.render();
-    this.emit();
+    this.selectedIds = [id];
+    this.fresh = id;
+    this.reveal([id]);
+    if (block.edit) {
+      this.startEditing(id, block.edit === "all");
+    } else {
+      this.render();
+      this.emit();
+    }
+    return id;
+  }
+
+  // The style a catalog block brings: a flowchart step's tone, else its
+  // built-in preset's colours (nothing for the user's own style).
+  private catalogStyle(kind: ShapeId, preset?: string): Partial<NodeStyle> {
+    if (kind !== "rect" && kind !== "ellipse" && kind !== "triangle" && isFlowKind(kind)) {
+      return flowStyle(kind);
+    }
+    return BUILT_IN_PRESETS.find((candidate) => candidate.id === preset)?.style ?? {};
+  }
+
+  // A catalog block's Iconify icon, fetched (and saved to the library) after
+  // the block was put in: added to it then, in the same undo step while no
+  // other one began since.
+  private fetchIcon(id: string, icon: string): void {
+    const step = this.history?.stepCount;
+    void this.options
+      .iconifyIcon?.(icon)
+      .catch(() => null)
+      .then((asset) => {
+        const node = this.nodes.find((candidate) => candidate.id === id);
+        if (!asset || !node || node.type === "line" || this.locked || this.destroyed) return;
+        if (node.icons?.includes(asset)) return;
+        if (this.history && this.history.stepCount !== step) this.history.step();
+        this.doc.transact(() => this.writeIcons(node, [...(node.icons ?? []), asset]));
+      });
   }
 
   // Imported nodes (a diagram, `width` × `height` from their top-left
@@ -4988,20 +5088,10 @@ export class CanvasEditor {
     this.emit();
   }
 
-  // A shape dragged from the library onto the canvas (client coordinates).
-  dropShape(clientX: number, clientY: number, id: ShapeId): void {
+  // The world point under client coordinates (a drop on the canvas).
+  worldAt(clientX: number, clientY: number): Point {
     const rect = this.app.canvas.getBoundingClientRect();
-    this.insertShape(
-      id,
-      screenToWorld(this.camera, { x: clientX - rect.left, y: clientY - rect.top }),
-    );
-  }
-
-  // Where the quick insert opens: the pointer, or the middle of the view.
-  pointerOrCenter(): Point {
-    if (this.lastPointer) return this.lastPointer;
-    const { width, height } = this.host.getBoundingClientRect();
-    return { x: width / 2, y: height / 2 };
+    return screenToWorld(this.camera, { x: clientX - rect.left, y: clientY - rect.top });
   }
 
   screenToWorld(screen: Point): Point {
@@ -5085,6 +5175,11 @@ export class CanvasEditor {
   // remote keystroke and drag step).
   private emit(): void {
     this.keepDiagramEdit();
+    // A block stays «just made» while it is the only selection.
+    if (this.fresh && (this.selectedIds.length !== 1 || this.selectedIds[0] !== this.fresh)) {
+      this.fresh = null;
+    }
+    const smart = this.smart && this.smartList().length > 0 ? this.smart : null;
     const nodes = this.selectedNodes();
     const top = nodes.at(-1);
     const types = new Set(nodes.map((node) => node.type));
@@ -5230,6 +5325,7 @@ export class CanvasEditor {
             id: this.editingId,
             rich: this.textarea instanceof HTMLDivElement,
             sticker: this.editingSticker(),
+            smart: smart && { text: smart.text, active: smart.active },
           }
         : null,
       canUndo: !this.locked && (this.history?.canUndo ?? false),
@@ -5647,7 +5743,9 @@ export class CanvasEditor {
 
   // --- label editing ---
 
-  private startEditing(id: string): void {
+  // `selectAll`: the words selected, to type over them (else the caret goes
+  // after them).
+  private startEditing(id: string, selectAll = false): void {
     const node = this.nodes.find((candidate) => candidate.id === id);
     // A legend has no words of its own: it lists the frame's.
     if (
@@ -5669,6 +5767,10 @@ export class CanvasEditor {
       this.startEditing(node.ref);
       return;
     }
+    // A block just made: its name typed now lists the catalog blocks it may
+    // stand for (smart-block.ts); editing it later does not.
+    const fresh = this.fresh === id && node.type !== "line" && node.type !== "sticker";
+    this.fresh = null;
     this.finishEditing();
     this.cancelInteraction();
     this.selectedIds = [id];
@@ -5681,7 +5783,8 @@ export class CanvasEditor {
       node.type === "shape" ||
       node.type === "sticker"
     ) {
-      this.startRichEditing(node);
+      this.smart = fresh ? { id, text: node.text, active: 0, typed: false, done: false } : null;
+      this.startRichEditing(node, selectAll);
       return;
     }
     const textarea = document.createElement("textarea");
@@ -5745,7 +5848,7 @@ export class CanvasEditor {
 
   // A block's label: formatted text in a contenteditable element, read back
   // into paragraphs on every change (the page's toolbar formats it).
-  private startRichEditing(node: StyledNode): void {
+  private startRichEditing(node: StyledNode, selectAll = false): void {
     const editable = document.createElement("div");
     editable.contentEditable = "true";
     editable.setAttribute("role", "textbox");
@@ -5766,7 +5869,7 @@ export class CanvasEditor {
       textRendering: TEXT_RENDERING,
       zIndex: "1",
     });
-    editable.addEventListener("input", () => this.commitRichEdit());
+    editable.addEventListener("input", () => this.typeSmart(this.commitRichEdit()));
     // A press on a task's box ticks it.
     editable.addEventListener("mousedown", (event) => {
       const task = taskBoxAt(editable, event.target, event.clientX);
@@ -5777,6 +5880,7 @@ export class CanvasEditor {
       }
     });
     editable.addEventListener("keydown", (event) => {
+      if (this.smartKeyDown(event)) return;
       // Esc or ⌘/Ctrl+Enter leaves editing; Enter is a new line.
       if (
         !event.isComposing &&
@@ -5805,24 +5909,26 @@ export class CanvasEditor {
     this.render();
     this.emit();
     editable.focus();
-    // Caret at the end.
+    // Caret at the end (or the words selected).
     const range = document.createRange();
     range.selectNodeContents(editable);
-    range.collapse(false);
+    if (!selectAll) range.collapse(false);
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
   }
 
-  // Writes the block text being edited (after typing or a toolbar command).
-  commitRichEdit(): void {
+  // Writes the block text being edited (after typing or a toolbar command);
+  // its plain words (null when nothing is edited).
+  commitRichEdit(): string | null {
     const editable = this.textarea;
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
     if (!(editable instanceof HTMLDivElement) || !node) {
-      return;
+      return null;
     }
     const rich = richFromDom(editable, textColorCss(node.style), node.style.fontSize);
-    updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
+    const words = richPlain(rich);
+    updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, words);
     // An auto-sized sticker grows (and shrinks) with its text, as the canvas
     // lays it out (as when it is picked).
     if (node.type === "sticker" && node.note?.size === "auto") {
@@ -5831,6 +5937,86 @@ export class CanvasEditor {
       if (height !== node.height) updateNode(this.doc, node.id, { height });
     }
     this.positionTextarea();
+    return words;
+  }
+
+  // --- the smart block (smart-block.ts) ---
+
+  // The name typed so far: the list follows it; a second line ends the name
+  // (the list goes for this editing session).
+  private typeSmart(words: string | null): void {
+    const smart = this.smart;
+    if (!smart || smart.done || words === null) return;
+    if (words.includes("\n")) {
+      smart.done = true;
+    } else if (words !== smart.text || !smart.typed) {
+      smart.text = words;
+      smart.typed = true;
+      smart.active = 0;
+    }
+    this.emit();
+  }
+
+  // The catalog blocks listed for the name typed (none: no list).
+  private smartList(): ReturnType<typeof smartOptions> {
+    const smart = this.smart;
+    return smart?.typed && !smart.done && smart.id === this.editingId
+      ? smartOptions(smart.text)
+      : [];
+  }
+
+  // ↑↓ and Tab while the list is up (the field gets every other key).
+  private smartKeyDown(event: KeyboardEvent): boolean {
+    const smart = this.smart;
+    if (!smart || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) {
+      return false;
+    }
+    if (event.shiftKey && event.key !== "Tab") return false;
+    const options = this.smartList();
+    if (options.length === 0 || (event.key === "Tab" && event.shiftKey)) return false;
+    const result = smartKey(event.key, smart.active, options.length);
+    if (!result) return false;
+    event.preventDefault();
+    if ("active" in result) {
+      smart.active = result.active;
+      this.emit();
+    } else {
+      this.chooseSmart("apply" in result ? result.apply : options.length);
+    }
+    return true;
+  }
+
+  // A row of the list chosen (Tab, a click): a catalog block gives the block
+  // its form, style, name and icon and typing goes on after the name; the
+  // last row («просто текст») keeps it as it is. The list goes either way.
+  chooseSmart(index: number): void {
+    const smart = this.smart;
+    const block = this.smartList()[index]?.block;
+    if (!smart || smart.done) return;
+    smart.done = true;
+    if (block) this.applySmart(smart.id, block);
+    this.emit();
+  }
+
+  private applySmart(id: string, block: CatalogBlock): void {
+    const editable = this.textarea;
+    if (!(editable instanceof HTMLDivElement) || this.locked || this.editingId !== id) return;
+    // Catalog blocks are drawn with the library's forms.
+    this.doc.transact(() => {
+      writeNodeFields(this.doc, id, { type: "shape", kind: block.kind });
+      updateNodeStyle(this.doc, id, this.catalogStyle(block.kind, block.preset));
+    });
+    this.shapeKind = block.kind;
+    // The name in the field, the caret after it.
+    editable.textContent = block.name;
+    const range = document.createRange();
+    range.selectNodeContents(editable);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    this.commitRichEdit();
+    if (block.icon) this.fetchIcon(id, block.icon);
   }
 
   // The block text being edited with formatting (for the page's toolbar).
@@ -5901,6 +6087,7 @@ export class CanvasEditor {
     }
     this.textarea = null;
     this.editingId = null;
+    this.smart = null;
     textarea.remove();
     return textarea;
   }
@@ -6483,6 +6670,7 @@ export class CanvasEditor {
       });
     });
     this.plus = null;
+    this.fresh = newId;
     this.startEditing(newId);
     this.reveal([newId]);
   }
@@ -8156,6 +8344,14 @@ export class CanvasEditor {
         }
         this.selectedIds = [addNode(this.doc, node)];
       });
+      if (
+        node.type === "rect" ||
+        node.type === "ellipse" ||
+        node.type === "triangle" ||
+        node.type === "shape"
+      ) {
+        this.fresh = this.selectedIds[0] ?? null;
+      }
       this.tool = "select"; // like Figma: back to selection after drawing
       // A new sticker is written straight away.
       if (node.type === "sticker") {
@@ -8409,15 +8605,15 @@ export class CanvasEditor {
     if (event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
-    // Shift+A: the shape library; «/»: quick insert under the pointer.
+    // «/»: the «+ Вставить» palette; Shift+A: the same on «Блоки».
     if (!this.locked && event.shiftKey && letter === "a") {
       event.preventDefault();
-      this.options.onShapeLibrary?.();
+      this.options.onInsertPalette?.("blocks");
       return;
     }
     if (!this.locked && letter === "/") {
       event.preventDefault();
-      this.options.onQuickInsert?.(this.pointerOrCenter());
+      this.options.onInsertPalette?.("all");
       return;
     }
     this.shiftDown = event.shiftKey;
