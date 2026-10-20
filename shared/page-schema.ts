@@ -33,7 +33,8 @@ const ORDER = "order";
 // it).
 export const MIGRATION_ORIGIN = "page-migration";
 
-// The namespace of the ids conversions make (uuid-v5.ts).
+// The namespace of the ids conversions make (uuid-v5.ts). Never changed:
+// replicas of different versions must make the same ids.
 const STABLE_IDS = "0b6f3c1e-2f0d-5a5e-9c3b-5c7d1e2a4f60";
 
 // What a step works with, inside the conversion's one transaction.

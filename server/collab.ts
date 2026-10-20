@@ -767,9 +767,11 @@ export function createCollabHooks({
     //
     // A page stored before the latest page schema step is converted here
     // (shared/page-schema.ts migratePage), before any client syncs — after
-    // the other instances' copy was merged in (the Redis extension's own
-    // afterLoadDocument runs first and waits for it), so a page another
-    // instance converted already is left as it is. The conversion is the
+    // the copy of an instance that has the page open was merged in (the
+    // Redis extension's own afterLoadDocument runs first and waits up to a
+    // second for it), so a page another instance converted already is left
+    // as it is; two instances loading it at once both convert it, and their
+    // conversions merge into one (page-schema.ts). The conversion is the
     // server's own change: Hocuspocus stores it (debounced, as any change
     // not from Redis) and sends it to the other instances; its growth,
     // which no client's message reserved, is added to the shared total
