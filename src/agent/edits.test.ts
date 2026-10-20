@@ -601,6 +601,42 @@ describe("diagrams from text", () => {
 });
 
 describe("agent result frames", () => {
+  it("expands an explicitly supplied result frame to the added diagram and rolls the growth back", () => {
+    const doc = new Y.Doc();
+    writeEdits(
+      doc,
+      [{ op: "add", key: "f", type: "frame", text: "Result", x: 0, y: 0, width: 160, height: 160 }],
+      { f: "frame" },
+    );
+    const before = readNodes(doc);
+    const made = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "s",
+          type: "sequence",
+          parent: "frame",
+          x: 32,
+          y: 48,
+          width: 16,
+          height: 16,
+          mermaid: "sequenceDiagram\nparticipant A\nparticipant B\nA->>B: Hello",
+        },
+      ],
+      { s: "diagram" },
+    );
+    const diagram = byId(doc).get("diagram"),
+      frame = byId(doc).get("frame");
+    if (!diagram || diagram.type === "line" || frame?.type !== "frame")
+      throw new Error("missing result");
+    expect(frame.width).toBeGreaterThan(diagram.x + diagram.width);
+    expect(frame.height).toBeGreaterThan(diagram.y + diagram.height);
+    expect(made.records[0]?.changes).toHaveLength(2);
+    expect(rollbackEdits(doc, made.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual(before);
+    doc.destroy();
+  });
   it("wraps a new diagram beside the existing context and rolls back both as one edit", () => {
     const doc = page();
     const before = readNodes(doc);
@@ -706,6 +742,24 @@ describe("agent result frames", () => {
         .skipped,
     ).toMatchObject([{ reason: "invalid" }]);
     expect(readNodes(doc)).toEqual(before);
+    const changed = writeEdits(
+      doc,
+      [
+        {
+          op: "set",
+          id: "result-er",
+          ddl: "CREATE TABLE accounts (id bigint PRIMARY KEY, name varchar(80));",
+        },
+      ],
+      {},
+    );
+    const renamed = byId(doc).get("result-er");
+    if (renamed?.type !== "datamodel") throw new Error("missing ER");
+    const original = before.find((n) => n.id === "result-er");
+    if (original?.type !== "datamodel") throw new Error("missing original ER");
+    expect(renamed.er?.tables[0]?.id).toBe(original.er?.tables[0]?.id);
+    expect(renamed.er?.tables[0]?.table.name).toBe("accounts");
+    rollbackEdits(doc, changed.records);
     expect(rollbackEdits(doc, result.records).conflicts).toEqual([]);
     expect(readNodes(doc)).toEqual([]);
   });

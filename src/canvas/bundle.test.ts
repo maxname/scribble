@@ -10,6 +10,7 @@ import {
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
 import { lineGaps } from "./jumps";
+import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
 
 const block = (id: string, x: number, y: number, extra: Partial<StyledNode> = {}): StyledNode =>
@@ -24,7 +25,7 @@ const block = (id: string, x: number, y: number, extra: Partial<StyledNode> = {}
     text: id,
     ...extra,
   }) as StyledNode;
-const frame = (id: string, x: number, y: number): StyledNode =>
+const frame = (id: string, x: number, y: number): StyledNode & { type: "frame" } =>
   ({
     id,
     type: "frame",
@@ -34,7 +35,7 @@ const frame = (id: string, x: number, y: number): StyledNode =>
     height: 300,
     style: DEFAULT_STYLE,
     text: id,
-  }) as StyledNode;
+  }) as StyledNode & { type: "frame" };
 const line = (id: string, from: string, to: string): StyledNode =>
   ({
     id,
@@ -224,4 +225,103 @@ it("reorders metro lanes after targets exchange vertical positions", () => {
     );
     expect([...lineGaps(routes).values()].flat()).toHaveLength(0);
   }
+});
+
+describe("metro directions and target slots", () => {
+  const routed = (list: StyledNode[]) => {
+    const result = bundleRoutes(list, frameTree(list));
+    return list.map((node) =>
+      node.type === "line" && result.lines.has(node.id)
+        ? { ...node, ...result.lines.get(node.id) }
+        : node,
+    );
+  };
+  for (const direction of ["right", "left", "down", "up"] as const) {
+    it(`keeps 5px lanes and avoids crossings going ${direction}`, () => {
+      const transform = (node: StyledNode): StyledNode => {
+        if (node.type === "line") return node;
+        if (direction === "right") return node;
+        if (direction === "left") return { ...node, x: -node.x - node.width };
+        if (direction === "down")
+          return { ...node, x: node.y, y: node.x, width: node.height, height: node.width };
+        return {
+          ...node,
+          x: node.y,
+          y: -node.x - node.width,
+          width: node.height,
+          height: node.width,
+        };
+      };
+      const list = nodes("metro").map(transform);
+      const result = bundleRoutes(list, frameTree(list));
+      const starts = ["l1", "l2"].map((id) => result.paths.get(id)?.[0]);
+      expect(
+        Math.hypot(
+          (starts[0]?.x ?? 0) - (starts[1]?.x ?? 0),
+          (starts[0]?.y ?? 0) - (starts[1]?.y ?? 0),
+        ),
+      ).toBe(LANE);
+      expect(lineGaps(routed(list)).size).toBe(0);
+    });
+  }
+  it("uses independent outward arms when targets surround the source", () => {
+    const list: StyledNode[] = [
+      block("s", 0, 200, {
+        bundle: { mode: "metro", groupBy: "contour", edgeIds: ["l0", "l1", "l2", "l3"] },
+      }),
+    ];
+    [
+      [-50, 450],
+      [-50, 550],
+      [400, 100],
+      [200, 0],
+    ].forEach(([x, y], i) => {
+      list.push(block(`t${i}`, x as number, y as number), line(`l${i}`, "s", `t${i}`));
+    });
+    const result = bundleRoutes(list, frameTree(list));
+    expect(lineGaps(routed(list)).size).toBe(0);
+    // The two targets below the source retain separate terminal slots.
+    expect(Math.abs((result.lines.get("l0")?.x2 ?? 0) - (result.lines.get("l1")?.x2 ?? 0))).toBe(
+      LANE,
+    );
+    expect(result.lines.get("l0")?.y1).toBe(248);
+    expect(result.lines.get("l2")?.x1).toBe(96);
+  });
+  it("branches by nearest nested container rather than the enclosing frame", () => {
+    const list: StyledNode[] = [
+      block("s", 0, 200, {
+        bundle: { mode: "tree", groupBy: "contour", edgeIds: ["a", "b", "c"] },
+      }),
+      frame("sheet", 350, 0),
+      { ...frame("outer", 380, 0), type: "container", parent: "sheet", width: 600, height: 700 },
+      { ...frame("inner", 500, 0), type: "container", parent: "outer", width: 240 },
+      block("t1", 540, 40, { parent: "inner" }),
+      block("t2", 540, 140, { parent: "inner" }),
+      block("t3", 450, 440, { parent: "outer" }),
+      line("a", "s", "t1"),
+      line("b", "s", "t2"),
+      line("c", "s", "t3"),
+    ];
+    const result = bundleRoutes(list, frameTree(list));
+    expect(result.trunks.get("s")?.map((trunk) => trunk.count)).toEqual([3, 2, 1]);
+    expect(result.lines.get("a")?.x1).toBe(476);
+  });
+});
+
+it("a bus has one width while dissolving restores each stored link style", () => {
+  const list = nodes("tree");
+  for (const node of list)
+    if (node.type === "line") {
+      node.style = { ...node.style, strokeWidth: node.id === "l1" ? 6 : 1 };
+    }
+  const bundled = deriveScene(list);
+  expect(
+    bundled.nodes.filter((node) => node.type === "line").map((node) => node.style.strokeWidth),
+  ).toEqual([6, 6, 6]);
+  const dissolved = deriveScene(
+    list.map((node) => (node.type === "line" ? node : { ...node, bundle: undefined })),
+  );
+  expect(
+    dissolved.nodes.filter((node) => node.type === "line").map((node) => node.style.strokeWidth),
+  ).toEqual([6, 1, 1]);
 });

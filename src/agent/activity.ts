@@ -1,7 +1,8 @@
-import type { StyledNode } from "@/canvas/doc";
+import * as Y from "yjs";
+import { addNode, readNodes, type StyledNode } from "@/canvas/doc";
 import { type Box, nodeBounds, type Point } from "@/canvas/geometry";
 import { unionBounds } from "@/canvas/selection";
-import { type AgentEdit, agentEditSchema } from "./edits";
+import { type AgentEdit, agentEditSchema, writeEdits } from "./edits";
 
 // What the agent is working on while it writes edits and while they wait for
 // a decision: the area (top-level frames, or loose elements) others may not
@@ -63,15 +64,39 @@ function completeObjects(body: string): AgentEdit[] {
 
 const centre = (box: Box): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
 
-export function agentWork(nodes: readonly StyledNode[], edits: readonly AgentEdit[]): AgentWork {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const all = nodes.map((node) => node.id);
+export function agentWork(
+  nodes: readonly StyledNode[],
+  edits: readonly AgentEdit[],
+  ids: Readonly<Record<string, string>> = {},
+): AgentWork {
+  // Use the same geometry as the saved edit: diagram dimensions come from
+  // their content and a new result frame may move clear of existing sheets.
+  const effectiveIds = { ...ids };
+  for (const [i, edit] of edits.entries()) {
+    if ((edit.op === "add" || edit.op === "connect") && edit.key && !effectiveIds[edit.key])
+      effectiveIds[edit.key] = `agent-preview:${i}`;
+  }
+  const preview = new Y.Doc();
+  let after: StyledNode[];
+  try {
+    for (const node of nodes) addNode(preview, node, node.id);
+    writeEdits(preview, edits, effectiveIds);
+    after = readNodes(preview);
+  } finally {
+    preview.destroy();
+  }
+  const byId = new Map([...nodes, ...after].map((node) => [node.id, node]));
+  const existing = new Set(nodes.map((node) => node.id));
+  const all = [...byId.keys()];
   const added = new Map<string, Box>();
   for (const edit of edits) {
-    if (edit.op === "add") added.set(edit.key, edit);
+    if (edit.op === "add") {
+      const made = byId.get(effectiveIds[edit.key] ?? "");
+      if (made) added.set(edit.key, nodeBounds(made));
+    }
   }
   const resolve = (ref: string): StyledNode | undefined => {
-    const exact = byId.get(ref);
+    const exact = byId.get(effectiveIds[ref] ?? ref);
     if (exact || ref.length < 4) return exact;
     const matches = all.filter((id) => id.startsWith(ref));
     return matches.length === 1 ? byId.get(matches[0] as string) : undefined;
@@ -97,14 +122,14 @@ export function agentWork(nodes: readonly StyledNode[], edits: readonly AgentEdi
       );
       const frames = ends.flatMap((end) => (end ? [top(end)] : []));
       if (frames.length > 0 && frames.every((frame) => frame.type === "frame")) {
-        for (const frame of frames) area.set(frame.id, frame);
+        for (const frame of frames) if (existing.has(frame.id)) area.set(frame.id, frame);
       } else {
-        area.set(node.id, node);
+        if (existing.has(node.id)) area.set(node.id, node);
       }
       return;
     }
     const outer = top(node);
-    area.set(outer.id, outer);
+    if (existing.has(outer.id)) area.set(outer.id, outer);
   };
   let cursor: Point | null = null;
   const boxes: Box[] = [];
@@ -124,8 +149,13 @@ export function agentWork(nodes: readonly StyledNode[], edits: readonly AgentEdi
         break;
       case "add":
         if (edit.parent) take(resolve(edit.parent));
-        boxes.push(edit);
-        cursor = centre(edit);
+        {
+          const made = resolve(edit.key);
+          if (made) {
+            boxes.push(nodeBounds(top(made)));
+            cursor = centre(nodeBounds(made));
+          }
+        }
         break;
       case "connect":
         take(resolve(edit.from));

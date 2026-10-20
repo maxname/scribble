@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { addNode, readNodes } from "@/canvas/doc";
+import { nodeBounds } from "@/canvas/geometry";
 import { agentWork, partialEdits } from "./activity";
+import { type AgentEdit, writeEdits } from "./edits";
 
 const F = "ffffffff-0000-4000-8000-000000000001";
 const G = "eeeeeeee-0000-4000-8000-000000000002";
@@ -67,8 +69,8 @@ describe("agentWork", () => {
     ]);
     expect(work.area).toEqual([C]);
     expect(work.label).toBe("правит схему");
-    expect(work.box).toEqual({ x: 900, y: 0, width: 164, height: 64 });
-    expect(work.cursor).toEqual({ x: 1032, y: 32 });
+    expect(work.box).toEqual({ x: 900, y: 0, width: 172, height: 64 });
+    expect(work.cursor).toEqual({ x: 1040, y: 32 });
   });
 
   it("takes a line by the frames of its ends, or itself when one end is loose", () => {
@@ -78,5 +80,35 @@ describe("agentWork", () => {
 
   it("does nothing without edits", () => {
     expect(agentWork(page(), [])).toMatchObject({ area: [], box: null, cursor: null });
+  });
+  it("reveals the actual laid out and relocated result frame before and after applying", () => {
+    const nodes = page();
+    const edits: AgentEdit[] = [
+      {
+        op: "add",
+        key: "diagram",
+        type: "sequence",
+        x: 48,
+        y: 48,
+        width: 16,
+        height: 16,
+        mermaid:
+          "sequenceDiagram\nactor U as User\nparticipant A as API\nparticipant D as DB\nU->>A: Open\nA->>D: Query",
+      },
+    ];
+    const ids = { diagram: "result-diagram" };
+    const preview = agentWork(nodes, edits, ids);
+    const doc = new Y.Doc();
+    for (const node of nodes) addNode(doc, node, node.id);
+    writeEdits(doc, edits, ids);
+    const after = readNodes(doc);
+    const frame = after.find((n) => n.type === "frame" && n.agentCreated);
+    expect(frame).toBeDefined();
+    if (!frame || !preview.box) throw new Error("missing agent result frame");
+    expect(preview.box).toEqual(nodeBounds(frame));
+    expect(preview.box.width).toBeGreaterThan(500);
+    expect(agentWork(after, edits, ids).box).toEqual(preview.box);
+    expect(readNodes(doc)).toEqual(after);
+    doc.destroy();
   });
 });

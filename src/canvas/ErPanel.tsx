@@ -1,6 +1,7 @@
-import { IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconCode, IconPlus, IconTrash } from "@tabler/icons-react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { plural } from "@/lib/plural";
 import { DiagramEditAction } from "./DiagramOverlay";
 import type { ErColumnPatch, ErPick, ErSettings } from "./er-diagram";
 import { ChoiceSelect, Section, SwitchRow, TextField } from "./StylePanel";
@@ -10,6 +11,8 @@ export interface ErPanelProps {
   picked: ErPick | null;
   editing: boolean;
   onEdit(): void;
+  textOpen?: boolean;
+  onText?(open: boolean): void;
   onChange(patch: Partial<Pick<ErSettings, "notation" | "showTypes" | "keysOnly">>): void;
   onSelect(table: string, column?: string | null): void;
   onTable(table: string, patch: { name?: string; schema?: string }): void;
@@ -26,7 +29,10 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
   const column = table?.table.columns.find((c) => c.id === picked?.column);
   return (
     <>
-      <Section title="Модель данных" aside={`${settings.tables.length} таблиц`}>
+      <Section
+        title="Модель данных"
+        aside={`${settings.tables.length} ${plural(settings.tables.length, ["таблица", "таблицы", "таблиц"])}`}
+      >
         <ChoiceSelect
           label="Нотация"
           showLabel
@@ -51,8 +57,9 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           onChange={(keysOnly) => panel.onChange({ keysOnly })}
         />
         <p className="text-xs text-muted-foreground">
-          {settings.relations.length} связей · двойной клик по колонке — имя и тип. Потяните от
-          точки к другой колонке, чтобы создать FK.
+          {settings.relations.length}{" "}
+          {plural(settings.relations.length, ["связь", "связи", "связей"])} · двойной клик по
+          колонке — имя и тип. Потяните от точки к другой колонке, чтобы создать FK.
         </p>
         {panel.onLayout && (
           <Button variant="outline" className="w-full" disabled={disabled} onClick={panel.onLayout}>
@@ -60,6 +67,18 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           </Button>
         )}
       </Section>
+      {panel.onText && (
+        <Section title="Текст">
+          <Button
+            variant={panel.textOpen ? "secondary" : "outline"}
+            className="w-full"
+            onClick={() => panel.onText?.(!panel.textOpen)}
+          >
+            <Icon icon={IconCode} data-icon="inline-start" />
+            {panel.textOpen ? "Скрыть текст" : "Открыть как DDL"}
+          </Button>
+        </Section>
+      )}
       {!panel.editing && <DiagramEditAction disabled={disabled} onEdit={panel.onEdit} />}
       {panel.editing && (
         <Section title="Таблицы">

@@ -7,8 +7,11 @@ import {
   centerOf,
   containerBoundaryMarks,
   containerBounds,
+  containerCaption,
+  containerCaptionWeights,
   containerCrossingCount,
   containerDepth,
+  containerGeometryPatches,
   containerLayoutPatches,
   containerWeight,
   holderAt,
@@ -17,7 +20,7 @@ import {
 } from "./container";
 import { addNode, readNodes, type StyledNode } from "./doc";
 import { ancestors, descendants, frameTree } from "./frames";
-import { hitTest, type ShapeNode } from "./geometry";
+import { hitTest, type LineNode, type ShapeNode } from "./geometry";
 import { layerRows } from "./layers";
 import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
@@ -40,7 +43,7 @@ const box = (
   ...(type === "container" && { container: parseContainer(null) }),
   ...patch,
 });
-const line = (id: string, from?: string, to?: string): StyledNode => ({
+const line = (id: string, from?: string, to?: string): StyledNode & LineNode => ({
   id,
   type: "line",
   x1: -20,
@@ -181,7 +184,7 @@ describe("container model and hierarchy", () => {
 });
 
 describe("automatic container layouts", () => {
-  const family = (layout: "free" | "rows" | "treemap") => [
+  const family = (layout: "free" | "rows" | "treemap"): StyledNode[] => [
     box("root", "container", undefined, { container: parseContainer({ layout }) }),
     box("a", "container", "root", { x: 30, y: 50, width: 200, height: 200 }),
     box("b", "container", "root", { x: 260, y: 50, width: 200, height: 200 }),
@@ -229,6 +232,71 @@ describe("automatic container layouts", () => {
     expect(first.nodes).toEqual(remote.nodes);
     expect(nodes).toEqual(before);
     expect(first.nodes.find((node) => node.id === "a")).toMatchObject({ x: 16, width: 768 });
+  });
+  it("bakes grown parent, nested blocks and free line paths before returning to free layout", () => {
+    const nodes = family("rows");
+    Object.assign(nodes[0] as StyledNode, { width: 120, height: 100 });
+    nodes.push({
+      ...line("inner"),
+      x1: 50,
+      y1: 150,
+      x2: 150,
+      y2: 150,
+      points: [
+        { x: 50, y: 150 },
+        { x: 100, y: 160 },
+        { x: 150, y: 150 },
+      ],
+    });
+    const scene = deriveScene(nodes);
+    const baked = containerGeometryPatches(scene.nodes, scene.tree, ["root"]);
+    const stored = nodes.map((node) => ({
+      ...node,
+      ...baked.get(node.id),
+      ...(node.id === "root" && { container: parseContainer({ layout: "free" }) }),
+    })) as StyledNode[];
+    const reopened = deriveScene(stored);
+    expect(containerGeometryPatches(reopened.nodes, reopened.tree, ["root"])).toEqual(baked);
+    expect(baked.get("root")).toMatchObject({ width: 160, height: 176 });
+    expect(baked.get("inner")).toMatchObject({ x1: 36, y1: 140 });
+    expect(baked.get("inner")?.points?.[1]).toEqual({ x: 86, y: 150 });
+  });
+  it("keeps deeper descendants in place when dissolving the automatic parent", () => {
+    const nodes = family("rows");
+    const scene = deriveScene(nodes);
+    const baked = containerGeometryPatches(scene.nodes, scene.tree, ["root"]);
+    const released = nodes
+      .filter((node) => node.id !== "root")
+      .map((node) => ({
+        ...node,
+        ...baked.get(node.id),
+        ...(node.type !== "line" && node.parent === "root" && { parent: undefined }),
+      })) as StyledNode[];
+    const reopened = deriveScene(released);
+    for (const node of reopened.nodes) expect(node).toMatchObject(baked.get(node.id) ?? {});
+    expect(reopened.nodes.find((node) => node.id === "ab")).toMatchObject({ x: 46, y: 80 });
+  });
+  it("uses the selected measure for weight captions and preserves zero manual weights", () => {
+    const nodes = family("treemap");
+    const root = nodes[0] as StyledNode & ShapeNode;
+    root.container = parseContainer({
+      layout: "treemap",
+      showWeight: true,
+      treemapWeight: "blocks",
+    });
+    const tree = frameTree(nodes);
+    expect([...containerCaptionWeights(nodes, tree)]).toEqual([
+      ["a", 1],
+      ["b", 1],
+    ]);
+    root.container = parseContainer({ ...root.container, treemapWeight: "manual" });
+    (nodes[1] as StyledNode & ShapeNode).container = parseContainer({ weight: 0 });
+    expect(containerCaptionWeights(nodes, tree).get("a")).toBe(0);
+    expect(containerCaption("Ingest", 6)).toBe("Ingest · 6");
+    expect(containerCaption("Ingest", 0)).toBe("Ingest · 0");
+    expect(containerCaption("Ingest")).toBe("Ingest");
+    root.container = parseContainer({ ...root.container, showWeight: false });
+    expect(containerCaptionWeights(nodes, tree).size).toBe(0);
   });
 });
 

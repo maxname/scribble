@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { plural } from "@/lib/plural";
 import type { ContainerPatch, ContainerSettings } from "./container";
 import { ChoiceSelect, Section, SwitchRow } from "./StylePanel";
 
@@ -119,7 +120,9 @@ export function ContainerSections({
         )}
         <p className="text-muted-foreground text-xs" aria-live="polite">
           {settings.zone === "dmz" ? "DMZ · " : ""}
-          {panel.crossings} связей пересекают границу
+          {panel.crossings}{" "}
+          {plural(panel.crossings, ["связь пересекает", "связи пересекают", "связей пересекают"])}{" "}
+          границу
         </p>
       </Section>
       <Section title="Оформление">
@@ -164,6 +167,14 @@ export function ContainerSections({
         />
       </Section>
       <Section title="Тримап">
+        {settings.layout === "treemap" && (
+          <SwitchRow
+            label="Вес в подписи"
+            checked={settings.showWeight}
+            disabled={disabled}
+            onChange={(showWeight) => onChange({ showWeight })}
+          />
+        )}
         {settings.layout === "treemap" && (
           <ChoiceSelect
             showLabel

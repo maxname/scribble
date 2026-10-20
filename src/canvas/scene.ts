@@ -2,7 +2,7 @@
 // blocks, connectors routed, the frame tree, bundled links on their shared
 // routes, the drawing order and where lines cross. The editor derives it
 // after every document change; it depends on the nodes alone.
-import { type BundleResult, bundleRoutes } from "./bundle";
+import { type BundleResult, bundleRoutes, bundleStrokeWidth } from "./bundle";
 import { resolveConnectors } from "./connectors";
 import { containerLayoutPatches } from "./container";
 import type { StyledNode } from "./doc";
@@ -37,6 +37,11 @@ export function deriveScene(
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
   const bundles = bundleRoutes(routed, tree);
+  const busWidths = new Map(
+    routed
+      .filter((node) => node.type !== "line" && node.bundle?.mode === "tree")
+      .map((node) => [node.id, bundleStrokeWidth(routed, node.id)]),
+  );
   const resolved = routed.map((node) => {
     const bundled = node.type === "line" ? bundles.lines.get(node.id) : undefined;
     return bundled && node.type === "line"
@@ -47,6 +52,10 @@ export function deriveScene(
             ...node.style,
             routing: "orthogonal" as const,
             radius: bundles.radii.get(node.id) ?? 0,
+            ...(!bundles.casing.has(node.id) && {
+              strokeWidth:
+                busWidths.get(bundles.owners.get(node.id) ?? "") ?? node.style.strokeWidth,
+            }),
           },
         }
       : node;

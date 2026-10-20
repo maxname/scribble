@@ -119,6 +119,56 @@ describe("diagrams laid out from text", () => {
 });
 
 describe("a frame as a sheet", () => {
+  it("describes ER contents and nests objects inside containers", () => {
+    const text = describePage("P", [
+      { id: "c", type: "container", text: "Backend", x: 0, y: 0, width: 800, height: 600 },
+      {
+        id: "er",
+        type: "datamodel",
+        parent: "c",
+        x: 32,
+        y: 48,
+        width: 600,
+        height: 300,
+        er: {
+          tables: [
+            {
+              id: "users",
+              table: {
+                name: "users",
+                columns: [{ id: "id", name: "id", type: "bigint", pk: true }],
+              },
+            },
+            {
+              id: "profiles",
+              table: {
+                name: "profiles",
+                columns: [
+                  {
+                    id: "ref",
+                    name: "user_id",
+                    type: "bigint",
+                    fk: { table: "users", column: "id" },
+                  },
+                ],
+              },
+            },
+          ],
+          relations: [
+            {
+              from: { table: "profiles", column: "ref" },
+              to: { table: "users", column: "id" },
+              cardinality: "1:1",
+            },
+          ],
+        },
+      },
+    ]);
+    expect(text).toContain("  - er · модель данных");
+    expect(text).toContain('CREATE TABLE "users" (');
+    expect(text).toContain('"user_id" bigint UNIQUE');
+    expect(text).toContain('FOREIGN KEY ("user_id") REFERENCES "users" ("id")');
+  });
   it("names its format, print margins, stamp and legend in its line", () => {
     const text = describePage("P", [
       {

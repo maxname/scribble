@@ -122,19 +122,20 @@ export function PageCanvas({
   navigateRef.current = navigate;
   const project = useProject(projectId).data;
   const components = useComponents(projectId).data;
-  const { sources, error: sourcesError } = useProjectSources(
-    project?.pages ?? [],
-    components ?? [],
-    { id: pageId, doc },
-  );
+  const {
+    sources,
+    error: sourcesError,
+    retry: retrySources,
+  } = useProjectSources(project?.pages ?? [], components ?? [], { id: pageId, doc });
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
   useEffect(() => {
     editorRef.current?.setProjectSources(sources);
   }, [sources]);
   useEffect(() => {
-    if (sourcesError) toast.error(sourcesError);
-  }, [sourcesError]);
+    if (sourcesError)
+      toast.error(sourcesError, { action: { label: "Повторить", onClick: retrySources } });
+  }, [sourcesError, retrySources]);
   // The project's named styles: a legend lists the blocks that wear one.
   const presetData = usePresets(projectId).data;
   const presets = useMemo(
@@ -280,6 +281,7 @@ export function PageCanvas({
   // The scenario's text beside a selected sequence diagram.
   const [sequenceText, setSequenceText] = useState(false);
   // The outline beside a selected mind map.
+  const [erText, setErText] = useState(false);
   const [mindText, setMindText] = useState(false);
   const [state, setState] = useState<EditorState>({
     tool: "select",
@@ -427,8 +429,12 @@ export function PageCanvas({
   const work = useMemo(() => {
     if (!doc || (drafting === null && !asking)) return null;
     const edits = drafting !== null ? partialEdits(drafting) : (askedEdits ?? []);
-    return agentWork(readNodes(doc), edits);
-  }, [doc, drafting, asking, askedEdits]);
+    return agentWork(
+      readNodes(doc),
+      edits,
+      drafting !== null ? lastAnswer?.proposal?.ids : asking?.message.proposal?.ids,
+    );
+  }, [doc, drafting, asking, askedEdits, lastAnswer?.proposal?.ids]);
   useEffect(() => {
     activeEditor?.setAgent(work);
   }, [activeEditor, work]);
@@ -737,6 +743,21 @@ export function PageCanvas({
             onClose={() => setMindText(false)}
           />
         )}
+        {erText && state.selection?.er && state.selection.ids.length === 1 && (
+          <SequenceText
+            key={`er:${state.selection.ids[0]}`}
+            below={state.diagram !== null}
+            title="Модель данных · DDL"
+            format="ddl"
+            text={state.selection.er.text}
+            lines={state.selection.er.lines}
+            picked={state.selection.er.picked?.column ?? state.selection.er.picked?.table ?? null}
+            readOnly={locked}
+            onChange={(text) => editorRef.current?.setErText(text) ?? []}
+            onPick={(id) => editorRef.current?.selectErText(id)}
+            onClose={() => setErText(false)}
+          />
+        )}
         {state.mindEdit && (
           <MindEditInput
             key={state.mindEdit.item}
@@ -984,6 +1005,8 @@ export function PageCanvas({
             state.selection?.er
               ? {
                   ...state.selection.er,
+                  textOpen: erText,
+                  onText: setErText,
                   editing: state.selection.diagram?.editing === true,
                   onEdit: () => editorRef.current?.enterDiagram(),
                   onChange: (patch) => editorRef.current?.setEr(patch),

@@ -19,6 +19,7 @@ export const CONTAINER_PADDING = 16;
 export interface ContainerSettings {
   layout: "free" | "rows" | "treemap";
   treemapWeight: "blocks" | "edges" | "manual";
+  showWeight: boolean;
   weight: number;
   zone: "none" | ZoneKind;
   encryption: { on: boolean; protocol: "TLS" | "mTLS"; lockMarks: boolean };
@@ -44,6 +45,7 @@ export function parseContainer(value: unknown): ContainerSettings {
       raw.treemapWeight === "edges" || raw.treemapWeight === "manual"
         ? raw.treemapWeight
         : "blocks",
+    showWeight: raw.showWeight === true,
     weight:
       typeof raw.weight === "number" && Number.isFinite(raw.weight)
         ? Math.min(1e6, Math.max(0, raw.weight))
@@ -219,6 +221,55 @@ export function containerWeight(
 // inner layouts are then recomputed from the outer layout in one pass.
 export type ContainerGeometryPatch = Partial<Box> &
   Partial<Pick<LineNode, "x1" | "y1" | "x2" | "y2" | "points">>;
+
+// Capture the geometry currently on screen before its automatic parent changes.
+// Lines have no stored parent, but the frame tree includes those inside a holder.
+export function containerGeometryPatches(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  roots: readonly string[],
+): Map<string, ContainerGeometryPatch> {
+  const included = new Set([...roots, ...descendants(tree, roots)]);
+  return new Map(
+    nodes
+      .filter((node) => included.has(node.id))
+      .map((node) => [
+        node.id,
+        node.type === "line"
+          ? {
+              x1: node.x1,
+              y1: node.y1,
+              x2: node.x2,
+              y2: node.y2,
+              ...(node.points && { points: node.points.map((point) => ({ ...point })) }),
+            }
+          : { x: node.x, y: node.y, width: node.width, height: node.height },
+      ]),
+  );
+}
+
+// The parent's weight mode controls both the areas and the child captions.
+export function containerCaptionWeights(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+): Map<string, number> {
+  const weights = new Map<string, number>();
+  for (const node of nodes) {
+    if (node.type !== "container") continue;
+    const settings = parseContainer(node.container);
+    if (settings.layout !== "treemap" || !settings.showWeight) continue;
+    for (const id of tree.children.get(node.id) ?? []) {
+      if (nodes.find((child) => child.id === id)?.type === "container")
+        weights.set(id, containerWeight(nodes, tree, id, settings.treemapWeight));
+    }
+  }
+  return weights;
+}
+
+export function containerCaption(name: string, weight?: number): string {
+  const title = name.trim().split("\n")[0] || "Контейнер";
+  return weight === undefined ? title : `${title} · ${weight}`;
+}
 
 export function containerLayoutPatches(
   nodes: readonly StyledNode[],

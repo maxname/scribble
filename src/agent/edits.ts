@@ -18,7 +18,8 @@ import {
   updateNodeStyle,
   writeNodeFields,
 } from "@/canvas/doc";
-import { erFromModel, layoutEr } from "@/canvas/er-diagram";
+import { erFromModel, layoutEr, parseEr } from "@/canvas/er-diagram";
+import { parseErDdl } from "@/canvas/er-text";
 import { frameTree } from "@/canvas/frames";
 import { type Box, snap } from "@/canvas/geometry";
 import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
@@ -311,7 +312,8 @@ export function writeEdits(
             ? parseDdl(edit.ddl)
             : parseMermaidEr(edit.mermaid ?? "erDiagram")
           : null;
-      if (erInput && erInput.model.tables.length === 0) return "invalid";
+      if (erInput && (erInput.errors.length > 0 || erInput.model.tables.length === 0))
+        return "invalid";
       const was = fieldsOf(map, id) ?? {};
       if (node.type !== "line") {
         const geometry: Record<string, unknown> = {};
@@ -353,7 +355,16 @@ export function writeEdits(
       }
       if (node.type === "datamodel" && erInput) {
         let serial = 0;
-        const er = erFromModel(erInput.model, () => `${id}:er:${++serial}`);
+        const newId = () => `${id.slice(0, 70)}:er:${++serial}:${crypto.randomUUID().slice(0, 8)}`;
+        const er =
+          edit.ddl !== undefined
+            ? parseErDdl(edit.ddl, node.er ?? parseEr(null), newId).settings
+            : {
+                ...erFromModel(erInput.model, newId),
+                notation: node.er?.notation ?? "crow",
+                showTypes: node.er?.showTypes ?? true,
+                keysOnly: node.er?.keysOnly ?? false,
+              };
         const laid = layoutEr(er);
         const scale = diagramScale(node);
         writeNodeFields(doc, id, { er, width: laid.width * scale, height: laid.height * scale });
@@ -473,12 +484,28 @@ export function writeEdits(
           touched.add(frame.id);
         }
         addNode(doc, { type: edit.type, ...at, ...content, parent, text: name }, id);
+        const holder = parent ? nodeAt(parent) : null;
+        const frameChanges: NodeChange[] = [];
+        if (!madeFrame && holder?.type === "frame" && holder.agentCreated && !holder.format) {
+          const fields: Record<string, { before: unknown; after: unknown }> = {};
+          const width = Math.max(holder.width, at.x - holder.x + content.width + 32);
+          const height = Math.max(holder.height, at.y - holder.y + content.height + 32);
+          if (width !== holder.width) fields.width = { before: holder.width, after: width };
+          if (height !== holder.height) fields.height = { before: holder.height, after: height };
+          if (Object.keys(fields).length) {
+            writeNodeFields(doc, holder.id, { width, height });
+            boxes.set(holder.id, { ...holder, width, height, frame: true });
+            touched.add(holder.id);
+            frameChanges.push({ kind: "set", id: holder.id, fields });
+          }
+        }
         // Remove the child before its frame when this one edit is rolled back.
         record(index, [
           { kind: "add", id, fields: fieldsOf(map, id) ?? {} },
           ...(madeFrame
             ? [{ kind: "add" as const, id: madeFrame, fields: fieldsOf(map, madeFrame) ?? {} }]
             : []),
+          ...frameChanges,
         ]);
         boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
         touched.add(id);

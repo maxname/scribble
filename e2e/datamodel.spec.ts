@@ -100,3 +100,37 @@ test("ER edits one diagram, changes a column in place and creates a foreign key 
     )
     .toBe(2);
 });
+
+test("ER DDL edits preserve table identities and show parse errors without destroying the diagram", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await canvas.showSidebar();
+  const palette = await canvas.openPalette();
+  await palette.getByRole("button", { name: "Модель данных", exact: true }).click();
+  await canvas.panel.getByRole("button", { name: "Открыть как DDL", exact: true }).click();
+  const code = page.getByRole("textbox", { name: "Код диаграммы" });
+  await expect(code).toHaveValue(/CREATE TABLE table_1/);
+  const read = async () =>
+    ((await api.storedNodes(project.id, project.pageId)) as ErNode[]).find(
+      (n) => n.type === "datamodel",
+    );
+  await expect.poll(async () => (await read())?.er?.tables.length, { timeout: 15000 }).toBe(1);
+  const original = (await read())?.er?.tables[0]?.id;
+  await code.fill("CREATE TABLE table_1 (");
+  await expect(page.getByText(/Строка 1:.*не закрыт/i)).toBeVisible();
+  expect((await read())?.er?.tables[0]?.id).toBe(original);
+  await code.fill("CREATE TABLE accounts (id bigint PRIMARY KEY, name varchar(80));");
+  await expect
+    .poll(async () => (await read())?.er?.tables[0]?.table.name, { timeout: 15000 })
+    .toBe("accounts");
+  expect((await read())?.er?.tables[0]?.id).toBe(original);
+  await page.getByRole("button", { name: "Скрыть текст", exact: true }).first().click();
+  const overlay = page.getByRole("region", { name: "Редактирование модели данных" });
+  await expect(
+    overlay.getByRole("button", { name: "Колонка accounts.name", exact: true }),
+  ).toBeVisible();
+});

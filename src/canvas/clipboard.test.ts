@@ -199,3 +199,20 @@ it("retains a component master reference while assigning new canvas instance ids
     node: { componentRef: "master-component" },
   });
 });
+
+it("keeps a block's real source distinct from the clipboard's original node id", () => {
+  const reference = { ...box, id: "instance", ref: "source", refPage: "page-a" };
+  expect(readClipboard(serializeNodes([reference])).nodes[0]).toMatchObject({
+    id: "instance",
+    ref: "source",
+    refPage: "page-a",
+  });
+});
+
+it("retargets copied references to sources copied along with them", () => {
+  const reference = { ...box, id: "reference", ref: "a", refPage: "page-a" };
+  let i = 0;
+  const copied = assignCopyIds(placeCopies([box, reference], viewport, 1), () => `new-${i++}`);
+  expect(copied[1]?.node).toMatchObject({ ref: "new-0" });
+  expect(copied[1]?.node.type !== "line" && copied[1]?.node.refPage).toBeUndefined();
+});

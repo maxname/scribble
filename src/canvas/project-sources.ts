@@ -2,7 +2,7 @@ import type * as Y from "yjs";
 import { linesBoundTo } from "./connectors";
 import { deleteNode, readNodes, type StyledNode, updateNode, writeNodeFields } from "./doc";
 import { ancestors, frameTree } from "./frames";
-import { canRefer, localCopy, type Referrer, referrersOf } from "./refs";
+import { canRefer, localCopy, type Referrer, referrersOf, resolveRefs } from "./refs";
 import { parseSequence, removeParticipant } from "./sequence";
 
 export interface SourceDocument {
@@ -132,5 +132,33 @@ export function referenceSnapshots(
     return JSON.stringify(sequence) === JSON.stringify(node.sequence)
       ? []
       : [{ id: node.id, sequence }];
+  });
+}
+
+// Persist the rendered fallback for component and block references as well.
+// Export/offline readers can then show the last known master after deletion.
+export function blockReferenceSnapshots(
+  nodes: readonly StyledNode[],
+  external: readonly StyledNode[],
+  components: ReadonlyMap<string, StyledNode>,
+): { id: string; fields: Record<string, unknown> }[] {
+  const display = (node: StyledNode): Record<string, unknown> =>
+    node.type === "line"
+      ? {}
+      : {
+          type: node.type,
+          kind: node.kind ?? null,
+          text: node.text,
+          rich: node.rich ?? null,
+          icons: node.icons ?? null,
+          iconLooks: node.iconLooks ?? null,
+        };
+  return resolveRefs(nodes, external, components).flatMap((resolved, index) => {
+    const original = nodes[index];
+    if (!original || original === resolved) return [];
+    const fields = display(resolved);
+    return JSON.stringify(fields) === JSON.stringify(display(original))
+      ? []
+      : [{ id: original.id, fields }];
   });
 }

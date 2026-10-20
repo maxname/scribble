@@ -28,7 +28,7 @@ export function SequenceText({
   picked: string | null;
   readOnly: boolean;
   title?: string;
-  format?: "mermaid" | "markdown";
+  format?: "mermaid" | "markdown" | "ddl";
   // Under the breadcrumbs of a diagram being edited (both sit top-left).
   below?: boolean;
   onChange(text: string): TextError[];

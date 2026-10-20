@@ -27,7 +27,12 @@ export function serializeNodes(nodes: readonly StyledNode[]): string {
     schema: PAGE_SCHEMA,
     // Flat fields, the same layout as a node's Y.Map, plus the original id
     // (`ref`) so connectors copied with their shapes can be re-attached.
-    nodes: nodes.map(({ id, style, ...node }) => ({ ...node, ...style, ref: id })),
+    nodes: nodes.map(({ id, style, ...node }) => ({
+      ...node,
+      ...style,
+      ...(node.type !== "line" && node.ref && { blockRef: node.ref }),
+      ref: id,
+    })),
   });
 }
 
@@ -76,7 +81,8 @@ export function readClipboard(data: string): Pasted {
     if (typeof value !== "object" || value === null) {
       return [];
     }
-    const { ref, ...fields } = value as Record<string, unknown>;
+    const { ref, blockRef, ...fields } = value as Record<string, unknown>;
+    if (typeof blockRef === "string") fields.ref = blockRef;
     const id =
       typeof ref === "string" && ref.length > 0 && ref.length <= 100 && !seen.has(ref)
         ? ref
@@ -201,6 +207,18 @@ export function assignCopyIds(
             // is kept (the editor checks it still holds the copy).
             {
               ...node,
+              ...(node.ref && ids.has(node.ref) && { ref: ids.get(node.ref), refPage: undefined }),
+              ...(node.type === "sequence" &&
+                node.sequence && {
+                  sequence: {
+                    ...node.sequence,
+                    participants: node.sequence.participants.map((participant) =>
+                      participant.ref && ids.has(participant.ref)
+                        ? { ...participant, ref: ids.get(participant.ref), refPage: undefined }
+                        : participant,
+                    ),
+                  },
+                }),
               ...(node.bundle?.edgeIds && {
                 bundle: {
                   ...node.bundle,

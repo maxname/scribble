@@ -1,4 +1,4 @@
-import { type BoundaryMark, parseContainer } from "./container";
+import { type BoundaryMark, containerCaption, parseContainer } from "./container";
 import type { Participant } from "./sequence";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/400-italic.css";
@@ -410,6 +410,8 @@ export interface SheetDraw {
 
 export interface DrawOptions {
   alpha?: number;
+  // Child containers in a treemap: the parent's selected weight measure.
+  containerWeight?: number;
   // Label texture resolution (see textResolution).
   textResolution?: number;
   // The label is being edited in an HTML overlay.
@@ -456,7 +458,7 @@ export interface DrawOptions {
   // Lines in a metro bundle: a white casing under them.
   casing?: boolean;
   // A bundle's source: its tree's trunk and branches, in the links' colour.
-  bundle?: { trunks: readonly Trunk[]; color: number };
+  bundle?: { trunks: readonly Trunk[]; color: number; width?: number };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
   er?: ErPick | null;
@@ -765,6 +767,7 @@ export class NodeView {
       sequenceIcons,
       mindExtras,
       options.er,
+      options.containerWeight,
       bundleExtras,
     ]);
     if (labelKey !== this.labelKey) {
@@ -782,7 +785,7 @@ export class NodeView {
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawZoneTag(node, textResolution);
-      this.drawContainerTag(node, textResolution);
+      this.drawContainerTag(node, textResolution, options.containerWeight);
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
       if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
@@ -1442,14 +1445,14 @@ export class NodeView {
     if (settings.border !== "none") this.stroke.stroke({ width: 1.5, color, cap: "butt" });
   }
 
-  private drawContainerTag(node: StyledNode, resolution: number): void {
+  private drawContainerTag(node: StyledNode, resolution: number, weight?: number): void {
     if (node.type !== "container") return;
     const settings = parseContainer(node.container);
     const color = resolveColor(settings.color, false);
     const zone =
       settings.cornerLabel && settings.zone !== "none" ? ZONE_INFO[settings.zone].name : "";
     const text = new Text({
-      text: node.text.trim().split("\n")[0] || "Контейнер",
+      text: containerCaption(node.text, weight),
       style: new TextStyle({
         fontFamily: FONT_STACKS.sans,
         fontSize: 12,
@@ -1504,13 +1507,13 @@ export class NodeView {
 
   // A bus has a uniform stroke, without junction dots or link counters.
   private drawTrunks(
-    bundle: { trunks: readonly Trunk[]; color: number },
+    bundle: { trunks: readonly Trunk[]; color: number; width?: number },
     _resolution: number,
   ): void {
     const g = new Graphics();
     for (const trunk of bundle.trunks) {
       g.poly(flat(roundedPolyline(trunk.points, trunk.radius ?? 0)), false).stroke({
-        width: trunkWidth(trunk.count),
+        width: bundle.width ?? trunkWidth(trunk.count),
         color: bundle.color,
         join: "round",
         cap: "round",

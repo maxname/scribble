@@ -17,6 +17,7 @@ const TYPE_NAMES: Record<string, string> = {
   sticker: "стикер (заметка поверх схемы, не печатается)",
   sequence: "диаграмма последовательности",
   mindmap: "карта мыслей",
+  datamodel: "модель данных",
   table: "таблица",
   zone: "зона безопасности",
   container: "контейнер",
@@ -104,6 +105,50 @@ function mindmapText(value: unknown): string[] {
     for (const child of Array.isArray(n.children) ? n.children : []) walk(child, depth + 1);
   };
   walk(raw.root, 0);
+  return out;
+}
+
+// Server-side description reads the stored model directly. Frontend layout
+// modules depend on the bundler and must not be loaded by the Node server.
+function dataModelText(value: unknown): string[] {
+  const record = (v: unknown): Record<string, unknown> =>
+    typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+  const rows = (v: unknown) => (Array.isArray(v) ? v.map(record) : []);
+  const raw = record(value);
+  const tables = rows(raw.tables).slice(0, 100);
+  const relations = rows(raw.relations);
+  const quote = (v: unknown) => `"${str(v).replace(/"/g, '""')}"`;
+  const name = (table: Record<string, unknown>) =>
+    `${table.schema ? `${quote(table.schema)}.` : ""}${quote(table.name)}`;
+  const out: string[] = [];
+  for (const entry of tables) {
+    const table = record(entry.table);
+    const columns = rows(table.columns).slice(0, 200);
+    const keys = columns.filter((column) => column.pk === true);
+    const lines = columns.map((column) => {
+      const relation = relations.find(
+        (r) => record(r.from).table === entry.id && record(r.from).column === column.id,
+      );
+      return `  ${quote(column.name)} ${str(column.type) || "text"}${column.pk === true && keys.length === 1 ? " PRIMARY KEY" : relation?.cardinality === "1:1" ? " UNIQUE" : ""}`;
+    });
+    if (keys.length > 1)
+      lines.push(`  PRIMARY KEY (${keys.map((column) => quote(column.name)).join(", ")})`);
+    for (const column of columns) {
+      const fk = record(column.fk);
+      const target = tables.find((t) => t.id === fk.table);
+      const targetTable = record(target?.table);
+      const targetColumn = rows(targetTable.columns).find((c) => c.id === fk.column);
+      if (target && targetColumn)
+        lines.push(
+          `  FOREIGN KEY (${quote(column.name)}) REFERENCES ${name(targetTable)} (${quote(targetColumn.name)})`,
+        );
+    }
+    out.push(
+      `CREATE TABLE ${name(table)} (`,
+      ...lines.map((line, i) => `${line}${i < lines.length - 1 ? "," : ""}`),
+      ");",
+    );
+  }
   return out;
 }
 
@@ -242,7 +287,9 @@ export function describePage(
   for (const node of shapes) {
     const parent = str(node.parent);
     // A parent that is missing, not a frame, or a cycle leaves the node on the page.
-    const ok = parent && byId.get(parent)?.type === "frame" && !inCycle(byId, String(node.id));
+    const holder = parent && byId.get(parent)?.type;
+    const ok =
+      parent && (holder === "frame" || holder === "container") && !inCycle(byId, String(node.id));
     if (ok) {
       const list = children.get(parent) ?? [];
       list.push(node);
@@ -272,10 +319,14 @@ export function describePage(
             ? sequenceText(node.sequence)
             : node.type === "mindmap"
               ? mindmapText(node.mindmap)
-              : null;
+              : node.type === "datamodel"
+                ? dataModelText(node.er)
+                : null;
         if (content) {
           const pad = "  ".repeat(depth + 1);
-          out.push(`${pad}${node.type === "sequence" ? "Mermaid:" : "Конспект:"}`);
+          out.push(
+            `${pad}${node.type === "sequence" ? "Mermaid:" : node.type === "datamodel" ? "DDL:" : "Конспект:"}`,
+          );
           for (const line of content) out.push(`${pad}| ${line}`);
         }
       }

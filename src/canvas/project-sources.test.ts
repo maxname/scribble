@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { addNode, deleteNode, readNodes } from "./doc";
 import { History } from "./history";
 import {
+  blockReferenceSnapshots,
   componentBlocks,
   detachProjectReferences,
   projectReferrers,
@@ -151,5 +152,19 @@ describe("project references", () => {
       x: 400,
       componentRef: "master",
     });
+  });
+});
+
+it("caches the latest component appearance for offline and deleted-master fallback", () => {
+  const { a, b } = setup();
+  addNode(b, { ...block, icons: [], text: "outdated", componentRef: "master" }, "instance");
+  const masters = componentBlocks({
+    pages: [],
+    components: [{ id: "master", name: "Current name", doc: a }],
+  });
+  const patches = blockReferenceSnapshots(readNodes(b), [], masters);
+  expect(patches[0]).toMatchObject({
+    id: "instance",
+    fields: { text: "Current name", icons: ["b1c138c1-0ced-49bf-9011-584775ac719c"] },
   });
 });

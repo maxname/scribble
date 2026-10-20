@@ -218,130 +218,153 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
     result.sizes.set(source.id, links.length);
     const s = nodeBounds(source);
     const sc = { x: s.x + s.width / 2, y: s.y + s.height / 2 };
-    const centres = links.map(({ target }) => {
-      const b = nodeBounds(target);
-      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
-    });
-    const dx = centres.reduce((sum, c) => sum + c.x - sc.x, 0);
-    const dy = centres.reduce((sum, c) => sum + c.y - sc.y, 0);
-    const axis =
-      Math.abs(dx) >= Math.abs(dy)
-        ? AXES[dx >= 0 ? "right" : "left"]
-        : AXES[dy >= 0 ? "down" : "up"];
-    const su = boxToUV(s, axis);
-    const exit = { u: su.u1, v: (su.v0 + su.v1) / 2 };
-    // Groups: the outermost frame of each target, or a 60° sector.
-    const groups = new Map<string, { key: string; members: typeof items }>();
-    const items = links.map((link, i) => {
-      const box = boxToUV(nodeBounds(link.target), axis);
-      return { ...link, box, vc: (box.v0 + box.v1) / 2, centre: centres[i] as Point };
-    });
-    for (const item of items) {
-      let key: string;
-      if (settings.groupBy === "contour") {
-        const holders = ancestors(tree, item.target.id);
-        const targetContainer = holders.find((id) => byId.get(id)?.type === "container");
-        key = targetContainer ?? holders.at(-1) ?? `own:${item.target.id}`;
-        if (
-          key === ancestors(tree, source.id).find((id) => byId.get(id)?.type === "container") ||
-          key === ancestors(tree, source.id).at(-1)
-        )
-          key = `own:${item.target.id}`;
-      } else {
-        const angle = Math.atan2(item.centre.y - sc.y, item.centre.x - sc.x);
-        key = `sector:${Math.floor((angle + Math.PI) / (Math.PI / 3))}`;
+    // Each side has its own outward arm. A single averaged direction makes
+    // links behind the source turn back through the other metro lanes.
+    const arms = new Map<keyof typeof AXES, typeof links>();
+    for (const link of links) {
+      const target = nodeBounds(link.target);
+      const dx = target.x + target.width / 2 - sc.x;
+      const dy = target.y + target.height / 2 - sc.y;
+      const direction =
+        Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left") : dy >= 0 ? "down" : "up";
+      const arm = arms.get(direction) ?? [];
+      arm.push(link);
+      arms.set(direction, arm);
+    }
+    for (const [direction, links] of arms) {
+      const axis = AXES[direction];
+      const centres = links.map(({ target }) => {
+        const b = nodeBounds(target);
+        return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      });
+      const su = boxToUV(s, axis);
+      const exit = { u: su.u1, v: (su.v0 + su.v1) / 2 };
+      // Groups: the outermost frame of each target, or a 60° sector.
+      const groups = new Map<string, { key: string; members: typeof items }>();
+      const boxes = links.map((link) => boxToUV(nodeBounds(link.target), axis));
+      const items = links.map((link, i) => {
+        const box = boxes[i] as ReturnType<typeof boxToUV>;
+        const centreV = (box.v0 + box.v1) / 2;
+        // Collinear targets need separate attachment slots too, otherwise
+        // the final runs merge and the farther line passes through the
+        // nearer link's lane.
+        const aligned = boxes
+          .map((other, index) => ({ other, index }))
+          .filter(({ other }) => Math.abs((other.v0 + other.v1) / 2 - centreV) < 1);
+        const slot = aligned.findIndex(({ index }) => index === i);
+        const offset = settings.mode === "metro" ? (slot - (aligned.length - 1) / 2) * LANE : 0;
+        const vc =
+          centreV +
+          Math.max(-(box.v1 - box.v0) / 2 + 4, Math.min((box.v1 - box.v0) / 2 - 4, offset));
+        return { ...link, box, vc, centre: centres[i] as Point };
+      });
+      for (const item of items) {
+        let key: string;
+        if (settings.groupBy === "contour") {
+          const holders = ancestors(tree, item.target.id);
+          const targetContainer = holders.find((id) => byId.get(id)?.type === "container");
+          key = targetContainer ?? holders.at(-1) ?? `own:${item.target.id}`;
+          if (
+            key === ancestors(tree, source.id).find((id) => byId.get(id)?.type === "container") ||
+            key === ancestors(tree, source.id).at(-1)
+          )
+            key = `own:${item.target.id}`;
+        } else {
+          const angle = Math.atan2(item.centre.y - sc.y, item.centre.x - sc.x);
+          key = `sector:${Math.floor((angle + Math.PI) / (Math.PI / 3))}`;
+        }
+        const group = groups.get(key) ?? { key, members: [] };
+        group.members.push(item);
+        groups.set(key, group);
       }
-      const group = groups.get(key) ?? { key, members: [] };
-      group.members.push(item);
-      groups.set(key, group);
-    }
-    const laid = [...groups.values()].map((group) => {
-      const members = [...group.members].sort(
-        (a, b) => a.vc - b.vc || a.line.id.localeCompare(b.line.id),
-      );
-      const vs = members.map((m) => m.vc);
-      const median = vs[Math.floor((vs.length - 1) / 2)] as number;
-      return {
-        members,
-        v: members.length === 1 ? median : (Math.min(...vs) + Math.max(...vs)) / 2,
-        uSub:
-          Math.min(
-            ...members.map((m) => m.box.u0),
-            ...(byId.get(group.key) && byId.get(group.key)?.type !== "line"
-              ? [boxToUV(nodeBounds(byId.get(group.key) as StyledNode), axis).u0]
-              : []),
-          ) - STUB,
-      };
-    });
-    laid.sort((a, b) => a.v - b.v);
-    const nearest = Math.min(...laid.map((g) => g.uSub));
-    const fork = exit.u + Math.max(STUB, Math.min(64, (nearest - exit.u) / 2));
-    const ordered = laid.flatMap((group) => group.members.map((member) => ({ member, group })));
-    const n = ordered.length;
-    const metro = settings.mode === "metro";
-    const radius = settings.elbow === "rounded" ? (settings.radius ?? 10) : 0;
-    const trunks: Trunk[] = [];
-    if (!metro) {
-      trunks.push({
-        points: [exit, { u: fork, v: exit.v }].map((p) => axis.fromUV({ x: p.u, y: p.v })),
-        count: n,
-        radius,
+      const laid = [...groups.values()].map((group) => {
+        const members = [...group.members].sort(
+          (a, b) => a.vc - b.vc || a.line.id.localeCompare(b.line.id),
+        );
+        const vs = members.map((m) => m.vc);
+        const median = vs[Math.floor((vs.length - 1) / 2)] as number;
+        return {
+          members,
+          v: members.length === 1 ? median : (Math.min(...vs) + Math.max(...vs)) / 2,
+          uSub:
+            Math.min(
+              ...members.map((m) => m.box.u0),
+              ...(byId.get(group.key) && byId.get(group.key)?.type !== "line"
+                ? [boxToUV(nodeBounds(byId.get(group.key) as StyledNode), axis).u0]
+                : []),
+            ) - STUB,
+        };
       });
-    }
-    ordered.forEach(({ member, group }, k) => {
-      const kg = group.members.indexOf(member);
-      const m = group.members.length;
-      const off = metro ? (k - (n - 1) / 2) * LANE : 0;
-      const offIn = metro ? (kg - (m - 1) / 2) * LANE : 0;
-      const straight = Math.abs(group.v - exit.v) < 1;
-      const up = group.v < exit.v;
-      const turn = fork + (straight ? 0 : up ? off : -off);
-      const branchV = straight ? exit.v + off : group.v + offIn;
-      const above = member.vc < branchV;
-      const stubU = group.uSub + (metro ? (above ? offIn : -offIn) : 0);
-      const end = { u: member.box.u0, v: member.vc };
-      const full = [
-        { u: exit.u, v: exit.v + off },
-        { u: turn, v: exit.v + off },
-        { u: turn, v: branchV },
-        { u: stubU, v: branchV },
-        { u: stubU, v: end.v },
-        end,
-      ];
-      // A tree: the link starts where it leaves the branch.
-      const own = metro ? full : full.slice(3);
-      const points = simplify(own.map((p) => axis.fromUV({ x: p.u, y: p.v })));
-      const path = member.reversed ? [...points].reverse() : points;
-      const fullPath = simplify(full.map((p) => axis.fromUV({ x: p.u, y: p.v })));
-      result.paths.set(member.line.id, member.reversed ? fullPath.reverse() : fullPath);
-      result.owners.set(member.line.id, source.id);
-      result.radii.set(member.line.id, radius);
-      const first = path[0] as Point;
-      const last = path.at(-1) as Point;
-      result.lines.set(member.line.id, {
-        x1: first.x,
-        y1: first.y,
-        x2: last.x,
-        y2: last.y,
-        points: path.slice(1, -1),
-      });
-      if (metro) result.casing.add(member.line.id);
-    });
-    if (!metro) {
-      for (const group of laid) {
+      laid.sort((a, b) => a.v - b.v);
+      const nearest = Math.min(...laid.map((g) => g.uSub));
+      const fork = exit.u + Math.max(STUB, Math.min(64, (nearest - exit.u) / 2));
+      const ordered = laid.flatMap((group) => group.members.map((member) => ({ member, group })));
+      const n = ordered.length;
+      const metro = settings.mode === "metro";
+      const radius = settings.elbow === "rounded" ? (settings.radius ?? 10) : 0;
+      const trunks: Trunk[] = [];
+      if (!metro) {
         trunks.push({
-          points: simplify(
-            [
-              { u: fork, v: exit.v },
-              { u: fork, v: group.v },
-              { u: group.uSub, v: group.v },
-            ].map((p) => axis.fromUV({ x: p.u, y: p.v })),
-          ),
-          count: group.members.length,
+          points: [exit, { u: fork, v: exit.v }].map((p) => axis.fromUV({ x: p.u, y: p.v })),
+          count: n,
           radius,
         });
       }
-      result.trunks.set(source.id, trunks);
+      ordered.forEach(({ member, group }, k) => {
+        const kg = group.members.indexOf(member);
+        const m = group.members.length;
+        const off = metro ? (k - (n - 1) / 2) * LANE : 0;
+        const offIn = metro ? (kg - (m - 1) / 2) * LANE : 0;
+        const straight = Math.abs(group.v - exit.v) < 1;
+        const up = group.v < exit.v;
+        const turn = fork + (straight ? 0 : up ? off : -off);
+        const branchV = straight ? exit.v + off : group.v + offIn;
+        const above = member.vc < branchV;
+        const stubU = group.uSub + (metro ? (above ? offIn : -offIn) : 0);
+        const end = { u: member.box.u0, v: member.vc };
+        const full = [
+          { u: exit.u, v: exit.v + off },
+          { u: turn, v: exit.v + off },
+          { u: turn, v: branchV },
+          { u: stubU, v: branchV },
+          { u: stubU, v: end.v },
+          end,
+        ];
+        // A tree: the link starts where it leaves the branch.
+        const own = metro ? full : full.slice(3);
+        const points = simplify(own.map((p) => axis.fromUV({ x: p.u, y: p.v })));
+        const path = member.reversed ? [...points].reverse() : points;
+        const fullPath = simplify(full.map((p) => axis.fromUV({ x: p.u, y: p.v })));
+        result.paths.set(member.line.id, member.reversed ? fullPath.reverse() : fullPath);
+        result.owners.set(member.line.id, source.id);
+        result.radii.set(member.line.id, radius);
+        const first = path[0] as Point;
+        const last = path.at(-1) as Point;
+        result.lines.set(member.line.id, {
+          x1: first.x,
+          y1: first.y,
+          x2: last.x,
+          y2: last.y,
+          points: path.slice(1, -1),
+        });
+        if (metro) result.casing.add(member.line.id);
+      });
+      if (!metro) {
+        for (const group of laid) {
+          trunks.push({
+            points: simplify(
+              [
+                { u: fork, v: exit.v },
+                { u: fork, v: group.v },
+                { u: group.uSub, v: group.v },
+              ].map((p) => axis.fromUV({ x: p.u, y: p.v })),
+            ),
+            count: group.members.length,
+            radius,
+          });
+        }
+        result.trunks.set(source.id, [...(result.trunks.get(source.id) ?? []), ...trunks]);
+      }
     }
   }
   return result;
@@ -350,4 +373,14 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
 // A bus is one uniform stroke, independent of the number of links.
 export function trunkWidth(_count: number): number {
   return 2;
+}
+
+// A bus uses one width along its trunk and taps. Individual stored styles
+// are retained, so dissolving it restores each link's original appearance.
+export function bundleStrokeWidth(nodes: readonly StyledNode[], sourceId: string): number {
+  const source = nodes.find((node) => node.id === sourceId);
+  return (
+    bundleEdges(nodes, sourceId, source?.type !== "line" ? source?.bundle : undefined)[0]?.style
+      .strokeWidth ?? 2
+  );
 }

@@ -11,12 +11,15 @@ import {
   type BoundaryMark,
   type ContainerPatch,
   type ContainerSettings,
+  canContain,
   capturedChildren,
   centerOf,
   containerBoundaryMarks,
   containerBounds,
+  containerCaptionWeights,
   containerCrossingCount,
   containerDepth,
+  containerGeometryPatches,
   holderAt,
   parseContainer,
   patchContainer,
@@ -40,7 +43,13 @@ import { type AlignOp, alignDeltas, distributeDeltas, scaleBox, scaleNodes } fro
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
-import { type BundleResult, type BundleSettings, bundleEdges, shouldSuggestBundle } from "./bundle";
+import {
+  type BundleResult,
+  type BundleSettings,
+  bundleEdges,
+  bundleStrokeWidth,
+  shouldSuggestBundle,
+} from "./bundle";
 import {
   CALLOUT_FONT,
   type CalloutKind,
@@ -163,6 +172,7 @@ import {
   parseEr,
   starterEr,
 } from "./er-diagram";
+import { parseErDdl, toErDdl } from "./er-text";
 import { DEFAULT_EXPORT_SCALE, exportOutput } from "./export-size";
 import { decisionLabel, FLOW_INFO, flowStyle, isFlowKind } from "./flow";
 import {
@@ -173,6 +183,7 @@ import {
   formatPatch,
   frameAt,
   frameOrientation,
+  frameTree,
   mmToPx,
   newFrameName,
   type Orientation,
@@ -305,6 +316,7 @@ import {
   subtractBox,
 } from "./polyline";
 import {
+  blockReferenceSnapshots,
   componentBlocks,
   detachProjectReferences,
   EMPTY_SOURCES,
@@ -588,7 +600,12 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
-  er: { settings: ErSettings; picked: ErPick | null } | null;
+  er: {
+    settings: ErSettings;
+    picked: ErPick | null;
+    text: string;
+    lines: Record<string, number>;
+  } | null;
   // The links the selection can bundle — a selected block's, or those of
   // the block every selected line is on (`block`: its name; `viaLines`) —:
   // how many, and their bundle.
@@ -2409,11 +2426,31 @@ export class CanvasEditor {
     // A selected frame comes with its content.
     const picked = ids ?? this.selectedIds;
     // Stickers are working notes: printed only when asked (or `stickers`).
-    const nodes = (picked.length > 0 ? this.withContent([...picked], true) : this.nodes).filter(
-      (node) =>
-        (node.type !== "sticker" || node.note?.print || stickers) &&
-        (node.type !== "callout" || calloutPrinted(node.callout ?? parseCallout(null))),
-    );
+    const nodes = (picked.length > 0 ? this.withContent([...picked], true) : this.nodes)
+      .filter(
+        (node) =>
+          (node.type !== "sticker" || node.note?.print || stickers) &&
+          (node.type !== "callout" || calloutPrinted(node.callout ?? parseCallout(null))),
+      )
+      .map((node) => {
+        const path =
+          node.type === "line" && !this.bundles.casing.has(node.id)
+            ? this.bundles.paths.get(node.id)
+            : undefined;
+        if (!path || node.type !== "line") return node;
+        const first = path[0] as Point,
+          last = path.at(-1) as Point;
+        // Each exported bus link includes its shared trunk, even when the
+        // source block is outside the selection being exported.
+        return {
+          ...node,
+          x1: first.x,
+          y1: first.y,
+          x2: last.x,
+          y2: last.y,
+          points: path.slice(1, -1),
+        };
+      });
     const sheet = this.soleFrame(picked)?.id;
     // A lone frame shows nothing of its own, but its stamp and legend.
     const decor = (node: StyledNode | undefined) => !!node && !!this.sheetDraw(node, false);
@@ -2437,14 +2474,17 @@ export class CanvasEditor {
     const gaps = lineGaps(nodes);
     const ports = this.portDecor(nodes);
     const locks = this.zoneLocks();
+    const containerWeights = containerCaptionWeights(this.nodes, this.tree);
     const layer = new Container();
     const views = new Map<string, NodeView>();
     for (const node of nodes) {
       const view = new NodeView();
       view.draw(node, false, {
+        containerWeight: containerWeights.get(node.id),
         textResolution,
         gaps: gaps.get(node.id),
         locks: locks.get(node.id),
+        ...(this.bundles.casing.has(node.id) && { casing: true }),
         ...(node.type === "sequence" && {
           sequence: {
             names: this.seqNames(node),
@@ -2746,6 +2786,10 @@ export class CanvasEditor {
     sourceId: string;
     original: StyledLine;
     detached: boolean;
+    wasBundled: boolean;
+    start: Point;
+    paths: Point[][];
+    settings: BundleSettings;
   } | null = null;
 
   private bundleColor(id: string): number {
@@ -2916,8 +2960,23 @@ export class CanvasEditor {
       this.selectedBundle = null;
       return false;
     }
-    if (this.selectedBundle === source && node?.type === "line") {
-      this.selectedIds = [node.id];
+    if (this.selectedBundle === source) {
+      // The ordinary node hit tolerance is wider than the metro's 5px gap.
+      // Pick the nearest lane, not the last line in drawing order.
+      let nearest: string | undefined;
+      let distance = Number.POSITIVE_INFINITY;
+      for (const [id, path] of this.bundles.paths) {
+        if (this.bundles.owners.get(id) !== source) continue;
+        const rounded = roundedPolyline(path, this.bundles.radii.get(id) ?? 0);
+        for (let i = 1; i < rounded.length; i++) {
+          const d = distanceToSegment(world, rounded[i - 1] as Point, rounded[i] as Point);
+          if (d < distance) {
+            distance = d;
+            nearest = id;
+          }
+        }
+      }
+      this.selectedIds = nearest ? [nearest] : [];
       this.selectedBundle = null;
     } else {
       this.selectedIds = [...this.bundles.owners]
@@ -2933,15 +2992,63 @@ export class CanvasEditor {
   // --- data model diagrams ---
 
   private selectedEr: ErPick | null = null;
+  private erTableDragging: string | null = null;
   private erNode(): (StyledNode & ShapeNode) | null {
     const node = this.selectedNodes().find((n) => n.type === "datamodel");
     return node?.type === "datamodel" && !this.locked ? node : null;
   }
-  private writeEr(node: StyledNode & ShapeNode, settings: ErSettings, mergeKey?: string): void {
+  private writeEr(
+    node: StyledNode & ShapeNode,
+    settings: ErSettings,
+    mergeKey?: string | null,
+  ): void {
     const er = parseEr(settings),
       laid = layoutEr(er);
-    this.history?.step(mergeKey);
-    updateNode(this.doc, node.id, { er, ...scaledSize(laid, diagramScale(node)) });
+    const size = scaledSize(laid, diagramScale(node));
+    if (mergeKey !== null) this.history?.step(mergeKey);
+    this.doc.transact(() => {
+      updateNode(this.doc, node.id, { er, ...size });
+      this.growFrame(node, size);
+    });
+  }
+  private fitEr(node: StyledNode & ShapeNode): void {
+    if (this.locked) return;
+    const size = scaledSize(layoutEr(node.er ?? parseEr(null)), diagramScale(node));
+    if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
+    queueMicrotask(() => {
+      if (this.locked || !this.nodes.some((other) => other.id === node.id)) return;
+      this.doc.transact(() => {
+        updateNode(this.doc, node.id, size);
+        this.growFrame(node, size);
+      });
+    });
+  }
+  setErText(text: string): TextError[] {
+    const node = this.erNode();
+    if (!node) return [];
+    const parsed = parseErDdl(text, node.er ?? parseEr(null));
+    if (parsed.errors.length) return parsed.errors;
+    this.writeEr(node, parsed.settings, "er:text");
+    return [];
+  }
+  selectErText(id: string | null): void {
+    const node = this.erNode();
+    if (!node) return;
+    if (this.diagramEditing !== node.id) this.enterDiagram(node.id);
+    const table = node.er?.tables.find(
+      (t) => t.id === id || t.table.columns.some((c) => c.id === id),
+    );
+    this.selectedEr = table ? { table: table.id, column: table.id === id ? null : id } : null;
+    this.render();
+    this.emit();
+  }
+  beginErTableDrag(table: string): void {
+    if (!this.erNode()) return;
+    this.erTableDragging = table;
+    this.history?.step();
+  }
+  endErTableDrag(): void {
+    this.erTableDragging = null;
   }
   setEr(patch: Partial<Pick<ErSettings, "notation" | "showTypes" | "keysOnly">>): void {
     const node = this.erNode();
@@ -3034,6 +3141,7 @@ export class CanvasEditor {
     this.selectedEr = { table: found.id, column: column.id };
     this.writeEr(node, {
       ...er,
+      keysOnly: false,
       tables: er.tables.map((t) =>
         t.id === target
           ? { ...t, table: { ...t.table, columns: [...t.table.columns, column] } }
@@ -3074,7 +3182,7 @@ export class CanvasEditor {
           t.id === table ? { ...t, x: Math.max(0, snap(x)), y: Math.max(0, snap(y)) } : t,
         ),
       },
-      `er-move:${table}`,
+      this.erTableDragging === table ? null : `er-move:${table}`,
     );
   }
   arrangeErTables(): void {
@@ -3817,7 +3925,23 @@ export class CanvasEditor {
         const sourceDoc =
           this.sources.pages.find((page) => page.doc.getMap("nodes").has(source.id))?.doc ??
           this.doc;
-        updateNodeText(sourceDoc, source.id, lines.join("\n"));
+        if (sourceDoc === this.doc) updateNodeText(sourceDoc, source.id, lines.join("\n"));
+        else {
+          const origin = Symbol("project-rename");
+          const external = new Y.UndoManager(sourceDoc.getMap("nodes"), {
+            trackedOrigins: new Set([origin]),
+          });
+          sourceDoc.transact(() => updateNodeText(sourceDoc, source.id, lines.join("\n")), origin);
+          updateNode(this.doc, node.id, {
+            sequence: {
+              ...settings,
+              participants: settings.participants.map((participant) =>
+                participant.id === id ? { ...participant, name } : participant,
+              ),
+            },
+          });
+          this.history?.attachExternal([external]);
+        }
       }
       const { name: _name, ...rest } = patch;
       if (Object.keys(rest).length === 0) return;
@@ -4493,7 +4617,7 @@ export class CanvasEditor {
     if (!node) return;
     const settings = node.sequence ?? parseSequence(null);
     const blocks = ids.flatMap((id) => {
-      const block = this.plusBlock(id);
+      const block = this.referenceBlock(id);
       return block ? [this.seqBlock(block)] : [];
     });
     const made = participantsFromBlocks(blocks, settings.participants);
@@ -5740,16 +5864,8 @@ export class CanvasEditor {
     this.doc.transact(() => {
       // Leaving an automatic layout keeps the positions currently seen on screen.
       if (patch.layout && patch.layout !== parseContainer(node.container).layout) {
-        for (const id of descendants(this.tree, [node.id])) {
-          const child = this.nodes.find((item) => item.id === id);
-          if (child && child.type !== "line")
-            updateNode(this.doc, id, {
-              x: child.x,
-              y: child.y,
-              width: child.width,
-              height: child.height,
-            });
-        }
+        for (const [id, geometry] of containerGeometryPatches(this.nodes, this.tree, [node.id]))
+          updateNode(this.doc, id, geometry);
       }
       updateNode(this.doc, node.id, {
         container: patchContainer(parseContainer(node.container), patch),
@@ -5840,6 +5956,8 @@ export class CanvasEditor {
     );
     this.history?.step();
     this.doc.transact(() => {
+      for (const [id, geometry] of containerGeometryPatches(this.nodes, this.tree, [node.id]))
+        updateNode(this.doc, id, geometry);
       for (const id of ids) {
         const child = this.nodes.find((item) => item.id === id);
         if (child && child.type !== "line")
@@ -6945,9 +7063,15 @@ export class CanvasEditor {
         new Set([this.pageId, ...this.sources.pages.map((page) => page.id)]),
         this.pageId,
       );
-      if (snapshots.length) {
+      const blocks = blockReferenceSnapshots(
+        this.reader.read(),
+        this.externalBlocks.map((source) => source.node),
+        this.componentSources,
+      );
+      if (snapshots.length || blocks.length) {
         this.updatingReferenceSnapshots = true;
         this.doc.transact(() => {
+          for (const block of blocks) writeNodeFields(this.doc, block.id, block.fields);
           for (const patch of snapshots)
             updateNode(this.doc, patch.id, { sequence: patch.sequence });
         }, "reference-snapshot");
@@ -7125,6 +7249,7 @@ export class CanvasEditor {
                 ? {
                     settings: top.er ?? parseEr(null),
                     picked: this.diagramEditing === top.id ? this.selectedEr : null,
+                    ...toErDdl(top.er ?? parseEr(null)),
                   }
                 : null,
             bundle: this.bundleInfo(),
@@ -7257,6 +7382,7 @@ export class CanvasEditor {
       return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
     };
     const locks = this.zoneLocks();
+    const containerWeights = containerCaptionWeights(this.nodes, this.tree);
     // Relations between tables, drawn by the table holding the key.
     const relations = new Map<string, Relation[]>();
     for (const relation of tableRelations(this.tablesOf())) {
@@ -7292,6 +7418,7 @@ export class CanvasEditor {
         this.hiddenViews.delete(node.id);
       }
       view.draw(node, dark, {
+        containerWeight: containerWeights.get(node.id),
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
@@ -7324,6 +7451,7 @@ export class CanvasEditor {
           bundle: {
             trunks: this.bundles.trunks.get(node.id) ?? [],
             color: this.bundleColor(node.id),
+            width: bundleStrokeWidth(this.nodes, node.id),
           },
         }),
         ...(node.type === "table" && {
@@ -7370,11 +7498,7 @@ export class CanvasEditor {
       if (node.type === "table") this.fitTable(node);
       if (node.type === "sequence") this.fitSequence(node);
       if (node.type === "mindmap") this.fitMindmap(node);
-      if (node.type === "datamodel") {
-        const size = scaledSize(layoutEr(node.er ?? parseEr(null)), diagramScale(node));
-        if (node.width !== size.width || node.height !== size.height)
-          updateNode(this.doc, node.id, size);
-      }
+      if (node.type === "datamodel") this.fitEr(node);
       if (node.type === "steps") this.fitStepList(node, view);
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
@@ -7613,21 +7737,34 @@ export class CanvasEditor {
     );
     const assigned = assignCopyIds(copies.map((copy, i) => ({ ...copy, groups: chains[i] ?? [] })));
     const fresh = new Set(assigned.map(({ id }) => id));
+    const placementNodes: StyledNode[] = [
+      ...this.nodes,
+      ...assigned.map(({ id, node }) => ({
+        ...node,
+        id,
+        text: node.text ?? "",
+        style: { ...DEFAULT_STYLE, ...node.style },
+      })),
+    ];
+    const placementTree = frameTree(placementNodes);
     this.doc.transact(() => {
       for (const { id, node } of assigned) {
-        // A copy stays in the original's frame only when it lands inside it.
+        // A copy stays in its original holder when its centre still lands inside.
         let placed = node;
         if (node.type !== "line" && node.parent && !fresh.has(node.parent)) {
           const frame = this.nodes.find((candidate) => candidate.id === node.parent);
           const centre = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
-          const box = frame && frame.type === "frame" ? nodeBounds(frame) : null;
+          const box =
+            frame && (frame.type === "frame" || frame.type === "container")
+              ? nodeBounds(frame)
+              : null;
           const inside =
             box &&
             centre.x >= box.x &&
             centre.x <= box.x + box.width &&
             centre.y >= box.y &&
             centre.y <= box.y + box.height;
-          if (!inside) {
+          if (!inside || !canContain(placementNodes, placementTree, node.parent, [id])) {
             placed = { ...node, parent: null };
           }
         }
@@ -9976,7 +10113,18 @@ export class CanvasEditor {
           const original = this.reader.read().find((node) => node.id === selected.id);
           this.bundleDrag =
             source?.type !== "line" && source?.bundle && original?.type === "line"
-              ? { lineId: selected.id, sourceId: source.id, original, detached: false }
+              ? {
+                  lineId: selected.id,
+                  sourceId: source.id,
+                  original,
+                  detached: false,
+                  wasBundled: this.bundles.owners.has(selected.id),
+                  start: world,
+                  settings: source.bundle,
+                  paths: [...this.bundles.paths]
+                    .filter(([id]) => this.bundles.owners.get(id) === source.id)
+                    .map(([, path]) => path),
+                }
               : null;
         }
         this.interaction = {
@@ -10318,10 +10466,7 @@ export class CanvasEditor {
           const handle = interaction.handle as "start" | "end";
           const bundleDrag = this.bundleDrag;
           if (bundleDrag && !bundleDrag.detached) {
-            const initial =
-              handle === "start"
-                ? { x: original.x1, y: original.y1 }
-                : { x: original.x2, y: original.y2 };
+            const initial = bundleDrag.start;
             if (Math.hypot(world.x - initial.x, world.y - initial.y) * this.camera.zoom <= 6)
               return;
             bundleDrag.detached = true;
@@ -10383,10 +10528,31 @@ export class CanvasEditor {
       const dragged = this.bundleDrag;
       this.bundleDrag = null;
       const world = screenToWorld(this.camera, this.localPoint(event));
-      if (dragged.detached && this.bundleAt(world, dragged.sourceId)) {
+      const onTrunk = dragged.paths.some((path) =>
+        path
+          .slice(1, -1)
+          .some(
+            (point, index) =>
+              distanceToSegment(world, path[index] as Point, point) <= 12 / this.camera.zoom,
+          ),
+      );
+      if (dragged.detached && (dragged.wasBundled || onTrunk)) {
         this.doc.transact(() => {
-          updateNode(this.doc, dragged.lineId, geometryOf(dragged.original));
-          this.changeBundleLine(dragged.sourceId, dragged.lineId, true);
+          // Pulling a bundled end extracts the link, it does not disconnect
+          // its source/target. Returning restores both bindings and route.
+          updateNode(this.doc, dragged.lineId, {
+            ...geometryOf(dragged.original),
+            startBinding: dragged.original.startBinding ?? null,
+            endBinding: dragged.original.endBinding ?? null,
+          });
+          if (onTrunk) {
+            // Two-link bundles dissolve while dragging one link away. The
+            // same gesture may still return it to the remembered trunk.
+            const source = this.nodes.find((node) => node.id === dragged.sourceId);
+            if (source && source.type !== "line" && !source.bundle)
+              writeNodeFields(this.doc, source.id, { bundle: dragged.settings });
+            else this.changeBundleLine(dragged.sourceId, dragged.lineId, true);
+          }
         });
       }
     }

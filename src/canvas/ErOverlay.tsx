@@ -108,6 +108,7 @@ export function ErOverlay({ editor }: { editor: CanvasEditor }) {
               if (event.button !== 0) return;
               commit();
               editor.pickEr(table.id);
+              editor.beginErTableDrag(table.id);
               drag.current = {
                 table: table.id,
                 x: table.x,
@@ -129,9 +130,11 @@ export function ErOverlay({ editor }: { editor: CanvasEditor }) {
             }}
             onPointerUp={() => {
               drag.current = null;
+              editor.endErTableDrag();
             }}
             onPointerCancel={() => {
               drag.current = null;
+              editor.endErTableDrag();
             }}
           />
           {table.columns.map((column, index) => {
@@ -175,7 +178,10 @@ export function ErOverlay({ editor }: { editor: CanvasEditor }) {
                       onChange={(e) => setEditing({ ...editing, type: e.target.value })}
                       onKeyDown={(e) => {
                         e.stopPropagation();
-                        if (e.key === "Enter") commit();
+                        if (e.key === "Enter") {
+                          commit();
+                          editor.addErColumn(table.id);
+                        }
                         if (e.key === "Escape") setEditing(null);
                       }}
                     />

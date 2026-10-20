@@ -13,7 +13,7 @@ import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useExportSummary } from "@/api/queries";
-import type { Project } from "@/api/types";
+import type { Component, Project, StylePresetRecord } from "@/api/types";
 import { useExportPrefs } from "@/canvas/export-prefs";
 import {
   EXPORT_MAX_SIDE,
@@ -23,6 +23,7 @@ import {
 } from "@/canvas/export-size";
 import { formatLabel, frameOrientation, parseOrientation, parseSheetFormat } from "@/canvas/frames";
 import { reducedNote, ScalePicker } from "@/canvas/PngExport";
+import { parseStyleObject } from "@/canvas/style";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -195,8 +196,21 @@ export function ExportDialog({
     // The picker refused after all: the memory's limit applies.
     const tooBig = file ? null : archiveTooLargeText(archiveBytes, { toFile: false, scale });
     if (tooBig) throw new Error(tooBig);
+    const [components, presets] = await Promise.all([
+      api.get<Component[]>(`/projects/${project.id}/components`),
+      api.get<StylePresetRecord[]>(`/projects/${project.id}/presets`),
+    ]);
+    signal.throwIfAborted();
     const options = {
       pages: chosen,
+      sourcePages: pages,
+      components,
+      projectName: project.name,
+      presets: presets.map((preset) => ({
+        id: preset.id,
+        name: preset.name,
+        style: parseStyleObject(preset.style),
+      })),
       stickers,
       scale,
       frames: new Set(
