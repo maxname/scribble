@@ -54,13 +54,17 @@ export function ShapeFormField({
             />
           }
         >
-          <ShapeGlyph
-            id={value}
-            width={bar ? 18 : 20}
-            height={bar ? 11 : 14}
-            mono
-            className={cn("flex-none", bar ? "text-foreground" : "text-secondary-foreground")}
-          />
+          {/* In the panel the name alone: the heading shows the form, and
+              «Прямоугольник» must fit whole beside the label column. */}
+          {bar && (
+            <ShapeGlyph
+              id={value}
+              width={18}
+              height={11}
+              mono
+              className="flex-none text-foreground"
+            />
+          )}
           {!bar && (
             <span title={shapeInfo(value).name} className="min-w-0 flex-1 truncate text-left">
               {shapeInfo(value).name}

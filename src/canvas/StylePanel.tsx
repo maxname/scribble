@@ -1268,7 +1268,7 @@ export function StylePanel({
                               onChange={(lineHeight) => onChange({ lineHeight })}
                             />
                           </FieldRow>
-                          <FieldRow label={paragraph ? "Отступ после абзаца" : "Между абзацами"}>
+                          <FieldRow label={paragraph ? "После абзаца" : "Между абзацами"}>
                             <Stepper
                               label={paragraph ? "Отступ после абзаца" : "Отступ между абзацами"}
                               className="w-28"
