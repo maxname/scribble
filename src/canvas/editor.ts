@@ -5516,6 +5516,8 @@ export class CanvasEditor {
       if (!overlaps(drawExtent(node), onScreen)) {
         if (view?.root.visible) {
           view.root.visible = false;
+          // A sheet's stamp and legend go with it.
+          view.overlay.visible = false;
           this.hiddenViews.set(node.id, now);
         }
         continue;
@@ -5525,6 +5527,7 @@ export class CanvasEditor {
         this.shapes.set(node.id, view);
       } else if (!view.root.visible) {
         view.root.visible = true;
+        view.overlay.visible = true;
         this.hiddenViews.delete(node.id);
       }
       view.draw(node, dark, {
