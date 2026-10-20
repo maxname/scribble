@@ -12,6 +12,7 @@ import {
   SEQ_TONE_INFO,
   type SequenceLayout,
 } from "./sequence";
+import { HEAD_NAME, MESSAGE_LABEL, messageLabelAnchor } from "./sequence-edit";
 import { shapeDrawing, shapeTones } from "./shapes";
 import { FONT_STACKS, resolveColor } from "./style";
 
@@ -24,6 +25,9 @@ const flat = (points: readonly Point[]) => points.flatMap((p) => [p.x, p.y]);
 export interface SequenceSelection {
   item?: string;
   participant?: string;
+  // A participant whose head is being dragged elsewhere: its place is shown
+  // dashed (the head follows the pointer over the canvas).
+  moving?: string;
 }
 
 type Gradient = (direction: "south" | "east", from: number, to: number) => FillGradient;
@@ -132,14 +136,22 @@ export function drawSequence(
   for (const message of layout.messages) {
     drawMessage(lines, message);
     const selected = selection?.item === message.item.id;
-    const text = label(message.item.text || " ", 11.5, "500", color("#28211d"));
+    const text = label(message.item.text || " ", MESSAGE_LABEL.size, "500", color("#28211d"));
     const number =
       message.number !== null ? label(String(message.number), 9.5, "700", 0xffffff, "sans") : null;
     const width = (number ? 23 : 0) + text.width + 6;
-    const left = message.self ? message.x1 + 46 : (message.x1 + message.x2) / 2 - width / 2;
-    const middle = message.self ? message.y + 9 : message.y - 13;
+    const anchor = messageLabelAnchor(message);
+    const left = anchor.align === "left" ? anchor.x : anchor.x - width / 2;
+    const middle = anchor.y;
+    const pill = MESSAGE_LABEL.height;
     over
-      .roundRect(left - (number ? 0 : 6), middle - 9, width + (number ? 0 : 6), 18, 9)
+      .roundRect(
+        left - (number ? 0 : 6),
+        middle - pill / 2,
+        width + (number ? 0 : 6),
+        pill,
+        pill / 2,
+      )
       .fill({ color: 0xffffff, alpha: 0.9 });
     if (number) {
       const tone = SEQ_TONE_INFO[message.tone];
@@ -227,6 +239,17 @@ export function drawSequence(
   for (const head of layout.participants) {
     const { participant } = head;
     const tone = SEQ_TONE_INFO[participant.tone];
+    if (selection?.moving === participant.id) {
+      // Dragged elsewhere: its place, dashed.
+      const box = head.head;
+      dashedBox(over, {
+        x: box.x + 10,
+        y: box.y + 4,
+        width: box.width - 20,
+        height: box.height - 8,
+      });
+      continue;
+    }
     const figure: Box = {
       x: head.x - SEQ_FIGURE.width / 2,
       y: head.head.y + 54 - SEQ_FIGURE.height,
@@ -241,13 +264,15 @@ export function drawSequence(
       color(tone.border),
       gradient,
     );
-    const name = label(participant.name, 12.5, "600", color("#28211d"), "sans");
-    name.position.set(head.x - name.width / 2, head.head.y + 59);
+    const name = label(participant.name, HEAD_NAME.size, "600", color("#28211d"), "sans");
+    name.position.set(head.x - name.width / 2, head.head.y + HEAD_NAME.top);
     words.push(name);
-    const caption = participant.caption ?? PARTICIPANT_INFO[participant.kind].name.toLowerCase();
-    const sub = label(caption, 10, "500", color("#706762"));
-    sub.position.set(head.x - sub.width / 2, head.head.y + 77);
-    words.push(sub);
+    const caption = participant.caption ?? PARTICIPANT_INFO[participant.kind].caption;
+    if (caption) {
+      const sub = label(caption, 10, "500", color("#706762"));
+      sub.position.set(head.x - sub.width / 2, head.head.y + 77);
+      words.push(sub);
+    }
     if (selection?.participant === participant.id) {
       const box = head.head;
       over.roundRect(box.x, box.y - 2, box.width, box.height + 2, 8).stroke({
@@ -259,9 +284,53 @@ export function drawSequence(
   decor.addChild(...words);
 }
 
+// A dashed rounded box in the selection's violet.
+function dashedBox(g: Graphics, box: Box): void {
+  const r = 8;
+  const { x, y, width, height } = box;
+  const segments: [Point, Point][] = [
+    [
+      { x: x + r, y },
+      { x: x + width - r, y },
+    ],
+    [
+      { x: x + width, y: y + r },
+      { x: x + width, y: y + height - r },
+    ],
+    [
+      { x: x + width - r, y: y + height },
+      { x: x + r, y: y + height },
+    ],
+    [
+      { x, y: y + height - r },
+      { x, y: y + r },
+    ],
+  ];
+  for (const [a, b] of segments) {
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    for (let t = 0; t < length; t += 8) {
+      const u = Math.min(length, t + 4.5);
+      g.moveTo(a.x + ((b.x - a.x) * t) / length, a.y + ((b.y - a.y) * t) / length).lineTo(
+        a.x + ((b.x - a.x) * u) / length,
+        a.y + ((b.y - a.y) * u) / length,
+      );
+    }
+  }
+  g.moveTo(x + width - r, y)
+    .arc(x + width - r, y + r, r, -Math.PI / 2, 0)
+    .moveTo(x + width, y + height - r)
+    .arc(x + width - r, y + height - r, r, 0, Math.PI / 2)
+    .moveTo(x + r, y + height)
+    .arc(x + r, y + height - r, r, Math.PI / 2, Math.PI)
+    .moveTo(x, y + r)
+    .arc(x + r, y + r, r, Math.PI, Math.PI * 1.5);
+  g.stroke({ width: 1.5, color: VIOLET, alpha: 0.8 });
+}
+
 function drawMessage(g: Graphics, message: LaidMessage): void {
   const reply = message.item.kind === "reply";
   const stroke = { width: reply ? 1.4 : 1.5, color: reply ? REPLY : INK, cap: "round" as const };
+  const dashed = message.dashed;
   const y = message.y;
   let path: Point[];
   if (message.self) {
@@ -281,7 +350,7 @@ function drawMessage(g: Graphics, message: LaidMessage): void {
       { x: message.x2, y },
     ];
   }
-  if (reply) {
+  if (dashed) {
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1] as Point;
       const b = path[i] as Point;
