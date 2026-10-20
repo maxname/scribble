@@ -190,8 +190,9 @@ export function snap(value: number, grid = GRID): number {
   return Math.round(value / grid) * grid + 0;
 }
 
-export function snapPoint(point: Point): Point {
-  return { x: snap(point.x), y: snap(point.y) };
+// `grid`: the step (GRID; 1 with snapping off — whole px).
+export function snapPoint(point: Point, grid = GRID): Point {
+  return { x: snap(point.x, grid), y: snap(point.y, grid) };
 }
 
 // Positive width/height regardless of drag direction.
@@ -206,9 +207,9 @@ export function normalizeBox(x1: number, y1: number, x2: number, y2: number): Bo
 
 // Box spanned by a drag. `square` (Shift) makes both sides equal, growing
 // toward the pointer. A click without drag gets a default-size box.
-export function boxFromDrag(from: Point, to: Point, { square = false } = {}): Box {
-  const a = snapPoint(from);
-  const b = snapPoint(to);
+export function boxFromDrag(from: Point, to: Point, { square = false, grid = GRID } = {}): Box {
+  const a = snapPoint(from, grid);
+  const b = snapPoint(to, grid);
   let dx = b.x - a.x;
   let dy = b.y - a.y;
   if (dx === 0 && dy === 0) {
@@ -238,11 +239,11 @@ export function constrainAngle(from: Point, to: Point): Point {
   return { x: from.x + Math.sign(dx || 1) * size, y: from.y + Math.sign(dy || 1) * size };
 }
 
-export function lineFromDrag(from: Point, to: Point, { constrain = false } = {}) {
-  const a = snapPoint(from);
-  let b = snapPoint(to);
+export function lineFromDrag(from: Point, to: Point, { constrain = false, grid = GRID } = {}) {
+  const a = snapPoint(from, grid);
+  let b = snapPoint(to, grid);
   if (constrain) {
-    b = snapPoint(constrainAngle(a, b));
+    b = snapPoint(constrainAngle(a, b), grid);
   }
   if (a.x === b.x && a.y === b.y) {
     b = { x: a.x + DEFAULT_SIZE, y: a.y };
@@ -425,9 +426,9 @@ export function resizeBox(
   box: Box,
   handle: BoxHandle,
   pointer: Point,
-  { square = false } = {},
+  { square = false, grid = GRID } = {},
 ): Box {
-  const p = snapPoint(pointer);
+  const p = snapPoint(pointer, grid);
   let left = box.x;
   let top = box.y;
   let right = box.x + box.width;
@@ -459,12 +460,12 @@ export function moveLineEnd(
   line: LineNode,
   end: LineHandle,
   pointer: Point,
-  { constrain = false } = {},
+  { constrain = false, grid = GRID } = {},
 ) {
   const fixed = end === "start" ? { x: line.x2, y: line.y2 } : { x: line.x1, y: line.y1 };
-  let moved = snapPoint(pointer);
+  let moved = snapPoint(pointer, grid);
   if (constrain) {
-    moved = snapPoint(constrainAngle(fixed, moved));
+    moved = snapPoint(constrainAngle(fixed, moved), grid);
   }
   return end === "start"
     ? { ...line, x1: moved.x, y1: moved.y }

@@ -43,6 +43,7 @@ import {
   leaderPath,
   parseCallout,
 } from "./callout";
+import { type CanvasPrefs, DEFAULT_CANVAS_PREFS } from "./canvas-prefs";
 import {
   assignCopyIds,
   CLIPBOARD_TYPE,
@@ -526,6 +527,14 @@ export interface SheetState {
   repeated: string | null;
 }
 
+// A top-level frame of the page (the page panel's «Фреймы»).
+export interface PageFrame {
+  id: string;
+  name: string;
+  format: SheetFormat;
+  orientation: Orientation;
+}
+
 export interface EditorState {
   tool: Tool;
   // The library shape the shape tool draws (the «last used» button).
@@ -562,6 +571,8 @@ export interface EditorState {
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только со схемы» / «везде» / cancel.
   deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
+  // The page's top-level frames in z-order (the page panel lists them).
+  frames: PageFrame[];
 }
 
 export interface EditorOptions {
@@ -597,8 +608,13 @@ export interface EditorOptions {
   // (reported a moment after it stops moving, and on destroy).
   camera?: Camera;
   onCamera?(camera: Camera): void;
+  // The canvas' background, grid snapping and guides (setCanvasPrefs later).
+  canvas?: CanvasPrefs;
 }
 
+// The canvas' line grid («Фон · Сетка»): fainter than the dots, as it runs
+// all the way across.
+const GRID_LINE = "rgb(40 33 29 / 0.07)";
 // A sheet's caption above its top-right corner: this far from its name, and
 // shown only when the name keeps this much room (screen px).
 const SHEET_CAPTION_GAP = 12;
@@ -997,7 +1013,24 @@ export class CanvasEditor {
     if (options.camera) {
       this.camera = { ...options.camera };
     }
+    this.canvasPrefs = options.canvas ?? DEFAULT_CANVAS_PREFS;
     this.images = options.loadAsset ? new ImageCache(options.loadAsset, () => this.render()) : null;
+  }
+
+  // --- the canvas as the user likes it (canvas-prefs.ts) ---
+
+  private canvasPrefs: CanvasPrefs = DEFAULT_CANVAS_PREFS;
+
+  // The background behind the sheets, grid snapping and guides changed.
+  setCanvasPrefs(prefs: CanvasPrefs): void {
+    this.canvasPrefs = prefs;
+    this.render();
+  }
+
+  // The step what is drawn, moved and resized snaps to: the grid, or whole
+  // px with «Привязка к сетке» off.
+  private get grid(): number {
+    return this.canvasPrefs.snap ? GRID : 1;
   }
 
   async mount(): Promise<void> {
@@ -1366,21 +1399,27 @@ export class CanvasEditor {
     }
     const x = (((this.camera.x % spacing) + spacing) % spacing) - spacing / 2;
     const y = (((this.camera.y % spacing) + spacing) % spacing) - spacing / 2;
-    const css = [
-      toCss(canvas),
-      `radial-gradient(${dot} 1px, transparent 1.2px)`,
-      `${spacing}px ${spacing}px`,
-      `${x}px ${y}px`,
-    ].join("|");
+    // «Фон» (canvas-prefs.ts): dots, a line grid through the same points, or
+    // the bare canvas.
+    const { background } = this.canvasPrefs;
+    const image =
+      background === "dots"
+        ? `radial-gradient(${dot} 1px, transparent 1.2px)`
+        : background === "grid"
+          ? `linear-gradient(to right, ${GRID_LINE} 1px, transparent 1px), linear-gradient(to bottom, ${GRID_LINE} 1px, transparent 1px)`
+          : "none";
+    // Lines pass through where the dots are (their centres).
+    const [gx, gy] = background === "grid" ? [x + spacing / 2, y + spacing / 2] : [x, y];
+    const css = [toCss(canvas), image, `${spacing}px ${spacing}px`, `${gx}px ${gy}px`].join("|");
     if (css === this.backgroundCss) {
       return;
     }
     this.backgroundCss = css;
     Object.assign(this.host.style, {
       backgroundColor: toCss(canvas),
-      backgroundImage: `radial-gradient(${dot} 1px, transparent 1.2px)`,
+      backgroundImage: image,
       backgroundSize: `${spacing}px ${spacing}px`,
-      backgroundPosition: `${x}px ${y}px`,
+      backgroundPosition: `${gx}px ${gy}px`,
     });
   }
 
@@ -5365,6 +5404,12 @@ export class CanvasEditor {
         : null,
       canUndo: !this.locked && (this.history?.canUndo ?? false),
       canRedo: !this.locked && (this.history?.canRedo ?? false),
+      frames: this.sheetFrames().map((frame) => ({
+        id: frame.id,
+        name: layerName(frame),
+        format: frame.format ?? "custom",
+        orientation: frameOrientation(frame),
+      })),
     };
     const key = JSON.stringify(state);
     if (key !== this.lastEmitted) {
@@ -7419,7 +7464,10 @@ export class CanvasEditor {
   private draftNode(draw: Extract<Interaction, { kind: "draw" }>): StyledNode {
     const style = this.options.defaultStyle;
     if (draw.tool === "line") {
-      const ends = lineFromDrag(draw.start, draw.current, { constrain: this.shiftDown });
+      const ends = lineFromDrag(draw.start, draw.current, {
+        constrain: this.shiftDown,
+        grid: this.grid,
+      });
       const start = this.bindingPoint(draw.startBinding, { x: ends.x1, y: ends.y1 });
       const end = this.bindingPoint(draw.endBinding, { x: ends.x2, y: ends.y2 });
       return {
@@ -7439,7 +7487,7 @@ export class CanvasEditor {
       return {
         id: "draft",
         type: "frame",
-        ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
+        ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown, grid: this.grid }),
         style: FRAME_STYLE,
         text: newFrameName(this.nodes.filter((node) => node.type === "frame").length),
       };
@@ -7449,8 +7497,8 @@ export class CanvasEditor {
     }
     if (draw.tool === "table") {
       // A click puts a table with its key; a drag sets its width.
-      const a = snapPoint(draw.start);
-      const b = snapPoint(draw.current);
+      const a = snapPoint(draw.start, this.grid);
+      const b = snapPoint(draw.current, this.grid);
       const count = this.nodes.filter((node) => node.type === "table").length;
       const table: TableSettings = {
         name: `table_${count + 1}`,
@@ -7471,14 +7519,14 @@ export class CanvasEditor {
     if (draw.tool === "shape") {
       // A click puts the shape at its usual size; a drag draws its box. A
       // flowchart's step comes in its kind's tone.
-      const a = snapPoint(draw.start);
-      const b = snapPoint(draw.current);
+      const a = snapPoint(draw.start, this.grid);
+      const b = snapPoint(draw.current, this.grid);
       const flow = isFlowKind(this.shapeKind) ? this.shapeKind : null;
       const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(this.shapeKind).size;
       const box =
         a.x === b.x && a.y === b.y
           ? { x: a.x, y: a.y, width, height }
-          : boxFromDrag(draw.start, draw.current, { square: this.shiftDown });
+          : boxFromDrag(draw.start, draw.current, { square: this.shiftDown, grid: this.grid });
       return {
         id: "draft",
         type: "shape",
@@ -7491,7 +7539,7 @@ export class CanvasEditor {
     return {
       id: "draft",
       type: draw.tool,
-      ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown }),
+      ...boxFromDrag(draw.start, draw.current, { square: this.shiftDown, grid: this.grid }),
       style,
       text: "",
     };
@@ -8061,9 +8109,13 @@ export class CanvasEditor {
         return;
       case "move": {
         const raw = { x: world.x - interaction.start.x, y: world.y - interaction.start.y };
-        let delta = groupDelta(interaction.grabbed, raw.x, raw.y);
-        // Blocks line up with their neighbours (⌥/Alt: the grid only).
-        const guides = event.altKey ? null : this.guidesFor(interaction.originals, raw, delta);
+        let delta = groupDelta(interaction.grabbed, raw.x, raw.y, this.grid);
+        // Blocks line up with their neighbours (⌥/Alt: the grid only), unless
+        // «Направляющие» are off.
+        const guides =
+          event.altKey || !this.canvasPrefs.guides
+            ? null
+            : this.guidesFor(interaction.originals, raw, delta);
         if (guides) delta = guides.delta;
         interaction.guides =
           guides && (guides.lines.length > 0 || guides.gaps.length > 0) ? guides : null;
@@ -8162,6 +8214,7 @@ export class CanvasEditor {
       case "bend": {
         const moved = moveBend(interaction.original, interaction.index, world, {
           constrain: event.shiftKey,
+          grid: this.grid,
         });
         updateNode(this.doc, interaction.id, { points: moved.points ?? [] });
         return;
@@ -8173,8 +8226,8 @@ export class CanvasEditor {
         return;
       }
       case "scale": {
-        const to = scaleBox(interaction.box, interaction.handle, world, event.shiftKey);
-        const scaled = scaleNodes(interaction.originals, interaction.box, to);
+        const to = scaleBox(interaction.box, interaction.handle, world, event.shiftKey, this.grid);
+        const scaled = scaleNodes(interaction.originals, interaction.box, to, this.grid);
         this.doc.transact(() => {
           for (const node of scaled) {
             // A sheet scaled with the rest is «Свой размер» from then on.
@@ -8214,7 +8267,10 @@ export class CanvasEditor {
           const placed = found ? this.placeOnSide(found, original.id, handle) : null;
           const target = placed?.target ?? null;
           this.connectTarget = target;
-          const moved = moveLineEnd(original, handle, world, { constrain: event.shiftKey });
+          const moved = moveLineEnd(original, handle, world, {
+            constrain: event.shiftKey,
+            grid: this.grid,
+          });
           const point = this.bindingPoint(
             target,
             handle === "start" ? { x: moved.x1, y: moved.y1 } : { x: moved.x2, y: moved.y2 },
@@ -8238,6 +8294,7 @@ export class CanvasEditor {
           updateNode(this.doc, interaction.id, {
             ...resizeBox(original, interaction.handle as BoxHandle, world, {
               square: event.shiftKey,
+              grid: this.grid,
             }),
             ...(original.type === "frame" && resizedFormat(original)),
           });
