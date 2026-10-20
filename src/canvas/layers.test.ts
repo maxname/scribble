@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StyledNode } from "./doc";
-import { layerName, layerRows, pageTree, revealSelection } from "./layers";
+import { diagramRows, layerName, layerRows, pageTree, revealSelection } from "./layers";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -121,5 +121,86 @@ describe("layerRows with groups", () => {
     expect(revealSelection(nodes, tree, ["c"])).toEqual({ open: ["g", "h"], target: "c" });
     expect(revealSelection(nodes, tree, ["c", "d"])).toEqual({ open: ["g"], target: "h" });
     expect(revealSelection(nodes, tree, ["b", "c", "d"])).toEqual({ open: [], target: "g" });
+  });
+});
+
+describe("diagramRows", () => {
+  it("lists a sequence's participants (names from their blocks) and numbered messages", () => {
+    const block = shape("b", "rect", 0, 0, 96, { text: "Postgres Pro" });
+    const diagram = {
+      ...shape("q", "rect", 200, 0, 300),
+      type: "sequence",
+      sequence: {
+        participants: [
+          { id: "u", name: "Клиент", kind: "actor", tone: "orange" },
+          { id: "p", name: "Postgres", kind: "database", tone: "blue", ref: "b" },
+        ],
+        items: [
+          { type: "message", id: "m1", from: "u", to: "p", text: "SELECT", kind: "sync" },
+          { type: "note", id: "n1", over: "u", text: "заметка" },
+          { type: "message", id: "m2", from: "p", to: "u", text: "", kind: "reply" },
+        ],
+      },
+    } as StyledNode;
+    const rows = diagramRows(diagram, [block, diagram]);
+    expect(rows.map((row) => [row.name, row.depth, row.count])).toEqual([
+      ["Участники", 0, 2],
+      ["Клиент", 1, 0],
+      ["Postgres Pro", 1, 0],
+      ["Сообщения", 0, 2],
+      ["1 · SELECT", 1, 0],
+      ["2 · сообщение", 1, 0],
+    ]);
+    expect(rows.map((row) => row.pick)).toEqual([
+      null,
+      { participant: "u" },
+      { participant: "p" },
+      null,
+      { item: "m1" },
+      { item: "m2" },
+    ]);
+  });
+
+  it("leaves the numbers out when the diagram has none", () => {
+    const diagram = {
+      ...shape("q", "rect", 0, 0, 300),
+      type: "sequence",
+      sequence: {
+        participants: [{ id: "u", name: "Клиент", kind: "actor", tone: "orange" }],
+        items: [{ type: "message", id: "m1", from: "u", to: "u", text: "шаг()", kind: "sync" }],
+        numbered: false,
+      },
+    } as StyledNode;
+    expect(diagramRows(diagram, [diagram]).at(-1)?.name).toBe("шаг()");
+  });
+
+  it("lists a map's tree, folded branches folded", () => {
+    const diagram = {
+      ...shape("m", "rect", 0, 0, 300),
+      type: "mindmap",
+      mindmap: {
+        root: {
+          id: "r",
+          text: "Тема",
+          children: [
+            { id: "a", text: "Цели", children: [{ id: "a1", text: "Рост", children: [] }] },
+            {
+              id: "b",
+              text: "",
+              collapsed: true,
+              children: [{ id: "b1", text: "Скрыто", children: [] }],
+            },
+          ],
+        },
+      },
+    } as StyledNode;
+    expect(
+      diagramRows(diagram, [diagram]).map((row) => [row.name, row.depth, row.count, row.pick]),
+    ).toEqual([
+      ["Тема", 0, 2, { node: "r" }],
+      ["Цели", 1, 1, { node: "a" }],
+      ["Рост", 2, 0, { node: "a1" }],
+      ["Без названия", 1, 1, { node: "b" }],
+    ]);
   });
 });

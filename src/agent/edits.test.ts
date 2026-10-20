@@ -8,6 +8,7 @@ import {
   updateNodeText,
   writeNodeFields,
 } from "@/canvas/doc";
+import { layoutMindmap } from "@/canvas/mindmap";
 import {
   agentEditSchema,
   describeProposal,
@@ -582,5 +583,19 @@ describe("diagrams from text", () => {
     if (map?.type !== "mindmap") throw new Error("no map");
     expect(map.mindmap?.root.children.map((c) => c.text)).toEqual(["Рост", "Качество"]);
     expect(map.mindmap?.root.children[0]?.children[0]?.text).toBe("Выручка");
+  });
+
+  it("rewrites a scaled diagram at its scale", () => {
+    const doc = page();
+    const root = { id: "r", text: "Цели", children: [] };
+    const box = { x: 0, y: 500, width: 16, height: 16 };
+    addNode(doc, { type: "mindmap", ...box, scale: 2, mindmap: { root } }, "m-id");
+    writeEdits(doc, [{ op: "set", id: "m-id", outline: "# Цели\n- Рост\n- Качество" }], {});
+    const map = readNodes(doc).find((node) => node.id === "m-id");
+    if (map?.type !== "mindmap" || !map.mindmap) throw new Error("no map");
+    const laid = layoutMindmap(map.mindmap, map);
+    expect(map.scale).toBe(2);
+    expect(map.width).toBeCloseTo(laid.width * 2);
+    expect(map.height).toBeCloseTo(laid.height * 2);
   });
 });

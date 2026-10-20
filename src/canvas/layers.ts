@@ -5,6 +5,8 @@ import type { StyledNode } from "./doc";
 import { type FrameTree, frameTree } from "./frames";
 import { type GroupRef, nodeBounds, type Point } from "./geometry";
 import { chainOf, inContext } from "./groups";
+import { type MindNode, parseMindmap } from "./mindmap";
+import { parseSequence } from "./sequence";
 import { type ShapeKind, shapeInfo } from "./shapes";
 
 export interface LayerRow {
@@ -192,4 +194,75 @@ export function revealSelection(
     target ??= row;
   }
   return { open: [...open], target };
+}
+
+// A row of a diagram's structure, shown under its row while it is edited.
+export interface DiagramRow {
+  key: string;
+  name: string;
+  // Under the diagram's row: 0 for a sequence's headings and a map's centre,
+  // one more a level down.
+  depth: number;
+  // What a click picks in the diagram (null: a heading).
+  pick: { participant: string } | { item: string } | { node: string } | null;
+  // A heading's rows, a map node's children.
+  count: number;
+}
+
+// A diagram's structure: a sequence's «Участники» (names, from their blocks
+// when they stand for one) and «Сообщения» («2 · check(order)», numbered
+// when the diagram is); a map's tree (folded branches folded here too).
+export function diagramRows(diagram: StyledNode, nodes: readonly StyledNode[]): DiagramRow[] {
+  if (diagram.type === "sequence") {
+    const settings = diagram.sequence ?? parseSequence(null);
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const messages = settings.items.filter((item) => item.type === "message");
+    const numbered = settings.numbered !== false;
+    return [
+      {
+        key: "participants",
+        name: "Участники",
+        depth: 0,
+        pick: null,
+        count: settings.participants.length,
+      },
+      ...settings.participants.map((participant) => {
+        const block = participant.ref ? byId.get(participant.ref) : undefined;
+        return {
+          key: participant.id,
+          name: block && block.type !== "line" ? layerName(block) : participant.name,
+          depth: 1,
+          pick: { participant: participant.id },
+          count: 0,
+        };
+      }),
+      { key: "messages", name: "Сообщения", depth: 0, pick: null, count: messages.length },
+      ...messages.map((message, i) => {
+        const words = message.text || "сообщение";
+        return {
+          key: message.id,
+          name: numbered ? `${i + 1} · ${words}` : words,
+          depth: 1,
+          pick: { item: message.id },
+          count: 0,
+        };
+      }),
+    ];
+  }
+  if (diagram.type === "mindmap") {
+    const rows: DiagramRow[] = [];
+    const visit = (node: MindNode, depth: number) => {
+      rows.push({
+        key: node.id,
+        name: node.text || "Без названия",
+        depth,
+        pick: { node: node.id },
+        count: node.children.length,
+      });
+      if (!node.collapsed) for (const child of node.children) visit(child, depth + 1);
+    };
+    visit((diagram.mindmap ?? parseMindmap(null)).root, 0);
+    return rows;
+  }
+  return [];
 }

@@ -47,8 +47,10 @@ import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { DeleteUsedDialog } from "./DeleteUsedDialog";
+import { DiagramCrumbs, DiagramEditButton } from "./DiagramOverlay";
+import { DIAGRAM_INFO } from "./diagram";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
-import type { CanvasEditor, CursorUser, EditorState } from "./editor";
+import type { CanvasEditor, CursorUser, EditorState, Selection } from "./editor";
 import { pngFileName } from "./export-name";
 import { useExportPrefs } from "./export-prefs";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
@@ -207,6 +209,7 @@ export function PageCanvas({
     tool: "select",
     shapeKind: "database",
     sheetHover: null,
+    diagram: null,
     deleteUsed: null,
     mindEdit: null,
     selection: null,
@@ -265,7 +268,9 @@ export function PageCanvas({
       editor?.destroy();
       editorRef.current = null;
       if (useActivePage.getState().editor === editor) {
-        useActivePage.getState().set({ pageId: null, doc: null, editor: null, selectedIds: [] });
+        useActivePage
+          .getState()
+          .set({ pageId: null, doc: null, editor: null, selectedIds: [], diagram: null });
       }
     };
   }, [doc, pageId, projectId]);
@@ -421,11 +426,25 @@ export function PageCanvas({
           ? { kind: "idle" }
           : { kind: "hint" };
 
-  // The selection, for the sidebar's page outline.
+  // The selection, for the sidebar's page outline; the diagram being edited
+  // and what is picked in it, whose structure it shows.
   const selectedIds = state.selection?.ids;
   useEffect(() => {
     useActivePage.getState().set({ selectedIds: selectedIds ?? [] });
   }, [selectedIds]);
+  const editedDiagram = state.diagram?.id ?? null;
+  const pickedInDiagram = editedDiagram
+    ? (state.selection?.sequence?.item?.id ??
+      state.selection?.sequence?.participant?.id ??
+      state.selection?.mindmap?.picked?.node.id ??
+      null)
+    : null;
+  useEffect(() => {
+    useActivePage.getState().set({
+      diagram: editedDiagram ? { id: editedDiagram, picked: pickedInDiagram } : null,
+    });
+  }, [editedDiagram, pickedInDiagram]);
+  const heading = state.selection ? diagramHeading(state.selection) : null;
 
   useEffect(() => {
     editorRef.current?.setReadOnly(locked);
@@ -565,9 +584,17 @@ export function PageCanvas({
           />
         </ContextMenu>
 
+        {state.diagram && !locked && (
+          <DiagramCrumbs
+            kind={state.diagram.kind}
+            frame={state.diagram.frame}
+            onExit={() => editorRef.current?.exitDiagram()}
+          />
+        )}
         {sequenceText && state.selection?.sequence && state.selection.ids.length === 1 && (
           <SequenceText
             key={state.selection.ids[0]}
+            below={state.diagram !== null}
             text={state.selection.sequence.text}
             lines={state.selection.sequence.lines}
             picked={
@@ -591,6 +618,7 @@ export function PageCanvas({
         {mindText && state.selection?.mindmap && state.selection.ids.length === 1 && (
           <SequenceText
             key={state.selection.ids[0]}
+            below={state.diagram !== null}
             title="Конспект · Markdown"
             format="markdown"
             text={state.selection.mindmap.text}
@@ -609,6 +637,7 @@ export function PageCanvas({
           <MindEditInput
             key={state.mindEdit.item}
             edit={state.mindEdit}
+            onType={(text) => editorRef.current?.typeMindEdit(text)}
             onDone={(text, then) => editorRef.current?.finishMindEdit(text, then)}
           />
         )}
@@ -670,6 +699,14 @@ export function PageCanvas({
               projectId={projectId}
               selection={state.selection}
             />
+          )}
+        {!locked &&
+          !state.editing &&
+          !state.diagram &&
+          state.tool === "select" &&
+          editorRef.current &&
+          state.selection?.diagram && (
+            <DiagramEditButton key={state.selection.ids[0]} editor={editorRef.current} />
           )}
         {state.editing?.rich && editorRef.current && (
           <TextToolbar
@@ -740,7 +777,11 @@ export function PageCanvas({
               ? () => editorRef.current?.resetConnectors()
               : undefined
           }
-          onArrange={state.selection ? (op) => editorRef.current?.arrangeSelection(op) : undefined}
+          onArrange={
+            state.selection && !state.diagram
+              ? (op) => editorRef.current?.arrangeSelection(op)
+              : undefined
+          }
           frame={
             state.selection?.types.every((type) => type === "frame")
               ? {
@@ -802,26 +843,30 @@ export function PageCanvas({
               : undefined
           }
           title={
-            state.selection && state.selection.ids.length > 1
-              ? `Выбрано: ${state.selection.ids.length}`
-              : state.selection?.form && state.selection.types[0] === "shape"
-                ? shapeInfo(state.selection.form).name
-                : undefined
+            heading
+              ? heading.title
+              : state.selection && state.selection.ids.length > 1
+                ? `Выбрано: ${state.selection.ids.length}`
+                : state.selection?.form && state.selection.types[0] === "shape"
+                  ? shapeInfo(state.selection.form).name
+                  : undefined
           }
           caption={
-            state.selection && state.selection.ids.length > 1
-              ? selectionCaption(state.selection.kinds)
-              : state.selection?.note
-                ? stickerCaption(state.selection.note, me?.id ?? null)
-                : state.selection?.lanes
-                  ? state.selection.lanes.settings.items
-                      .map((lane, i) => lane.title || `Дорожка ${i + 1}`)
-                      .join(" · ")
-                  : state.selection?.legend
-                    ? state.selection.legend.settings.rows
-                      ? "Условные обозначения"
-                      : "Условные обозначения · авто"
-                    : state.selection?.text
+            heading
+              ? heading.caption
+              : state.selection && state.selection.ids.length > 1
+                ? selectionCaption(state.selection.kinds)
+                : state.selection?.note
+                  ? stickerCaption(state.selection.note, me?.id ?? null)
+                  : state.selection?.lanes
+                    ? state.selection.lanes.settings.items
+                        .map((lane, i) => lane.title || `Дорожка ${i + 1}`)
+                        .join(" · ")
+                    : state.selection?.legend
+                      ? state.selection.legend.settings.rows
+                        ? "Условные обозначения"
+                        : "Условные обозначения · авто"
+                      : state.selection?.text
           }
           meta={
             state.selection?.meta
@@ -874,11 +919,15 @@ export function PageCanvas({
             state.selection?.mindmap && state.selection.ids.length === 1
               ? {
                   ...state.selection.mindmap,
+                  editing: state.selection.diagram?.editing === true,
+                  onEdit: () => editorRef.current?.enterDiagram(),
                   textOpen: mindText,
                   onText: setMindText,
                   onLayout: (layout) => editorRef.current?.setMindLayout(layout),
                   onNode: (item, patch) => editorRef.current?.setMindNode(item, patch),
                   onAddChild: () => editorRef.current?.addMindChild(),
+                  onAddBranch: () => editorRef.current?.addMindBranch(),
+                  onAddNode: () => editorRef.current?.addMindNode(),
                   onMove: (by) => editorRef.current?.moveMind(by),
                   onOutdent: () => editorRef.current?.outdentMind(),
                   onRemove: () => editorRef.current?.removeMind(),
@@ -889,6 +938,8 @@ export function PageCanvas({
             state.selection?.sequence && state.selection.ids.length === 1
               ? {
                   ...state.selection.sequence,
+                  editing: state.selection.diagram?.editing === true,
+                  onEdit: () => editorRef.current?.enterDiagram(),
                   textOpen: sequenceText,
                   onText: setSequenceText,
                   onPick: (pick) => editorRef.current?.selectSeq(pick),
@@ -1091,6 +1142,49 @@ function panelTarget({ selection, tool }: EditorState): StyleTarget {
     return selection.types.includes("line") ? "any" : "rect";
   }
   return tool === "select" ? "any" : tool;
+}
+
+// The panel's heading for a diagram: «Диаграмма» / «Последовательность ·
+// Оплата заказа» as an object; in its edit mode its kind / «Режим
+// редактирования», or what is picked in it with its words («Сообщение» /
+// «5 · INSERT payment»). Null for anything else.
+function diagramHeading(selection: Selection): { title: string; caption: string } | null {
+  const { diagram, sequence, mindmap } = selection;
+  if (!diagram) return null;
+  const kind = DIAGRAM_INFO[diagram.kind].name;
+  if (!diagram.editing) {
+    return { title: "Диаграмма", caption: diagram.frame ? `${kind} · ${diagram.frame}` : kind };
+  }
+  if (sequence?.participant) return { title: "Участник", caption: sequence.participant.name };
+  const item = sequence?.item;
+  if (sequence && item) {
+    switch (item.type) {
+      case "message": {
+        const messages = sequence.settings.items.filter((other) => other.type === "message");
+        const n = messages.findIndex((other) => other.id === item.id) + 1;
+        const numbered = sequence.settings.numbered !== false;
+        return { title: "Сообщение", caption: numbered ? `${n} · ${item.text}` : item.text };
+      }
+      case "start":
+        return { title: "Фрагмент", caption: [item.op, item.text].filter(Boolean).join(" · ") };
+      case "else":
+        return { title: "Ветка", caption: item.text || "иначе" };
+      case "note":
+        return { title: "Заметка", caption: item.text };
+      case "divider":
+        return { title: "Разделитель", caption: item.text };
+      default:
+        break;
+    }
+  }
+  const picked = mindmap?.picked;
+  if (picked) {
+    const words = picked.node.text || "Без названия";
+    return picked.depth === 0
+      ? { title: "Центр", caption: `${words} · центр карты` }
+      : { title: "Узел", caption: `${words} · ветка карты` };
+  }
+  return { title: kind, caption: "Режим редактирования" };
 }
 
 // What the canvas' PNG export saves: «Вся страница», «Фрейм «PROD»» or

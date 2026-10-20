@@ -1,18 +1,23 @@
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
+  IconArrowRight,
   IconArrowsLeftRight,
   IconBinaryTree2,
+  IconBracketsContain,
   IconCircle,
+  IconCirclePlus,
   IconDots,
   IconFrame,
   IconLine,
   IconNote,
+  IconNotes,
   IconPhotoDown,
   IconPointer,
   IconSquare,
   IconTableColumn,
   IconTriangle,
+  IconUserPlus,
   IconZoomIn,
   IconZoomOut,
   IconZoomReset,
@@ -28,6 +33,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
@@ -35,10 +43,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { DiagramKind } from "./diagram";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
 import { useExportPrefs } from "./export-prefs";
 import type { Box } from "./geometry";
+import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
 import { PngExportForm } from "./PngExport";
 import { ShapeGlyph } from "./ShapeGlyph";
 import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
@@ -96,6 +106,68 @@ const INSERTS: {
   { id: "table", label: "Таблица", icon: IconTableColumn, run: (e) => e.insertTable() },
 ];
 
+// Inside a diagram (its edit mode) its own tools, with their words, instead
+// of the shapes: they act on the diagram being edited.
+interface DiagramAction {
+  id: string;
+  label: string;
+  shortcut: string;
+  icon: typeof IconPointer;
+  priority: number;
+  run(editor: CanvasEditor): void;
+}
+
+const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
+  sequence: [
+    {
+      id: "seq:participant",
+      label: "Участник",
+      shortcut: "P",
+      icon: IconUserPlus,
+      priority: 66,
+      run: (e) => e.addParticipant(),
+    },
+    {
+      id: "seq:message",
+      label: "Сообщение",
+      shortcut: "M",
+      icon: IconArrowRight,
+      priority: 66,
+      run: (e) => e.addSeqMessage(),
+    },
+    {
+      id: "seq:fragment",
+      label: "Фрагмент",
+      shortcut: "G",
+      icon: IconBracketsContain,
+      priority: 62,
+      run: (e) => e.wrapSeq("alt"),
+    },
+    {
+      id: "seq:note",
+      label: "Заметка",
+      shortcut: "N",
+      icon: IconNotes,
+      priority: 61,
+      run: (e) => e.addSeqNote(),
+    },
+  ],
+  mindmap: [
+    {
+      id: "mind:node",
+      label: "Узел",
+      shortcut: "Tab",
+      icon: IconCirclePlus,
+      priority: 66,
+      run: (e) => e.addMindChild(),
+    },
+  ],
+};
+
+const DIAGRAM_TOOLS: ToolInfo[] = TOOLS.filter(
+  (tool) => tool.tool === "select" || tool.tool === "sticker",
+);
+
 const ZOOM_STEP = 1.25;
 
 // Widths before a control was ever on screen (px): tools are toggles (36),
@@ -147,36 +219,57 @@ export function CanvasToolbar({
 }) {
   // «PNG»: its scale and size, then «Сохранить».
   const [exportOpen, setExportOpen] = useState(false);
+  const [structureMenu, setStructureMenu] = useState(false);
   const scale = useExportPrefs((prefs) => prefs.scale);
   const setScale = useExportPrefs((prefs) => prefs.setScale);
   const bar = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
 
-  const tools = TOOLS;
+  // Inside a diagram: its own tools (with their words), the pointer and the
+  // sticker; else the shapes and «⋯» with the inserts.
+  const diagram = state.diagram?.kind ?? null;
+  const tools = diagram ? DIAGRAM_TOOLS : TOOLS;
+  const actions = diagram ? DIAGRAM_ACTIONS[diagram] : [];
   const toolValue = state.tool;
 
   // What the bar holds, in its order; the active tool always stays. On a
   // viewer's page the editing controls rank below zoom (their order kept).
   const editing = (priority: number) => (viewOnly ? priority / 100 : priority);
-  const slots: ToolbarSlot[] = [
-    ...tools.map((t) => ({
-      id: `tool:${t.tool}`,
-      group: "tools",
-      priority: t.tool === toolValue ? NEVER : editing(t.priority),
-    })),
-    { id: "library", group: "shapes", priority: editing(50) },
-    {
-      id: "last",
-      group: "shapes",
-      priority: state.tool === "shape" && toolValue === "shape" ? NEVER : editing(40),
-    },
+  const toolSlot = (t: ToolInfo): ToolbarSlot => ({
+    id: `tool:${t.tool}`,
+    group: "tools",
+    priority: t.tool === toolValue ? NEVER : editing(t.priority),
+  });
+  const slots: ToolbarSlot[] = diagram
+    ? [
+        ...tools.filter((t) => t.tool === "select").map(toolSlot),
+        ...actions.map((action) => ({
+          id: action.id,
+          group: "tools",
+          priority: editing(action.priority),
+        })),
+        ...(diagram === "mindmap"
+          ? [{ id: "mind:layout", group: "tools", priority: editing(61) }]
+          : []),
+        ...tools.filter((t) => t.tool !== "select").map(toolSlot),
+      ]
+    : [
+        ...tools.map(toolSlot),
+        { id: "library", group: "shapes", priority: editing(50) },
+        {
+          id: "last",
+          group: "shapes",
+          priority: state.tool === "shape" && toolValue === "shape" ? NEVER : editing(40),
+        },
+      ];
+  slots.push(
     { id: "undo", group: "history", unit: "history", priority: editing(20) },
     { id: "redo", group: "history", unit: "history", priority: editing(20) },
     { id: "zoom-out", group: "zoom", unit: "zoom", priority: 10 },
     { id: "zoom", group: "zoom", unit: "zoom", priority: 10 },
     { id: "zoom-in", group: "zoom", unit: "zoom", priority: 10 },
     { id: "png", group: "export", priority: 30 },
-  ];
+  );
 
   // Measured widths of the controls (by slot), and the room (the canvas').
   const widths = useRef(new Map<string, number>());
@@ -184,8 +277,8 @@ export function CanvasToolbar({
   const [room, setRoom] = useState<number | null>(null);
   const widthOf = (id: string) => widths.current.get(id) ?? guess(id);
   const available = room === null ? Number.POSITIVE_INFINITY : room - 2 * TOOLBAR_GUTTER;
-  // «⋯» is there anyway: it holds the inserts.
-  const inserts = INSERTS;
+  // «⋯» is there anyway on the canvas: it holds the inserts.
+  const inserts = diagram ? [] : INSERTS;
   const menu = inserts.length > 0;
   const hidden = fitToolbar(slots, widthOf, available, TOOLBAR_METRICS, menu);
   const shown = (id: string) => !hidden.has(id);
@@ -284,6 +377,33 @@ export function CanvasToolbar({
   // «⋯»: what did not fit, in the bar's order and groups.
   const menuGroups = groupsOf(slots.filter((slot) => hidden.has(slot.id)));
   const menuItem = (id: string): ReactNode => {
+    const action = actions.find((a) => a.id === id);
+    if (action) {
+      return (
+        <DropdownMenuItem key={id} disabled={locked} onClick={run(action.run)}>
+          <Icon icon={action.icon} />
+          {action.label}
+          <DropdownMenuShortcut>{action.shortcut}</DropdownMenuShortcut>
+        </DropdownMenuItem>
+      );
+    }
+    if (id === "mind:layout") {
+      return (
+        <DropdownMenuSub key={id}>
+          <DropdownMenuSubTrigger disabled={locked}>
+            <Icon icon={IconBinaryTree2} />
+            Структура ветки
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            {MIND_LAYOUTS.map((layout) => (
+              <DropdownMenuItem key={layout} onClick={() => editor()?.setMindLayout(layout)}>
+                {MIND_LAYOUT_INFO[layout].name}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      );
+    }
     const tool = tools.find((t) => `tool:${t.tool}` === id);
     if (tool) {
       return (
@@ -405,29 +525,125 @@ export function CanvasToolbar({
           }
         }}
       >
-        {tools.filter((t) => shown(`tool:${t.tool}`)).map(toolItem)}
+        {tools
+          .filter((t) => (!diagram || t.tool === "select") && shown(`tool:${t.tool}`))
+          .map(toolItem)}
       </ToggleGroup>
+      {actions
+        .filter((action) => shown(action.id))
+        .map((action) => (
+          <Tooltip key={action.id}>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  data-toolbar-slot={action.id}
+                  className="gap-1.5 px-2 font-normal text-[13px]"
+                  disabled={locked}
+                  onClick={run(action.run)}
+                />
+              }
+            >
+              <Icon icon={action.icon} data-icon="inline-start" />
+              {action.label}
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {action.label} <Kbd>{action.shortcut}</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        ))}
+      {diagram === "mindmap" && shown("mind:layout") && (
+        <Popover open={structureMenu} onOpenChange={setStructureMenu}>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      data-toolbar-slot="mind:layout"
+                      className="gap-1.5 px-2 font-normal text-[13px] aria-expanded:bg-muted"
+                      disabled={locked}
+                    />
+                  }
+                />
+              }
+            >
+              <Icon icon={IconBinaryTree2} data-icon="inline-start" />
+              Структура ветки
+            </TooltipTrigger>
+            <TooltipContent side="top">Для выбранной ветки, иначе для всей карты</TooltipContent>
+          </Tooltip>
+          <PopoverContent side="top" sideOffset={10} className="w-64 gap-0 p-1.5">
+            {MIND_LAYOUTS.map((layout) => (
+              <button
+                key={layout}
+                type="button"
+                className="flex w-full flex-col items-start rounded-md px-2.5 py-1.5 text-left hover:bg-muted"
+                onClick={() => {
+                  editor()?.setMindLayout(layout);
+                  setStructureMenu(false);
+                }}
+              >
+                <span className="font-medium text-sm">{MIND_LAYOUT_INFO[layout].name}</span>
+                <span className="text-muted-foreground text-xs">
+                  {MIND_LAYOUT_INFO[layout].hint}
+                </span>
+              </button>
+            ))}
+          </PopoverContent>
+        </Popover>
+      )}
+      {/* Inside a diagram the sticker comes after its tools, with its word. */}
+      {diagram &&
+        tools
+          .filter((t) => t.tool !== "select" && shown(`tool:${t.tool}`))
+          .map(({ tool, label, shortcut, icon }) => (
+            <Tooltip key={tool}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    aria-pressed={state.tool === tool}
+                    data-toolbar-slot={`tool:${tool}`}
+                    className={`gap-1.5 px-2 font-normal text-[13px] ${PRESSED}`}
+                    disabled={locked}
+                    onClick={() => editor()?.setTool(state.tool === tool ? "select" : tool)}
+                  />
+                }
+              >
+                <Icon icon={icon} data-icon="inline-start" />
+                {label}
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {label} <Kbd>{shortcut}</Kbd>
+              </TooltipContent>
+            </Tooltip>
+          ))}
 
       {between("shapes")}
-      {/* Opened by ⇧A too: by «⋯» while the button is in its menu. */}
-      <div
-        data-toolbar-slot={shown("library") ? "library" : undefined}
-        className="flex empty:hidden"
-      >
-        <ShapeLibraryButton
-          open={libraryOpen}
-          onOpenChange={onLibraryOpenChange}
-          active={state.tool === "shape"}
-          disabled={locked}
-          anchor={shown("library") ? undefined : more}
-          onPick={(id) =>
-            id === "rect" || id === "ellipse" || id === "triangle"
-              ? editor()?.setTool(id)
-              : editor()?.setTool("shape", id)
-          }
-        />
-      </div>
-      {shown("last") && (
+      {/* Opened by ⇧A too: by «⋯» while the button is in its menu. Not
+          inside a diagram. */}
+      {!diagram && (
+        <div
+          data-toolbar-slot={shown("library") ? "library" : undefined}
+          className="flex empty:hidden"
+        >
+          <ShapeLibraryButton
+            open={libraryOpen}
+            onOpenChange={onLibraryOpenChange}
+            active={state.tool === "shape"}
+            disabled={locked}
+            anchor={shown("library") ? undefined : more}
+            onPick={(id) =>
+              id === "rect" || id === "ellipse" || id === "triangle"
+                ? editor()?.setTool(id)
+                : editor()?.setTool("shape", id)
+            }
+          />
+        </div>
+      )}
+      {!diagram && shown("last") && (
         <div data-toolbar-slot="last" className="flex">
           <LastShapeButton
             kind={state.shapeKind}

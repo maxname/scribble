@@ -727,7 +727,13 @@ export function StylePanel({
                 <ShapeGlyph id={form.value} width={20} height={14} mono />
               ) : (
                 <Icon
-                  icon={group ? IconGroup : title ? IconSelectionMany : TARGET_ICONS[target]}
+                  icon={
+                    group
+                      ? IconGroup
+                      : title && !sequence && !mindmap
+                        ? IconSelectionMany
+                        : TARGET_ICONS[target]
+                  }
                   className="size-4"
                 />
               )}
