@@ -1,4 +1,4 @@
-import { IconChevronDown, IconInfoCircle, IconSearch, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconSearch, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useRef, useState } from "react";
 import { Icon } from "@/components/icon";
@@ -30,7 +30,7 @@ export function ShapeFormField({
   const matches = searchShapes(query);
   return (
     <div className="flex items-center gap-2">
-      {!bar && <span className="w-15 shrink-0 text-muted-foreground text-xs">Форма</span>}
+      {!bar && <span className="w-18 flex-none text-muted-foreground text-xs">Форма</span>}
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -54,19 +54,25 @@ export function ShapeFormField({
             />
           }
         >
-          <ShapeGlyph
-            id={value}
-            width={bar ? 18 : 20}
-            height={bar ? 11 : 14}
-            mono
-            className={bar ? "text-foreground" : "text-secondary-foreground"}
-          />
+          {/* In the panel the name alone: the heading shows the form, and
+              «Прямоугольник» must fit whole beside the label column. */}
+          {bar && (
+            <ShapeGlyph
+              id={value}
+              width={18}
+              height={11}
+              mono
+              className="flex-none text-foreground"
+            />
+          )}
           {!bar && (
-            <span className="min-w-0 flex-1 truncate text-left">{shapeInfo(value).name}</span>
+            <span title={shapeInfo(value).name} className="min-w-0 flex-1 truncate text-left">
+              {shapeInfo(value).name}
+            </span>
           )}
           <Icon
             icon={IconChevronDown}
-            className={cn("text-muted-foreground", bar ? "size-2.5" : "size-3.5")}
+            className={cn("flex-none text-muted-foreground", bar ? "size-2.5" : "size-3.5")}
           />
         </PopoverTrigger>
         <PopoverContent
@@ -138,13 +144,6 @@ export function ShapeFormField({
                 </div>
               );
             })}
-          </div>
-          <div className="flex gap-2 rounded-lg bg-muted px-2.5 py-2 text-muted-foreground text-xs leading-[1.45]">
-            <Icon icon={IconInfoCircle} className="mt-px size-3.5 shrink-0" />
-            <span>
-              Текст, иконки, связи и стиль сохранятся. Точки привязки линий переедут на новый
-              контур.
-            </span>
           </div>
         </PopoverContent>
       </Popover>

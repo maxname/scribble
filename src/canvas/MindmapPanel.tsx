@@ -156,10 +156,9 @@ export function MindmapSections({
                 showLabel
                 items={
                   [
-                    {
-                      value: "inherit",
-                      label: `Как у родителя — ${MIND_LAYOUT_INFO[picked.parentLayout].name.toLowerCase()}`,
-                    },
+                    // Short, so it fits the field whole (the branch it
+                    // follows shows its structure on the canvas).
+                    { value: "inherit", label: "Как у ветки" },
                     ...LAYOUT_ITEMS.filter(
                       (item) => item.value !== "mindmap" && item.value !== "ishikawa",
                     ),
@@ -180,44 +179,37 @@ export function MindmapSections({
 
       {node && picked && (
         <Section title="Метки">
-          <div className="flex items-center gap-2">
-            <span className="w-18 shrink-0 text-muted-foreground text-xs">Прогресс</span>
-            <Segmented
-              label="Прогресс"
-              className="min-w-0 flex-1"
-              value={[node.progress === undefined ? "none" : String(node.progress)]}
-              disabled={disabled}
-              onChange={([value]) =>
-                value &&
-                panel.onNode(node.id, { progress: value === "none" ? null : Number(value) })
-              }
-              items={["none", "25", "50", "75", "100"].map((value) => ({
-                value,
-                label: value === "none" ? "Без прогресса" : `${value}%`,
-                content: <span className="text-[11px]">{value === "none" ? "—" : value}</span>,
-              }))}
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="w-18 shrink-0 text-muted-foreground text-xs">Приоритет</span>
-            <Segmented
-              label="Приоритет"
-              className="min-w-0 flex-1"
-              value={[node.priority ? String(node.priority) : "none"]}
-              disabled={disabled}
-              onChange={([value]) =>
-                value &&
-                panel.onNode(node.id, {
-                  priority: value === "none" ? null : (Number(value) as 1 | 2 | 3),
-                })
-              }
-              items={["none", "1", "2", "3"].map((value) => ({
-                value,
-                label: value === "none" ? "Без приоритета" : `Приоритет ${value}`,
-                content: <span className="text-xs">{value === "none" ? "—" : `!${value}`}</span>,
-              }))}
-            />
-          </div>
+          <Segmented
+            label="Прогресс"
+            showLabel
+            value={[node.progress === undefined ? "none" : String(node.progress)]}
+            disabled={disabled}
+            onChange={([value]) =>
+              value && panel.onNode(node.id, { progress: value === "none" ? null : Number(value) })
+            }
+            items={["none", "25", "50", "75", "100"].map((value) => ({
+              value,
+              label: value === "none" ? "Без прогресса" : `${value}%`,
+              content: <span className="text-[11px]">{value === "none" ? "—" : value}</span>,
+            }))}
+          />
+          <Segmented
+            label="Приоритет"
+            showLabel
+            value={[node.priority ? String(node.priority) : "none"]}
+            disabled={disabled}
+            onChange={([value]) =>
+              value &&
+              panel.onNode(node.id, {
+                priority: value === "none" ? null : (Number(value) as 1 | 2 | 3),
+              })
+            }
+            items={["none", "1", "2", "3"].map((value) => ({
+              value,
+              label: value === "none" ? "Без приоритета" : `Приоритет ${value}`,
+              content: <span className="text-xs">{value === "none" ? "—" : `!${value}`}</span>,
+            }))}
+          />
           <SwitchRow
             label="Готово"
             checked={!!node.done}

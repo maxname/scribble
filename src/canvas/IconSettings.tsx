@@ -278,8 +278,8 @@ export function IconSettings({
             ))}
           </div>
           {tone && !mono && (
-            <span className="text-[11px] text-muted-foreground leading-snug">
-              Цветную иконку перекрасить нельзя — только подложку.
+            <span className="truncate text-[11px] text-muted-foreground">
+              Цветную иконку не перекрасить
             </span>
           )}
         </Group>

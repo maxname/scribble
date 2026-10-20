@@ -321,11 +321,7 @@ function RecentColors({ value, onPick }: { value: string; onPick(color: string):
 
 // No recent colours yet: what will appear here.
 export function RecentEmpty() {
-  return (
-    <p className="text-[11px] text-muted-foreground leading-[1.4]">
-      Здесь появятся цвета, которые вы выбирали.
-    </p>
-  );
+  return <p className="text-[11px] text-muted-foreground">Пока нет</p>;
 }
 
 function ProjectColors({ value, onPick }: { value: string; onPick(color: string): void }) {
@@ -406,9 +402,7 @@ function ProjectColorsList({
           )}
         </div>
       ) : (
-        <p className="text-[11px] text-muted-foreground">
-          {canEdit ? "Сохраните цвет, чтобы он был под рукой у всех в проекте." : "Пока нет."}
-        </p>
+        <p className="text-[11px] text-muted-foreground">Пока нет</p>
       )}
     </Section>
   );

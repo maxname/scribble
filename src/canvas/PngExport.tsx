@@ -96,11 +96,11 @@ export function PngExportForm({
         <span className="truncate text-muted-foreground text-xs">{what}</span>
       </div>
       <div className="flex items-center gap-3">
-        <span className="w-16 shrink-0 text-muted-foreground text-xs">Масштаб</span>
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Масштаб</span>
         <ScalePicker value={scale} onChange={onScale} className="flex-1" />
       </div>
       <div className="flex items-center gap-3">
-        <span className="w-16 shrink-0 text-muted-foreground text-xs">Размер</span>
+        <span className="w-18 shrink-0 text-muted-foreground text-xs">Размер</span>
         <span className="font-mono text-xs" data-testid="png-size">
           {bounds === undefined ? <Spinner className="size-3.5" /> : out ? formatPixels(out) : "—"}
         </span>

@@ -22,17 +22,10 @@ import {
 import type { DiagramFormat } from "../diagram/detect";
 import { type Pasted, readPaste } from "../diagram/paste";
 import { offsetNodes } from "../diagram/to-nodes";
-import {
-  type AlignOp,
-  alignDeltas,
-  countLabel,
-  distributeDeltas,
-  scaleBox,
-  scaleNodes,
-} from "./align";
+import { type AlignOp, alignDeltas, distributeDeltas, scaleBox, scaleNodes } from "./align";
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
-import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
+import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
 import type { BundleResult, BundleSettings } from "./bundle";
 import {
   CALLOUT_FONT,
@@ -115,7 +108,6 @@ import {
   geometryOf,
   MAX_ICONS,
   MAX_TEXT_LENGTH,
-  makeFrame,
   type NewNode,
   NodeReader,
   observeNodes,
@@ -268,6 +260,7 @@ import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outli
 import type { PaletteTab } from "./palette";
 import { plusHintAt } from "./plus-hint";
 import {
+  controlPath,
   insertBend,
   moveBend,
   removeBend,
@@ -302,6 +295,7 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
+import { chipTitle, sizeChipLabel } from "./selection-chip";
 import {
   type FragmentOp,
   insertIndex,
@@ -2361,6 +2355,7 @@ export class CanvasEditor {
     const icons = nodes.flatMap((node) => (node.type === "line" ? [] : (node.icons ?? [])));
     await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
+    const ports = this.portDecor(nodes);
     const layer = new Container();
     const views = new Map<string, NodeView>();
     for (const node of nodes) {
@@ -2369,6 +2364,11 @@ export class CanvasEditor {
         textResolution,
         gaps: gaps.get(node.id),
         image: this.image,
+        ...(node.type !== "line" &&
+          node.ports?.length && {
+            ports: { used: ports.used.get(node.id) ?? [], selected: null },
+          }),
+        ...(ports.tags.has(node.id) && { portTags: ports.tags.get(node.id) }),
         // Printed on paper: labels outside frames sit on white.
         surface:
           node.type === "line"
@@ -2441,41 +2441,6 @@ export class CanvasEditor {
         updateNode(this.doc, frame.id, { clip });
       }
     });
-  }
-
-  // Turns the selected rectangles into frames holding what lies on them: the
-  // shapes and frames fully inside, drawn above it, on the same level.
-  convertToFrames(): void {
-    const rects = this.selectedNodes().filter((node) => node.type === "rect");
-    if (rects.length === 0 || this.locked) {
-      return;
-    }
-    this.history?.step();
-    this.doc.transact(() => {
-      for (const rect of rects) {
-        const box = nodeBounds(rect);
-        const level = this.tree.parent.get(rect.id);
-        const index = this.nodes.indexOf(rect);
-        makeFrame(this.doc, rect.id);
-        this.nodes.forEach((node, i) => {
-          if (
-            i > index &&
-            node.type !== "line" &&
-            node.type !== "sticker" &&
-            node.id !== rect.id &&
-            this.tree.parent.get(node.id) === level &&
-            node.x >= box.x &&
-            node.y >= box.y &&
-            node.x + node.width <= box.x + box.width &&
-            node.y + node.height <= box.y + box.height
-          ) {
-            updateNode(this.doc, node.id, { parent: rect.id });
-          }
-        });
-      }
-    });
-    this.render();
-    this.emit();
   }
 
   // --- legends ---
@@ -5194,7 +5159,7 @@ export class CanvasEditor {
     if (zones.length === 0) return locks;
     for (const node of this.nodes) {
       if (node.type !== "line") continue;
-      const path = [{ x: node.x1, y: node.y1 }, ...(node.points ?? []), { x: node.x2, y: node.y2 }];
+      const path = linePath(node);
       const protocol = [node.startBinding, node.endBinding]
         .map((binding) => {
           if (!binding?.port) return undefined;
@@ -5229,8 +5194,7 @@ export class CanvasEditor {
     let crossings = 0;
     for (const node of this.nodes) {
       if (node.type !== "line") continue;
-      const path = [{ x: node.x1, y: node.y1 }, ...(node.points ?? []), { x: node.x2, y: node.y2 }];
-      if (boundaryCrossings(path, zone).length > 0) crossings++;
+      if (boundaryCrossings(linePath(node), zone).length > 0) crossings++;
     }
     return { settings: zone.zone ?? parseZone(null), inside, crossings };
   }
@@ -6483,16 +6447,8 @@ export class CanvasEditor {
             (relation) => relation.from.column === picked.column,
           )
         : undefined;
-    // Ports with a line on them (drawn filled).
-    const usedPorts = new Map<string, string[]>();
-    for (const node of this.nodes) {
-      if (node.type !== "line") continue;
-      for (const binding of [node.startBinding, node.endBinding]) {
-        if (binding?.port) {
-          usedPorts.set(binding.nodeId, [...(usedPorts.get(binding.nodeId) ?? []), binding.port]);
-        }
-      }
-    }
+    // Ports with a line on them (drawn filled), their numbers on the lines.
+    const { used: usedPorts, tags: portTags } = this.portDecor(this.nodes);
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
@@ -6528,6 +6484,7 @@ export class CanvasEditor {
             },
           }),
         sheet: this.sheetDraw(node, true),
+        ...(portTags.has(node.id) && { portTags: portTags.get(node.id) }),
         ...(node.type === "steps" && {
           steps: stepRows(node.steps ?? {}, frameSteps(node, this.nodes, this.tree)),
         }),
@@ -7604,6 +7561,35 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // Among `nodes`: the ports lines are on, by block (drawn filled), and what
+  // each such line shows by its ends there (block-ports.ts `portTag`).
+  private portDecor(nodes: readonly StyledNode[]): {
+    used: Map<string, string[]>;
+    tags: Map<string, { start?: string; end?: string }>;
+  } {
+    const used = new Map<string, string[]>();
+    const tags = new Map<string, { start?: string; end?: string }>();
+    const blocks = new Map(nodes.map((node) => [node.id, node]));
+    for (const node of nodes) {
+      if (node.type !== "line") continue;
+      for (const [end, binding] of [
+        ["start", node.startBinding],
+        ["end", node.endBinding],
+      ] as const) {
+        if (!binding?.port) continue;
+        used.set(binding.nodeId, [...(used.get(binding.nodeId) ?? []), binding.port]);
+        const block = blocks.get(binding.nodeId);
+        const port =
+          block && block.type !== "line"
+            ? block.ports?.find((candidate) => candidate.id === binding.port)
+            : undefined;
+        const tag = port && portTag(port, node.text);
+        if (tag) tags.set(node.id, { ...tags.get(node.id), [end]: tag });
+      }
+    }
+    return { used, tags };
+  }
+
   // The lines on a port, as «Airflow → Postgres · SQL».
   private portLines(nodeId: string, portId: string): string[] {
     const name = (id: string | undefined) => {
@@ -8095,7 +8081,6 @@ export class CanvasEditor {
     // While a block's text is edited its hint sits there instead; a diagram
     // being edited has its tag.
     const editingBlock = this.editingId !== null && this.textarea instanceof HTMLDivElement;
-    const diagram = single && nodes[0] && isDiagramKind(nodes[0].type) ? nodes[0].type : null;
     this.renderSizeChip(
       editingBlock || this.diagramEditing
         ? null
@@ -8104,11 +8089,12 @@ export class CanvasEditor {
               ? unionBounds(shapes.map(nodeBounds))
               : null)),
       many ? MULTI_PAD : 1,
-      many && !group
-        ? countLabel(selectedUnits(this.nodes, this.selectedIds, this.context).length)
-        : diagram
-          ? DIAGRAM_INFO[diagram as DiagramKind].name
-          : undefined,
+      chipTitle({
+        nodes,
+        group: group ? groupName(this.nodes, group) : null,
+        units:
+          many && !group ? selectedUnits(this.nodes, this.selectedIds, this.context).length : 1,
+      }),
     );
     this.renderConnectTarget();
     const interaction = this.interaction;
@@ -8417,17 +8403,21 @@ export class CanvasEditor {
     return { x: p.x + sx * MULTI_PAD, y: p.y + sy * MULTI_PAD };
   }
 
-  // "W × H" (world px) centred under the selected shapes; hidden for lines.
-  // `prefix`: what is selected ("3 элемента · W × H").
-  private renderSizeChip(box: Box | null, pad: number, prefix?: string): void {
+  // «Тип · W × H» (world px) centred under the selected shapes; hidden for
+  // lines. `title`: what is selected (selection-chip.ts). The canvas host
+  // describes it too (the chip is drawn, not in the page).
+  private renderSizeChip(box: Box | null, pad: number, title: string | null): void {
     this.sizeChip.visible = box !== null;
     if (!box) {
+      this.host.removeAttribute("aria-description");
       return;
     }
-    const size = `${Math.round(box.width)} × ${Math.round(box.height)}`;
-    const label = prefix ? `${prefix} · ${size}` : size;
+    const label = sizeChipLabel(title, box);
     if (this.sizeChipText.text !== label) {
       this.sizeChipText.text = label;
+    }
+    if (this.host.getAttribute("aria-description") !== label) {
+      this.host.setAttribute("aria-description", label);
     }
     this.sizeChipText.resolution = window.devicePixelRatio || 1;
     const width = this.sizeChipText.width + 10;
@@ -8456,9 +8446,11 @@ export class CanvasEditor {
         );
       }
     } else {
+      // A curve's handles are on its ends and bends, not on its samples.
+      const control = controlPath(line).map((p) => worldToScreen(this.camera, p));
       segmentMidpoints(line).forEach((mid, i) => {
-        const a = path[i] as Point;
-        const b = path[i + 1] as Point;
+        const a = control[i] as Point;
+        const b = control[i + 1] as Point;
         const length = Math.hypot(b.x - a.x, b.y - a.y);
         if (length >= MIN_SEGMENT_FOR_MIDPOINT && !this.underLabel(line.id, mid)) {
           this.drawCapsule(worldToScreen(this.camera, mid), {
@@ -8467,7 +8459,7 @@ export class CanvasEditor {
           });
         }
       });
-      for (const p of path.slice(1, -1)) {
+      for (const p of control.slice(1, -1)) {
         this.overlay
           .circle(p.x, p.y, BEND_RADIUS)
           .fill({ color: 0xffffff })
@@ -8564,7 +8556,7 @@ export class CanvasEditor {
     if (bend !== -1) {
       return { line, index: bend, insert: false };
     }
-    const path = linePath(line).map((p) => worldToScreen(this.camera, p));
+    const path = controlPath(line).map((p) => worldToScreen(this.camera, p));
     const segment = segmentMidpoints(line).findIndex((mid, i) => {
       const a = path[i] as Point;
       const b = path[i + 1] as Point;

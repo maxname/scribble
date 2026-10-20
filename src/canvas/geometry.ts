@@ -4,6 +4,7 @@ import type { BlockBadges, Replicas } from "./block-meta";
 import type { BlockPort } from "./block-ports";
 import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
+import { curveOf } from "./curve";
 import type { TableSettings } from "./er";
 import type { Orientation, SheetFormat } from "./frames";
 import type { IconLook } from "./icon-look";
@@ -172,8 +173,13 @@ export interface Binding {
   port?: string;
 }
 
-// All vertices of a line: start, bends, end.
+// All vertices of a line: start, bends, end — a resolved curved line's
+// sampled curve (curve.ts).
 export function linePath(line: LineNode): Point[] {
+  const curve = curveOf(line);
+  if (curve) {
+    return curve.path.slice();
+  }
   return [{ x: line.x1, y: line.y1 }, ...(line.points ?? []), { x: line.x2, y: line.y2 }];
 }
 

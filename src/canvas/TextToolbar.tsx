@@ -545,9 +545,6 @@ export function TextToolbar({
                     Убрать ссылку
                   </Button>
                 )}
-                <p className="text-muted-foreground text-xs">
-                  ⌘/Ctrl+клик по ссылке на холсте открывает её
-                </p>
               </PopoverContent>
             </Popover>
             <Tool label="Очистить формат" keys="⌘\" active={false} onClick={clear}>
@@ -869,13 +866,7 @@ function ColorMenu({
           </Tooltip>
           <HexInput key={shown} value={shown} onCommit={(hex) => pick(hex)} />
         </div>
-        {custom ? (
-          <CustomColor compact value={shown} onChange={(next) => pick(next, false)} />
-        ) : (
-          <span className="text-[11px] text-muted-foreground leading-[1.4]">
-            Радужная кнопка открывает полный выбор цвета с ползунками.
-          </span>
-        )}
+        {custom && <CustomColor compact value={shown} onChange={(next) => pick(next, false)} />}
       </PopoverContent>
     </Popover>
   );

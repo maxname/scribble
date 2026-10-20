@@ -1,7 +1,8 @@
 // Fixtures for tests (not used by the app): random pages with what lines
-// meet on them — blocks of every form, frames, ports, zones, straight and
-// right-angled lines bound to sides, ports and nothing, hand order, bends
-// and placed runs — on the grid, so routes share tracks and cross exactly.
+// meet on them — blocks of every form, frames, ports, zones, straight,
+// right-angled and curved lines bound to sides, ports and nothing, hand
+// order, bends and placed runs — on the grid, so routes share tracks and
+// cross exactly.
 import type { StyledShape } from "./connectors";
 import type { StyledNode } from "./doc";
 import { GRID, SIDES, type Side } from "./geometry";
@@ -73,7 +74,8 @@ export function randomScene(
       endBinding: ends(),
       style: {
         ...DEFAULT_STYLE,
-        routing: orthogonal ? "orthogonal" : "straight",
+        // Some of the free ones curved (no extra draw: the scenes stay).
+        routing: orthogonal ? "orthogonal" : x1 % (GRID * 3) === 0 ? "curved" : "straight",
         strokeWidth: pick([1, 2, 2, 3]),
         strokeStyle: pick(["solid", "solid", "dashed"]),
       },

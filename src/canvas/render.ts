@@ -29,10 +29,11 @@ import {
   stackDepth,
   VERSION_TONE,
 } from "./block-meta";
-import { portLabel } from "./block-ports";
+import { portChipBox, portLabel, portTagDistance, portTagPlace } from "./block-ports";
 import { type Trunk, trunkWidth } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
+import { curveOf } from "./curve";
 import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
 import {
@@ -426,6 +427,9 @@ export interface DrawOptions {
   // Blocks with ports: the ones a line uses (drawn filled), and the one
   // selected.
   ports?: { used: readonly string[]; selected: string | null };
+  // Lines on block ports: the number to show on the line by each such end
+  // («:5432», block-ports.ts `portTag`).
+  portTags?: { start?: string; end?: string };
   // Step lists: the frame's steps with their words.
   steps?: readonly StepRow[];
   // Callouts: the leader from the block (none for a footnote) and, for a
@@ -480,9 +484,12 @@ const STAMP_WIDTH = 400;
 const SHEET_MARGIN_TINT = 0xfdf8f5;
 // Replicas: how far each copy behind a block steps down and right.
 const STACK_STEP = 6;
-// A port's dot, and its colour when selected (the selection violet).
-const PORT_RADIUS = 5;
+// A port's dot (about 7px across), and its colour when selected (the
+// selection violet).
+const PORT_RADIUS = 3.5;
 const PORT_SELECTED = 0x6d28d9;
+// Where a port is picked: a box this wide round its dot.
+const PORT_HIT = 14;
 // A sticker's far shadow (the design's drop-shadow 0 7px 9px at 15%).
 const STICKER_SHADOW = { y: 7, blur: 4.5, alpha: 0.15 };
 
@@ -693,7 +700,10 @@ export class NodeView {
     const tie = options.tie ?? null;
     const leader = options.callout?.leader ?? null;
     const casing = !!options.casing;
-    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing]);
+    // A curved line's path also follows the directions its ends leave in.
+    const curve = curveOf(node);
+    const bearing = curve ? [curve.start, curve.end] : null;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing, bearing]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.casing = casing;
@@ -707,6 +717,7 @@ export class NodeView {
     const byline = options.byline ?? "";
     const sheet = options.sheet ?? null;
     const ports = options.ports ?? null;
+    const portTags = options.portTags ?? null;
     const steps = options.steps ?? null;
     const callout = options.callout ?? null;
     const footnotes = options.footnotes ?? null;
@@ -719,6 +730,7 @@ export class NodeView {
     const bundleExtras = options.bundle ?? null;
     const labelKey = JSON.stringify([
       node,
+      bearing,
       dark,
       textResolution,
       hideLabel,
@@ -726,6 +738,7 @@ export class NodeView {
       byline,
       sheet,
       ports,
+      portTags,
       steps,
       callout,
       footnotes,
@@ -744,6 +757,7 @@ export class NodeView {
       this.drawDecor(node, textResolution, byline);
       this.drawSheet(node, textResolution, sheet);
       this.drawPorts(node, textResolution, ports);
+      this.drawPortTags(node, textResolution, portTags);
       this.drawMeta(node, textResolution);
       this.drawStepMarker(node, textResolution);
       this.drawStepsList(node, textResolution, steps);
@@ -2204,8 +2218,10 @@ export class NodeView {
     if (badges.version) chip(badges.version, VERSION_TONE, { right, y });
   }
 
-  // A block's ports: a dot on its outline (filled when a line uses it, ring
-  // coloured when selected) and a mono chip just outside («:5432 SQL»).
+  // A block's ports: a small dot on its outline — white ringed in the
+  // block's border tone when free, filled when a line uses it, violet with a
+  // halo when selected —; a free one has a mono chip just outside («:5432
+  // SQL»), a used one's number is on its line (drawPortTags).
   private drawPorts(
     node: StyledNode,
     resolution: number,
@@ -2214,58 +2230,71 @@ export class NodeView {
     this.portBoxes = [];
     if (node.type === "line" || !node.ports?.length) return;
     const used = new Set(state?.used ?? []);
-    const ink = resolveColor("#57504b", false);
+    const tone =
+      node.style.strokeStyle === "none"
+        ? resolveColor("#57504b", false)
+        : resolveColor(node.style.strokeColor, false);
     const dots = new Graphics();
     const chips = new Graphics();
     this.decor.addChild(chips, dots);
     for (const port of node.ports) {
       const at = sidePoint(node, port.side, port.t);
       const selected = state?.selected === port.id;
-      const color = selected ? PORT_SELECTED : ink;
-      if (selected) dots.circle(at.x, at.y, 9).fill({ color: PORT_SELECTED, alpha: 0.18 });
+      const taken = used.has(port.id);
+      const color = selected ? PORT_SELECTED : tone;
+      if (selected) dots.circle(at.x, at.y, 8).fill({ color: PORT_SELECTED, alpha: 0.18 });
       dots
         .circle(at.x, at.y, PORT_RADIUS)
-        .fill(used.has(port.id) || selected ? color : 0xffffff)
+        .fill(taken || selected ? color : 0xffffff)
         .stroke({ width: 1.5, color, alignment: 0.5 });
       this.portBoxes.push({
         id: port.id,
-        box: { x: at.x - 7, y: at.y - 7, width: 14, height: 14 },
+        box: { x: at.x - PORT_HIT / 2, y: at.y - PORT_HIT / 2, width: PORT_HIT, height: PORT_HIT },
       });
-      const words = portLabel(port, used.has(port.id));
+      if (taken) continue;
+      const words = portLabel(port, false);
       if (!words) continue;
-      const text = new Text({
-        text: words,
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.mono,
-          fontSize: 10.5,
-          fontWeight: "500",
-          fill: resolveColor("#28211d", false),
-        }),
-      });
-      text.resolution = resolution;
-      const width = text.width + 10;
-      const height = 18;
-      const gap = PORT_RADIUS + 4;
-      // Outside the block; a used port's chip steps aside (above a side
-      // port, right of a top/bottom one) to keep clear of its line.
-      const across = used.has(port.id);
-      const box =
-        port.side === "left" || port.side === "right"
-          ? across
-            ? { x: at.x - width / 2, y: at.y - gap - height }
-            : port.side === "left"
-              ? { x: at.x - gap - width, y: at.y - height / 2 }
-              : { x: at.x + gap, y: at.y - height / 2 }
-          : across
-            ? { x: at.x + gap, y: at.y - height / 2 }
-            : port.side === "top"
-              ? { x: at.x - width / 2, y: at.y - gap - height }
-              : { x: at.x - width / 2, y: at.y + gap };
+      const text = portText(words, resolution);
+      const box = portChipBox(
+        at,
+        port.side,
+        { width: text.width + 10, height: 18 },
+        PORT_RADIUS + 5,
+      );
       chips
-        .roundRect(box.x, box.y, width, height, 4)
+        .roundRect(box.x, box.y, box.width, box.height, 4)
         .fill(0xffffff)
         .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
-      text.position.set(box.x + 5, box.y + (height - text.height) / 2);
+      text.position.set(box.x + 5, box.y + (box.height - text.height) / 2);
+      this.decor.addChild(text);
+    }
+  }
+
+  // A line on block ports: each such port's number on the line, centred on
+  // it just out from the block (block-ports.ts `portTagPlace`), on a small
+  // white patch like a label's.
+  private drawPortTags(
+    node: StyledNode,
+    resolution: number,
+    tags: { start?: string; end?: string } | null,
+  ): void {
+    if (node.type !== "line" || !tags) return;
+    const path = linePath(node);
+    const patches = new Graphics();
+    this.decor.addChild(patches);
+    for (const end of ["start", "end"] as const) {
+      const words = tags[end];
+      if (!words) continue;
+      const text = portText(words, resolution);
+      const width = text.width + 8;
+      const height = 16;
+      const at = portTagPlace(path, end, portTagDistance(path, end, { width, height }));
+      const box = { x: at.x - width / 2, y: at.y - height / 2, width, height };
+      patches
+        .roundRect(box.x, box.y, width, height, LABEL_PATCH_RADIUS)
+        .fill(0xffffff)
+        .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 });
+      text.position.set(box.x + 4, box.y + (height - text.height) / 2);
       this.decor.addChild(text);
     }
   }
@@ -2578,6 +2607,21 @@ function drawLegendSheet(
   return size;
 }
 
+// A port's words («:5432 SQL»): mono, in ink.
+function portText(words: string, resolution: number): Text {
+  const text = new Text({
+    text: words,
+    style: new TextStyle({
+      fontFamily: FONT_STACKS.mono,
+      fontSize: 10.5,
+      fontWeight: "500",
+      fill: resolveColor("#28211d", false),
+    }),
+  });
+  text.resolution = resolution;
+  return text;
+}
+
 function strokeOutline(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
   const width = style.strokeWidth;
   if (style.strokeStyle === "none") {
@@ -2627,7 +2671,8 @@ function drawLine(
   const startHead = arrowHead(style.startArrow, start, path[1] as Point, style.strokeWidth);
   const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
   const trimmed = insetPath(path, startHead.inset, endHead.inset);
-  const drawn = roundedPolyline(trimmed, style.radius);
+  // A curve's samples are not rounded.
+  const drawn = style.routing === "curved" ? trimmed : roundedPolyline(trimmed, style.radius);
   if (lineStyle.strokeStyle === "solid") {
     // Under crossing lines a solid line fades to a faint trace and back.
     for (const piece of cutPath(drawn, gaps)) {
