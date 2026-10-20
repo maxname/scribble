@@ -4,8 +4,8 @@ import { useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { KeyCap } from "./palette-ui";
 import { ShapeGlyph, useRecentShapes } from "./ShapeGlyph";
-import { KeyCap } from "./ShapeLibrary";
 import { SHAPE_CATEGORIES, type ShapeId, searchShapes, shapeInfo } from "./shapes";
 
 // The panel's «Форма» for blocks: the current form, and a popover with every

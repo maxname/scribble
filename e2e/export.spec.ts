@@ -1,5 +1,6 @@
-// PNG export's scale: the canvas' «PNG» popover (1× / 2× / 3×, the size it
-// comes out at, «Сохранить»; ⇧⌘E saves at the remembered scale) and the
+// PNG export's scale: the canvas' «Экспорт» → «Картинка PNG…» popover (1× /
+// 2× / 3×, the size it comes out at, «Сохранить»; ⇧⌘E saves at the
+// remembered scale) and the
 // project's PNG archive, the pictures checked by their own size; the archive
 // of several pages (a picture per frame, a folder per page), saved both ways
 // — straight into the file picked in «Save as» (Chromium) or built in memory
@@ -139,11 +140,20 @@ function shownSize(text: string): { width: number; height: number } {
   return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-// Opens «PNG», picks the scale and returns the size it says.
+// The canvas toolbar's «Экспорт» → «Картинка PNG…».
+async function openCanvasPng(page: Page) {
+  await page
+    .getByRole("toolbar", { name: "Панель холста" })
+    .getByRole("button", { name: "Экспорт", exact: true })
+    .click();
+  await page.getByRole("menuitem", { name: "Картинка PNG…" }).click();
+}
+
+// Opens «Картинка PNG…», picks the scale and returns the size it says.
 async function pickScale(page: Page, scale: string) {
   const popover = page.getByRole("dialog").filter({ hasText: "Сохранить в PNG" });
   if (!(await popover.isVisible())) {
-    await page.getByRole("button", { name: "Сохранить в PNG" }).click();
+    await openCanvasPng(page);
   }
   await popover.getByRole("button", { name: scale, exact: true }).click();
   await expect(popover.getByRole("button", { name: scale, exact: true })).toHaveAttribute(
@@ -179,7 +189,7 @@ test("the canvas PNG comes out at the picked scale, the size it says", async ({
   await expect(picked.popover).toBeHidden();
   const quick = await downloaded(page, () => page.keyboard.press("ControlOrMeta+Shift+E"));
   expect(pngSize(await readFile(await quick.path()))).toEqual(picked.size);
-  await page.getByRole("button", { name: "Сохранить в PNG" }).click();
+  await openCanvasPng(page);
   await expect(
     page.getByRole("dialog").getByRole("button", { name: "3×", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");

@@ -1,9 +1,10 @@
 // Which of the canvas toolbar's controls fit in the canvas (pure; the
 // toolbar measures them and its room). What does not fit goes to its «⋯»
 // menu, a whole unit at a time, the lowest priority first: zoom, then undo
-// and redo, then «PNG», then the shapes, then the rarer tools. The pointer
-// tool and the active tool always stay; every tool keeps its key. The menu
-// may be there anyway (`menu`: it holds more than what did not fit).
+// and redo, then «Экспорт», then the rarer tools, «+ Вставить» among the
+// last. The pointer tool and the active tool always stay; every tool keeps
+// its key. The menu may be there anyway (`menu`: it holds more than what
+// did not fit).
 
 export interface ToolbarSlot {
   id: string;
