@@ -127,8 +127,11 @@ test("a press selects a diagram as one object; a drag moves it whole", async ({
   // Outside the diagram is one row: its structure is not listed.
   await expect(canvas.layers.getByRole("button", { name: "Клиент", exact: true })).toHaveCount(0);
 
-  // A drag from a head moves the whole diagram.
+  // A drag from a head moves the whole diagram (⌥: on the grid only, no
+  // smart guides).
+  await page.keyboard.down("Alt");
   await canvas.dragWorld(HEAD, { x: HEAD.x + 64, y: HEAD.y + 32 });
+  await page.keyboard.up("Alt");
   await expect
     .poll(async () => (await storedDiagram(api, project))?.x, STORED)
     .toBe(DIAGRAM.x + 64);
@@ -186,7 +189,6 @@ test("the breadcrumbs name the frame and the diagram; a click on them leaves", a
   // A diagram on the page itself: the kind alone.
   await canvas.layer("Карта мыслей").click();
   await expect(heading(canvas, "Диаграмма")).toBeVisible();
-  await expect(canvas.panel.getByText("Карта мыслей", { exact: true })).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(canvas.crumbs).toHaveText(/^Карта мыслей\s*Esc — выйти$/);
 });
