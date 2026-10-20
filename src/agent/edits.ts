@@ -1,6 +1,7 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
+import { linkParticipants } from "@/canvas/convert";
 import { diagramScale } from "@/canvas/diagram";
 import {
   addNode,
@@ -21,33 +22,11 @@ import { type Box, snap } from "@/canvas/geometry";
 import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
 import { parseOutline } from "@/canvas/mindmap-text";
 import { referrerLabel, referrersOf } from "@/canvas/refs";
-import { layoutSequence, parseSequence, type SequenceSettings } from "@/canvas/sequence";
+import { layoutSequence, parseSequence } from "@/canvas/sequence";
 import { parseMermaidSequence } from "@/canvas/sequence-text";
 import { isShapeKind } from "@/canvas/shapes";
 import { STICKER_COLORS, type StickerNote } from "@/canvas/sticker";
 import { FRAME_STYLE, type NodeStyle } from "@/canvas/style";
-
-// Participants named like a block of the page stand for it (its name and
-// kind come from the block).
-function linkParticipants(
-  settings: SequenceSettings,
-  nodes: readonly StyledNode[],
-): SequenceSettings {
-  const blocks = nodes.filter((node) =>
-    ["rect", "ellipse", "triangle", "shape"].includes(node.type),
-  );
-  return {
-    ...settings,
-    participants: settings.participants.map((participant) => {
-      if (participant.ref) return participant;
-      const name = participant.name.trim().toLowerCase();
-      const block = blocks.find(
-        (node) => node.text.trim().split("\n")[0]?.trim().toLowerCase() === name,
-      );
-      return block ? { ...participant, ref: block.id } : participant;
-    }),
-  };
-}
 
 // The agent's proposals: a block of edits at the end of its answer,
 //   <edits>[{"op":"set","id":"a1b2c3d4","text":"HTTPS"}, …]</edits>

@@ -71,6 +71,16 @@ import {
   shapeMap,
   sidePoint,
 } from "./connectors";
+import {
+  besideSpot,
+  blocksToMindmap,
+  blocksToSequence,
+  convertBlocked,
+  convertibleBlocks,
+  participantKindOf,
+  sharedFrame,
+  sheetArea,
+} from "./convert";
 import { drawExtent, overlaps, staleViews, viewBox } from "./cull";
 import {
   CORNER_HANDLES,
@@ -678,16 +688,6 @@ const GHOST_COLOR = 0xa39a94;
 // Stickers resize and diagrams scale from their corners only.
 const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
   node.type === "sticker" || isDiagramKind(node.type) ? CORNER_HANDLES : BOX_HANDLES;
-
-// A participant's kind from the block it stands for.
-function participantKindOf(block: StyledNode): ParticipantKind {
-  const kind = block.type === "shape" ? block.kind : undefined;
-  if (kind === "user" || kind === "users") return "actor";
-  if (kind === "database" || kind === "storage" || kind === "cache") return "database";
-  if (kind === "queue") return "queue";
-  if (kind === "cloud" || kind === "internet") return "external";
-  return "service";
-}
 
 const TOOL_KEYS: Record<string, Tool> = {
   v: "select",
@@ -3918,6 +3918,69 @@ export class CanvasEditor {
     this.reveal([id]);
     this.render();
     this.emit();
+  }
+
+  // «Превратить» (convert.ts): the selected blocks as a sequence diagram or a
+  // mind map, on the frame holding them right of (else below) them; the
+  // blocks stay. The diagram is selected, not opened; one undo step.
+  convertSelection(kind: "sequence" | "mindmap"): void {
+    if (!this.ready || this.locked || this.diagramEditing) return;
+    const blocks = convertibleBlocks(this.selectedNodes());
+    if (convertBlocked(kind, blocks.length)) return;
+    const lines = this.nodes.filter((node) => node.type === "line");
+    const content =
+      kind === "sequence"
+        ? { sequence: blocksToSequence(blocks, lines) }
+        : { mindmap: blocksToMindmap(blocks, lines) };
+    const laid = content.sequence
+      ? layoutSequence(content.sequence, { x: 0, y: 0 })
+      : layoutMindmap(content.mindmap as MindmapSettings, { x: 0, y: 0 });
+    const size = { width: laid.width, height: laid.height };
+    const level = sharedFrame(
+      blocks.map((block) => block.id),
+      (id) => ancestors(this.tree, id),
+    );
+    const found = level ? this.nodes.find((node) => node.id === level) : undefined;
+    const frame = found?.type === "frame" ? found : null;
+    const around = unionBounds(blocks.map(nodeBounds)) as Box;
+    const at = besideSpot(size, around, this.levelBoxes(level), frame && sheetArea(frame));
+    this.history?.step();
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type: kind,
+          ...at,
+          ...size,
+          ...(frame && { parent: frame.id }),
+          ...content,
+          text: DIAGRAM_INFO[kind].name,
+        },
+        id,
+      );
+      if (frame) this.growFrame({ ...frame, id, x: at.x, y: at.y, parent: frame.id }, size);
+    });
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [id];
+    this.reveal([id]);
+    this.render();
+    this.emit();
+  }
+
+  // The boxes of what lies right in frame `level` (null: on the page) —
+  // what something new put there keeps clear of.
+  private levelBoxes(level: string | null): Box[] {
+    return this.nodes
+      .filter(
+        (node) =>
+          node.type !== "line" &&
+          node.type !== "sticker" &&
+          node.id !== level &&
+          (this.tree.parent.get(node.id) ?? null) === level,
+      )
+      .map(nodeBounds);
   }
 
   // --- references ---
