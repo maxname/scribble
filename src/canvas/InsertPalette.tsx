@@ -349,7 +349,12 @@ function Results({
   return (
     <>
       {groups.map((group) => (
-        <div key={group.title} className="flex flex-col gap-0.5">
+        <div
+          key={group.title}
+          role="group"
+          aria-label={group.title}
+          className="flex flex-col gap-0.5"
+        >
           <SectionTitle>{group.title}</SectionTitle>
           <div className="-mx-1 flex flex-col">
             {group.rows.map((row) => {

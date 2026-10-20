@@ -297,7 +297,8 @@ export function drawSequence(
       });
     }
   }
-  decor.addChild(...words);
+  // Pixi's addChild() reads its first child: an empty diagram has no words.
+  if (words.length > 0) decor.addChild(...words);
 }
 
 // A dashed rounded box.

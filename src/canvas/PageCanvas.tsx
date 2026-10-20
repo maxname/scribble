@@ -728,7 +728,7 @@ export function PageCanvas({
 
         {state.editing?.smart && editorRef.current && (
           <SmartBlockList
-            key={state.editing.id}
+            key={`smart:${state.editing.id}`}
             editor={editorRef.current}
             projectId={projectId}
             text={state.editing.smart.text}

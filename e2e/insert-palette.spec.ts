@@ -101,7 +101,8 @@ test("«postgres» lists PostgreSQL first; Enter puts in a database block with i
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
   await page.keyboard.type("postgres");
-  await expect(palette.getByText("Блоки", { exact: true })).toBeVisible();
+  // Results come grouped, blocks first.
+  await expect(palette.getByRole("group", { name: "Блоки" })).toBeVisible();
   // The first row is highlighted.
   await expect(palette.locator("[data-active]")).toContainText("PostgreSQL");
   await expect(palette.locator("[data-active]")).toContainText("блок");
