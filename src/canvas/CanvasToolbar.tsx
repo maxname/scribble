@@ -2,13 +2,13 @@ import {
   IconArrowBackUp,
   IconArrowForwardUp,
   IconArrowRight,
+  IconArrowsLeftRight,
   IconBinaryTree2,
   IconBracketsContain,
   IconCircle,
   IconCirclePlus,
   IconDots,
   IconFrame,
-  IconLayoutRows,
   IconLine,
   IconNote,
   IconNotes,
@@ -30,6 +30,7 @@ import {
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
   DropdownMenuSub,
@@ -42,12 +43,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { DiagramKind } from "./diagram";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
 import { useExportPrefs } from "./export-prefs";
-import { FrameTypeIcon, FrameTypeList } from "./FrameTypeMenu";
-import { FLOW_INFO, FLOW_KINDS, type FlowKind, isFlowKind } from "./flow";
-import { FRAME_TYPE_INFO, FRAME_TYPES } from "./frame-types";
 import type { Box } from "./geometry";
 import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
 import { PngExportForm } from "./PngExport";
@@ -58,6 +57,7 @@ import {
   fitToolbar,
   reachesCorner,
   TOOLBAR_GUTTER,
+  TOOLBAR_METRICS,
   type ToolbarSlot,
   toolbarWidth,
 } from "./toolbar-fit";
@@ -83,93 +83,97 @@ const TOOLS: ToolInfo[] = [
   { tool: "sticker", label: "Стикер", shortcut: "S", icon: IconNote, priority: 60 },
 ];
 
-// A data model's tools: tables instead of the basic shapes.
-const ER_TOOLS: ToolInfo[] = [
-  ...TOOLS.slice(0, 2),
-  { tool: "table", label: "Таблица", shortcut: "T", icon: IconTableColumn, priority: 66 },
-  ...TOOLS.slice(5),
+// What «⋯» puts on the page (until the insert palette): a diagram with its
+// starter content or a table, where there is room (editor.ts `insertPlace`).
+const INSERTS: {
+  id: "sequence" | "mindmap" | "table";
+  label: string;
+  icon: typeof IconPointer;
+  run(editor: CanvasEditor): void;
+}[] = [
+  {
+    id: "sequence",
+    label: "Последовательность",
+    icon: IconArrowsLeftRight,
+    run: (e) => e.insertDiagram("sequence"),
+  },
+  {
+    id: "mindmap",
+    label: "Карта мыслей",
+    icon: IconBinaryTree2,
+    run: (e) => e.insertDiagram("mindmap"),
+  },
+  { id: "table", label: "Таблица", icon: IconTableColumn, run: (e) => e.insertTable() },
 ];
 
-// A flowchart's (and a sequence diagram's, a mind map's) tools: no basic shapes.
-const FLOW_TOOLS: ToolInfo[] = [...TOOLS.slice(0, 2), ...TOOLS.slice(5)];
-
-// A flowchart's steps, the main ones kept longest.
-const FLOW_PRIORITY: Record<FlowKind, number> = {
-  process: 66,
-  decision: 64,
-  terminator: 62,
-  document: 61,
-};
-
-interface SheetAction {
+// Inside a diagram (its edit mode) its own tools, with their words, instead
+// of the shapes: they act on the diagram being edited.
+interface DiagramAction {
   id: string;
   label: string;
-  shortcut?: string;
+  shortcut: string;
   icon: typeof IconPointer;
   priority: number;
   run(editor: CanvasEditor): void;
 }
 
-// A sequence diagram's tools: actions on the diagram of the sheet.
-const SEQUENCE_ACTIONS: SheetAction[] = [
-  {
-    id: "seq-participant",
-    shortcut: "P",
-    label: "Участник",
-    icon: IconUserPlus,
-    priority: 66,
-    run: (e) => e.addParticipant(),
-  },
-  {
-    id: "seq-message",
-    shortcut: "M",
-    label: "Сообщение",
-    icon: IconArrowRight,
-    priority: 66,
-    run: (e) => e.addSeqMessage(),
-  },
-  {
-    id: "seq-fragment",
-    shortcut: "G",
-    label: "Фрагмент",
-    icon: IconBracketsContain,
-    priority: 62,
-    run: (e) => e.wrapSeq("alt"),
-  },
-  {
-    id: "seq-note",
-    shortcut: "N",
-    label: "Заметка",
-    icon: IconNotes,
-    priority: 61,
-    run: (e) => e.addSeqNote(),
-  },
-];
-
-const MIND_NODE: SheetAction = {
-  id: "mind-node",
-  shortcut: "Tab",
-  label: "Узел",
-  icon: IconCirclePlus,
-  priority: 64,
-  run: (e) => e.addMindChild(),
+const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
+  sequence: [
+    {
+      id: "seq:participant",
+      label: "Участник",
+      shortcut: "P",
+      icon: IconUserPlus,
+      priority: 66,
+      run: (e) => e.addParticipant(),
+    },
+    {
+      id: "seq:message",
+      label: "Сообщение",
+      shortcut: "M",
+      icon: IconArrowRight,
+      priority: 66,
+      run: (e) => e.addSeqMessage(),
+    },
+    {
+      id: "seq:fragment",
+      label: "Фрагмент",
+      shortcut: "G",
+      icon: IconBracketsContain,
+      priority: 62,
+      run: (e) => e.wrapSeq("alt"),
+    },
+    {
+      id: "seq:note",
+      label: "Заметка",
+      shortcut: "N",
+      icon: IconNotes,
+      priority: 61,
+      run: (e) => e.addSeqNote(),
+    },
+  ],
+  mindmap: [
+    {
+      id: "mind:node",
+      label: "Узел",
+      shortcut: "Tab",
+      icon: IconCirclePlus,
+      priority: 66,
+      run: (e) => e.addMindChild(),
+    },
+  ],
 };
 
-const FLOW_LANE: SheetAction = {
-  id: "flow-lane",
-  label: "Дорожка",
-  icon: IconLayoutRows,
-  priority: 60,
-  run: (e) => e.addFlowLane(),
-};
+const DIAGRAM_TOOLS: ToolInfo[] = TOOLS.filter(
+  (tool) => tool.tool === "select" || tool.tool === "sticker",
+);
 
 const ZOOM_STEP = 1.25;
 
 // Widths before a control was ever on screen (px): tools are toggles (36),
 // the other icons buttons (32).
 const GUESS: Record<string, number> = { zoom: 48, png: 68 };
-const guess = (id: string) =>
-  GUESS[id] ?? (id.startsWith("tool:") ? 36 : id.startsWith("flow:") ? 40 : 32);
+const guess = (id: string) => GUESS[id] ?? (id.startsWith("tool:") ? 36 : 32);
 
 // The agent's bubble in the canvas' bottom-right corner (right-4, 42 px) and
 // some air.
@@ -213,70 +217,59 @@ export function CanvasToolbar({
   onSavePng(): void;
   onCorner?(taken: boolean): void;
 }) {
-  const [frameMenu, setFrameMenu] = useState(false);
-  const [structureMenu, setStructureMenu] = useState(false);
   // «PNG»: its scale and size, then «Сохранить».
   const [exportOpen, setExportOpen] = useState(false);
+  const [structureMenu, setStructureMenu] = useState(false);
   const scale = useExportPrefs((prefs) => prefs.scale);
   const setScale = useExportPrefs((prefs) => prefs.setScale);
   const bar = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
 
-  // The tools of the sheet being worked on.
-  const sheet = state.sheetType;
-  const tools =
-    sheet === "er"
-      ? ER_TOOLS
-      : sheet === "flow" || sheet === "sequence" || sheet === "mindmap"
-        ? FLOW_TOOLS
-        : TOOLS;
-  const flowKinds = sheet === "flow" ? FLOW_KINDS : [];
-  const actions: SheetAction[] =
-    sheet === "sequence"
-      ? SEQUENCE_ACTIONS
-      : sheet === "mindmap"
-        ? [MIND_NODE]
-        : sheet === "flow"
-          ? [FLOW_LANE]
-          : [];
-  const toolValue =
-    sheet === "flow" && state.tool === "shape" && isFlowKind(state.shapeKind)
-      ? `flow:${state.shapeKind}`
-      : state.tool;
+  // Inside a diagram: its own tools (with their words), the pointer and the
+  // sticker; else the shapes and «⋯» with the inserts.
+  const diagram = state.diagram?.kind ?? null;
+  const tools = diagram ? DIAGRAM_TOOLS : TOOLS;
+  const actions = diagram ? DIAGRAM_ACTIONS[diagram] : [];
+  const toolValue = state.tool;
 
   // What the bar holds, in its order; the active tool always stays. On a
   // viewer's page the editing controls rank below zoom (their order kept).
   const editing = (priority: number) => (viewOnly ? priority / 100 : priority);
-  const slots: ToolbarSlot[] = [
-    ...tools.map((t) => ({
-      id: `tool:${t.tool}`,
-      group: "tools",
-      priority: t.tool === toolValue ? NEVER : editing(t.priority),
-    })),
-    ...flowKinds.map((kind) => ({
-      id: `flow:${kind}`,
-      group: "tools",
-      priority: toolValue === `flow:${kind}` ? NEVER : editing(FLOW_PRIORITY[kind]),
-    })),
-    ...actions.map((action) => ({
-      id: action.id,
-      group: "tools",
-      priority: editing(action.priority),
-    })),
-    ...(sheet === "mindmap" ? [{ id: "mind-layout", group: "tools", priority: editing(61) }] : []),
-    { id: "library", group: "shapes", priority: editing(50) },
-    {
-      id: "last",
-      group: "shapes",
-      priority: state.tool === "shape" && toolValue === "shape" ? NEVER : editing(40),
-    },
+  const toolSlot = (t: ToolInfo): ToolbarSlot => ({
+    id: `tool:${t.tool}`,
+    group: "tools",
+    priority: t.tool === toolValue ? NEVER : editing(t.priority),
+  });
+  const slots: ToolbarSlot[] = diagram
+    ? [
+        ...tools.filter((t) => t.tool === "select").map(toolSlot),
+        ...actions.map((action) => ({
+          id: action.id,
+          group: "tools",
+          priority: editing(action.priority),
+        })),
+        ...(diagram === "mindmap"
+          ? [{ id: "mind:layout", group: "tools", priority: editing(61) }]
+          : []),
+        ...tools.filter((t) => t.tool !== "select").map(toolSlot),
+      ]
+    : [
+        ...tools.map(toolSlot),
+        { id: "library", group: "shapes", priority: editing(50) },
+        {
+          id: "last",
+          group: "shapes",
+          priority: state.tool === "shape" && toolValue === "shape" ? NEVER : editing(40),
+        },
+      ];
+  slots.push(
     { id: "undo", group: "history", unit: "history", priority: editing(20) },
     { id: "redo", group: "history", unit: "history", priority: editing(20) },
     { id: "zoom-out", group: "zoom", unit: "zoom", priority: 10 },
     { id: "zoom", group: "zoom", unit: "zoom", priority: 10 },
     { id: "zoom-in", group: "zoom", unit: "zoom", priority: 10 },
     { id: "png", group: "export", priority: 30 },
-  ];
+  );
 
   // Measured widths of the controls (by slot), and the room (the canvas').
   const widths = useRef(new Map<string, number>());
@@ -284,7 +277,10 @@ export function CanvasToolbar({
   const [room, setRoom] = useState<number | null>(null);
   const widthOf = (id: string) => widths.current.get(id) ?? guess(id);
   const available = room === null ? Number.POSITIVE_INFINITY : room - 2 * TOOLBAR_GUTTER;
-  const hidden = fitToolbar(slots, widthOf, available);
+  // «⋯» is there anyway on the canvas: it holds the inserts.
+  const inserts = diagram ? [] : INSERTS;
+  const menu = inserts.length > 0;
+  const hidden = fitToolbar(slots, widthOf, available, TOOLBAR_METRICS, menu);
   const shown = (id: string) => !hidden.has(id);
 
   // After every render: the widths of the controls on screen (a new one, or
@@ -312,7 +308,8 @@ export function CanvasToolbar({
   }, []);
 
   const corner =
-    room !== null && reachesCorner(room, toolbarWidth(slots, widthOf, hidden), BUBBLE_CORNER);
+    room !== null &&
+    reachesCorner(room, toolbarWidth(slots, widthOf, hidden, TOOLBAR_METRICS, menu), BUBBLE_CORNER);
   useEffect(() => {
     onCorner?.(corner);
   }, [corner, onCorner]);
@@ -329,62 +326,26 @@ export function CanvasToolbar({
   );
   const between = (group: string) => (groups.indexOf(group) > 0 ? separator : null);
 
-  const toolItem = ({ tool, label, shortcut, icon }: ToolInfo) =>
-    tool === "frame" ? (
-      // The frame tool asks for the frame's type.
-      <Popover key={tool} open={frameMenu} onOpenChange={setFrameMenu}>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <PopoverTrigger
-                render={
-                  <ToggleGroupItem
-                    value={tool}
-                    aria-label={label}
-                    data-toolbar-slot={`tool:${tool}`}
-                    className={PRESSED}
-                    disabled={locked}
-                  />
-                }
-              />
-            }
-          >
-            <Icon icon={icon} />
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            {label} <Kbd>{shortcut}</Kbd>
-          </TooltipContent>
-        </Tooltip>
-        <PopoverContent side="top" sideOffset={10} className="w-auto gap-0 p-1.5">
-          <FrameTypeList
-            current={state.tool === "frame" ? state.frameType : null}
-            onPick={(type) => {
-              editor()?.setTool("frame", undefined, type);
-              setFrameMenu(false);
-            }}
+  const toolItem = ({ tool, label, shortcut, icon }: ToolInfo) => (
+    <Tooltip key={tool}>
+      <TooltipTrigger
+        render={
+          <ToggleGroupItem
+            value={tool}
+            aria-label={label}
+            data-toolbar-slot={`tool:${tool}`}
+            className={PRESSED}
+            disabled={locked && tool !== "select"}
           />
-        </PopoverContent>
-      </Popover>
-    ) : (
-      <Tooltip key={tool}>
-        <TooltipTrigger
-          render={
-            <ToggleGroupItem
-              value={tool}
-              aria-label={label}
-              data-toolbar-slot={`tool:${tool}`}
-              className={PRESSED}
-              disabled={locked && tool !== "select"}
-            />
-          }
-        >
-          <Icon icon={icon} />
-        </TooltipTrigger>
-        <TooltipContent side="top">
-          {label} <Kbd>{shortcut}</Kbd>
-        </TooltipContent>
-      </Tooltip>
-    );
+        }
+      >
+        <Icon icon={icon} />
+      </TooltipTrigger>
+      <TooltipContent side="top">
+        {label} <Kbd>{shortcut}</Kbd>
+      </TooltipContent>
+    </Tooltip>
+  );
 
   const iconButton = (
     id: string,
@@ -416,30 +377,34 @@ export function CanvasToolbar({
   // «⋯»: what did not fit, in the bar's order and groups.
   const menuGroups = groupsOf(slots.filter((slot) => hidden.has(slot.id)));
   const menuItem = (id: string): ReactNode => {
-    const tool = tools.find((t) => `tool:${t.tool}` === id);
-    if (tool?.tool === "frame") {
+    const action = actions.find((a) => a.id === id);
+    if (action) {
+      return (
+        <DropdownMenuItem key={id} disabled={locked} onClick={run(action.run)}>
+          <Icon icon={action.icon} />
+          {action.label}
+          <DropdownMenuShortcut>{action.shortcut}</DropdownMenuShortcut>
+        </DropdownMenuItem>
+      );
+    }
+    if (id === "mind:layout") {
       return (
         <DropdownMenuSub key={id}>
           <DropdownMenuSubTrigger disabled={locked}>
-            <Icon icon={tool.icon} />
-            {tool.label}
+            <Icon icon={IconBinaryTree2} />
+            Структура ветки
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
-            {FRAME_TYPES.map((type) => (
-              <DropdownMenuItem
-                key={type}
-                disabled={!FRAME_TYPE_INFO[type].ready}
-                onClick={() => editor()?.setTool("frame", undefined, type)}
-              >
-                <FrameTypeIcon type={type} />
-                {FRAME_TYPE_INFO[type].name}
-                {type === "schema" && <DropdownMenuShortcut>F</DropdownMenuShortcut>}
+            {MIND_LAYOUTS.map((layout) => (
+              <DropdownMenuItem key={layout} onClick={() => editor()?.setMindLayout(layout)}>
+                {MIND_LAYOUT_INFO[layout].name}
               </DropdownMenuItem>
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       );
     }
+    const tool = tools.find((t) => `tool:${t.tool}` === id);
     if (tool) {
       return (
         <DropdownMenuItem
@@ -453,49 +418,7 @@ export function CanvasToolbar({
         </DropdownMenuItem>
       );
     }
-    if (id.startsWith("flow:")) {
-      const kind = id.slice(5) as FlowKind;
-      return (
-        <DropdownMenuItem
-          key={id}
-          disabled={locked}
-          onClick={() => editor()?.setTool("shape", kind)}
-        >
-          <ShapeGlyph id={kind} width={20} height={14} mono />
-          {FLOW_INFO[kind].name}
-          {FLOW_INFO[kind].key && (
-            <DropdownMenuShortcut>{FLOW_INFO[kind].key?.toUpperCase()}</DropdownMenuShortcut>
-          )}
-        </DropdownMenuItem>
-      );
-    }
-    const action = actions.find((a) => a.id === id);
-    if (action) {
-      return (
-        <DropdownMenuItem key={id} disabled={locked} onClick={run(action.run)}>
-          <Icon icon={action.icon} />
-          {action.label}
-          {action.shortcut && <DropdownMenuShortcut>{action.shortcut}</DropdownMenuShortcut>}
-        </DropdownMenuItem>
-      );
-    }
     switch (id) {
-      case "mind-layout":
-        return (
-          <DropdownMenuSub key={id}>
-            <DropdownMenuSubTrigger disabled={locked}>
-              <Icon icon={IconBinaryTree2} />
-              Структура ветки
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              {MIND_LAYOUTS.map((layout) => (
-                <DropdownMenuItem key={layout} onClick={() => editor()?.setMindLayout(layout)}>
-                  {MIND_LAYOUT_INFO[layout].name}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        );
       case "library":
         return (
           <DropdownMenuItem key={id} disabled={locked} onClick={() => onLibraryOpenChange(true)}>
@@ -597,53 +520,39 @@ export function CanvasToolbar({
         value={[toolValue]}
         onValueChange={(value: string[]) => {
           const picked = value[0];
-          if (picked?.startsWith("flow:")) {
-            editor()?.setTool("shape", picked.slice(5) as FlowKind);
-          } else if (picked) {
+          if (picked) {
             editor()?.setTool(picked as Tool);
           }
         }}
       >
-        {tools.filter((t) => shown(`tool:${t.tool}`)).map(toolItem)}
-        {flowKinds
-          .filter((kind) => shown(`flow:${kind}`))
-          .map((kind) => (
-            <Tooltip key={kind}>
-              <TooltipTrigger
-                render={
-                  <ToggleGroupItem
-                    value={`flow:${kind}`}
-                    aria-label={FLOW_INFO[kind].name}
-                    data-toolbar-slot={`flow:${kind}`}
-                    className={PRESSED}
-                    disabled={locked}
-                  />
-                }
-              >
-                <ShapeGlyph id={kind} width={20} height={14} mono />
-              </TooltipTrigger>
-              <TooltipContent side="top">
-                {FLOW_INFO[kind].name}
-                {FLOW_INFO[kind].key && <Kbd>{FLOW_INFO[kind].key?.toUpperCase()}</Kbd>}
-              </TooltipContent>
-            </Tooltip>
-          ))}
+        {tools
+          .filter((t) => (!diagram || t.tool === "select") && shown(`tool:${t.tool}`))
+          .map(toolItem)}
       </ToggleGroup>
       {actions
         .filter((action) => shown(action.id))
-        .map((action) =>
-          iconButton(
-            action.id,
-            action.label,
-            action.icon,
-            run(action.run),
-            <>
-              {action.label} {action.shortcut && <Kbd>{action.shortcut}</Kbd>}
-            </>,
-            locked,
-          ),
-        )}
-      {sheet === "mindmap" && shown("mind-layout") && (
+        .map((action) => (
+          <Tooltip key={action.id}>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  data-toolbar-slot={action.id}
+                  className="gap-1.5 px-2 font-normal text-[13px]"
+                  disabled={locked}
+                  onClick={run(action.run)}
+                />
+              }
+            >
+              <Icon icon={action.icon} data-icon="inline-start" />
+              {action.label}
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {action.label} <Kbd>{action.shortcut}</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        ))}
+      {diagram === "mindmap" && shown("mind:layout") && (
         <Popover open={structureMenu} onOpenChange={setStructureMenu}>
           <Tooltip>
             <TooltipTrigger
@@ -652,18 +561,18 @@ export function CanvasToolbar({
                   render={
                     <Button
                       variant="ghost"
-                      size="icon"
-                      aria-label="Структура ветки"
-                      data-toolbar-slot="mind-layout"
+                      data-toolbar-slot="mind:layout"
+                      className="gap-1.5 px-2 font-normal text-[13px] aria-expanded:bg-muted"
                       disabled={locked}
                     />
                   }
                 />
               }
             >
-              <Icon icon={IconBinaryTree2} />
+              <Icon icon={IconBinaryTree2} data-icon="inline-start" />
+              Структура ветки
             </TooltipTrigger>
-            <TooltipContent side="top">Структура ветки</TooltipContent>
+            <TooltipContent side="top">Для выбранной ветки, иначе для всей карты</TooltipContent>
           </Tooltip>
           <PopoverContent side="top" sideOffset={10} className="w-64 gap-0 p-1.5">
             {MIND_LAYOUTS.map((layout) => (
@@ -685,27 +594,56 @@ export function CanvasToolbar({
           </PopoverContent>
         </Popover>
       )}
+      {/* Inside a diagram the sticker comes after its tools, with its word. */}
+      {diagram &&
+        tools
+          .filter((t) => t.tool !== "select" && shown(`tool:${t.tool}`))
+          .map(({ tool, label, shortcut, icon }) => (
+            <Tooltip key={tool}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    aria-pressed={state.tool === tool}
+                    data-toolbar-slot={`tool:${tool}`}
+                    className={`gap-1.5 px-2 font-normal text-[13px] ${PRESSED}`}
+                    disabled={locked}
+                    onClick={() => editor()?.setTool(state.tool === tool ? "select" : tool)}
+                  />
+                }
+              >
+                <Icon icon={icon} data-icon="inline-start" />
+                {label}
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {label} <Kbd>{shortcut}</Kbd>
+              </TooltipContent>
+            </Tooltip>
+          ))}
 
       {between("shapes")}
-      {/* Opened by ⇧A too: by «⋯» while the button is in its menu. */}
-      <div
-        data-toolbar-slot={shown("library") ? "library" : undefined}
-        className="flex empty:hidden"
-      >
-        <ShapeLibraryButton
-          open={libraryOpen}
-          onOpenChange={onLibraryOpenChange}
-          active={state.tool === "shape"}
-          disabled={locked}
-          anchor={shown("library") ? undefined : more}
-          onPick={(id) =>
-            id === "rect" || id === "ellipse" || id === "triangle"
-              ? editor()?.setTool(id)
-              : editor()?.setTool("shape", id)
-          }
-        />
-      </div>
-      {shown("last") && (
+      {/* Opened by ⇧A too: by «⋯» while the button is in its menu. Not
+          inside a diagram. */}
+      {!diagram && (
+        <div
+          data-toolbar-slot={shown("library") ? "library" : undefined}
+          className="flex empty:hidden"
+        >
+          <ShapeLibraryButton
+            open={libraryOpen}
+            onOpenChange={onLibraryOpenChange}
+            active={state.tool === "shape"}
+            disabled={locked}
+            anchor={shown("library") ? undefined : more}
+            onPick={(id) =>
+              id === "rect" || id === "ellipse" || id === "triangle"
+                ? editor()?.setTool(id)
+                : editor()?.setTool("shape", id)
+            }
+          />
+        </div>
+      )}
+      {!diagram && shown("last") && (
         <div data-toolbar-slot="last" className="flex">
           <LastShapeButton
             kind={state.shapeKind}
@@ -830,7 +768,7 @@ export function CanvasToolbar({
         </PopoverContent>
       </Popover>
 
-      {hidden.size > 0 && (
+      {(menu || hidden.size > 0) && (
         <>
           {groups.length > 0 && separator}
           <DropdownMenu>
@@ -849,9 +787,20 @@ export function CanvasToolbar({
               <TooltipContent side="top">Ещё инструменты</TooltipContent>
             </Tooltip>
             <DropdownMenuContent side="top" align="end" sideOffset={10} className="min-w-56">
+              {inserts.length > 0 && (
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>Вставить</DropdownMenuLabel>
+                  {inserts.map((item) => (
+                    <DropdownMenuItem key={item.id} disabled={locked} onClick={run(item.run)}>
+                      <Icon icon={item.icon} />
+                      {item.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              )}
               {menuGroups.map((group, index) => (
                 <Fragment key={group[0]?.group}>
-                  {index > 0 && <DropdownMenuSeparator />}
+                  {(index > 0 || inserts.length > 0) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>{group.map((slot) => menuItem(slot.id))}</DropdownMenuGroup>
                 </Fragment>
               ))}

@@ -15,6 +15,9 @@ interface ActivePage {
   editor: CanvasEditor | null;
   access: PageAccess;
   selectedIds: readonly string[];
+  // The diagram being edited in its own mode and what is picked in it (an
+  // item, a participant or a map's node): the outline shows its structure.
+  diagram: { id: string; picked: string | null } | null;
   set(patch: Partial<Omit<ActivePage, "set">>): void;
 }
 
@@ -24,5 +27,6 @@ export const useActivePage = create<ActivePage>()((set) => ({
   editor: null,
   access: "offline",
   selectedIds: [],
+  diagram: null,
   set: (patch) => set(patch),
 }));

@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  FRAME_ICON,
-  FRAME_ICON_GAP,
-  FRAME_ICON_ROOM,
   FRAME_LABEL_GAP,
   FRAME_NAME_CARET,
-  frameIconRoom,
   frameLabelPlace,
   frameNameFieldWidth,
   lineLabelPatch,
@@ -41,20 +37,14 @@ describe("lineLabelPatch", () => {
 });
 
 describe("frameLabelPlace", () => {
-  it("puts the words after the type icon when the frame is wide enough", () => {
+  it("starts the name at the frame's left edge, just above it", () => {
     const place = frameLabelPlace({ x: 100, y: 200 }, 320, 14.35);
-    expect(place.iconRoom).toBe(FRAME_ICON + FRAME_ICON_GAP);
-    expect(place.x).toBe(100 + FRAME_ICON + FRAME_ICON_GAP);
+    expect(place.x).toBe(100);
     expect(place.y).toBeCloseTo(200 - 14.35 - FRAME_LABEL_GAP);
-    expect(place.room).toBe(320 - FRAME_ICON - FRAME_ICON_GAP);
-    // The icon is centred on the words' line, at the frame's edge.
-    expect(place.icon.x).toBe(100);
-    expect(place.icon.y + FRAME_ICON / 2).toBeCloseTo(place.y + 14.35 / 2);
+    expect(place.room).toBe(320);
   });
 
-  it("leaves the icon out on a narrow frame", () => {
-    expect(frameIconRoom(FRAME_ICON_ROOM - 1)).toBe(0);
-    expect(frameIconRoom(FRAME_ICON_ROOM)).toBe(FRAME_ICON + FRAME_ICON_GAP);
+  it("gives a narrow frame's name its width, no more", () => {
     const place = frameLabelPlace({ x: 100, y: 200 }, 40, 14);
     expect(place.x).toBe(100);
     expect(place.room).toBe(40);
@@ -62,19 +52,20 @@ describe("frameLabelPlace", () => {
 });
 
 describe("frameNameFieldWidth", () => {
-  // A 120 px frame: 102 px for the name after the icon.
-  const place = frameLabelPlace({ x: 568 - 18, y: 240 }, 120, 14.35);
+  // A 120 px frame: its name has all of it.
+  const place = frameLabelPlace({ x: 550, y: 240 }, 120, 14.35);
 
-  it("is as wide as a short name with room for the caret", () => {
+  it("is as wide as a short name with room for the caret, from the frame's edge", () => {
+    expect(place.x).toBe(550);
     expect(frameNameFieldWidth(place, 60.4)).toBe(61 + FRAME_NAME_CARET);
   });
 
-  it("stops at the room the drawn name has, however long the name", () => {
-    expect(place.room).toBe(102);
-    expect(frameNameFieldWidth(place, 300.7)).toBe(102);
+  it("stops at the frame's right edge, however long the name", () => {
+    expect(place.room).toBe(120);
+    expect(frameNameFieldWidth(place, 300.7)).toBe(120);
     expect(place.x + frameNameFieldWidth(place, 300.7)).toBe(550 + 120);
     // A name just shorter than the room: its caret still stays inside.
-    expect(frameNameFieldWidth(place, 100)).toBe(102);
+    expect(frameNameFieldWidth(place, 118)).toBe(120);
   });
 
   it("keeps room for the caret on a frame too narrow for a letter", () => {

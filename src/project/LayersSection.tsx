@@ -1,4 +1,5 @@
 import {
+  IconArrowRight,
   IconArrowsLeftRight,
   IconBinaryTree2,
   IconCategory,
@@ -12,20 +13,28 @@ import {
   IconListNumbers,
   IconMessage2,
   IconNote,
+  IconPoint,
   IconShield,
   IconSquare,
   IconTable,
   IconTableColumn,
   IconTriangle,
+  IconUser,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
-import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
 import { chainOf } from "@/canvas/groups";
-import { type LayerRow, layerRows, pageTree, revealSelection } from "@/canvas/layers";
+import {
+  type DiagramRow,
+  diagramRows,
+  type LayerRow,
+  layerRows,
+  pageTree,
+  revealSelection,
+} from "@/canvas/layers";
 import { resolveRefs } from "@/canvas/refs";
 import { ShapeGlyph } from "@/canvas/ShapeGlyph";
 import { IconGroup } from "@/components/custom-icons";
@@ -54,9 +63,16 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
 
 // The outline rows of the page document, derived from it on every change
 // (not copied), but handed on only when they differ: moving a node changes
-// nothing here, so a drag does not re-render the list.
-function useLayerRows(doc: Y.Doc | null, open: ReadonlySet<string>): LayerRow[] | null {
-  const [rows, setRows] = useState<{ rows: LayerRow[]; key: string } | null>(null);
+// nothing here, so a drag does not re-render the list. With the structure of
+// the diagram being edited (`diagram`), shown under its row.
+function useLayerRows(
+  doc: Y.Doc | null,
+  open: ReadonlySet<string>,
+  diagram: string | null,
+): { rows: LayerRow[]; parts: DiagramRow[] } | null {
+  const [rows, setRows] = useState<{ rows: LayerRow[]; parts: DiagramRow[]; key: string } | null>(
+    null,
+  );
   useEffect(() => {
     if (!doc) {
       setRows(null);
@@ -65,32 +81,58 @@ function useLayerRows(doc: Y.Doc | null, open: ReadonlySet<string>): LayerRow[] 
     const update = () => {
       const nodes = resolveRefs(readNodes(doc));
       const next = layerRows(nodes, pageTree(nodes), open);
-      const key = JSON.stringify(next);
-      setRows((current) => (current?.key === key ? current : { rows: next, key }));
+      const edited = diagram ? nodes.find((node) => node.id === diagram) : undefined;
+      const parts = edited ? diagramRows(edited, nodes) : [];
+      const key = JSON.stringify([next, parts]);
+      setRows((current) => (current?.key === key ? current : { rows: next, parts, key }));
     };
     update();
     return observeNodes(doc, update);
-  }, [doc, open]);
-  return rows?.rows ?? null;
+  }, [doc, open, diagram]);
+  return rows;
 }
+
+// What a part of a diagram's structure shows: its icon.
+const partIcon = (part: DiagramRow) =>
+  part.pick === null
+    ? null
+    : "participant" in part.pick
+      ? IconUser
+      : "item" in part.pick
+        ? IconArrowRight
+        : IconPoint;
 
 // «Структура страницы»: the open page's nodes by frame, topmost first.
 // Click selects (Shift adds) and brings the node into view; hovering a row
 // outlines its node on the canvas; frames and groups fold — folded at first,
 // remembered per page. Selecting on the canvas unfolds what holds the
-// selection and scrolls its row into view.
+// selection and scrolls its row into view. A diagram is one row, but while
+// it is edited its structure shows under it (a click picks a part).
 export function LayersList() {
   const pageId = useActivePage((state) => state.pageId);
   const doc = useActivePage((state) => state.doc);
   const editor = useActivePage((state) => state.editor);
   const selectedIds = useActivePage((state) => state.selectedIds);
+  const diagram = useActivePage((state) => state.diagram);
   const openIds = useOpenLayers(pageId);
   const setOpen = useOutline((state) => state.setOpen);
   const open = useMemo(() => new Set(openIds), [openIds]);
   const list = useRef<HTMLUListElement>(null);
   const scrollTo = useRef<string | null>(null);
 
-  const rows = useLayerRows(doc, open);
+  const layers = useLayerRows(doc, open, diagram?.id ?? null);
+  const rows = layers?.rows;
+  const parts = layers?.parts ?? [];
+  // What is picked in the diagram being edited: its row in view (once it is
+  // there: a new part's row comes with the next rows).
+  const pickedPart = diagram?.picked ? `${diagram.id}:${diagram.picked}` : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: also when the parts change
+  useEffect(() => {
+    if (!pickedPart) return;
+    list.current
+      ?.querySelector(`[data-layer="${CSS.escape(pickedPart)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [pickedPart, parts]);
 
   // A new selection: unfold what holds it (kept unfolded), then scroll to it.
   const selectionKey = selectedIds.join(" ");
@@ -164,6 +206,61 @@ export function LayersList() {
       : [id];
     editor.selectIds(ids);
   };
+  const pickPart = (part: DiagramRow) => {
+    const target = part.pick;
+    if (!editor || !target) return;
+    if ("node" in target) editor.selectMind(target.node);
+    else editor.selectSeq(target);
+  };
+  const partRows = (row: LayerRow) =>
+    row.id === diagram?.id
+      ? parts.map((part) => {
+          const key = `${row.id}:${part.key}`;
+          const active = part.pick !== null && part.key === diagram.picked;
+          const icon = partIcon(part);
+          return (
+            <li
+              key={key}
+              data-layer={key}
+              className={cn(
+                "flex h-6.5 items-center gap-1.5 rounded-md pr-2 text-[12.5px]",
+                active
+                  ? "bg-ring/12 font-medium text-foreground"
+                  : "text-sidebar-foreground hover:bg-sidebar-accent/60",
+              )}
+              style={{ paddingLeft: 20 + (row.depth + 1 + part.depth) * 14 }}
+            >
+              <span aria-hidden className="w-3 shrink-0" />
+              {part.pick ? (
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => pickPart(part)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
+                >
+                  {icon && (
+                    <Icon
+                      icon={icon}
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        active ? "text-ring" : "text-muted-foreground",
+                      )}
+                    />
+                  )}
+                  <span className="truncate">{part.name}</span>
+                </button>
+              ) : (
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">{part.name}</span>
+              )}
+              {part.count > 0 && (
+                <span className="font-normal text-[11px] text-muted-foreground tabular-nums">
+                  {part.count}
+                </span>
+              )}
+            </li>
+          );
+        })
+      : null;
 
   return (
     <ul
@@ -176,70 +273,68 @@ export function LayersList() {
         const active = isActive(row);
         const foldable = row.count > 0;
         return (
-          <li
-            key={row.id}
-            data-layer={row.id}
-            className={cn(
-              "group/layer flex h-6.5 items-center gap-1.5 rounded-md pr-2 text-[12.5px]",
-              active
-                ? "bg-ring/12 font-medium text-foreground"
-                : "text-sidebar-foreground hover:bg-sidebar-accent/60",
-              row.type === "frame" && "font-medium",
-            )}
-            style={{ paddingLeft: 20 + row.depth * 14 }}
-            onMouseEnter={() => editor?.setHover(row.id)}
-          >
-            <button
-              type="button"
-              tabIndex={foldable ? 0 : -1}
-              aria-label={foldable ? (open.has(row.id) ? "Свернуть" : "Развернуть") : undefined}
-              aria-hidden={!foldable}
-              disabled={!foldable}
-              onClick={() => toggleFold(row.id)}
-              className="flex w-3 shrink-0 justify-center text-muted-foreground outline-none focus-visible:text-foreground"
-            >
-              {foldable && (
-                <Icon
-                  icon={open.has(row.id) ? IconChevronDown : IconChevronRight}
-                  className="size-3"
-                />
+          <Fragment key={row.id}>
+            <li
+              data-layer={row.id}
+              className={cn(
+                "group/layer flex h-6.5 items-center gap-1.5 rounded-md pr-2 text-[12.5px]",
+                active
+                  ? "bg-ring/12 font-medium text-foreground"
+                  : "text-sidebar-foreground hover:bg-sidebar-accent/60",
+                row.type === "frame" && "font-medium",
               )}
-            </button>
-            <button
-              type="button"
-              aria-pressed={active}
-              onClick={(event) => pick(event, row)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
+              style={{ paddingLeft: 20 + row.depth * 14 }}
+              onMouseEnter={() => editor?.setHover(row.id)}
             >
-              {row.frameType ? (
-                <span className={active ? "text-ring" : "text-muted-foreground"}>
-                  <FrameTypeIcon type={row.frameType} size={14} />
+              <button
+                type="button"
+                tabIndex={foldable ? 0 : -1}
+                aria-label={foldable ? (open.has(row.id) ? "Свернуть" : "Развернуть") : undefined}
+                aria-hidden={!foldable}
+                disabled={!foldable}
+                onClick={() => toggleFold(row.id)}
+                className="flex w-3 shrink-0 justify-center text-muted-foreground outline-none focus-visible:text-foreground"
+              >
+                {foldable && (
+                  <Icon
+                    icon={open.has(row.id) ? IconChevronDown : IconChevronRight}
+                    className="size-3"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-pressed={active}
+                onClick={(event) => pick(event, row)}
+                className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"
+              >
+                {row.kind ? (
+                  <ShapeGlyph
+                    id={row.kind}
+                    width={14}
+                    height={14}
+                    mono
+                    className={active ? "text-ring" : "text-muted-foreground"}
+                  />
+                ) : (
+                  <Icon
+                    icon={TYPE_ICONS[row.type]}
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      active ? "text-ring" : "text-muted-foreground",
+                    )}
+                  />
+                )}
+                <span className="truncate">{row.name}</span>
+              </button>
+              {row.count > 0 && (
+                <span className="font-normal text-[11px] text-muted-foreground tabular-nums">
+                  {row.count}
                 </span>
-              ) : row.kind ? (
-                <ShapeGlyph
-                  id={row.kind}
-                  width={14}
-                  height={14}
-                  mono
-                  className={active ? "text-ring" : "text-muted-foreground"}
-                />
-              ) : (
-                <Icon
-                  icon={TYPE_ICONS[row.type]}
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    active ? "text-ring" : "text-muted-foreground",
-                  )}
-                />
               )}
-              <span className="truncate">{row.name}</span>
-            </button>
-            {row.count > 0 && (
-              <span className="font-normal text-[11px] text-muted-foreground tabular-nums">
-                {row.count}
-              </span>
-            )}
-          </li>
+            </li>
+            {partRows(row)}
+          </Fragment>
         );
       })}
     </ul>

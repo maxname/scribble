@@ -27,7 +27,8 @@ export class CanvasPage {
   readonly host: Locator;
   // Pixi's <canvas>, there once the editor is mounted.
   readonly surface: Locator;
-  // The bottom toolbar's tools.
+  // The bottom toolbar, and its tools (the pointer and the shapes).
+  readonly toolbar: Locator;
   readonly tools: Locator;
   // The sidebar's «Структура страницы» list.
   readonly layers: Locator;
@@ -39,6 +40,7 @@ export class CanvasPage {
     this.page = page;
     this.host = page.getByRole("application", { name: "Холст страницы" });
     this.surface = this.host.locator("canvas");
+    this.toolbar = page.getByRole("toolbar", { name: "Панель холста" });
     this.tools = page.getByRole("group", { name: "Инструменты" });
     this.layers = page.getByRole("list", { name: "Структура страницы" });
     this.panel = page.getByRole("complementary", { name: "Свойства" });
@@ -176,21 +178,34 @@ export class CanvasPage {
     await this.drag(from, to);
   }
 
-  // F (a schema frame), then a drag from one corner to the other.
+  // F (a frame), then a drag from one corner to the other.
   async drawFrame(from: CanvasPoint = { x: 0.3, y: 0.3 }, to: CanvasPoint = { x: 0.6, y: 0.65 }) {
     await this.pickTool("f", "Фрейм");
     await this.drag(from, to);
   }
 
-  // A frame of another type («Последовательность», «Карта мыслей»…): the
-  // frame tool's «Новый фрейм» menu, then a drag.
-  async drawTypedFrame(type: string, from: CanvasPoint, to: CanvasPoint): Promise<void> {
-    await this.tool("Фрейм").click();
-    // The button's name is the type and its hint.
-    const name = new RegExp(`^${type.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`);
-    await this.page.getByRole("dialog").getByRole("button", { name }).click();
-    await expect(this.tool("Фрейм")).toHaveAttribute("aria-pressed", "true");
-    await this.drag(from, to);
+  // «Ещё инструменты» → «Последовательность», «Карта мыслей» or «Таблица»:
+  // put on the frame holding the selection (else the one under the view's
+  // middle, else the page) where there is room; a diagram is then edited.
+  async insert(label: "Последовательность" | "Карта мыслей" | "Таблица"): Promise<void> {
+    await this.toolbar.getByRole("button", { name: "Ещё инструменты" }).click();
+    await this.page.getByRole("menuitem", { name: label, exact: true }).click();
+  }
+
+  // The breadcrumbs of the diagram being edited («Оплата заказа ›
+  // Последовательность · Esc — выйти»); a click on them leaves it.
+  get crumbs(): Locator {
+    return this.page.getByRole("button", { name: /Esc — выйти/ });
+  }
+
+  // «Редактировать» over the selected diagram.
+  get editDiagram(): Locator {
+    return this.page.getByRole("button", { name: /^Редактировать двойной клик/ });
+  }
+
+  // A tool of the diagram being edited («Участник», «Узел»…), on the bar.
+  diagramTool(label: string): Locator {
+    return this.toolbar.getByRole("button", { name: label, exact: true });
   }
 
   // A key press as the browser reports it on another keyboard layout, which

@@ -26,9 +26,12 @@ function wordsWidth(text: string, font: string): number {
 // the change, Tab keeps them and adds a child.
 export function MindEditInput({
   edit,
+  onType,
   onDone,
 }: {
   edit: NonNullable<EditorState["mindEdit"]>;
+  // The words as they are typed.
+  onType?(text: string): void;
   onDone(text: string | null, then?: "child" | "sibling"): void;
 }) {
   const [text, setText] = useState(edit.text);
@@ -59,7 +62,10 @@ export function MindEditInput({
       ref={ref}
       aria-label="Текст узла"
       value={text}
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => {
+        setText(event.target.value);
+        onType?.(event.target.value);
+      }}
       onBlur={() => finish(text)}
       onKeyDown={(event) => {
         event.stopPropagation();

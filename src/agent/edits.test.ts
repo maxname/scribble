@@ -8,7 +8,9 @@ import {
   updateNodeText,
   writeNodeFields,
 } from "@/canvas/doc";
+import { layoutMindmap } from "@/canvas/mindmap";
 import {
+  agentEditSchema,
   describeProposal,
   type Proposal,
   resolver,
@@ -507,14 +509,15 @@ describe("stickers", () => {
   });
 });
 
-describe("new frame types", () => {
-  it("adds a sequence frame from Mermaid, its participants linked to blocks", () => {
+describe("diagrams from text", () => {
+  it("adds a sequence diagram on a new frame from Mermaid, its participants linked to blocks", () => {
     const doc = page();
     const ids = { f2: "f2-id", q: "q-id" };
     writeEdits(
       doc,
       [
-        {
+        // An old answer's frame type is dropped: frames are sheets.
+        agentEditSchema.parse({
           op: "add",
           key: "f2",
           type: "frame",
@@ -524,7 +527,7 @@ describe("new frame types", () => {
           y: 0,
           width: 800,
           height: 600,
-        },
+        }),
         {
           op: "add",
           key: "q",
@@ -542,7 +545,8 @@ describe("new frame types", () => {
     );
     const nodes = readNodes(doc);
     const frame = nodes.find((node) => node.id === "f2-id");
-    expect(frame?.type === "frame" && frame.frameType).toBe("sequence");
+    expect(frame?.type).toBe("frame");
+    expect(doc.getMap<Y.Map<unknown>>("nodes").get("f2-id")?.has("frameType")).toBe(false);
     const diagram = nodes.find((node) => node.id === "q-id");
     if (diagram?.type !== "sequence") throw new Error("no diagram");
     expect(diagram.parent).toBe("f2-id");
@@ -579,5 +583,19 @@ describe("new frame types", () => {
     if (map?.type !== "mindmap") throw new Error("no map");
     expect(map.mindmap?.root.children.map((c) => c.text)).toEqual(["Рост", "Качество"]);
     expect(map.mindmap?.root.children[0]?.children[0]?.text).toBe("Выручка");
+  });
+
+  it("rewrites a scaled diagram at its scale", () => {
+    const doc = page();
+    const root = { id: "r", text: "Цели", children: [] };
+    const box = { x: 0, y: 500, width: 16, height: 16 };
+    addNode(doc, { type: "mindmap", ...box, scale: 2, mindmap: { root } }, "m-id");
+    writeEdits(doc, [{ op: "set", id: "m-id", outline: "# Цели\n- Рост\n- Качество" }], {});
+    const map = readNodes(doc).find((node) => node.id === "m-id");
+    if (map?.type !== "mindmap" || !map.mindmap) throw new Error("no map");
+    const laid = layoutMindmap(map.mindmap, map);
+    expect(map.scale).toBe(2);
+    expect(map.width).toBeCloseTo(laid.width * 2);
+    expect(map.height).toBeCloseTo(laid.height * 2);
   });
 });

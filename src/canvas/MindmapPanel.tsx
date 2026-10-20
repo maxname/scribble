@@ -1,6 +1,9 @@
 import { IconArrowDown, IconArrowUp, IconListTree, IconTrash } from "@tabler/icons-react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { plural } from "@/lib/plural";
+import { DiagramEditAction } from "./DiagramOverlay";
+import { DIAGRAM_INFO } from "./diagram";
 import {
   countNodes,
   MIND_COLOR_INFO,
@@ -18,6 +21,9 @@ export interface MindmapPanelProps {
   settings: MindmapSettings;
   picked: { node: MindNode; depth: number; parentLayout: MindLayout } | null;
   sheets: readonly { frameId: string; label: string }[];
+  // In its edit mode (else the map as an object).
+  editing: boolean;
+  onEdit(): void;
   textOpen: boolean;
   onText(open: boolean): void;
   onLayout(layout: MindLayout | null): void;
@@ -36,6 +42,9 @@ export interface MindmapPanelProps {
     },
   ): void;
   onAddChild(): void;
+  // «Добавить»: a branch from the centre, a node at the end of the last one.
+  onAddBranch(): void;
+  onAddNode(): void;
   onMove(by: -1 | 1): void;
   onOutdent(): void;
   onRemove(): void;
@@ -46,8 +55,12 @@ const LAYOUT_ITEMS = MIND_LAYOUTS.map((layout) => ({
   label: MIND_LAYOUT_INFO[layout].name,
 }));
 
-// The panel of a mind map: the map's structure and the outline, then the
-// picked node — its words, branch colour, own structure, marks and place.
+const NODES = ["узел", "узла", "узлов"] as const;
+
+// The panel of a mind map. As an object: its settings (the structure),
+// «Открыть как текст» and «Редактировать». In its edit mode with nothing
+// picked: the same settings and «Добавить»; with a node picked: its words,
+// branch colour, own structure, marks and place.
 export function MindmapSections({
   panel,
   disabled,
@@ -55,38 +68,52 @@ export function MindmapSections({
   panel: MindmapPanelProps;
   disabled: boolean;
 }) {
-  const { settings, picked } = panel;
+  const { settings, picked, editing } = panel;
   const root = settings.root;
   const node = picked?.node;
   const isRoot = node?.id === root.id;
+  const count = countNodes(root) + 1;
   return (
     <>
-      <Section title="Карта" aside={`${countNodes(root) + 1} узлов`}>
-        <ChoiceSelect
-          label="Структура"
-          showLabel
-          items={LAYOUT_ITEMS}
-          value={root.layout ?? "mindmap"}
-          disabled={disabled}
-          onChange={(layout) => panel.onNode(root.id, { layout })}
-        />
-        <span className="text-[11.5px] text-muted-foreground leading-snug">
-          {MIND_LAYOUT_INFO[root.layout ?? "mindmap"].hint}. Данные не меняются — меняется только
-          рисунок.
-        </span>
-        <Button
-          variant={panel.textOpen ? "secondary" : "outline"}
-          className="w-full"
-          onClick={() => panel.onText(!panel.textOpen)}
-        >
-          <Icon icon={IconListTree} data-icon="inline-start" />
-          {panel.textOpen ? "Скрыть конспект" : "Карта + конспект"}
-        </Button>
-        <span className="text-[11.5px] text-muted-foreground leading-snug">
-          Tab — дочерний, Enter — соседний, Space — свернуть, ⌥↑↓ — переставить, ⇧Tab — на уровень
-          выше. Ветку можно перетащить к новому родителю.
-        </span>
-      </Section>
+      {!node && (
+        <Section title={DIAGRAM_INFO.mindmap.name} aside={`${count} ${plural(count, NODES)}`}>
+          <ChoiceSelect
+            label="Структура"
+            showLabel
+            items={LAYOUT_ITEMS}
+            value={root.layout ?? "mindmap"}
+            disabled={disabled}
+            onChange={(layout) => panel.onNode(root.id, { layout })}
+          />
+          <Button
+            variant={panel.textOpen ? "secondary" : "outline"}
+            className="w-full"
+            onClick={() => panel.onText(!panel.textOpen)}
+          >
+            <Icon icon={IconListTree} data-icon="inline-start" />
+            {panel.textOpen ? "Скрыть текст" : DIAGRAM_INFO.mindmap.text}
+          </Button>
+        </Section>
+      )}
+
+      {!editing && <DiagramEditAction disabled={disabled} onEdit={panel.onEdit} />}
+
+      {editing && !node && (
+        <Section title="Добавить">
+          <div className="grid grid-cols-2 gap-1">
+            <Button variant="outline" disabled={disabled} onClick={panel.onAddBranch}>
+              Ветка
+            </Button>
+            <Button
+              variant="outline"
+              disabled={disabled || root.children.length === 0}
+              onClick={panel.onAddNode}
+            >
+              Узел
+            </Button>
+          </div>
+        </Section>
+      )}
 
       {node && picked && (
         <Section

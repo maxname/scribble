@@ -111,7 +111,7 @@ export interface ExportSummary {
     id: string;
     name: string;
     bytes: number;
-    frames?: { id: string; name: string; type?: string; width?: number; height?: number }[];
+    frames?: { id: string; name: string; width?: number; height?: number }[];
   }[];
   icons: { count: number; bytes: number };
   presets: number;

@@ -33,6 +33,7 @@ import { portLabel } from "./block-ports";
 import { type Trunk, trunkWidth } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
+import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
 import {
   parseTable,
@@ -732,13 +733,22 @@ export class NodeView {
       this.drawLaneHeaders(node, textResolution, selectedLane);
       this.drawTableContent(node, textResolution, tableExtras);
       if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
+      // A diagram is laid out in its own units from its corner and drawn
+      // scaled about it (diagram.ts), its words rasterized for that scale.
+      const diagram = node.type === "sequence" || node.type === "mindmap" ? node : null;
+      const scale = diagram ? diagramScale(diagram) : 1;
+      const corner = diagram && scale !== 1 ? { x: diagram.x, y: diagram.y } : { x: 0, y: 0 };
+      this.decor.pivot.set(corner.x, corner.y);
+      this.decor.position.set(corner.x, corner.y);
+      this.decor.scale.set(scale);
+      const decorResolution = Math.min(16, Math.max(1, textResolution * scale));
       // (Their old drawing went with the decor's children in drawDecor.)
       this.decorGradients = this.redraw(this.decorGradients, () => {
         if (node.type === "mindmap") {
           drawMindmap(
             this.decor,
             layoutMindmap(node.mindmap ?? parseMindmap(null), node),
-            textResolution,
+            decorResolution,
             mindExtras ?? { selection: null, editing: null, links: {} },
             this.gradient,
           );
@@ -755,7 +765,7 @@ export class NodeView {
           drawSequence(
             this.decor,
             layoutSequence(named, node),
-            textResolution,
+            decorResolution,
             sequenceExtras?.selection ?? null,
             this.gradient,
           );

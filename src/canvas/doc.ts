@@ -4,8 +4,8 @@ import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
 import { parseBundle } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
+import { parseDiagramScale } from "./diagram";
 import { parseTable } from "./er";
-import { isFrameType } from "./frame-types";
 import {
   type Binding,
   type CanvasNode,
@@ -255,7 +255,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
     const clip = get("clip");
-    const frameType = get("frameType");
     // A shape of a kind this version does not know is drawn as a rectangle.
     const kind = get("kind");
     const known = type !== "shape" || isShapeKind(kind);
@@ -291,6 +290,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "table" && { table: parseTable(get("table")) }),
         ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
         ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
+        ...((type === "sequence" || type === "mindmap") &&
+          parseDiagramScale(get("scale")) !== 1 && { scale: parseDiagramScale(get("scale")) }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }
@@ -316,7 +317,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         parent.length <= 100 &&
         parent !== id && { parent }),
       ...(type === "frame" && typeof clip === "boolean" && { clip }),
-      ...(type === "frame" && isFrameType(frameType) && frameType !== "schema" && { frameType }),
     };
   }
   return null;

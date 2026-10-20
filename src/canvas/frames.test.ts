@@ -7,6 +7,7 @@ import {
   dropGroup,
   frameAt,
   frameTree,
+  newFrameName,
   outermost,
   toFront,
   visibleAt,
@@ -131,5 +132,12 @@ describe("stacking after a drop", () => {
   it("takes a dropped frame's content along", () => {
     const tree = frameTree([A, B, a, b]);
     expect([...dropGroup([A, B, a, b], tree, ["B"], ["B"])].sort()).toEqual(["B", "b"]);
+  });
+});
+
+describe("newFrameName", () => {
+  it("numbers new frames on from those there are", () => {
+    expect(newFrameName(0)).toBe("Фрейм 1");
+    expect(newFrameName(2)).toBe("Фрейм 3");
   });
 });

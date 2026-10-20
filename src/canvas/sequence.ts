@@ -40,7 +40,7 @@ export type MessageKind = (typeof MESSAGE_KINDS)[number];
 export const MESSAGE_INFO: Record<MessageKind, { name: string; hint: string }> = {
   sync: { name: "Вызов", hint: "ждёт ответа: HTTP, gRPC, SQL" },
   reply: { name: "Ответ", hint: "пунктир, возвращает управление" },
-  async: { name: "Асинхр.", hint: "отправил и пошёл дальше: события, очередь" },
+  async: { name: "Событие", hint: "отправил и пошёл дальше: события, очередь" },
 };
 
 export const FRAGMENT_OPS = ["alt", "opt", "loop", "par"] as const;

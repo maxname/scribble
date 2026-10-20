@@ -3,6 +3,7 @@ import {
   IconAlertTriangle,
   IconDownload,
   IconFileZip,
+  IconFrame,
   IconInfoCircle,
   IconPhoto,
 } from "@tabler/icons-react";
@@ -20,8 +21,6 @@ import {
   exportOutput,
   formatPixels,
 } from "@/canvas/export-size";
-import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
-import { FRAME_TYPE_INFO, isFrameType } from "@/canvas/frame-types";
 import { reducedNote, ScalePicker } from "@/canvas/PngExport";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -374,11 +373,8 @@ export function ExportDialog({
                             checked={!excluded.has(frame.id)}
                             onCheckedChange={(next) => toggle([frame.id], next === true)}
                           />
-                          <FrameTypeIcon type={isFrameType(frame.type) ? frame.type : "schema"} />
+                          <Icon icon={IconFrame} className="size-3.75 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate">{frame.name}</span>
-                          <span className="shrink-0 text-muted-foreground text-xs">
-                            {FRAME_TYPE_INFO[isFrameType(frame.type) ? frame.type : "schema"].name}
-                          </span>
                           <FramePicture picture={pictureOf(frame)} />
                         </label>
                       ))}

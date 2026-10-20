@@ -326,6 +326,28 @@ describe("canvas document", () => {
     expect(readNodes(doc)[1]).not.toHaveProperty("clip");
   });
 
+  it("reads frames without a type (an old stored one is left out)", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "frame", x: 0, y: 0, width: 400, height: 300 }, "f");
+    doc.getMap<Y.Map<unknown>>(NODES).get("f")?.set("frameType", "sequence");
+    expect(readNodes(doc)[0]).not.toHaveProperty("frameType");
+  });
+
+  it("stores a diagram's scale, within its bounds; 1 is left out", () => {
+    const doc = new Y.Doc();
+    const box = { x: 0, y: 0, width: 400, height: 300 };
+    addNode(doc, { type: "sequence", ...box, scale: 2 }, "q");
+    addNode(doc, { type: "mindmap", ...box, scale: 9 }, "m");
+    addNode(doc, { type: "sequence", ...box, scale: 1 }, "one");
+    addNode(doc, { type: "rect", ...box, scale: 2 }, "r");
+    const nodes = new Map(readNodes(doc).map((node) => [node.id, node]));
+    expect(nodes.get("q")).toMatchObject({ scale: 2 });
+    expect(nodes.get("m")).toMatchObject({ scale: 4 });
+    expect(nodes.get("one")).not.toHaveProperty("scale");
+    // Only diagrams scale.
+    expect(nodes.get("r")).not.toHaveProperty("scale");
+  });
+
   it("writes back only geometry from a drag's snapshot, keeping others' changes", () => {
     const doc = new Y.Doc();
     const before = "11111111-1111-4111-8111-111111111111";

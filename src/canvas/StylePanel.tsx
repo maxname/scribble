@@ -100,9 +100,6 @@ import {
   calloutPrinted,
 } from "./callout";
 import { DEFAULT_SHOWN, type TableSettings, visibleColumns } from "./er";
-import { FrameTypeIcon } from "./FrameTypeMenu";
-import { FLOW_INFO, FLOW_KINDS, type FlowKind } from "./flow";
-import { FRAME_TYPE_INFO, type FrameType } from "./frame-types";
 import type { CanvasNode, Side } from "./geometry";
 import type { LanesSettings } from "./lanes";
 import type { LegendRow, LegendSettings } from "./legend";
@@ -428,15 +425,6 @@ export interface TablePanel {
   onLayout?(): void;
 }
 
-// A flowchart's step (flow.ts): its kind and lane.
-export interface FlowStepPanel {
-  kind: FlowKind;
-  lanes: readonly string[];
-  lane: number | null;
-  onKind(kind: FlowKind): void;
-  onLane(index: number): void;
-}
-
 // Swimlanes (lanes.ts).
 export interface LanesPanel {
   settings: LanesSettings;
@@ -484,8 +472,6 @@ export interface StylePanelProps {
   sequence?: SequencePanelProps;
   // A mind map is selected: its sections instead of the style ones.
   mindmap?: MindmapPanelProps;
-  // A flowchart's step: its kind and lane, instead of the form.
-  flowStep?: FlowStepPanel;
   // A block with several links (selected, or the one the selected lines
   // share — `viaLines`, `block` its name): whether they go as a bundle.
   bundle?: {
@@ -536,17 +522,15 @@ export interface StylePanelProps {
   icons?: ReactNode;
   // Selected frames: whether they cut off their content.
   frame?: {
-    // Its type (shown, not changed: it is chosen when the frame is drawn).
-    type: FrameType;
     clip: boolean;
     onClip(clip: boolean): void;
     // A single top-level frame: whether it is the project card's cover.
     // `locked`: it is the cover by default (the first frame), so it cannot be
     // switched off — choosing another frame moves the cover.
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
-    // A schema frame without a legend: put one on it.
+    // A frame without a legend: put one on it.
     onAddLegend?(): void;
-    // A data model's tables laid out by their relations.
+    // The frame's tables laid out by their relations (two or more).
     onLayoutTables?(): void;
     // Swimlanes across the frame.
     onAddLanes?(): void;
@@ -619,7 +603,6 @@ export function StylePanel({
   table,
   sequence,
   mindmap,
-  flowStep,
   refBlock,
   bundle,
   sheetLink,
@@ -744,7 +727,13 @@ export function StylePanel({
                 <ShapeGlyph id={form.value} width={20} height={14} mono />
               ) : (
                 <Icon
-                  icon={group ? IconGroup : title ? IconSelectionMany : TARGET_ICONS[target]}
+                  icon={
+                    group
+                      ? IconGroup
+                      : title && !sequence && !mindmap
+                        ? IconSelectionMany
+                        : TARGET_ICONS[target]
+                  }
                   className="size-4"
                 />
               )}
@@ -813,8 +802,7 @@ export function StylePanel({
           !sequence &&
           !mindmap && (
             <>
-              {flowStep && <FlowStepSection step={flowStep} disabled={disabled} />}
-              {form && !group && !flowStep && (
+              {form && !group && (
                 <div className="px-3 pb-3">
                   <ShapeFormField value={form.value} disabled={disabled} onChange={form.onChange} />
                 </div>
@@ -895,19 +883,6 @@ export function StylePanel({
                 <>
                   {frame && !many && (
                     <Section title="Фрейм">
-                      <div className="flex h-8 items-center gap-2">
-                        <span className="w-14 shrink-0 text-muted-foreground text-xs">Тип</span>
-                        <span
-                          className="flex size-6 flex-none items-center justify-center rounded-md"
-                          style={{
-                            background: FRAME_TYPE_INFO[frame.type].tint.bg,
-                            color: FRAME_TYPE_INFO[frame.type].tint.fg,
-                          }}
-                        >
-                          <FrameTypeIcon type={frame.type} size={13} />
-                        </span>
-                        <span className="text-[13px]">{FRAME_TYPE_INFO[frame.type].name}</span>
-                      </div>
                       <SwitchRow
                         label="Обрезать содержимое"
                         hint="Скрывать всё, что за краем"
@@ -1992,51 +1967,6 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
         </Section>
       )}
     </>
-  );
-}
-
-function FlowStepSection({ step, disabled }: { step: FlowStepPanel; disabled: boolean }) {
-  return (
-    <Section title="Шаг" aside={FLOW_INFO[step.kind].name}>
-      <div className="grid grid-cols-4 gap-1">
-        {FLOW_KINDS.map((kind) => (
-          <Tooltip key={kind}>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={FLOW_INFO[kind].name}
-                  aria-pressed={step.kind === kind}
-                  disabled={disabled}
-                  onClick={() => step.onKind(kind)}
-                  className="flex h-9 items-center justify-center rounded-md border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
-                />
-              }
-            >
-              <ShapeGlyph id={kind} width={30} height={20} />
-            </TooltipTrigger>
-            <TooltipContent>{FLOW_INFO[kind].name}</TooltipContent>
-          </Tooltip>
-        ))}
-      </div>
-      {step.lanes.length > 0 && (
-        <ChoiceSelect
-          label="Дорожка"
-          showLabel
-          items={[
-            ...(step.lane === null ? [{ value: "none", label: "Вне дорожек" }] : []),
-            ...step.lanes.map((title, i) => ({ value: String(i), label: title })),
-          ]}
-          value={step.lane === null ? "none" : String(step.lane)}
-          disabled={disabled}
-          onChange={(value) => value !== "none" && step.onLane(Number(value))}
-        />
-      )}
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Ответственного ставят в «Экземпляры и метки» ниже. Выход из решения подписывается «да»,
-        затем «нет».
-      </span>
-    </Section>
   );
 }
 

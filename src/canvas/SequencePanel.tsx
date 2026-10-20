@@ -8,7 +8,10 @@ import {
 } from "@tabler/icons-react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
-import { ChoiceSelect, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
+import { plural } from "@/lib/plural";
+import { DiagramEditAction } from "./DiagramOverlay";
+import { DIAGRAM_INFO } from "./diagram";
+import { ChoiceSelect, FieldLabel, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
 import {
   FRAGMENT_INFO,
   FRAGMENT_OPS,
@@ -32,6 +35,15 @@ export interface SequencePanelProps {
   item: SeqItem | null;
   participant: Participant | null;
   blocks: readonly { id: string; name: string }[];
+  // Each participant with the block it stands for (null: its own).
+  links: readonly {
+    participant: string;
+    name: string;
+    block: { id: string; name: string; sheet: string | null; here: boolean } | null;
+  }[];
+  // In its edit mode (else the diagram as an object).
+  editing: boolean;
+  onEdit(): void;
   textOpen: boolean;
   onText(open: boolean): void;
   onPick(pick: { item?: string; participant?: string } | null): void;
@@ -68,8 +80,13 @@ export interface SequencePanelProps {
   onShowBlock(id: string): void;
 }
 
-// The panel of a sequence diagram: the diagram itself, then what is picked
-// in it — a participant, a message, a fragment, a split, a note, a divider.
+const PARTICIPANTS = ["участник", "участника", "участников"] as const;
+const MESSAGES = ["сообщение", "сообщения", "сообщений"] as const;
+
+// The panel of a sequence diagram. As an object: its settings, «Открыть как
+// Mermaid», «Редактировать» and its links to blocks. In its edit mode with
+// nothing picked: the same settings and «Добавить»; with something picked:
+// that — a participant, a message, a fragment, a split, a note, a divider.
 export function SequenceSections({
   panel,
   disabled,
@@ -77,9 +94,13 @@ export function SequenceSections({
   panel: SequencePanelProps;
   disabled: boolean;
 }) {
-  const { settings, item, participant } = panel;
+  const { settings, item, participant, editing } = panel;
+  const picked = item !== null || participant !== null;
   const messages = settings.items.filter((candidate) => candidate.type === "message").length;
-  const people = settings.participants.map((p) => ({ value: p.id, label: p.name }));
+  const people = settings.participants.length;
+  const linked = panel.links.filter((link) => link.block !== null);
+  const local = panel.links.filter((link) => link.block === null);
+  const choices = settings.participants.map((p) => ({ value: p.id, label: p.name }));
   const moves = (id: string, vertical = true) => (
     <div className="flex gap-1">
       <Button
@@ -113,43 +134,97 @@ export function SequenceSections({
   );
   return (
     <>
-      <Section
-        title="Последовательность"
-        aside={`${settings.participants.length} уч. · ${messages} сообщ.`}
-      >
-        <div className="grid grid-cols-2 gap-1">
-          <Button variant="outline" disabled={disabled} onClick={panel.onAddParticipant}>
-            Участник
-          </Button>
-          <Button variant="outline" disabled={disabled} onClick={panel.onAddMessage}>
-            Сообщение
-          </Button>
-          <Button variant="outline" disabled={disabled} onClick={panel.onAddNote}>
-            Заметка
-          </Button>
-          <Button variant="outline" disabled={disabled} onClick={panel.onAddDivider}>
-            Разделитель
-          </Button>
-        </div>
-        <SwitchRow
-          label="Нумерация сообщений"
-          checked={settings.numbered !== false}
-          disabled={disabled}
-          onChange={panel.onNumbered}
-        />
-        <Button
-          variant={panel.textOpen ? "secondary" : "outline"}
-          className="w-full"
-          onClick={() => panel.onText(!panel.textOpen)}
+      {!picked && (
+        <Section
+          title={DIAGRAM_INFO.sequence.name}
+          aside={`${people} ${plural(people, PARTICIPANTS)} · ${messages} ${plural(messages, MESSAGES)}`}
         >
-          <Icon icon={IconCode} data-icon="inline-start" />
-          {panel.textOpen ? "Скрыть текст" : "Схема + текст (Mermaid)"}
-        </Button>
-        <span className="text-[11.5px] text-muted-foreground leading-snug">
-          Порядок задаёт положение: элементы не двигают мышью. Потяните от линии жизни к другой —
-          новое сообщение.
-        </span>
-      </Section>
+          <SwitchRow
+            label="Номера шагов"
+            hint="Сквозная нумерация сообщений"
+            checked={settings.numbered !== false}
+            disabled={disabled}
+            onChange={panel.onNumbered}
+          />
+          <Button
+            variant={panel.textOpen ? "secondary" : "outline"}
+            className="w-full"
+            onClick={() => panel.onText(!panel.textOpen)}
+          >
+            <Icon icon={IconCode} data-icon="inline-start" />
+            {panel.textOpen ? "Скрыть текст" : DIAGRAM_INFO.sequence.text}
+          </Button>
+        </Section>
+      )}
+
+      {!editing && <DiagramEditAction disabled={disabled} onEdit={panel.onEdit} />}
+
+      {!editing && people > 0 && (
+        <Section title="Связи с блоками" aside={`${linked.length} из ${people}`}>
+          {linked.map(
+            (link) =>
+              link.block && (
+                <button
+                  key={link.participant}
+                  type="button"
+                  className="-mx-1 flex min-w-0 flex-col items-start rounded-md px-1 py-0.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() => link.block && panel.onShowBlock(link.block.id)}
+                >
+                  <span className="w-full truncate text-[13px]" title={link.name}>
+                    {link.name}
+                  </span>
+                  <span className="w-full truncate text-[11.5px] text-muted-foreground">
+                    {link.block.here
+                      ? "блок на этом фрейме"
+                      : link.block.sheet
+                        ? `${link.block.name} · «${link.block.sheet}»`
+                        : `${link.block.name} · на странице`}
+                  </span>
+                </button>
+              ),
+          )}
+          {local.length > 0 && (
+            <div className="flex min-w-0 flex-col py-0.5">
+              <span
+                className="truncate text-[13px]"
+                title={local.map((link) => link.name).join(", ")}
+              >
+                {local.map((link) => link.name).join(", ")}
+              </span>
+              <span className="text-[11.5px] text-muted-foreground">
+                {local.length === 1 ? "локальный" : "локальные"}
+              </span>
+            </div>
+          )}
+        </Section>
+      )}
+
+      {editing && !picked && (
+        <Section title="Добавить">
+          <div className="grid grid-cols-2 gap-1">
+            <Button variant="outline" disabled={disabled} onClick={panel.onAddParticipant}>
+              Участник
+            </Button>
+            <Button variant="outline" disabled={disabled} onClick={panel.onAddMessage}>
+              Сообщение
+            </Button>
+            <Button variant="outline" disabled={disabled} onClick={() => panel.onWrap("alt")}>
+              Фрагмент
+            </Button>
+            <Button variant="outline" disabled={disabled} onClick={panel.onAddNote}>
+              Заметка
+            </Button>
+            <Button
+              variant="outline"
+              className="col-span-2"
+              disabled={disabled}
+              onClick={panel.onAddDivider}
+            >
+              Разделитель
+            </Button>
+          </div>
+        </Section>
+      )}
 
       {participant && (
         <Section title="Участник" aside={PARTICIPANT_INFO[participant.kind].name}>
@@ -214,18 +289,13 @@ export function SequenceSections({
             }
           />
           {participant.ref && (
-            <>
-              <Button
-                variant="outline"
-                className="w-full"
-                onClick={() => participant.ref && panel.onShowBlock(participant.ref)}
-              >
-                Показать на схеме
-              </Button>
-              <span className="text-[11.5px] text-muted-foreground leading-snug">
-                Имя и вид берутся из блока. Переименуете блок — участник обновится.
-              </span>
-            </>
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() => participant.ref && panel.onShowBlock(participant.ref)}
+            >
+              Показать на схеме
+            </Button>
           )}
           {moves(participant.id, false)}
         </Section>
@@ -241,8 +311,9 @@ export function SequenceSections({
             disabled={disabled}
             onCommit={(text) => panel.onItem(item.id, { text })}
           />
+          <FieldLabel>Тип</FieldLabel>
           <Segmented
-            label="Вид сообщения"
+            label="Тип сообщения"
             value={[item.kind]}
             disabled={disabled}
             onChange={([kind]) => kind && panel.onItem(item.id, { kind: kind as MessageKind })}
@@ -255,7 +326,7 @@ export function SequenceSections({
           <ChoiceSelect
             label="От"
             showLabel
-            items={people}
+            items={choices}
             value={item.from}
             disabled={disabled}
             onChange={(from) => panel.onItem(item.id, { from })}
@@ -263,7 +334,7 @@ export function SequenceSections({
           <ChoiceSelect
             label="Кому"
             showLabel
-            items={people}
+            items={choices}
             value={item.to}
             disabled={disabled}
             onChange={(to) => panel.onItem(item.id, { to })}
@@ -382,7 +453,7 @@ export function SequenceSections({
           <ChoiceSelect
             label="Над участником"
             showLabel
-            items={people}
+            items={choices}
             value={item.over}
             disabled={disabled}
             onChange={(over) => panel.onItem(item.id, { over })}
