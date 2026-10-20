@@ -34,6 +34,32 @@ describe("canvas document", () => {
     ]);
   });
 
+  // Two server instances converting one page at once both add the nodes a
+  // step makes (shared/page-schema.ts: the same ids); merged, the z-order
+  // lists them twice.
+  it("reads a node the z-order lists twice once, where it comes first", () => {
+    const stored = new Y.Doc();
+    addNode(stored, square, "a");
+    addNode(stored, square, "b");
+    const replicas = [0, 1].map(() => {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(stored));
+      doc.transact(() => {
+        doc.getMap<Y.Map<unknown>>(NODES).set("n", new Y.Map(Object.entries(square)));
+        doc.getArray<string>(ORDER).insert(1, ["n"]);
+      });
+      return doc;
+    });
+    const [one, two] = replicas as [Y.Doc, Y.Doc];
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    expect(one.getArray(ORDER).toArray()).toEqual(["a", "n", "n", "b"]);
+    expect(readNodes(one).map((node) => node.id)).toEqual(["a", "n", "b"]);
+    expect(new NodeReader(one).read().map((node) => node.id)).toEqual(["a", "n", "b"]);
+    // Deleted, it goes from both places.
+    deleteNode(one, "n");
+    expect(one.getArray(ORDER).toArray()).toEqual(["a", "b"]);
+  });
+
   it("updates only changed fields", () => {
     const doc = new Y.Doc();
     addNode(doc, square, "a");
