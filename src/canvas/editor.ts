@@ -21,14 +21,7 @@ import {
 } from "@/agent/edits";
 import { type DiagramFormat, detectFormat } from "../diagram/detect";
 import { offsetNodes } from "../diagram/to-nodes";
-import {
-  type AlignOp,
-  alignDeltas,
-  countLabel,
-  distributeDeltas,
-  scaleBox,
-  scaleNodes,
-} from "./align";
+import { type AlignOp, alignDeltas, distributeDeltas, scaleBox, scaleNodes } from "./align";
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
@@ -267,6 +260,7 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
+import { chipTitle, sizeChipLabel } from "./selection-chip";
 import {
   type FragmentOp,
   insertIndex,
@@ -6752,7 +6746,6 @@ export class CanvasEditor {
     // While a block's text is edited its hint sits there instead; a diagram
     // being edited has its tag.
     const editingBlock = this.editingId !== null && this.textarea instanceof HTMLDivElement;
-    const diagram = single && nodes[0] && isDiagramKind(nodes[0].type) ? nodes[0].type : null;
     this.renderSizeChip(
       editingBlock || this.diagramEditing
         ? null
@@ -6761,11 +6754,12 @@ export class CanvasEditor {
               ? unionBounds(shapes.map(nodeBounds))
               : null)),
       many ? MULTI_PAD : 1,
-      many && !group
-        ? countLabel(selectedUnits(this.nodes, this.selectedIds, this.context).length)
-        : diagram
-          ? DIAGRAM_INFO[diagram as DiagramKind].name
-          : undefined,
+      chipTitle({
+        nodes,
+        group: group ? groupName(this.nodes, group) : null,
+        units:
+          many && !group ? selectedUnits(this.nodes, this.selectedIds, this.context).length : 1,
+      }),
     );
     this.renderConnectTarget();
     const interaction = this.interaction;
@@ -7076,15 +7070,14 @@ export class CanvasEditor {
     return { x: p.x + sx * MULTI_PAD, y: p.y + sy * MULTI_PAD };
   }
 
-  // "W × H" (world px) centred under the selected shapes; hidden for lines.
-  // `prefix`: what is selected ("3 элемента · W × H").
-  private renderSizeChip(box: Box | null, pad: number, prefix?: string): void {
+  // «Тип · W × H» (world px) centred under the selected shapes; hidden for
+  // lines. `title`: what is selected (selection-chip.ts).
+  private renderSizeChip(box: Box | null, pad: number, title: string | null): void {
     this.sizeChip.visible = box !== null;
     if (!box) {
       return;
     }
-    const size = `${Math.round(box.width)} × ${Math.round(box.height)}`;
-    const label = prefix ? `${prefix} · ${size}` : size;
+    const label = sizeChipLabel(title, box);
     if (this.sizeChipText.text !== label) {
       this.sizeChipText.text = label;
     }
