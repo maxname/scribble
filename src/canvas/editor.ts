@@ -3396,6 +3396,8 @@ export class CanvasEditor {
     this.finishEditing();
     this.cancelInteraction();
     this.tool = "select";
+    // Inside the groups it is in: the diagram itself is what is selected.
+    this.context = chainOf(node).map((ref) => ref.id);
     this.selectedIds = [node.id];
     this.diagramEditing = node.id;
     this.selectedSeq = null;
