@@ -40,6 +40,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DiagramImportDialog } from "@/diagram/DiagramImportDialog";
+import { useDocumentTitle } from "@/lib/document-title";
 import { loadState } from "@/lib/load-state";
 import { errorMessage } from "@/lib/notify";
 import { useTabActions } from "@/shell/tabs-routing";
@@ -57,19 +58,7 @@ export function ProjectTab() {
   const project = useProject(projectId);
 
   if (project.isPending) {
-    return (
-      <div className="flex h-full flex-col">
-        <div className="flex h-11 items-center gap-2 border-b px-2">
-          <Skeleton className="h-4 w-40" />
-        </div>
-        <div className="flex min-h-0 flex-1">
-          <div className="flex w-60 flex-col gap-1 border-r p-2">
-            <Skeleton className="h-8" />
-            <Skeleton className="h-8" />
-          </div>
-        </div>
-      </div>
-    );
+    return <ProjectLoading projectId={projectId} />;
   }
   if (project.isError) {
     return (
@@ -83,6 +72,25 @@ export function ProjectTab() {
   return <ProjectWorkspace project={project.data} pageId={pageId} />;
 }
 
+// While the project loads, the tab keeps the name its tab strip knows.
+function ProjectLoading({ projectId }: { projectId: string }) {
+  const known = useTabs((state) => state.tabs.find((tab) => tab.projectId === projectId)?.title);
+  useDocumentTitle(known);
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex h-11 items-center gap-2 border-b px-2">
+        <Skeleton className="h-4 w-40" />
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex w-60 flex-col gap-1 border-r p-2">
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProjectUnavailable({
   projectId,
   error,
@@ -94,6 +102,7 @@ function ProjectUnavailable({
 }) {
   const actions = useTabActions();
   const gone = error instanceof ApiError && error.status === 404;
+  useDocumentTitle(gone ? "Проект недоступен" : "Не удалось загрузить проект");
   return (
     <StateScreen
       media={
@@ -215,6 +224,8 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
   // The notice for windows under MIN_WINDOW, until closed.
   const [noticeClosed, setNoticeClosed] = useState(false);
   const activePage = pages.data?.find((page) => page.id === pageId);
+  // «Page 1 · Project — scribble», as the bar above the canvas reads.
+  useDocumentTitle(activePage?.name, project.name);
   // The page list failed with nothing to show: an error with «Повторить» in
   // the canvas area and the sidebar instead of an endless wait.
   const pagesFailed: PagesFailed | null =

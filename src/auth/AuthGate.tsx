@@ -5,6 +5,7 @@ import { Outlet, useLocation } from "react-router";
 import { Wordmark } from "@/components/brand";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { useDocumentTitle } from "@/lib/document-title";
 
 // Renders the app only for signed-in users. Signing in remembers the current
 // path (see safeReturnTo) so deep links survive the Keycloak round-trip.
@@ -32,7 +33,7 @@ export function AuthGate() {
 
   if (auth.error) {
     return (
-      <Backdrop>
+      <Backdrop title="Не удалось войти">
         <div className="flex w-90 flex-col gap-3.5 rounded-2xl border bg-card p-7 shadow-panel">
           <Wordmark size={20} />
           <div
@@ -57,7 +58,7 @@ export function AuthGate() {
 
   if (!auth.isAuthenticated) {
     return (
-      <Backdrop dots>
+      <Backdrop title="Вход" dots>
         <Sheets />
         <div className="relative flex w-95 flex-col items-center gap-2 rounded-2xl border bg-card px-8 pt-9 pb-7 shadow-[var(--panel-shadow),0_24px_48px_-24px_rgb(40_33_29/0.25)]">
           <Wordmark size={30} />
@@ -74,8 +75,18 @@ export function AuthGate() {
   return <Outlet />;
 }
 
-// The canvas tone (with its dot grid on the sign-in screen) behind the card.
-function Backdrop({ dots, children }: { dots?: boolean; children: ReactNode }) {
+// The canvas tone (with its dot grid on the sign-in screen) behind the card;
+// the tab is titled `title` (none: the app's name while signing in).
+function Backdrop({
+  title,
+  dots,
+  children,
+}: {
+  title?: string;
+  dots?: boolean;
+  children: ReactNode;
+}) {
+  useDocumentTitle(title);
   return (
     <div
       className={

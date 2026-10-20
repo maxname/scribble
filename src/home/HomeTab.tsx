@@ -43,6 +43,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useDocumentTitle } from "@/lib/document-title";
 import { errorMessage, toastError } from "@/lib/notify";
 import { type ProjectAction, ProjectDialogs } from "@/project/ProjectDialogs";
 import { useTabs } from "@/tabs/store";
@@ -84,6 +85,7 @@ const segmentClass =
   "h-full rounded-md px-3 font-normal text-[13px] text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-control";
 
 export function HomeTab() {
+  useDocumentTitle("Проекты");
   const projects = useProjects();
   const createProject = useCreateProject();
   const navigate = useNavigate();
