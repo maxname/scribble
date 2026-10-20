@@ -412,8 +412,6 @@ export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape>
     if (
       node.type !== "line" &&
       node.type !== "sticker" &&
-      node.type !== "legend" &&
-      node.type !== "stamp" &&
       node.type !== "steps" &&
       node.type !== "callout" &&
       node.type !== "zone" &&

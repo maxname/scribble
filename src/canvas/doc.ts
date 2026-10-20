@@ -6,6 +6,7 @@ import { parseBundle } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
 import { parseDiagramScale } from "./diagram";
 import { parseTable } from "./er";
+import { parseOrientation, parsePrintMargins, parseSheetFormat } from "./frames";
 import {
   type Binding,
   type CanvasNode,
@@ -28,7 +29,7 @@ import { parseRich, type RichParagraph } from "./rich-text";
 import { parseSequence } from "./sequence";
 import { isShapeKind, type ShapeKind } from "./shapes";
 import { parseLineSheetLink, parseSheetLink } from "./sheet-links";
-import { parseStamp } from "./stamp";
+import { parseFrameStamp } from "./stamp";
 import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
@@ -230,8 +231,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "shape" ||
     type === "frame" ||
     type === "sticker" ||
-    type === "legend" ||
-    type === "stamp" ||
     type === "steps" ||
     type === "callout" ||
     type === "zone" ||
@@ -262,10 +261,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     if (type === "sticker") {
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
     }
-    // A legend and a stamp lie in their frame and draw themselves.
+    // A step list lies in its frame and draws itself.
     if (
-      type === "legend" ||
-      type === "stamp" ||
       type === "steps" ||
       type === "callout" ||
       type === "zone" ||
@@ -281,8 +278,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         y,
         width,
         height,
-        ...(type === "legend" && { legend: parseLegend(get("legend")) }),
-        ...(type === "stamp" && { stamp: parseStamp(get("stamp")) }),
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
         ...(type === "zone" && { zone: parseZone(get("zone")) }),
@@ -317,9 +312,28 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         parent.length <= 100 &&
         parent !== id && { parent }),
       ...(type === "frame" && typeof clip === "boolean" && { clip }),
+      ...(type === "frame" && frameSheet(get)),
     };
   }
   return null;
+}
+
+// A frame's sheet: its format and orientation, print margins, whether its
+// bounds are shown, its stamp and legend (frames.ts; absent when not set).
+function frameSheet(get: (key: string) => unknown): Partial<ShapeNode> {
+  const format = parseSheetFormat(get("format"));
+  const orientation = parseOrientation(get("orientation"));
+  const margins = parsePrintMargins(get("printMargins"));
+  const stamp = parseFrameStamp(get("stamp"));
+  const legend = parseLegend(get("legend"));
+  return {
+    ...(format !== "custom" && { format }),
+    ...(orientation && { orientation }),
+    ...(margins !== null && { printMargins: margins }),
+    ...(get("sheetBounds") === true && { sheetBounds: true as const }),
+    ...(stamp && { stamp }),
+    ...(legend && { legend }),
+  };
 }
 
 // Nodes in z-order. Nodes missing from `order` (concurrent edits) go on top

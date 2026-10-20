@@ -1,9 +1,11 @@
 // The sheet's stamp (pure, the design's sheet 11): title, project, version,
-// status, date, author, approver and the sheet's number — in the bottom-right
-// corner of a frame (a full table), or as one line for narrow frames and
-// slides. Its fields live in the stamp itself; the title and the project
+// status, date, author, approver and the sheet's number — a frame's field
+// (`stamp`, present = on), drawn by the frame in its bottom-left or
+// bottom-right corner (a full table), or as one line across its bottom for
+// narrow frames and slides. Its fields live in it; the title and the project
 // default to the frame's and the project's names, the number is counted
 // across the project's sheets (its top-level frames, page after page).
+import type { SheetCorner } from "./frames";
 
 export const STAMP_STATUSES = ["draft", "review", "approved", "archived"] as const;
 export type StampStatus = (typeof STAMP_STATUSES)[number];
@@ -31,6 +33,11 @@ export interface StampFields {
   approver?: string;
 }
 
+// The frame's stamp: its fields and the corner it is pinned to.
+export interface FrameStamp extends StampFields {
+  corner: SheetCorner;
+}
+
 export const STAMP_TEXT_FIELDS = ["title", "project", "version", "author", "approver"] as const;
 
 const text = (value: unknown, max: number) =>
@@ -49,6 +56,13 @@ export function parseStamp(value: unknown): StampFields {
   }
   if (typeof raw.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)) fields.date = raw.date;
   return fields;
+}
+
+// A frame's stamp from untrusted data (null: none).
+export function parseFrameStamp(value: unknown): FrameStamp | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const corner = (value as { corner?: unknown }).corner === "left" ? "left" : "right";
+  return { corner, ...parseStamp(value) };
 }
 
 // «13.10.2026».

@@ -2,13 +2,30 @@ import { describe, expect, it } from "vitest";
 import type { StyledLine, StyledShape } from "./connectors";
 import {
   ancestors,
+  DECOR_GAP,
   descendants,
   drawOrder,
   dropGroup,
+  formatFieldLabel,
+  formatLabel,
+  formatListSize,
+  formatPatch,
+  formatShort,
   frameAt,
+  frameOrientation,
   frameTree,
+  LEGEND_INSET,
+  mmToPx,
   newFrameName,
+  orientationPatch,
   outermost,
+  parseOrientation,
+  parsePrintMargins,
+  parseSheetFormat,
+  resizedFormat,
+  sheetCaption,
+  sheetDecorBoxes,
+  sheetSize,
   toFront,
   visibleAt,
 } from "./frames";
@@ -139,5 +156,165 @@ describe("newFrameName", () => {
   it("numbers new frames on from those there are", () => {
     expect(newFrameName(0)).toBe("Фрейм 1");
     expect(newFrameName(2)).toBe("Фрейм 3");
+  });
+});
+
+describe("sheet formats", () => {
+  it("sizes paper at 96 dpi, portrait first; slides are landscape by nature", () => {
+    expect(sheetSize("a3", "landscape")).toEqual({ width: 1587, height: 1123 });
+    expect(sheetSize("a3", "portrait")).toEqual({ width: 1123, height: 1587 });
+    expect(sheetSize("a4", "portrait")).toEqual({ width: 794, height: 1123 });
+    expect(sheetSize("a5", "portrait")).toEqual({ width: 559, height: 794 });
+    expect(sheetSize("a2", "portrait")).toEqual({ width: 1587, height: 2245 });
+    expect(sheetSize("a1", "portrait")).toEqual({ width: 2245, height: 3179 });
+    expect(sheetSize("letter", "portrait")).toEqual({ width: 816, height: 1056 });
+    expect(sheetSize("slide169", "landscape")).toEqual({ width: 1920, height: 1080 });
+    expect(sheetSize("slide43", "landscape")).toEqual({ width: 1024, height: 768 });
+    expect(sheetSize("slide169", "portrait")).toEqual({ width: 1080, height: 1920 });
+    expect(sheetSize("custom", "landscape")).toBeNull();
+  });
+
+  it("reads formats and orientations, anything else as «Свой размер»", () => {
+    expect(parseSheetFormat("a3")).toBe("a3");
+    expect(parseSheetFormat("A3")).toBe("custom");
+    expect(parseSheetFormat(undefined)).toBe("custom");
+    expect(parseOrientation("portrait")).toBe("portrait");
+    expect(parseOrientation("upright")).toBeNull();
+  });
+
+  it("stands a format as chosen (its natural way when none was kept), a custom one by its sides", () => {
+    expect(
+      frameOrientation({ width: 1587, height: 1123, format: "a3", orientation: "landscape" }),
+    ).toBe("landscape");
+    expect(frameOrientation({ width: 10, height: 10, format: "a4" })).toBe("portrait");
+    expect(frameOrientation({ width: 10, height: 10, format: "slide43" })).toBe("landscape");
+    expect(frameOrientation({ width: 640, height: 480 })).toBe("landscape");
+    expect(frameOrientation({ width: 480, height: 640, orientation: "landscape" })).toBe(
+      "portrait",
+    );
+  });
+
+  it("resizes from the top-left corner: only the size is written, in the frame's orientation", () => {
+    const frame = { x: 48, y: 96, width: 1600, height: 900 };
+    expect(formatPatch(frame, "a3")).toEqual({
+      format: "a3",
+      orientation: "landscape",
+      width: 1587,
+      height: 1123,
+    });
+    expect(formatPatch({ ...frame, width: 400, height: 900 }, "a4")).toEqual({
+      format: "a4",
+      orientation: "portrait",
+      width: 794,
+      height: 1123,
+    });
+    // «Свой размер» keeps the size.
+    expect(formatPatch({ ...frame, format: "a3", orientation: "landscape" }, "custom")).toEqual({
+      format: "custom",
+      orientation: "landscape",
+    });
+  });
+
+  it("turns the sheet: a format's size the other way round, a custom one's sides swapped", () => {
+    const a3 = {
+      width: 1587,
+      height: 1123,
+      format: "a3" as const,
+      orientation: "landscape" as const,
+    };
+    expect(orientationPatch(a3, "portrait")).toEqual({
+      orientation: "portrait",
+      width: 1123,
+      height: 1587,
+    });
+    expect(orientationPatch({ width: 640, height: 480 }, "portrait")).toEqual({
+      orientation: "portrait",
+      width: 480,
+      height: 640,
+    });
+    expect(orientationPatch({ width: 640, height: 480 }, "landscape")).toEqual({
+      orientation: "landscape",
+    });
+  });
+
+  it("becomes «Свой размер» when its edge is dragged, keeping its orientation", () => {
+    expect(resizedFormat({ format: "a3" })).toEqual({ format: "custom" });
+    expect(resizedFormat({ format: "custom" })).toEqual({});
+    expect(resizedFormat({})).toEqual({});
+  });
+
+  it("names formats for the canvas, the panel and the export", () => {
+    expect(formatLabel("a3", "landscape")).toBe("A3 · альбом");
+    expect(formatLabel("custom", "portrait")).toBe("Свой размер");
+    expect(formatFieldLabel("a3", "landscape")).toBe("A3 · 420 × 297");
+    expect(formatFieldLabel("a3", "portrait")).toBe("A3 · 297 × 420");
+    expect(formatFieldLabel("slide169", "landscape")).toBe("Слайд 16:9 · 1920 × 1080");
+    expect(formatFieldLabel("custom", "landscape")).toBe("Свой размер");
+    expect(formatListSize("letter")).toBe("216 × 279");
+    expect(formatListSize("slide43")).toBe("1024 × 768");
+    expect(formatShort("a1")).toBe("A1");
+    expect(formatShort("custom")).toBe("Свой");
+    expect(sheetCaption("a3", "landscape", 10)).toBe("A3 · альбом · поля 10 мм");
+    expect(sheetCaption("custom", "landscape", null)).toBe("Свой размер");
+  });
+
+  it("keeps print margins between 5 and 25 mm", () => {
+    expect(parsePrintMargins(10)).toBe(10);
+    expect(parsePrintMargins(2)).toBe(5);
+    expect(parsePrintMargins(40)).toBe(25);
+    expect(parsePrintMargins("10")).toBeNull();
+    expect(mmToPx(25.4)).toBeCloseTo(96);
+  });
+});
+
+describe("the stamp and the legend on the sheet", () => {
+  const a3 = { x: 0, y: 0, width: 1587, height: 1123 };
+  const stamp = { corner: "right" as const, line: false, width: 400, height: 176 };
+  const legend = { corner: "left" as const, width: 480, height: 112 };
+
+  it("pins them to their bottom corners: the stamp in it, the legend a little in", () => {
+    expect(sheetDecorBoxes(a3, 0, stamp, legend)).toEqual({
+      stamp: { x: 1187, y: 947, width: 400, height: 176 },
+      legend: { x: LEGEND_INSET, y: 1123 - LEGEND_INSET - 112, width: 480, height: 112 },
+    });
+    const left = sheetDecorBoxes(a3, 0, { ...stamp, corner: "left" }, null);
+    expect(left.stamp).toEqual({ x: 0, y: 947, width: 400, height: 176 });
+    expect(left.legend).toBeNull();
+  });
+
+  it("keeps them inside the print margins", () => {
+    const inset = mmToPx(10);
+    const boxes = sheetDecorBoxes(a3, inset, stamp, legend);
+    expect(boxes.stamp?.x).toBeCloseTo(1587 - inset - 400);
+    expect(boxes.stamp?.y).toBeCloseTo(1123 - inset - 176);
+    expect(boxes.legend?.x).toBeCloseTo(inset);
+    expect(boxes.legend?.y).toBeCloseTo(1123 - inset - 112);
+  });
+
+  it("puts the legend above a stamp in its way, and a one-line stamp across the bottom", () => {
+    const same = sheetDecorBoxes(a3, 0, stamp, { ...legend, corner: "right" });
+    expect(same.legend).toEqual({
+      x: 1587 - LEGEND_INSET - 480,
+      y: 947 - DECOR_GAP - 112,
+      width: 480,
+      height: 112,
+    });
+    const line = sheetDecorBoxes(a3, 0, { ...stamp, line: true, height: 30 }, legend);
+    expect(line.stamp).toEqual({ x: 0, y: 1093, width: 1587, height: 30 });
+    expect(line.legend?.y).toBe(1093 - DECOR_GAP - 112);
+  });
+
+  it("follows the sheet when its format changes: still in its corners", () => {
+    const turned = { x: 0, y: 0, ...sheetSize("a3", "portrait") } as typeof a3;
+    const boxes = sheetDecorBoxes(turned, 0, stamp, legend);
+    expect(boxes.stamp).toEqual({ x: 1123 - 400, y: 1587 - 176, width: 400, height: 176 });
+    expect(boxes.legend?.y).toBe(1587 - LEGEND_INSET - 112);
+    const a4 = { x: 0, y: 0, ...sheetSize("a4", "landscape") } as typeof a3;
+    expect(sheetDecorBoxes(a4, 0, stamp, null).stamp).toEqual({
+      x: 1123 - 400,
+      y: 794 - 176,
+      width: 400,
+      height: 176,
+    });
   });
 });

@@ -26,7 +26,6 @@ import {
   IconLine,
   IconLineHeight,
   IconLink,
-  IconListDetails,
   IconListNumbers,
   IconMessage2,
   IconNote,
@@ -38,7 +37,6 @@ import {
   IconStackBackward,
   IconStackForward,
   IconStackFront,
-  IconTable,
   IconTableColumn,
   IconTrash,
   IconTriangle,
@@ -56,7 +54,6 @@ import {
 } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   ContextMenu,
@@ -80,7 +77,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { plural } from "@/lib/plural";
 import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
 import {
@@ -100,16 +96,15 @@ import {
   calloutPrinted,
 } from "./callout";
 import { DEFAULT_SHOWN, type TableSettings, visibleColumns } from "./er";
+import { SheetDecorSection, type SheetPanel, SheetSizeSection } from "./FramePanel";
 import type { CanvasNode, Side } from "./geometry";
 import type { LanesSettings } from "./lanes";
-import type { LegendRow, LegendSettings } from "./legend";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { type MindmapPanelProps, MindmapSections } from "./MindmapPanel";
 import { type SequencePanelProps, SequenceSections } from "./SequencePanel";
 import { ShapeFormField } from "./ShapeFormField";
 import { ShapeGlyph } from "./ShapeGlyph";
 import type { ShapeId } from "./shapes";
-import { STAMP_STATUS_INFO, STAMP_STATUSES, type StampFields, type StampValues } from "./stamp";
 import { fitNumber, typedNumber } from "./stepper";
 import { STICKER_COLORS, STICKER_TONES, type StickerNote, type StickerSize } from "./sticker";
 import {
@@ -255,8 +250,6 @@ const TITLES: Record<StyleTarget, string> = {
   frame: "Фрейм",
   line: "Линия",
   sticker: "Стикер",
-  legend: "Легенда",
-  stamp: "Штамп",
   steps: "Описание шагов",
   callout: "Выноска",
   zone: "Зона безопасности",
@@ -275,8 +268,6 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   line: IconLine,
   shape: IconCategory,
   sticker: IconNote,
-  legend: IconListDetails,
-  stamp: IconTable,
   steps: IconListNumbers,
   callout: IconMessage2,
   zone: IconShield,
@@ -336,14 +327,6 @@ export interface StickerPanel {
   onShowTarget(id: string): void;
 }
 
-// A legend's settings (legend.ts): every row its frame offers (to hide),
-// gathering on/off, wide or narrow.
-export interface LegendPanel {
-  settings: LegendSettings;
-  rows: readonly LegendRow[];
-  onChange(patch: { narrow?: boolean; hidden?: string[]; auto?: boolean }): void;
-}
-
 // A block's port picked on the canvas (block-ports.ts).
 export interface PortPanel {
   port: BlockPort & { lines: string[] };
@@ -359,13 +342,6 @@ export interface MetaPanel {
   onChange(patch: { replicas?: Replicas | null; badges?: BlockBadges | null }): void;
   // A callout about this block.
   onAddCallout?(): void;
-}
-
-// A stamp's fields (stamp.ts) and what it shows (defaults, the sheet).
-export interface StampPanel {
-  fields: StampFields;
-  values: StampValues;
-  onChange(patch: Partial<Record<keyof StampFields, string | boolean | undefined>>): void;
 }
 
 // A line's or block's step number (steps.ts) and the next free one.
@@ -487,14 +463,10 @@ export interface StylePanelProps {
   stepField?: StepPanel;
   // A step list is selected: its words instead of the style sections.
   stepsList?: StepsPanel;
-  // A stamp is selected: its fields instead of the style sections.
-  stamp?: StampPanel;
   // Blocks: their replicas and badges.
   meta?: MetaPanel;
   // A port is picked: its section instead of the block's.
   port?: PortPanel;
-  // A legend is selected: its own sections instead of the style ones.
-  legend?: LegendPanel;
   // A sticker is selected: its own sections instead of the style ones.
   sticker?: StickerPanel;
   // Above the panel's content (the «Свойства | Агент» switch).
@@ -528,16 +500,14 @@ export interface StylePanelProps {
     // `locked`: it is the cover by default (the first frame), so it cannot be
     // switched off — choosing another frame moves the cover.
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
-    // A frame without a legend: put one on it.
-    onAddLegend?(): void;
+    // A single frame as a sheet: «Размер» and «Оформление листа».
+    sheet?: SheetPanel;
     // The frame's tables laid out by their relations (two or more).
     onLayoutTables?(): void;
     // Swimlanes across the frame.
     onAddLanes?(): void;
     // A security zone in the frame.
     onAddZone?(): void;
-    // A frame without a stamp: put one in its corner.
-    onAddStamp?(): void;
     // A frame with steps and no list of them: put one under its content.
     onAddSteps?(): void;
   };
@@ -591,10 +561,8 @@ export function StylePanel({
   header,
   className,
   sticker,
-  legend,
   port,
   meta,
-  stamp,
   stepField,
   stepsList,
   callout,
@@ -780,9 +748,7 @@ export function StylePanel({
         </div>
 
         {sticker && <StickerSections sticker={sticker} disabled={disabled} />}
-        {legend && <LegendSections legend={legend} disabled={disabled} />}
         {port && <PortSection port={port} disabled={disabled} />}
-        {stamp && <StampSection stamp={stamp} disabled={disabled} />}
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
         {callout && <CalloutSection callout={callout} disabled={disabled} />}
         {zone && <ZoneSection zone={zone} disabled={disabled} />}
@@ -791,9 +757,7 @@ export function StylePanel({
         {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
         {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
         {!sticker &&
-          !legend &&
           !port &&
-          !stamp &&
           !stepsList &&
           !callout &&
           !zone &&
@@ -881,6 +845,9 @@ export function StylePanel({
 
               {!group && (
                 <>
+                  {frame?.sheet && !many && (
+                    <SheetSizeSection sheet={frame.sheet} disabled={disabled} />
+                  )}
                   {frame && !many && (
                     <Section title="Фрейм">
                       <SwitchRow
@@ -921,17 +888,6 @@ export function StylePanel({
                           Добавить описание шагов
                         </Button>
                       )}
-                      {frame.onAddStamp && (
-                        <Button
-                          variant="outline"
-                          className="mt-1 w-full"
-                          disabled={disabled}
-                          onClick={frame.onAddStamp}
-                        >
-                          <Icon icon={IconTable} data-icon="inline-start" />
-                          Добавить штамп
-                        </Button>
-                      )}
                       {frame.onLayoutTables && (
                         <Button
                           variant="outline"
@@ -965,21 +921,13 @@ export function StylePanel({
                           Добавить зону безопасности
                         </Button>
                       )}
-                      {frame.onAddLegend && (
-                        <Button
-                          variant="outline"
-                          className="mt-1 w-full"
-                          disabled={disabled}
-                          onClick={frame.onAddLegend}
-                        >
-                          <Icon icon={IconListDetails} data-icon="inline-start" />
-                          Добавить легенду
-                        </Button>
-                      )}
                     </Section>
                   )}
+                  {frame?.sheet?.decor && !many && (
+                    <SheetDecorSection sheet={frame.sheet} disabled={disabled} />
+                  )}
 
-                  {!many && (
+                  {!many && !isFrame && (
                     <Section title="Стиль" aside={current?.name}>
                       <PresetGrid
                         label="Встроенные стили"
@@ -2611,109 +2559,6 @@ function StepText({
   );
 }
 
-function StampSection({ stamp, disabled }: { stamp: StampPanel; disabled: boolean }) {
-  const { fields, values, onChange } = stamp;
-  const id = useId();
-  return (
-    <Section
-      title="Штамп"
-      aside={values.sheet ? `лист ${values.sheet.n} из ${values.sheet.of}` : undefined}
-    >
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">Вид</span>
-        <Segmented
-          label="Вид штампа"
-          className="min-w-0 flex-1"
-          value={[fields.line ? "line" : "full"]}
-          disabled={disabled}
-          onChange={([next]) => next && onChange({ line: next === "line" })}
-          items={[
-            {
-              value: "full",
-              label: "Полный — в правом нижнем углу",
-              content: <span className="text-xs">Полный</span>,
-            },
-            {
-              value: "line",
-              label: "Строка — для узких фреймов и слайдов",
-              content: <span className="text-xs">Строка</span>,
-            },
-          ]}
-        />
-      </div>
-      <CommitInput
-        label="Схема"
-        value={fields.title ?? ""}
-        placeholder={values.title || "Название фрейма"}
-        disabled={disabled}
-        onCommit={(title) => onChange({ title })}
-      />
-      <CommitInput
-        label="Проект"
-        value={fields.project ?? ""}
-        placeholder={values.project || "Проект"}
-        disabled={disabled}
-        onCommit={(project) => onChange({ project })}
-      />
-      <CommitInput
-        label="Версия"
-        value={fields.version ?? ""}
-        placeholder="1.0"
-        disabled={disabled}
-        onCommit={(version) => onChange({ version })}
-      />
-      <div className="flex items-center gap-2">
-        <span className="w-18 shrink-0 text-muted-foreground text-xs">Статус</span>
-        <ChoiceSelect
-          label="Статус"
-          className="min-w-0 flex-1"
-          items={[
-            { value: "none", label: "Нет" },
-            ...STAMP_STATUSES.map((status) => ({
-              value: status,
-              label: STAMP_STATUS_INFO[status].name,
-            })),
-          ]}
-          value={fields.status ?? "none"}
-          disabled={disabled}
-          onChange={(status) => onChange({ status: status === "none" ? undefined : status })}
-        />
-      </div>
-      <div className="flex items-center gap-2">
-        <label htmlFor={id} className="w-18 shrink-0 text-muted-foreground text-xs">
-          Дата
-        </label>
-        <Input
-          id={id}
-          type="date"
-          value={fields.date ?? ""}
-          disabled={disabled}
-          className="min-w-0 flex-1 text-[12.5px]"
-          onChange={(event) => onChange({ date: event.target.value || undefined })}
-        />
-      </div>
-      <CommitInput
-        label="Автор"
-        value={fields.author ?? ""}
-        placeholder="М. Комлев"
-        disabled={disabled}
-        onCommit={(author) => onChange({ author })}
-      />
-      <CommitInput
-        label="Согласовал"
-        value={fields.approver ?? ""}
-        placeholder="И. Козлова"
-        disabled={disabled}
-        onCommit={(approver) => onChange({ approver })}
-      />
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Пустые «Схема» и «Проект» берутся из имени фрейма и проекта; номер листа считается по
-        фреймам всех страниц.
-      </span>
-    </Section>
-  );
-}
-
 function MetaSection({
   meta,
   step,
@@ -2845,7 +2690,7 @@ const SIDE_ITEMS: { value: Side; label: string; content: string }[] = [
 ];
 
 // A text field that writes when left or on Enter (Esc puts it back).
-function CommitInput({
+export function CommitInput({
   label,
   value,
   prefix,
@@ -2948,92 +2793,6 @@ function PortSection({ port: panel, disabled }: { port: PortPanel; disabled: boo
       </Button>
       <span className="text-[11.5px] text-muted-foreground leading-snug">
         Свободный порт — белый кружок. Связь липнет к порту, протокол становится её подписью.
-      </span>
-    </Section>
-  );
-}
-
-function LegendSections({ legend, disabled }: { legend: LegendPanel; disabled: boolean }) {
-  const { settings, onChange } = legend;
-  const auto = !settings.rows;
-  const rows = settings.rows ?? legend.rows;
-  const hidden = new Set(settings.hidden ?? []);
-  const shown = rows.filter((row) => !hidden.has(row.key)).length;
-  const base = useId();
-  return (
-    <Section title="Легенда" aside={`${shown} ${plural(shown, ["строка", "строки", "строк"])}`}>
-      <SwitchRow
-        label="Собирать автоматически"
-        hint="из линий и элементов на фрейме"
-        checked={auto}
-        disabled={disabled}
-        onChange={(on) => onChange({ auto: on })}
-      />
-      <div className="-mx-1 flex flex-col">
-        {rows.map((row, index) => (
-          <label
-            key={row.key}
-            htmlFor={`${base}-${index}`}
-            className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-1 text-[13px] hover:bg-accent/60"
-          >
-            <Checkbox
-              id={`${base}-${index}`}
-              checked={!hidden.has(row.key)}
-              disabled={disabled}
-              onCheckedChange={(on) =>
-                onChange({
-                  hidden: on ? [...hidden].filter((key) => key !== row.key) : [...hidden, row.key],
-                })
-              }
-            />
-            {row.swatch.kind === "port" ? (
-              <span className="flex w-4.5 shrink-0 justify-center">
-                <span className="size-2.5 rounded-full bg-[#57504b]" />
-              </span>
-            ) : row.swatch.kind === "line" ? (
-              <span className="text-[#57504b]">
-                <LineKindSample kind={row.swatch.line} width={24} />
-              </span>
-            ) : (
-              <span
-                className="h-3 w-4.5 shrink-0 rounded-[2px] border"
-                style={{ background: row.swatch.fill, borderColor: row.swatch.stroke }}
-              />
-            )}
-            <span className="min-w-0 flex-1 truncate">{row.label}</span>
-            <span className="text-muted-foreground text-xs tabular-nums">{row.count}</span>
-          </label>
-        ))}
-        {rows.length === 0 && (
-          <span className="px-1 py-1 text-[12px] text-muted-foreground">
-            На фрейме пока нечего показать
-          </span>
-        )}
-      </div>
-      <div className="flex items-center gap-2">
-        <span className="w-14 shrink-0 text-muted-foreground text-xs">Вид</span>
-        <Segmented
-          label="Вид легенды"
-          className="min-w-0 flex-1"
-          value={[settings.narrow ? "narrow" : "wide"]}
-          disabled={disabled}
-          onChange={([next]) => next && onChange({ narrow: next === "narrow" })}
-          items={[
-            {
-              value: "wide",
-              label: "Полная — внизу листа",
-              content: <span className="text-xs">Полная</span>,
-            },
-            {
-              value: "narrow",
-              label: "Компактная — сбоку листа",
-              content: <span className="text-xs">Компактная</span>,
-            },
-          ]}
-        />
-      </div>
-      <span className="text-[11.5px] text-muted-foreground leading-snug">
-        Добавили на фрейм новый стиль линии — строка появится в легенде сама.
       </span>
     </Section>
   );

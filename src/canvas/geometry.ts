@@ -5,6 +5,7 @@ import type { BlockPort } from "./block-ports";
 import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
 import type { TableSettings } from "./er";
+import type { Orientation, SheetFormat } from "./frames";
 import type { IconLook } from "./icon-look";
 import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
 import type { LegendSettings } from "./legend";
@@ -12,7 +13,7 @@ import type { MindmapSettings } from "./mindmap";
 import type { SequenceSettings } from "./sequence";
 import type { ShapeKind } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
-import type { StampFields } from "./stamp";
+import type { FrameStamp } from "./stamp";
 import type { StepsSettings } from "./steps";
 import type { StickerNote } from "./sticker";
 import type { ZoneSettings } from "./zone";
@@ -42,8 +43,6 @@ export type ShapeType =
   | "shape"
   | "frame"
   | "sticker"
-  | "legend"
-  | "stamp"
   | "steps"
   | "callout"
   | "zone"
@@ -73,14 +72,21 @@ export interface ShapeNode extends Box {
   parent?: string | null;
   // Frames: whether content is cut off at the frame's edge (default true).
   clip?: boolean;
+  // Frames: the sheet's format (absent: «Свой размер») and orientation, its
+  // print margins (mm, absent: none) and whether its bounds are shown while
+  // editing (frames.ts).
+  format?: SheetFormat;
+  orientation?: Orientation;
+  printMargins?: number;
+  sheetBounds?: true;
+  // Frames: the sheet's stamp and legend, drawn in its corners (stamp.ts,
+  // legend.ts).
+  stamp?: FrameStamp;
+  legend?: LegendSettings;
   // Library shapes (type "shape"): which outline (shapes.ts).
   kind?: ShapeKind;
   // Stickers (type "sticker"): colour, size, author… (sticker.ts).
   note?: StickerNote;
-  // Legends (type "legend"): wide or narrow, hidden rows… (legend.ts).
-  legend?: LegendSettings;
-  // Stamps (type "stamp"): title, version, status… (stamp.ts).
-  stamp?: StampFields;
   // Step lists (type "steps"): each step's words (steps.ts).
   steps?: StepsSettings;
   // Callouts (type "callout"): kind, block, footnote… (callout.ts).
@@ -295,8 +301,6 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "shape":
     case "frame":
     case "sticker":
-    case "legend":
-    case "stamp":
     case "steps":
     case "callout":
     case "table":

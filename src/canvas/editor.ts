@@ -132,9 +132,19 @@ import {
   descendants,
   dropGroup,
   type FrameTree,
+  formatPatch,
   frameAt,
+  frameOrientation,
+  mmToPx,
   newFrameName,
+  type Orientation,
+  orientationPatch,
   outermost,
+  PRINT_MARGINS,
+  resizedFormat,
+  type SheetCorner,
+  type SheetFormat,
+  sheetCaption,
   toFront,
   visibleAt,
 } from "./frames";
@@ -209,7 +219,13 @@ import {
   resizeLane,
 } from "./lanes";
 import { layerName } from "./layers";
-import { gatherLegend, type LegendRow, type LegendSettings, legendRows } from "./legend";
+import {
+  gatherLegend,
+  type LegendRow,
+  type LegendSettings,
+  legendRows,
+  repeatedLegend,
+} from "./legend";
 import {
   addChild,
   addSibling,
@@ -251,6 +267,7 @@ import {
   labelLayout,
   NodeView,
   richLabelLayout,
+  type SheetDraw,
   unhintCanvasText,
 } from "./render";
 import { mindMarksWidth } from "./render-mindmap";
@@ -299,7 +316,8 @@ import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
 import {
-  parseStamp,
+  type FrameStamp,
+  parseFrameStamp,
   projectSheets,
   type SheetRef,
   type StampFields,
@@ -400,12 +418,9 @@ export interface Selection {
   hasGroups: boolean;
   // The topmost selected sticker's note, and the element it is attached to.
   note: StickerNote | null;
-  // The topmost selected legend: its settings and every row its frame offers.
-  legend: { settings: LegendSettings; rows: LegendRow[] } | null;
-  // The topmost selected frame has no legend yet.
-  canAddLegend: boolean;
-  // The topmost selected frame has no stamp yet.
-  canAddStamp: boolean;
+  // The topmost selected frame as a sheet: its format, margins, stamp and
+  // legend (frames.ts).
+  sheet: SheetState | null;
   // The topmost selected frame has steps and no list of them yet.
   canAddSteps: boolean;
   // The topmost selected line's or block's step, and the next free one.
@@ -477,8 +492,6 @@ export interface Selection {
   } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
-  // The topmost selected stamp: its fields and what it shows.
-  stamp: { fields: StampFields; values: StampValues } | null;
   // A port of the selected block, picked on the canvas, and its lines.
   port: (BlockPort & { lines: string[] }) | null;
   // The topmost selected block's replicas and badges.
@@ -490,6 +503,27 @@ export interface Selection {
   isRef: boolean;
   // The selection has blocks that can be duplicated as references.
   canRefer: boolean;
+}
+
+// A frame as a sheet, for the panel (frames.ts, stamp.ts, legend.ts).
+export interface SheetState {
+  format: SheetFormat;
+  orientation: Orientation;
+  width: number;
+  height: number;
+  // «Показывать границы листа».
+  bounds: boolean;
+  // Print margins (mm); null: off.
+  margins: number | null;
+  // A top-level frame: the sheet's stamp and legend can be switched on.
+  decor: boolean;
+  // Its stamp: the fields and what it shows (defaults, the sheet's number).
+  stamp: { fields: FrameStamp; values: StampValues } | null;
+  // Its legend: the settings and every row the frame offers.
+  legend: { settings: LegendSettings; rows: LegendRow[] } | null;
+  // Without a legend of its own: the sheet whose legend shows here too
+  // («На каждом листе»), by name.
+  repeated: string | null;
 }
 
 export interface EditorState {
@@ -565,6 +599,10 @@ export interface EditorOptions {
   onCamera?(camera: Camera): void;
 }
 
+// A sheet's caption above its top-right corner: this far from its name, and
+// shown only when the name keeps this much room (screen px).
+const SHEET_CAPTION_GAP = 12;
+const SHEET_CAPTION_NAME = 48;
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
 const BEND_RADIUS = 4.5; // screen px
@@ -2176,7 +2214,9 @@ export class CanvasEditor {
         (node.type !== "callout" || calloutPrinted(node.callout ?? parseCallout(null))),
     );
     const sheet = this.soleFrame(picked)?.id;
-    if (nodes.length === 0 || (sheet && nodes.length === 1)) {
+    // A lone frame shows nothing of its own, but its stamp and legend.
+    const decor = (node: StyledNode | undefined) => !!node && !!this.sheetDraw(node, false);
+    if (nodes.length === 0 || (sheet && nodes.length === 1 && !decor(nodes[0]))) {
       return null;
     }
     // Every icon loaded first, so none is missing from the picture.
@@ -2196,6 +2236,8 @@ export class CanvasEditor {
           node.type === "line"
             ? this.surfaceOf(node, false, resolveColor("paper", false), sheet)
             : undefined,
+        // The stamp and the legend print; the margins' band does not.
+        sheet: this.sheetDraw(node, false),
       });
       if (node.id === sheet) {
         view.root.visible = false;
@@ -2231,11 +2273,15 @@ export class CanvasEditor {
     // Tight round what is drawn (Pixi's own bounds would count the hidden,
     // empty labels sitting at the origin).
     const drawn = unionBounds(
-      nodes.flatMap((node) =>
-        node.id === sheet || clippedAway(node.id)
-          ? []
-          : (views.get(node.id)?.contentBounds() ?? []),
-      ),
+      nodes.flatMap((node) => {
+        if (clippedAway(node.id)) return [];
+        const view = views.get(node.id);
+        // A frame's stamp and legend count, the lone frame's too.
+        const decor = view?.overlayBounds() ?? null;
+        if (node.id === sheet) return decor ? [decor] : [];
+        const own = view?.contentBounds() ?? null;
+        return [own, decor].filter((box): box is Box => box !== null);
+      }),
     );
     const bounds = drawn && cut ? intersectBox(drawn, nodeBounds(cut)) : drawn;
     if (!bounds) {
@@ -2305,27 +2351,20 @@ export class CanvasEditor {
     this.emit();
   }
 
-  private gatherLegend(node: StyledNode): LegendRow[] {
-    return gatherLegend(node, this.nodes, this.tree, this.presets);
+  // Every row a frame's legend offers.
+  private gatherLegend(frameId: string): LegendRow[] {
+    return gatherLegend(frameId, this.nodes, this.tree, this.presets);
   }
 
-  // A legend's (or a stamp's) box follows what it shows (written once
-  // drawn, by editors); its bottom edge stays put, so one at the foot of a
-  // sheet grows upwards — and a full stamp keeps its right edge too.
-  private fitLegend(node: StyledNode & ShapeNode, view: NodeView): void {
+  // A step list's box follows what it shows (written once drawn, by
+  // editors), growing downwards from where it was put.
+  private fitStepList(node: StyledNode & ShapeNode, view: NodeView): void {
     const size = view.legendSize;
     if (!size || this.locked) return;
     if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
-    const keepRight = node.type === "stamp" && !node.stamp?.line;
-    // A step list grows downwards from where it was put.
-    const keepTop = node.type === "steps";
     queueMicrotask(() => {
       if (this.nodes.some((other) => other.id === node.id)) {
-        updateNode(this.doc, node.id, {
-          ...size,
-          ...(!keepTop && { y: node.y + node.height - size.height }),
-          ...(keepRight && { x: node.x + node.width - size.width }),
-        });
+        updateNode(this.doc, node.id, size);
       }
     });
   }
@@ -3033,7 +3072,8 @@ export class CanvasEditor {
   private growFrame(node: StyledNode & ShapeNode, layout: { width: number; height: number }): void {
     const parent = this.tree.parent.get(node.id) ?? node.parent;
     const frame = this.nodes.find((other) => other.id === parent);
-    if (frame?.type !== "frame") return;
+    // A sheet of a format keeps its size: what is past its edge is cut.
+    if (frame?.type !== "frame" || frame.format) return;
     const right = snap(node.x + layout.width + 32);
     const bottom = snap(node.y + layout.height + 32);
     if (right > frame.x + frame.width || bottom > frame.y + frame.height) {
@@ -4410,118 +4450,226 @@ export class CanvasEditor {
     return projectSheets(this.projectPages, this.pageId, live);
   }
 
-  // The frame a stamp is on, and the top-level frame (the sheet) holding it.
-  private stampSheet(node: StyledNode): { frame: StyledNode | null; sheet: StyledNode | null } {
-    const chain = ancestors(this.tree, node.id);
-    const find = (id: string | undefined) => this.nodes.find((other) => other.id === id) ?? null;
-    return { frame: find(chain[0]), sheet: find(chain.at(-1)) };
+  // The top-level frame (the sheet) a frame is, or is in.
+  private sheetFrame(id: string): (StyledNode & ShapeNode) | null {
+    const top = ancestors(this.tree, id).at(-1) ?? id;
+    const frame = this.nodes.find((node) => node.id === top);
+    return frame?.type === "frame" ? frame : null;
   }
 
-  private stampValuesOf(node: StyledNode): StampValues {
-    const { frame, sheet } = this.stampSheet(node);
+  // What a frame's stamp shows: its fields, the frame's and the project's
+  // names where it has none, the sheet's number.
+  private stampValuesOf(frame: StyledNode & ShapeNode): StampValues {
+    const sheet = this.sheetFrame(frame.id);
     const sheets = this.sheets();
     const at = sheet ? sheets.find((ref) => ref.frameId === sheet.id) : undefined;
-    return stampValues(node.type === "stamp" ? (node.stamp ?? {}) : {}, {
-      title: frame?.text.trim().split("\n")[0] ?? "",
+    return stampValues(frame.stamp ?? {}, {
+      title: frame.text.trim().split("\n")[0] ?? "",
       project: this.projectName,
       sheet: at ? { n: at.n, of: sheets.length } : null,
     });
   }
 
-  // «Добавить штамп»: a full one in the frame's bottom-right corner (dated
-  // today, written by me, a draft).
-  addStamp(frameId: string): void {
-    const frame = this.nodes.find((node) => node.id === frameId);
-    if (frame?.type !== "frame" || this.locked) return;
-    const height = 176;
-    const id = crypto.randomUUID();
+  // The page's top-level frames, in z-order.
+  private sheetFrames(): (StyledNode & ShapeNode)[] {
+    return this.nodes.filter(
+      (node): node is StyledNode & ShapeNode =>
+        node.type === "frame" && !this.tree.parent.has(node.id),
+    );
+  }
+
+  // The legend a frame shows: its own, or — a sheet without one — the one
+  // shown on every sheet («На каждом листе»), with the frame's own rows.
+  private legendOf(frame: StyledNode & ShapeNode): {
+    settings: LegendSettings;
+    from: string | null;
+  } | null {
+    if (frame.legend) return { settings: frame.legend, from: null };
+    if (this.tree.parent.has(frame.id)) return null;
+    const repeated = repeatedLegend(this.sheetFrames());
+    return repeated && repeated.from !== frame.id
+      ? { settings: repeated.settings, from: repeated.from }
+      : null;
+  }
+
+  // How a frame is drawn as a sheet: its print margins (their band tinted
+  // while its bounds are shown, on the canvas only), its stamp and legend.
+  // Undefined when there is nothing of it to draw.
+  private sheetDraw(node: StyledNode, onCanvas: boolean): SheetDraw | undefined {
+    if (node.type !== "frame") return undefined;
+    const legend = this.legendOf(node);
+    if (!node.stamp && !legend && !(onCanvas && node.sheetBounds && node.printMargins)) {
+      return undefined;
+    }
+    return {
+      inset: node.printMargins ? mmToPx(node.printMargins) : 0,
+      tint: onCanvas && !!node.sheetBounds,
+      stamp: node.stamp
+        ? { ...this.stampValuesOf(node), line: !!node.stamp.line, corner: node.stamp.corner }
+        : null,
+      legend: legend
+        ? {
+            rows: legendRows(legend.settings, this.gatherLegend(node.id)),
+            brief: legend.settings.view === "brief",
+            corner: legend.settings.corner,
+          }
+        : null,
+    };
+  }
+
+  // The panel's view of the topmost selected frame as a sheet.
+  private sheetState(frame: StyledNode & ShapeNode): SheetState {
+    const legend = this.legendOf(frame);
+    const from = legend?.from ? this.nodes.find((node) => node.id === legend.from) : undefined;
+    return {
+      format: frame.format ?? "custom",
+      orientation: frameOrientation(frame),
+      width: frame.width,
+      height: frame.height,
+      bounds: !!frame.sheetBounds,
+      margins: frame.printMargins ?? null,
+      decor: !this.tree.parent.has(frame.id),
+      stamp: frame.stamp ? { fields: frame.stamp, values: this.stampValuesOf(frame) } : null,
+      legend: frame.legend ? { settings: frame.legend, rows: this.gatherLegend(frame.id) } : null,
+      repeated: from ? layerName(from) : null,
+    };
+  }
+
+  // The selected frames (sheets).
+  private selectedFrames(): (StyledNode & ShapeNode)[] {
+    return this.selectedNodes().filter(
+      (node): node is StyledNode & ShapeNode => node.type === "frame",
+    );
+  }
+
+  // Writes a patch into each selected frame (one undo step; repeated
+  // changes of the same setting merge).
+  private writeFrames(
+    key: string,
+    patch: (frame: StyledNode & ShapeNode) => Record<string, unknown> | null,
+  ): void {
+    const frames = this.selectedFrames();
+    if (frames.length === 0 || this.locked) return;
+    this.history?.step(key);
+    this.doc.transact(() => {
+      for (const frame of frames) {
+        const fields = patch(frame);
+        if (fields) writeNodeFields(this.doc, frame.id, fields);
+      }
+    });
+  }
+
+  // «Формат»: the format's size from the frame's top-left corner, in the
+  // frame's orientation; «Свой размер» keeps the size.
+  setFrameFormat(format: SheetFormat): void {
+    this.writeFrames("frame:format", (frame) => formatPatch(frame, format));
+  }
+
+  // «Ориентация»: the sheet turned (its sides swapped).
+  setFrameOrientation(orientation: Orientation): void {
+    this.writeFrames("frame:orientation", (frame) => orientationPatch(frame, orientation));
+  }
+
+  // «Размер» typed: the frame no longer follows its format.
+  setFrameSize(size: { width?: number; height?: number }): void {
+    const sized = (value: number) => Math.max(GRID, Math.min(100_000, Math.round(value)));
+    this.writeFrames("frame:size", (frame) => {
+      const width = size.width === undefined ? frame.width : sized(size.width);
+      const height = size.height === undefined ? frame.height : sized(size.height);
+      if (width === frame.width && height === frame.height) return null;
+      return { width, height, ...resizedFormat(frame) };
+    });
+  }
+
+  // «Показывать границы листа».
+  setSheetBounds(on: boolean): void {
+    this.writeFrames("frame:bounds", () => ({ sheetBounds: on ? true : null }));
+  }
+
+  // «Поля печати»: on (10 mm unless a size is given), a size, or off (null).
+  setPrintMargins(mm: number | null): void {
+    const margins =
+      mm === null
+        ? null
+        : Math.min(
+            PRINT_MARGINS.max,
+            Math.max(PRINT_MARGINS.min, Math.round(mm / PRINT_MARGINS.step) * PRINT_MARGINS.step),
+          );
+    this.writeFrames("frame:margins", () => ({ printMargins: margins }));
+  }
+
+  // «Штамп» on: a full one in the bottom-right corner, dated today, written
+  // by me, a draft; off: gone.
+  setFrameStamp(on: boolean): void {
     const today = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
-    this.history?.step();
-    addNode(
-      this.doc,
-      {
-        type: "stamp",
-        x: frame.x + frame.width - 400,
-        y: frame.y + frame.height - height,
-        width: 400,
-        height,
-        parent: frame.id,
-        stamp: {
-          status: "draft",
-          date: `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`,
-          ...(this.me?.name && { author: this.me.name }),
-        },
-      },
-      id,
-    );
-    this.selectedIds = [id];
-    this.render();
-    this.emit();
+    this.writeFrames("frame:stamp", (frame) => {
+      if (!on) return frame.stamp ? { stamp: null } : null;
+      if (frame.stamp) return null;
+      const stamp: FrameStamp = {
+        corner: "right",
+        status: "draft",
+        date: `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`,
+        ...(this.me?.name && { author: this.me.name }),
+      };
+      return { stamp };
+    });
   }
 
-  // The selected stamp's fields changed (an empty one goes back to its
-  // default); «Строка» stretches it along the frame's bottom.
-  setStamp(patch: Partial<Record<keyof StampFields, string | boolean | undefined>>): void {
-    const node = this.selectedNodes().find((candidate) => candidate.type === "stamp");
-    if (node?.type !== "stamp" || this.locked) return;
-    const fields = { ...(node.stamp ?? {}), ...patch } as Record<string, unknown>;
-    for (const [key, value] of Object.entries(fields)) {
-      if (value === undefined || value === "" || value === false) delete fields[key];
-    }
-    const { frame } = this.stampSheet(node);
-    const box =
-      patch.line !== undefined && frame?.type === "frame"
-        ? patch.line
-          ? { x: frame.x, width: frame.width }
-          : { x: frame.x + frame.width - 400, width: 400 }
-        : {};
-    this.history?.step(`stamp:${Object.keys(patch).join(",")}`);
-    updateNode(this.doc, node.id, { stamp: parseStamp(fields), ...box });
+  // The selected frame's stamp changed: its corner, «Строка», its fields (an
+  // empty one goes back to its default).
+  setStamp(
+    patch: Partial<Record<keyof StampFields, string | boolean | undefined>> & {
+      corner?: SheetCorner;
+    },
+  ): void {
+    this.writeFrames(`stamp:${Object.keys(patch).join(",")}`, (frame) => {
+      if (!frame.stamp) return null;
+      const fields = { ...frame.stamp, ...patch } as Record<string, unknown>;
+      for (const [key, value] of Object.entries(fields)) {
+        if (value === undefined || value === "" || value === false) delete fields[key];
+      }
+      return { stamp: parseFrameStamp(fields) };
+    });
   }
 
-  // «Добавить легенду» for a schema frame: wide, at its bottom left.
-  addLegend(frameId: string): void {
-    const frame = this.nodes.find((node) => node.id === frameId);
-    if (frame?.type !== "frame" || this.locked) return;
-    const height = 112;
-    const id = crypto.randomUUID();
-    this.history?.step();
-    addNode(
-      this.doc,
-      {
-        type: "legend",
-        ...snapPoint({ x: frame.x + 32, y: frame.y + frame.height - height - 32 }),
-        width: 480,
-        height,
-        parent: frame.id,
-        legend: {},
-      },
-      id,
-    );
-    this.selectedIds = [id];
-    this.render();
-    this.emit();
+  // «Легенда» on (in the bottom-left corner, gathering by itself) or off.
+  setFrameLegend(on: boolean): void {
+    this.writeFrames("frame:legend", (frame) => {
+      if (!on) return frame.legend ? { legend: null } : null;
+      return frame.legend ? null : { legend: { corner: "left" } };
+    });
   }
 
-  // The selected legend's settings changed. «Собирать автоматически» off
+  // The selected frame's legend changed. «Собирать автоматически» off
   // freezes the rows it shows now; on again, it follows the frame.
-  setLegend(patch: { narrow?: boolean; hidden?: string[]; auto?: boolean }): void {
-    const node = this.selectedNodes().find((candidate) => candidate.type === "legend");
-    if (node?.type !== "legend" || this.locked) return;
-    const settings = { ...(node.legend ?? {}) };
-    if (patch.narrow !== undefined) {
-      if (patch.narrow) settings.narrow = true;
-      else delete settings.narrow;
-    }
-    if (patch.hidden !== undefined) {
-      if (patch.hidden.length > 0) settings.hidden = patch.hidden;
-      else delete settings.hidden;
-    }
-    if (patch.auto === false) settings.rows = this.gatherLegend(node);
-    if (patch.auto === true) delete settings.rows;
-    this.history?.step(`legend:${Object.keys(patch).join(",")}`);
-    updateNode(this.doc, node.id, { legend: settings });
+  setLegend(patch: {
+    corner?: SheetCorner;
+    brief?: boolean;
+    hidden?: string[];
+    auto?: boolean;
+    repeat?: boolean;
+  }): void {
+    this.writeFrames(`legend:${Object.keys(patch).join(",")}`, (frame) => {
+      if (!frame.legend) return null;
+      const settings: LegendSettings = { ...frame.legend };
+      if (patch.corner) settings.corner = patch.corner;
+      if (patch.brief !== undefined) {
+        if (patch.brief) settings.view = "brief";
+        else delete settings.view;
+      }
+      if (patch.hidden !== undefined) {
+        if (patch.hidden.length > 0) settings.hidden = patch.hidden;
+        else delete settings.hidden;
+      }
+      if (patch.auto === false) settings.rows = this.gatherLegend(frame.id);
+      if (patch.auto === true) delete settings.rows;
+      if (patch.repeat !== undefined) {
+        if (patch.repeat) settings.repeat = true;
+        else delete settings.repeat;
+      }
+      return { legend: settings };
+    });
   }
 
   // --- stickers ---
@@ -5136,10 +5284,7 @@ export class CanvasEditor {
                   ? top.type
                   : null,
             note: top.type === "sticker" ? (top.note ?? null) : null,
-            legend:
-              top.type === "legend"
-                ? { settings: top.legend ?? {}, rows: this.gatherLegend(top) }
-                : null,
+            sheet: top.type === "frame" ? this.sheetState(top) : null,
             port: this.selectedPortInfo(),
             meta:
               top.type === "rect" ||
@@ -5191,20 +5336,6 @@ export class CanvasEditor {
                 : null,
             canAddZone:
               top.type === "frame" || this.selectedNodes().every((node) => this.plusBlock(node.id)),
-            canAddStamp:
-              top.type === "frame" &&
-              !this.nodes.some(
-                (node) => node.type === "stamp" && this.tree.parent.get(node.id) === top.id,
-              ),
-            stamp:
-              top.type === "stamp"
-                ? { fields: top.stamp ?? {}, values: this.stampValuesOf(top) }
-                : null,
-            canAddLegend:
-              top.type === "frame" &&
-              !this.nodes.some(
-                (node) => node.type === "legend" && this.tree.parent.get(node.id) === top.id,
-              ),
             attachedTo: top.type === "sticker" ? this.stickerTarget(top.id) : null,
             ref:
               top.type !== "line" && top.ref
@@ -5365,15 +5496,7 @@ export class CanvasEditor {
               selected: this.selectedPort?.nodeId === node.id ? this.selectedPort.portId : null,
             },
           }),
-        ...(node.type === "legend" && {
-          legend: {
-            rows: legendRows(node.legend ?? {}, this.gatherLegend(node)),
-            narrow: !!node.legend?.narrow,
-          },
-        }),
-        ...(node.type === "stamp" && {
-          stamp: { ...this.stampValuesOf(node), line: !!node.stamp?.line },
-        }),
+        sheet: this.sheetDraw(node, true),
         ...(node.type === "steps" && {
           steps: stepRows(node.steps ?? {}, frameSteps(node, this.nodes, this.tree)),
         }),
@@ -5436,9 +5559,7 @@ export class CanvasEditor {
       if (node.type === "table") this.fitTable(node);
       if (node.type === "sequence") this.fitSequence(node);
       if (node.type === "mindmap") this.fitMindmap(node);
-      if (node.type === "legend" || node.type === "stamp" || node.type === "steps") {
-        this.fitLegend(node, view);
-      }
+      if (node.type === "steps") this.fitStepList(node, view);
     }
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
@@ -5653,8 +5774,6 @@ export class CanvasEditor {
     if (
       !node ||
       this.locked ||
-      node.type === "legend" ||
-      node.type === "stamp" ||
       node.type === "steps" ||
       node.type === "zone" ||
       node.type === "lanes" ||
@@ -6025,6 +6144,15 @@ export class CanvasEditor {
         this.frameLabelTexts.delete(id);
       }
     }
+    // Above a sheet whose bounds are shown, at its right: «A3 · альбом ·
+    // поля 10 мм».
+    for (const [id, text] of this.sheetCaptions) {
+      const frame = frames.find((candidate) => candidate.id === id);
+      if (!frame?.sheetBounds) {
+        text.destroy();
+        this.sheetCaptions.delete(id);
+      }
+    }
     // While moving nodes: the frame they would be dropped into gets its name
     // on a ring-coloured chip.
     const moving = this.interaction;
@@ -6048,14 +6176,16 @@ export class CanvasEditor {
       }
       // No wider than the frame on screen, so neighbours' names never overlap.
       const width = frame.width * this.camera.zoom;
+      const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
+      // The sheet's format at the right, where the name leaves room for it.
+      const caption = this.placeSheetCaption(frame, corner, width);
       const name = this.fitFrameLabel(
         frame.text.trim().split("\n")[0] || "Фрейм",
-        width,
+        caption ? width - caption - SHEET_CAPTION_GAP : width,
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
-      const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
       const place = frameLabelPlace(corner, width, text.height);
       text.position.set(place.x, place.y);
       // While renamed the field takes the words' place (positionTextarea).
@@ -6071,6 +6201,36 @@ export class CanvasEditor {
       }
     }
     this.frameLabelRects = rects;
+  }
+
+  private readonly sheetCaptions = new Map<string, Text>();
+
+  // A sheet's caption above its top-right corner while its bounds are shown
+  // (its width on screen, 0 when there is none or no room for it beside the
+  // name).
+  private placeSheetCaption(frame: StyledShape, corner: Point, width: number): number {
+    if (!frame.sheetBounds) return 0;
+    let text = this.sheetCaptions.get(frame.id);
+    if (!text) {
+      text = new Text({ text: "", style: frameLabelStyle("500", this.surface.frameLabel) });
+      this.sheetCaptions.set(frame.id, text);
+      this.frameLabels.addChild(text);
+    }
+    if (text.style.fill !== this.surface.frameLabel) {
+      text.style = frameLabelStyle("500", this.surface.frameLabel);
+    }
+    const words = sheetCaption(
+      frame.format ?? "custom",
+      frameOrientation(frame),
+      frame.printMargins ?? null,
+    );
+    if (text.text !== words) text.text = words;
+    text.resolution = window.devicePixelRatio || 1;
+    const place = frameLabelPlace(corner, width, text.height);
+    text.position.set(corner.x + width - text.width, place.y);
+    // Beside a name of a few letters at least.
+    text.visible = text.width + SHEET_CAPTION_GAP + SHEET_CAPTION_NAME <= width;
+    return text.visible ? text.width : 0;
   }
 
   // A frame's name cut with an ellipsis to `maxWidth` screen px (cached:
@@ -6832,8 +6992,6 @@ export class CanvasEditor {
       if (
         node.type === "line" ||
         node.type === "sticker" ||
-        node.type === "legend" ||
-        node.type === "stamp" ||
         node.type === "steps" ||
         node.type === "callout" ||
         node.type === "zone" ||
@@ -7430,11 +7588,15 @@ export class CanvasEditor {
     }
     const world = screenToWorld(this.camera, screen);
     const tolerance = HIT_TOLERANCE / this.camera.zoom;
+    // A sheet's stamp and legend are drawn over its content and are part of
+    // it: pressed, they pick the sheet (only stickers lie above them).
+    const sheet = this.sheetDecorAt(world);
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
       if (!hitTest(node, world, tolerance) || !visibleAt(this.nodes, this.tree, node.id, world)) {
         continue;
       }
+      if (sheet && node.type !== "sticker") return sheet;
       if (
         node.type === "frame" &&
         !this.tree.parent.has(node.id) &&
@@ -7445,7 +7607,29 @@ export class CanvasEditor {
       }
       return node;
     }
-    return undefined;
+    return sheet ?? undefined;
+  }
+
+  // The frame whose stamp or legend is drawn at a world point (topmost
+  // first), where its clipping frames let it show.
+  private sheetDecorAt(world: Point): StyledNode | null {
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i] as StyledNode;
+      const boxes = node.type === "frame" ? this.shapes.get(node.id)?.sheetBoxes : undefined;
+      if (
+        boxes?.some(
+          (box) =>
+            world.x >= box.x &&
+            world.x <= box.x + box.width &&
+            world.y >= box.y &&
+            world.y <= box.y + box.height,
+        ) &&
+        visibleAt(this.nodes, this.tree, node.id, world)
+      ) {
+        return node;
+      }
+    }
+    return null;
   }
 
   private setCursor(cursor: string): void {
@@ -7993,7 +8177,19 @@ export class CanvasEditor {
         const scaled = scaleNodes(interaction.originals, interaction.box, to);
         this.doc.transact(() => {
           for (const node of scaled) {
-            updateNode(this.doc, node.id, geometryOf(node));
+            // A sheet scaled with the rest is «Свой размер» from then on.
+            const resized =
+              node.type === "frame" &&
+              interaction.originals.some(
+                (original) =>
+                  original.id === node.id &&
+                  original.type !== "line" &&
+                  (original.width !== node.width || original.height !== node.height),
+              );
+            updateNode(this.doc, node.id, {
+              ...geometryOf(node),
+              ...(resized && resizedFormat(node)),
+            });
           }
         });
         return;
@@ -8038,11 +8234,13 @@ export class CanvasEditor {
           });
           this.render();
         } else {
-          updateNode(
-            this.doc,
-            interaction.id,
-            resizeBox(original, interaction.handle as BoxHandle, world, { square: event.shiftKey }),
-          );
+          // A sheet pulled by its edge is «Свой размер» from then on.
+          updateNode(this.doc, interaction.id, {
+            ...resizeBox(original, interaction.handle as BoxHandle, world, {
+              square: event.shiftKey,
+            }),
+            ...(original.type === "frame" && resizedFormat(original)),
+          });
         }
         return;
       }
@@ -8620,7 +8818,10 @@ function placeViews(
       frame = { group: new Container(), mask: new Graphics(), content: new Container() };
       groups.set(node.id, frame);
     }
-    const parts = view ? [view.root, frame.mask, frame.content] : [frame.mask, frame.content];
+    // Its stamp and legend (the view's overlay) over its content.
+    const parts = view
+      ? [view.root, frame.mask, frame.content, view.overlay]
+      : [frame.mask, frame.content];
     parts.forEach((part, i) => {
       frame.group.addChildAt(part, Math.min(i, frame.group.children.length));
     });

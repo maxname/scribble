@@ -50,9 +50,10 @@ import { DeleteUsedDialog } from "./DeleteUsedDialog";
 import { DiagramCrumbs, DiagramEditButton } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
-import type { CanvasEditor, CursorUser, EditorState, Selection } from "./editor";
+import type { CanvasEditor, CursorUser, EditorState, Selection, SheetState } from "./editor";
 import { pngFileName } from "./export-name";
 import { useExportPrefs } from "./export-prefs";
+import type { SheetPanel } from "./FramePanel";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { MindEditInput } from "./MindEditInput";
@@ -795,12 +796,6 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addSteps(state.selection.ids[0] as string)
                       : undefined,
-                  onAddStamp:
-                    state.selection.canAddStamp && state.selection.ids.length === 1
-                      ? () =>
-                          state.selection &&
-                          editorRef.current?.addStamp(state.selection.ids[0] as string)
-                      : undefined,
                   onLayoutTables: state.selection.canLayoutTables
                     ? () => editorRef.current?.layoutTables()
                     : undefined,
@@ -812,15 +807,13 @@ export function PageCanvas({
                     state.selection.ids.length === 1
                       ? () => editorRef.current?.addZone()
                       : undefined,
-                  onAddLegend:
-                    state.selection.canAddLegend && state.selection.ids.length === 1
-                      ? () =>
-                          state.selection &&
-                          editorRef.current?.addLegend(state.selection.ids[0] as string)
-                      : undefined,
                   clip: state.selection.clip,
                   onClip: (clip) => editorRef.current?.setClip(clip),
                   cover: coverControl,
+                  sheet:
+                    state.selection.sheet && state.selection.ids.length === 1
+                      ? sheetPanel(state.selection.sheet, () => editorRef.current)
+                      : undefined,
                 }
               : undefined
           }
@@ -866,11 +859,7 @@ export function PageCanvas({
                     ? state.selection.lanes.settings.items
                         .map((lane, i) => lane.title || `Дорожка ${i + 1}`)
                         .join(" · ")
-                    : state.selection?.legend
-                      ? state.selection.legend.settings.rows
-                        ? "Условные обозначения"
-                        : "Условные обозначения · авто"
-                      : state.selection?.text
+                    : state.selection?.text
           }
           meta={
             state.selection?.meta
@@ -1049,22 +1038,6 @@ export function PageCanvas({
                 }
               : undefined
           }
-          stamp={
-            state.selection?.stamp && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.stamp,
-                  onChange: (patch) => editorRef.current?.setStamp(patch),
-                }
-              : undefined
-          }
-          legend={
-            state.selection?.legend && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.legend,
-                  onChange: (patch) => editorRef.current?.setLegend(patch),
-                }
-              : undefined
-          }
           sticker={
             state.selection?.note && state.selection.types.every((type) => type === "sticker")
               ? {
@@ -1135,6 +1108,22 @@ function stickerCaption(note: StickerNote, me: string | null): string {
   return ["Заметка", [who, noteWhen(note.at, Date.now())].filter(Boolean).join(", ")]
     .filter(Boolean)
     .join(" · ");
+}
+
+// The frame panel's sheet sections, wired to the editor (frames.ts).
+function sheetPanel(sheet: SheetState, editor: () => CanvasEditor | null): SheetPanel {
+  return {
+    ...sheet,
+    onFormat: (format) => editor()?.setFrameFormat(format),
+    onOrientation: (orientation) => editor()?.setFrameOrientation(orientation),
+    onSize: (size) => editor()?.setFrameSize(size),
+    onBounds: (on) => editor()?.setSheetBounds(on),
+    onMargins: (mm) => editor()?.setPrintMargins(mm),
+    onStamp: (on) => editor()?.setFrameStamp(on),
+    onStampChange: (patch) => editor()?.setStamp(patch),
+    onLegend: (on) => editor()?.setFrameLegend(on),
+    onLegendChange: (patch) => editor()?.setLegend(patch),
+  };
 }
 
 function panelTarget({ selection, tool }: EditorState): StyleTarget {

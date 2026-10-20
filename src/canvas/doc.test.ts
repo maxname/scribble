@@ -441,7 +441,7 @@ describe("canvas document", () => {
   it("takes only the box of shapes and the ends and bends of lines", () => {
     const doc = new Y.Doc();
     const box = { x: 0, y: 0, width: 160, height: 96 };
-    for (const type of ["sequence", "mindmap", "table", "sticker", "lanes", "legend"] as const) {
+    for (const type of ["sequence", "mindmap", "table", "sticker", "lanes", "steps"] as const) {
       addNode(doc, { type, ...box, parent: "f" }, type);
     }
     addNode(
@@ -485,7 +485,7 @@ describe("canvas document", () => {
       table: boxKeys,
       sticker: boxKeys,
       lanes: boxKeys,
-      legend: boxKeys,
+      steps: boxKeys,
       block: boxKeys,
       bent: ["points", "x1", "x2", "y1", "y2"],
       // An orthogonal route is computed, not the user's bends.

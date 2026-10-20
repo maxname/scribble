@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseStamp, sheetNumber, stampDate, stampValues } from "./stamp";
+import { parseFrameStamp, parseStamp, sheetNumber, stampDate, stampValues } from "./stamp";
 
 describe("stamp", () => {
   it("keeps known fields, a date only as yyyy-mm-dd", () => {
@@ -30,6 +30,17 @@ describe("stamp", () => {
       title: "Принципиальная схема",
       project: "ИС ПАД",
       version: "1.4",
+    });
+  });
+
+  it("reads a frame's stamp with its corner (right unless left); nothing is none", () => {
+    expect(parseFrameStamp(null)).toBeNull();
+    expect(parseFrameStamp("stamp")).toBeNull();
+    expect(parseFrameStamp({})).toEqual({ corner: "right" });
+    expect(parseFrameStamp({ corner: "left", line: true, version: "2", odd: 1 })).toEqual({
+      corner: "left",
+      line: true,
+      version: "2",
     });
   });
 });

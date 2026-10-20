@@ -19,8 +19,6 @@ export function textBox(node: ShapeNode): Box {
       return stickerTextBox(node, node.note ?? parseNote(null));
     case "callout":
       return calloutTextBox(node, node.callout ?? parseCallout(null));
-    case "legend":
-    case "stamp":
     case "steps":
     case "table":
     case "sequence":
