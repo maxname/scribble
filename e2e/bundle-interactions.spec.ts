@@ -128,3 +128,102 @@ test("a bus trunk exports to PNG together with its taps", async ({ page, createP
   }, bytes.toString("base64"));
   expect(ink).toBeGreaterThan(10);
 });
+
+for (const mode of ["tree", "metro"]) {
+  test(`${mode} trunk grip moves only the route, persists, and undoes as one step`, async ({
+    page,
+    api,
+    createProject,
+  }) => {
+    const original = fixture(mode);
+    const project = await createProject({ pages: [{ name: "Магистраль", nodes: original }] });
+    let canvas = await openPage(page, project.id, project.pageId);
+    const click = await canvas.world({ x: 290, y: mode === "metro" ? 243 : 248 });
+    await page.mouse.click(click.x, click.y);
+    const grip = page.getByRole("button", { name: "Переместить ствол пучка", exact: true });
+    await expect(grip).toBeVisible();
+    const box = await grip.boundingBox();
+    if (!box) throw new Error("missing trunk grip");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 64, box.y + box.height / 2 + 48, { steps: 8 });
+    await page.mouse.up();
+    const stored = () => api.storedNodes(project.id, project.pageId);
+    const offset = async () =>
+      (await stored()).find((node) => node.id === "source")?.bundle as {
+        offset?: { x: number; y: number };
+      };
+    await expect.poll(async () => (await offset())?.offset).toEqual({ x: 64, y: 48 });
+    for (const node of original) {
+      const { bundle: _bundle, ...unchanged } = node;
+      await expect
+        .poll(async () => (await stored()).find((candidate) => candidate.id === node.id))
+        .toMatchObject(unchanged);
+    }
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await offset())?.offset).toBeUndefined();
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(async () => (await offset())?.offset).toEqual({ x: 64, y: 48 });
+    canvas = await openPage(page, project.id, project.pageId);
+    await canvas.showSidebar();
+    await canvas.layer("Источник").click();
+    await expect(grip).toBeVisible();
+    // The middle lane/spine moved down to y296. Clear selection to inspect
+    // the actual strokes rather than the violet selection overlay.
+    await page.keyboard.press("Escape");
+    const moved = await canvas.world({ x: 340, y: 296 });
+    await expect.poll(async () => (await canvas.pixel(moved))[0]).toBeLessThan(180);
+    await canvas.toolbar.getByRole("button", { name: "Экспорт", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Картинка PNG…" }).click();
+    const png = page.getByRole("dialog").filter({ hasText: "Сохранить в PNG" });
+    await png.getByRole("button", { name: "1×", exact: true }).click();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      png.getByRole("button", { name: /^Сохранить/ }).click(),
+    ]);
+    const bytes = await readFile(await download.path());
+    const shiftedInk = await page.evaluate(async (base64) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+      ctx.drawImage(image, 0, 0);
+      // This box surrounds the moved stem (world 340,296), away from nodes.
+      const pixels = ctx.getImageData(235, 228, 12, 12).data;
+      let ink = 0;
+      for (let i = 3; i < pixels.length; i += 4) if ((pixels[i] ?? 0) > 100) ink++;
+      return ink;
+    }, bytes.toString("base64"));
+    expect(shiftedInk).toBeGreaterThan(10);
+    await canvas.layer("Источник").click();
+    await canvas.panel.getByRole("button", { name: "Разобрать пучок", exact: true }).click();
+    await expect
+      .poll(async () => (await stored()).find((node) => node.id === "source")?.bundle ?? null)
+      .toBeNull();
+    for (const id of ["a", "b", "c"]) {
+      await expect
+        .poll(async () => (await stored()).find((node) => node.id === id))
+        .toMatchObject(original.find((node) => node.id === id) as StoredNode);
+    }
+  });
+}
+
+test("read-only viewers cannot move a bundle trunk", async ({ api, createProject, asUser }) => {
+  const project = await createProject({
+    members: { viewer: "viewer" },
+    pages: [{ name: "Шина", nodes: fixture("tree") }],
+  });
+  const viewer = await asUser("viewer");
+  const canvas = await openPage(viewer, project.id, project.pageId);
+  await canvas.showSidebar();
+  await canvas.layer("Источник").click();
+  await expect(
+    viewer.getByRole("button", { name: "Переместить ствол пучка", exact: true }),
+  ).toBeHidden();
+  const before = await api.storedNodes(project.id, project.pageId);
+  await canvas.dragWorld({ x: 324, y: 224 }, { x: 388, y: 272 });
+  expect(await api.storedNodes(project.id, project.pageId)).toEqual(before);
+});

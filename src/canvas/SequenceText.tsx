@@ -51,15 +51,16 @@ export function SequenceText({
   const byLine = new Map(Object.entries(lines).map(([id, line]) => [line, id]));
   const active = picked ? lines[picked] : undefined;
   return (
-    <div
+    <section
+      aria-label={importing ? "Импорт PlantUML" : title}
       className={cn(
-        "absolute left-3 z-10 flex w-[380px] flex-col gap-2 rounded-[14px] border bg-card p-3 shadow-float",
+        "absolute left-3 z-30 flex w-[380px] max-w-[calc(100%-24px)] flex-col gap-2 rounded-[14px] border bg-card p-3 shadow-float",
         below ? "top-14 h-[min(560px,calc(100%-140px))]" : "top-3 h-[min(560px,calc(100%-96px))]",
       )}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold text-sm">{importing ? "Импорт PlantUML" : title}</span>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {!readOnly && onImport && (
             <Button
               variant={importing ? "secondary" : "ghost"}
@@ -119,6 +120,6 @@ export function SequenceText({
           </span>
         )
       )}
-    </div>
+    </section>
   );
 }

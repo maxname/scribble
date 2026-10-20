@@ -91,6 +91,16 @@ describe("referrersOf", () => {
 });
 
 describe("component references", () => {
+  it("resolves references to a component instance without opening its source page", () => {
+    const instance = block("instance", { componentRef: "component", text: "old cache" });
+    const alias = block("alias", { ref: "instance", text: "old alias" });
+    const master = block("master", { text: "Live name", icons: ["live-icon"] });
+    expect(resolveRefs([alias], [instance], new Map([["component", master]]))[0]).toMatchObject({
+      text: "Live name",
+      icons: ["live-icon"],
+      ref: "instance",
+    });
+  });
   it("resolves a project master by component id and updates its name and icon live", () => {
     const instance = block("instance", { componentRef: "component", text: "cached", x: 320 });
     const master = block("master", { kind: "database", text: "Orders", icons: ["asset"] });

@@ -190,6 +190,7 @@ export function ErOverlay({ editor }: { editor: CanvasEditor }) {
                   <button
                     type="button"
                     aria-label={`Колонка ${table.table.name}.${column.name}`}
+                    title="Двойной клик — изменить имя и тип"
                     className="absolute inset-0 w-full outline-none hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => {
                       commit();

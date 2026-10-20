@@ -72,7 +72,9 @@ function take(part: ExportPart) {
     const { schema, nodes } = state ? migratedPage(state) : { schema: PAGE_SCHEMA, nodes: [] };
     state = null;
     filled = 0;
-    writer.page(part.page, nodes, schema);
+    if (part.component && part.id)
+      writer.component(part.id, part.page, nodes, schema, part.deleted);
+    else writer.page(part.page, nodes, schema, part.id);
   } else if ("assets" in part) {
     read.take(part.assets.reduce((sum, asset) => sum + asset.data.length, 0));
     for (const asset of part.assets) writer.asset(asset);

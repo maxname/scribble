@@ -19,6 +19,8 @@ export interface BundleSettings {
   excludedEdgeIds?: string[];
   elbow?: "sharp" | "rounded";
   radius?: number;
+  // World-space displacement of the shared trunk; endpoints stay attached.
+  offset?: Point;
 }
 
 export function parseBundle(value: unknown): BundleSettings | null {
@@ -36,7 +38,20 @@ export function parseBundle(value: unknown): BundleSettings | null {
       : undefined;
   const edgeIds = ids(raw.edgeIds);
   const excludedEdgeIds = ids(raw.excludedEdgeIds);
+  const offset = raw.offset as Partial<Point> | null | undefined;
+  const validOffset =
+    offset &&
+    typeof offset.x === "number" &&
+    Number.isFinite(offset.x) &&
+    typeof offset.y === "number" &&
+    Number.isFinite(offset.y)
+      ? {
+          x: Math.max(-100000, Math.min(100000, offset.x)),
+          y: Math.max(-100000, Math.min(100000, offset.y)),
+        }
+      : undefined;
   return {
+    ...(validOffset && { offset: validOffset }),
     ...(edgeIds !== undefined && { edgeIds }),
     ...(excludedEdgeIds !== undefined && { excludedEdgeIds }),
     ...(typeof raw.autoCollect === "boolean" && { autoCollect: raw.autoCollect }),
@@ -135,6 +150,8 @@ export interface BundleResult {
   casing: Set<string>;
   // By source block: how many links its bundle holds.
   sizes: Map<string, number>;
+  // A handle on the first arm moves the whole source bundle.
+  handles: Map<string, Point>;
 }
 
 type Axis = { toUV(p: Point): Point; fromUV(p: Point): Point };
@@ -188,6 +205,7 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
     trunks: new Map(),
     casing: new Set(),
     sizes: new Map(),
+    handles: new Map(),
   };
   const byId = new Map(nodes.map((node) => [node.id, node]));
   for (const source of nodes) {
@@ -297,7 +315,12 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
       });
       laid.sort((a, b) => a.v - b.v);
       const nearest = Math.min(...laid.map((g) => g.uSub));
-      const fork = exit.u + Math.max(STUB, Math.min(64, (nearest - exit.u) / 2));
+      const delta = axis.toUV(settings.offset ?? { x: 0, y: 0 });
+      const fork = exit.u + Math.max(STUB, Math.min(64, (nearest - exit.u) / 2)) + delta.x;
+      const spine = exit.v + delta.y;
+      const lead = exit.u + Math.min(STUB, Math.abs(fork - exit.u) / 2);
+      if (!result.handles.has(source.id))
+        result.handles.set(source.id, axis.fromUV({ x: fork, y: spine }));
       const ordered = laid.flatMap((group) => group.members.map((member) => ({ member, group })));
       const n = ordered.length;
       const metro = settings.mode === "metro";
@@ -305,7 +328,11 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
       const trunks: Trunk[] = [];
       if (!metro) {
         trunks.push({
-          points: [exit, { u: fork, v: exit.v }].map((p) => axis.fromUV({ x: p.u, y: p.v })),
+          points: simplify(
+            [exit, { u: lead, v: exit.v }, { u: lead, v: spine }, { u: fork, v: spine }].map((p) =>
+              axis.fromUV({ x: p.u, y: p.v }),
+            ),
+          ),
           count: n,
           radius,
         });
@@ -315,23 +342,31 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
         const m = group.members.length;
         const off = metro ? (k - (n - 1) / 2) * LANE : 0;
         const offIn = metro ? (kg - (m - 1) / 2) * LANE : 0;
-        const straight = Math.abs(group.v - exit.v) < 1;
-        const up = group.v < exit.v;
+        const straight = Math.abs(group.v - spine) < 1;
+        const up = group.v < spine;
         const turn = fork + (straight ? 0 : up ? off : -off);
-        const branchV = straight ? exit.v + off : group.v + offIn;
+        const branchV = straight ? spine + off : group.v + offIn;
         const above = member.vc < branchV;
         const stubU = group.uSub + (metro ? (above ? offIn : -offIn) : 0);
         const end = { u: member.box.u0, v: member.vc };
+        const ownBranch = [{ u: stubU, v: branchV }, { u: stubU, v: end.v }, end];
+        // A shifted spine needs an orthogonal lead from the source. Parallel
+        // lead turns retain the metro's lane ordering in either direction.
+        const leadU = lead + (delta.y < 0 ? off : -off);
         const full = [
           { u: exit.u, v: exit.v + off },
-          { u: turn, v: exit.v + off },
+          ...(delta.y === 0
+            ? []
+            : [
+                { u: leadU, v: exit.v + off },
+                { u: leadU, v: spine + off },
+              ]),
+          { u: turn, v: spine + off },
           { u: turn, v: branchV },
-          { u: stubU, v: branchV },
-          { u: stubU, v: end.v },
-          end,
+          ...ownBranch,
         ];
         // A tree: the link starts where it leaves the branch.
-        const own = metro ? full : full.slice(3);
+        const own = metro ? full : ownBranch;
         const points = simplify(own.map((p) => axis.fromUV({ x: p.u, y: p.v })));
         const path = member.reversed ? [...points].reverse() : points;
         const fullPath = simplify(full.map((p) => axis.fromUV({ x: p.u, y: p.v })));
@@ -354,7 +389,7 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
           trunks.push({
             points: simplify(
               [
-                { u: fork, v: exit.v },
+                { u: fork, v: spine },
                 { u: fork, v: group.v },
                 { u: group.uSub, v: group.v },
               ].map((p) => axis.fromUV({ x: p.u, y: p.v })),

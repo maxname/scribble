@@ -33,6 +33,10 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
         title="Модель данных"
         aside={`${settings.tables.length} ${plural(settings.tables.length, ["таблица", "таблицы", "таблиц"])}`}
       >
+        <span className="-mt-1 text-[11px] text-muted-foreground">
+          {settings.relations.length}{" "}
+          {plural(settings.relations.length, ["связь", "связи", "связей"])}
+        </span>
         <ChoiceSelect
           label="Нотация"
           showLabel
@@ -56,11 +60,6 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           disabled={disabled}
           onChange={(keysOnly) => panel.onChange({ keysOnly })}
         />
-        <p className="text-xs text-muted-foreground">
-          {settings.relations.length}{" "}
-          {plural(settings.relations.length, ["связь", "связи", "связей"])} · двойной клик по
-          колонке — имя и тип. Потяните от точки к другой колонке, чтобы создать FK.
-        </p>
         {panel.onLayout && (
           <Button variant="outline" className="w-full" disabled={disabled} onClick={panel.onLayout}>
             Разложить по связям

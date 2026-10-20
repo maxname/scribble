@@ -23,7 +23,6 @@ import { cn } from "cn";
 import { Fragment, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useActivePage } from "@/canvas/active-page";
-import { isDiagramKind } from "@/canvas/diagram";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { chainOf } from "@/canvas/groups";
 import {
@@ -315,13 +314,13 @@ export function LayersList() {
                 aria-pressed={active}
                 onClick={(event) => pick(event, row)}
                 onDoubleClick={() => {
-                  if (isDiagramKind(row.type)) editor?.enterDiagram(row.id);
+                  if (row.type !== "group") editor?.editNode(row.id);
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && isDiagramKind(row.type)) {
+                  if (event.key === "Enter" && row.type !== "group") {
                     event.preventDefault();
                     event.stopPropagation();
-                    editor?.enterDiagram(row.id);
+                    editor?.editNode(row.id);
                   }
                 }}
                 className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none focus-visible:underline"

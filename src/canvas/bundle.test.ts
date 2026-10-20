@@ -325,3 +325,50 @@ it("a bus has one width while dissolving restores each stored link style", () =>
     dissolved.nodes.filter((node) => node.type === "line").map((node) => node.style.strokeWidth),
   ).toEqual([6, 1, 1]);
 });
+
+it("validates and bounds a stored trunk offset", () => {
+  expect(parseBundle({ offset: { x: 48, y: -32 } })?.offset).toEqual({ x: 48, y: -32 });
+  expect(parseBundle({ offset: { x: Number.POSITIVE_INFINITY, y: 4 } })?.offset).toBeUndefined();
+  expect(parseBundle({ offset: { x: 1e9, y: -1e9 } })?.offset).toEqual({ x: 100000, y: -100000 });
+});
+
+for (const mode of ["tree", "metro"] as const) {
+  it(`${mode} shifts its trunk while retaining endpoints and original routes`, () => {
+    const list = nodes(mode);
+    const before = bundleRoutes(list, frameTree(list));
+    const source = list[0];
+    if (!source || source.type === "line" || !source.bundle) throw new Error("source");
+    const settings = source.bundle;
+    const moved = list.map((node) =>
+      node.id === source.id
+        ? { ...source, bundle: { ...settings, offset: { x: 64, y: 48 } } }
+        : node,
+    );
+    const after = bundleRoutes(moved, frameTree(moved));
+    expect(after.handles.get(source.id)).toEqual({
+      x: (before.handles.get(source.id)?.x ?? 0) + 64,
+      y: (before.handles.get(source.id)?.y ?? 0) + 48,
+    });
+    for (const [id, path] of before.paths) {
+      const shifted = after.paths.get(id);
+      expect(shifted?.[0]).toEqual(path[0]);
+      expect(shifted?.at(-1)).toEqual(path.at(-1));
+      expect(shifted).not.toEqual(path);
+      // Every segment stays orthogonal, including the new source lead.
+      for (let i = 1; i < (shifted?.length ?? 0); i++)
+        expect(
+          shifted?.[i]?.x === shifted?.[i - 1]?.x || shifted?.[i]?.y === shifted?.[i - 1]?.y,
+        ).toBe(true);
+    }
+    expect(moved.filter((node) => node.type === "line")).toEqual(
+      list.filter((node) => node.type === "line"),
+    );
+    const restored = deriveScene(
+      moved.map((node) => (node.type === "line" ? node : { ...node, bundle: undefined })),
+    );
+    const baseline = deriveScene(
+      list.map((node) => (node.type === "line" ? node : { ...node, bundle: undefined })),
+    );
+    expect(restored.nodes).toEqual(baseline.nodes);
+  });
+}

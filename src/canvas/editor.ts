@@ -586,6 +586,7 @@ export interface Selection {
         // Its words are formatted: the participant's name is not changed
         // from the diagram.
         formatted: boolean;
+        component?: boolean;
       } | null;
     }[];
     text: string;
@@ -902,6 +903,7 @@ type ConnectTarget = Binding & { t?: number; slot?: number; count?: number };
 type Interaction =
   | { kind: "idle" }
   | { kind: "pan"; pointerId: number; start: Point; camera: Camera }
+  | { kind: "bundle"; pointerId: number; sourceId: string; start: Point; offset: Point }
   | {
       kind: "draw";
       pointerId: number;
@@ -1221,6 +1223,31 @@ export class CanvasEditor {
     canvas.style.display = "block";
     canvas.style.touchAction = "none";
     this.host.appendChild(canvas);
+    const grip = document.createElement("button");
+    grip.type = "button";
+    grip.setAttribute("aria-label", "Переместить ствол пучка");
+    grip.title = "Переместить ствол пучка · тяните или используйте стрелки";
+    grip.innerHTML =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>';
+    Object.assign(grip.style, {
+      position: "absolute",
+      display: "none",
+      width: "28px",
+      height: "28px",
+      padding: "4px",
+      border: "1.5px solid #7655cb",
+      borderRadius: "7px",
+      background: "#fff",
+      color: "#7655cb",
+      cursor: "move",
+      zIndex: "10",
+      touchAction: "none",
+      transform: "translate(-50%, -50%)",
+    });
+    grip.addEventListener("pointerdown", this.onBundleGripDown);
+    grip.addEventListener("keydown", this.onBundleGripKey);
+    this.host.appendChild(grip);
+    this.bundleGrip = grip;
 
     this.world.addChild(this.shapeLayer, this.preview.root);
     this.frameLabels.addChildAt(this.frameLabelChip, 0);
@@ -1373,6 +1400,8 @@ export class CanvasEditor {
 
   // Once: a second call finds nothing left to free.
   destroy(): void {
+    this.bundleGrip?.remove();
+    this.bundleGrip = null;
     if (this.destroyed) {
       return;
     }
@@ -2779,8 +2808,10 @@ export class CanvasEditor {
     trunks: new Map(),
     casing: new Set(),
     sizes: new Map(),
+    handles: new Map(),
   };
   private selectedBundle: string | null = null;
+  private bundleGrip: HTMLButtonElement | null = null;
   private bundleDrag: {
     lineId: string;
     sourceId: string;
@@ -2791,6 +2822,90 @@ export class CanvasEditor {
     paths: Point[][];
     settings: BundleSettings;
   } | null = null;
+
+  private selectedBundleGrip(): { sourceId: string; point: Point } | null {
+    if (this.locked || this.tool !== "select" || this.editingId || this.diagramEditing) return null;
+    const sourceId =
+      this.interaction.kind === "bundle"
+        ? this.interaction.sourceId
+        : this.selectedBundle &&
+            this.selectedIds.length > 1 &&
+            this.selectedIds.every((id) => this.bundles.owners.get(id) === this.selectedBundle)
+          ? this.selectedBundle
+          : this.selectedIds.length === 1 && this.bundles.handles.has(this.selectedIds[0] ?? "")
+            ? this.selectedIds[0]
+            : undefined;
+    const point = sourceId && this.bundles.handles.get(sourceId);
+    return sourceId && point ? { sourceId, point } : null;
+  }
+
+  private renderBundleGrip(): void {
+    const grip = this.bundleGrip;
+    if (!grip) return;
+    const selected = this.selectedBundleGrip();
+    grip.style.display = selected ? "block" : "none";
+    if (!selected) return;
+    const point = worldToScreen(this.camera, selected.point);
+    grip.style.left = `${point.x}px`;
+    grip.style.top = `${point.y - 24}px`;
+    this.overlay
+      .moveTo(point.x, point.y - 10)
+      .lineTo(point.x, point.y)
+      .stroke({ width: 1, color: this.ring, alpha: 0.7 });
+  }
+
+  private readonly onBundleGripDown = (event: PointerEvent): void => {
+    const selected = this.selectedBundleGrip();
+    const source = this.nodes.find((node) => node.id === selected?.sourceId);
+    if (
+      !selected ||
+      !source ||
+      source.type === "line" ||
+      !source.bundle ||
+      this.locked ||
+      this.interaction.kind !== "idle" ||
+      this.spaceDown ||
+      event.button !== 0
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.finishEditing();
+    this.history?.step();
+    this.interaction = {
+      kind: "bundle",
+      pointerId: event.pointerId,
+      sourceId: source.id,
+      start: screenToWorld(this.camera, this.localPoint(event)),
+      offset: { ...(source.bundle.offset ?? { x: 0, y: 0 }) },
+    };
+    this.app.canvas.setPointerCapture(event.pointerId);
+    this.render();
+  };
+
+  private readonly onBundleGripKey = (event: KeyboardEvent): void => {
+    const delta: Record<string, Point> = {
+      ArrowLeft: { x: -1, y: 0 },
+      ArrowRight: { x: 1, y: 0 },
+      ArrowUp: { x: 0, y: -1 },
+      ArrowDown: { x: 0, y: 1 },
+    };
+    const by = delta[event.key];
+    const selected = this.selectedBundleGrip();
+    const source = this.nodes.find((node) => node.id === selected?.sourceId);
+    if (!by || !source || source.type === "line" || !source.bundle || this.locked) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.history?.step(`bundle-offset:${source.id}`);
+    const offset = source.bundle.offset ?? { x: 0, y: 0 };
+    const step = event.shiftKey ? 10 : 1;
+    writeNodeFields(this.doc, source.id, {
+      bundle: {
+        ...source.bundle,
+        offset: { x: offset.x + by.x * step, y: offset.y + by.y * step },
+      },
+    });
+  };
 
   private bundleColor(id: string): number {
     const source = this.nodes.find((node) => node.id === id);
@@ -3666,6 +3781,7 @@ export class CanvasEditor {
       ),
       links: settings.participants.map((participant) => {
         const block = participant.ref ? this.referenceBlock(participant.ref) : null;
+        const source = block && ((block.ref && this.referenceBlock(block.ref)) || block);
         const on = block ? sheetOf(block.id) : null;
         return {
           participant: participant.id,
@@ -3679,7 +3795,8 @@ export class CanvasEditor {
               (on ? this.frameName(on) : null),
             here:
               !this.externalBlocks.some((source) => source.node.id === block.id) && on === sheet,
-            formatted: !this.seqNameBlock(block),
+            formatted: Boolean(source?.rich),
+            component: Boolean(source?.componentRef),
           },
         };
       }),
@@ -4719,8 +4836,11 @@ export class CanvasEditor {
       if (!participant) return;
       const block = participant.ref ? this.referenceBlock(participant.ref) : null;
       if (block && !this.seqNameBlock(block)) {
+        const source = (block.ref && this.referenceBlock(block.ref)) || block;
         this.options.onNotice?.(
-          `Имя «${participant.name}» берётся из блока с форматированным текстом — измените его подпись на схеме`,
+          source.componentRef
+            ? `Имя «${participant.name}» берётся из компонента проекта`
+            : `Имя «${participant.name}» берётся из блока с форматированным текстом — измените его подпись на схеме`,
         );
         return;
       }
@@ -4759,7 +4879,7 @@ export class CanvasEditor {
   // formatted.
   private seqNameBlock(block: StyledNode & ShapeNode): (StyledNode & ShapeNode) | null {
     const source = (block.ref && this.referenceBlock(block.ref)) || block;
-    return source.rich ? null : source;
+    return source.rich || source.componentRef ? null : source;
   }
 
   // Leaving the mode: a pulled message keeps what was typed, words typed in
@@ -7062,6 +7182,7 @@ export class CanvasEditor {
         this.externalBlocks,
         new Set([this.pageId, ...this.sources.pages.map((page) => page.id)]),
         this.pageId,
+        this.componentSources,
       );
       const blocks = blockReferenceSnapshots(
         this.reader.read(),
@@ -7791,6 +7912,16 @@ export class CanvasEditor {
   }
 
   // --- label editing ---
+
+  // Outline activation explicitly targets its row. Other HTML controls keep
+  // native Enter handling without sending their key into the canvas.
+  editNode(id: string): void {
+    if (this.locked) return;
+    const node = this.nodes.find((candidate) => candidate.id === id);
+    if (!node) return;
+    if (isDiagramKind(node.type)) this.enterDiagram(id);
+    else this.startEditing(id);
+  }
 
   // `selectAll`: the words selected, to type over them (else the caret goes
   // after them).
@@ -9081,6 +9212,7 @@ export class CanvasEditor {
       }),
     );
     this.renderConnectTarget();
+    this.renderBundleGrip();
     const interaction = this.interaction;
     if (interaction.kind === "marquee") {
       const box = marqueeBox(interaction.start, interaction.current);
@@ -9832,7 +9964,7 @@ export class CanvasEditor {
     if (interaction.kind === "pan") return "grabbing";
     if (this.spaceDown) return "grab";
     if (interaction.kind === "draw" || this.tool !== "select") return "crosshair";
-    if (interaction.kind === "move") return "move";
+    if (interaction.kind === "move" || interaction.kind === "bundle") return "move";
     if (interaction.kind === "marquee") return "default";
     if (interaction.kind === "bend" || interaction.kind === "label") return "move";
     if (interaction.kind === "channel")
@@ -10290,6 +10422,17 @@ export class CanvasEditor {
         }
         this.render();
         return;
+      case "bundle": {
+        if (this.locked) return;
+        const source = this.nodes.find((node) => node.id === interaction.sourceId);
+        if (!source || source.type === "line" || !source.bundle) return;
+        const offset = {
+          x: Math.round(interaction.offset.x + world.x - interaction.start.x),
+          y: Math.round(interaction.offset.y + world.y - interaction.start.y),
+        };
+        writeNodeFields(this.doc, source.id, { bundle: { ...source.bundle, offset } });
+        return;
+      }
       case "move": {
         const raw = { x: world.x - interaction.start.x, y: world.y - interaction.start.y };
         let delta = groupDelta(interaction.grabbed, raw.x, raw.y, this.grid);

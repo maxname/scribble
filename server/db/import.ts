@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import * as Y from "yjs";
 import { MAX_DOCUMENT_BYTES } from "../../shared/collab-limits.ts";
 import { pageDoc, pageNodes } from "../../shared/page-doc.ts";
 import { migratePage } from "../../shared/page-schema.ts";
 import { buildPagePreview, type RawNode } from "../../shared/preview.ts";
+import { remapProjectNode } from "../../shared/project-remap.ts";
 import { nodeStyleSchema } from "../../shared/schemas.ts";
 import { checkImage } from "../assets.ts";
 import type { ProjectFile } from "../import.ts";
@@ -104,26 +106,41 @@ export function importProject(
     // files none, schema 0).
     let frames = 0;
     const replaced = new Set<string>();
+    const pageIds = file.pages.map(() => randomUUID());
+    const pageMap = new Map(
+      file.manifest.pages.flatMap((page, index) =>
+        page.id ? [[page.id, pageIds[index] as string]] : [],
+      ),
+    );
+    const componentMap = new Map(
+      (file.manifest.components ?? []).map((component) => [component.id, randomUUID()]),
+    );
+    const nodePages = new Map<string, string>();
+    const pageNodes = new Map(
+      file.pages.map((page, index) => [
+        pageIds[index] as string,
+        new Set(page.nodes.map((node) => node.id)),
+      ]),
+    );
+    const duplicateNodes = new Set<string>();
+    for (const [index, page] of file.pages.entries())
+      for (const node of page.nodes) {
+        if (nodePages.has(node.id)) duplicateNodes.add(node.id);
+        else nodePages.set(node.id, pageIds[index] as string);
+      }
+    for (const id of duplicateNodes) nodePages.delete(id);
+    const remap = (node: RawNode) =>
+      remapProjectNode(node, {
+        assets: assetIds,
+        pages: pageMap,
+        components: componentMap,
+        nodePages,
+        pageNodes,
+        missingIcons: replaced,
+      });
     for (const [index, page] of file.pages.entries()) {
       check();
-      const nodes: RawNode[] = page.nodes.map((node) => {
-        if (!Array.isArray(node.icons)) return node;
-        return {
-          ...node,
-          icons: node.icons.map((id) => {
-            const mapped = typeof id === "string" ? assetIds.get(id) : undefined;
-            if (!mapped) replaced.add(String(id));
-            return mapped ?? id;
-          }),
-          // Icon looks are keyed by asset id: they follow the new ids.
-          ...(typeof node.iconLooks === "object" &&
-            node.iconLooks !== null && {
-              iconLooks: Object.fromEntries(
-                Object.entries(node.iconLooks).map(([id, look]) => [assetIds.get(id) ?? id, look]),
-              ),
-            }),
-        };
-      });
+      const nodes = page.nodes.map(remap);
       const { state, nodes: converted } = convertedPage(nodes, page.schema);
       for (const node of converted) if (node.type === "frame") frames++;
       if (state.byteLength > maxDocumentBytes) {
@@ -134,14 +151,15 @@ export function importProject(
         );
       }
       const inserted = await client.query<{ id: string }>(
-        `insert into pages (project_id, name, position, created_by, preview)
-         values ($1, $2, $3, $4, $5::jsonb) returning id`,
+        `insert into pages (project_id, name, position, created_by, preview, id)
+         values ($1, $2, $3, $4, $5::jsonb, $6) returning id`,
         [
           projectId,
           file.manifest.pages[index]?.name ?? `Страница ${index + 1}`,
           index,
           userId,
           JSON.stringify(buildPagePreview(converted)),
+          pageIds[index],
         ],
       );
       const pageId = inserted.rows[0]?.id as string;
@@ -150,6 +168,25 @@ export function importProject(
         Buffer.from(state),
       ]);
       onEvent({ stage: "pages", done: index + 1, total: file.pages.length });
+    }
+
+    for (const [index, component] of (file.manifest.components ?? []).entries()) {
+      check();
+      const source = file.components?.[index];
+      if (!source) throw new StoreError("bad_file", "component document is missing");
+      const { state } = convertedPage(source.nodes.map(remap), source.schema);
+      if (state.byteLength > maxDocumentBytes)
+        throw new StoreError("unpacked_too_large", "component document is too large");
+      const id = componentMap.get(component.id);
+      await client.query(
+        `insert into components (id, project_id, name, created_by, deleted_at)
+        values ($1, $2, $3, $4, case when $5 then now() else null end)`,
+        [id, projectId, component.name, userId, component.deleted === true],
+      );
+      await client.query("insert into documents (name, data) values ($1, $2)", [
+        `component:${id}`,
+        Buffer.from(state),
+      ]);
     }
 
     // Project styles and colours.

@@ -166,6 +166,8 @@ export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore 
     planExport: (projectId, options) => planExport(pool, projectId, options),
     exportSource: (projectId) => ({
       page: (pageId, room, each) => readPageDocument(pool, pageId, room, each),
+      component: (componentId, room, each) =>
+        readPageDocument(pool, componentId, room, each, undefined, "component"),
       assets: (ids, room) => readAssets(pool, projectId, ids, room),
     }),
     importProject: (userId, file, name, onEvent, cancelled) =>

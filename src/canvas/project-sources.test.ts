@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addNode, deleteNode, readNodes } from "./doc";
+import { addNode, deleteNode, readNodes, writeNodeFields } from "./doc";
 import { History } from "./history";
 import {
   blockReferenceSnapshots,
@@ -57,6 +57,54 @@ function setup() {
 }
 
 describe("project references", () => {
+  it("uses the live component in an unopened page and in local participant snapshots", () => {
+    const { a, b, sources } = setup();
+    const master = new Y.Doc();
+    addNode(master, { ...block, icons: [...block.icons], text: "Master body" }, "master-node");
+    writeNodeFields(a, "source", { componentRef: "master", text: "Stale cached name" });
+    const project = {
+      ...sources,
+      components: [{ id: "master", name: "Current component", doc: master }],
+    };
+    const remote = sourceBlocks(project);
+    expect(remote.find((source) => source.node.id === "source")?.node.text).toBe(
+      "Current component",
+    );
+    expect(
+      referenceSnapshots(readNodes(b), remote, new Set(["a", "b"]), "b")[0]?.sequence
+        .participants[0]?.name,
+    ).toBe("Current component");
+    // Opening the source page must not revert the cache to its raw stored name.
+    addNode(
+      a,
+      {
+        type: "sequence",
+        x: 0,
+        y: 160,
+        width: 400,
+        height: 300,
+        sequence: {
+          participants: [
+            { id: "p", name: "Old local", kind: "service", tone: "blue", ref: "source" },
+          ],
+          items: [],
+        },
+      },
+      "local-sequence",
+    );
+    expect(
+      referenceSnapshots(
+        readNodes(a),
+        remote,
+        new Set(["a", "b"]),
+        "a",
+        componentBlocks(project),
+      )[0]?.sequence.participants[0]?.name,
+    ).toBe("Current component");
+    master.destroy();
+    a.destroy();
+    b.destroy();
+  });
   it("indexes usages on other pages and snapshots current names and icons", () => {
     const { a, b, sources } = setup();
     expect(projectReferrers(sources, "a", new Set(["source"]))[0]).toMatchObject({

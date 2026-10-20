@@ -2,6 +2,7 @@ import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { PAGE_SCHEMA } from "./page-schema.ts";
 import {
+  MAX_FILE_COMPONENTS,
   PROJECT_FILE_VERSION,
   ProjectFileError,
   readProjectArchive,
@@ -32,8 +33,8 @@ function file(version: number, pages: unknown[]): Uint8Array {
 }
 
 describe(".scribble versions", () => {
-  it("writes version 2", () => {
-    expect(PROJECT_FILE_VERSION).toBe(2);
+  it("writes version 3", () => {
+    expect(PROJECT_FILE_VERSION).toBe(3);
   });
 
   it("reads a version 1 file: its pages follow schema 0", () => {
@@ -52,11 +53,59 @@ describe(".scribble versions", () => {
     expect(pages.map((page) => page.schema)).toEqual([PAGE_SCHEMA, 0]);
   });
 
+  it("reads v3 component documents separately, rejects duplicate identities and bounds their count", () => {
+    const manifest = {
+      format: "scribble",
+      version: 3,
+      exportedAt: "",
+      project: { name: "Portable" },
+      pages: [{ id: "page", name: "P", file: "pages/1.json" }],
+      components: [{ id: "master", name: "Master", deleted: true, file: "components/1.json" }],
+      assets: [],
+      presets: [],
+      colors: [],
+    };
+    const zip = (components = manifest.components) =>
+      zipSync({
+        "manifest.json": strToU8(JSON.stringify({ ...manifest, components })),
+        "pages/1.json": strToU8(JSON.stringify({ schema: PAGE_SCHEMA, nodes: [BLOCK] })),
+        "components/1.json": strToU8(
+          JSON.stringify({ schema: PAGE_SCHEMA, nodes: [{ ...BLOCK, id: "master-block" }] }),
+        ),
+        "components/2.json": strToU8(JSON.stringify({ schema: PAGE_SCHEMA, nodes: [] })),
+      });
+    const archive = readProjectArchive(zip());
+    expect(archive.pages).toHaveLength(1);
+    expect(archive.manifest.pages[0]?.id).toBe("page");
+    expect(archive.components?.[0]?.nodes[0]?.id).toBe("master-block");
+    expect(archive.manifest.components?.[0]?.deleted).toBe(true);
+    expect(() =>
+      readProjectArchive(
+        zip([
+          { id: "same", name: "A", file: "components/1.json", deleted: false },
+          { id: "same", name: "B", file: "components/2.json", deleted: false },
+        ]),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "bad_file" }));
+    expect(() =>
+      readProjectArchive(
+        zip(
+          Array.from({ length: MAX_FILE_COMPONENTS + 1 }, (_, i) => ({
+            id: `c${i}`,
+            name: "C",
+            file: `components/${i}.json`,
+            deleted: false,
+          })),
+        ),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "bad_file" }));
+  });
+
   it("refuses a page of a newer schema than this scribble's, and another file version", () => {
     const newer = () => readProjectArchive(file(2, [{ schema: PAGE_SCHEMA + 1, nodes: [] }]));
     expect(newer).toThrowError(ProjectFileError);
     expect(newer).toThrowError(expect.objectContaining({ code: "too_new" }));
-    expect(() => readProjectArchive(file(3, [{ nodes: [] }]))).toThrowError(
+    expect(() => readProjectArchive(file(4, [{ nodes: [] }]))).toThrowError(
       expect.objectContaining({ code: "bad_file" }),
     );
     expect(() => readProjectArchive(file(2, [{ schema: -1, nodes: [] }]))).toThrowError(

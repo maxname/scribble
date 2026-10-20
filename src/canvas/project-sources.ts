@@ -19,8 +19,11 @@ export interface ProjectSources {
 export const EMPTY_SOURCES: ProjectSources = { pages: [], components: [] };
 
 export function sourceBlocks(sources: ProjectSources) {
-  return sources.pages.flatMap((page) => {
-    const nodes = readNodes(page.doc);
+  const pages = sources.pages.map((page) => ({ ...page, nodes: readNodes(page.doc) }));
+  const all = pages.flatMap((page) => page.nodes);
+  const masters = componentBlocks(sources);
+  return pages.flatMap((page) => {
+    const nodes = resolveRefs(page.nodes, all, masters);
     const tree = frameTree(nodes);
     const byId = new Map(nodes.map((node) => [node.id, node]));
     return nodes.filter(canRefer).map((node) => {
@@ -105,9 +108,15 @@ export function referenceSnapshots(
   sources: readonly { node: StyledNode; page: string }[],
   loadedPages: ReadonlySet<string>,
   currentPage: string,
+  components: ReadonlyMap<string, StyledNode> = new Map(),
 ): { id: string; sequence: import("./sequence").SequenceSettings }[] {
   const byId = new Map(sources.map((source) => [source.node.id, source]));
-  for (const node of nodes) byId.set(node.id, { node, page: currentPage });
+  for (const node of resolveRefs(
+    nodes,
+    sources.map((source) => source.node),
+    components,
+  ))
+    byId.set(node.id, { node, page: currentPage });
   return nodes.flatMap((node) => {
     if (node.type !== "sequence" || !node.sequence) return [];
     const sequence = {

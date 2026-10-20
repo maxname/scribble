@@ -4,7 +4,8 @@
 // export, read by the import (and by the browser to check a file before
 // importing it).
 //
-// Version 2 page files carry `schema` (shared/page-schema.ts); version 1
+// Version 3 adds original page ids and separate component master documents.
+// Version 2+ page files carry `schema` (shared/page-schema.ts); version 1
 // files have none: their pages follow schema 0. Pages are converted when
 // they are imported (server/db/import.ts); a page of a newer schema than
 // this scribble's is refused («too_new»).
@@ -18,8 +19,8 @@ import { unzipEntry, type ZipEntry, ZipError, zipEntries } from "./zip.ts";
 
 export const PROJECT_FILE_FORMAT = "scribble";
 // What the export writes; the import reads these.
-export const PROJECT_FILE_VERSION = 2;
-export const PROJECT_FILE_VERSIONS = [1, 2] as const;
+export const PROJECT_FILE_VERSION = 3;
+export const PROJECT_FILE_VERSIONS = [1, 2, 3] as const;
 export const PROJECT_FILE_EXTENSION = ".scribble";
 // The biggest file the import takes.
 export const MAX_PROJECT_FILE_BYTES = 50 * 1024 * 1024;
@@ -27,6 +28,7 @@ export const MAX_PROJECT_FILE_BYTES = 50 * 1024 * 1024;
 // (server/db/pages.ts), so every project can be exported and imported again.
 export const MAX_FILE_PAGES = 200;
 export const MAX_FILE_ASSETS = 500;
+export const MAX_FILE_COMPONENTS = 500;
 export const MAX_PAGE_NODES = 20_000;
 // Bounds on what it unpacks to (sizes as the archive declares them, checked
 // before anything is inflated; an entry that outgrows its declared size is
@@ -35,7 +37,7 @@ export const MAX_MANIFEST_BYTES = 1024 * 1024;
 // A page file: as big as a page document may grow (shared/collab-limits.ts).
 export const MAX_PAGE_FILE_BYTES = MAX_DOCUMENT_BYTES;
 export const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
-// Files in the archive at all (the manifest lists ≤ 701; room for folders
+// Files in the archive at all (the manifest lists ≤ 1201; room for folders
 // and the like a re-zipped file picks up).
 export const MAX_ARCHIVE_ENTRIES = 4096;
 
@@ -47,9 +49,26 @@ export const projectManifestSchema = z.object({
   exportedAt: z.string().max(64),
   project: z.object({ name: z.string().min(1).max(120) }),
   pages: z
-    .array(z.object({ name: z.string().min(1).max(120), file: fileName }))
+    .array(
+      z.object({
+        id: z.string().min(1).max(64).optional(),
+        name: z.string().min(1).max(120),
+        file: fileName,
+      }),
+    )
     .min(1)
     .max(MAX_FILE_PAGES),
+  components: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        name: z.string().min(1).max(120),
+        file: fileName,
+        deleted: z.boolean().optional(),
+      }),
+    )
+    .max(MAX_FILE_COMPONENTS)
+    .optional(),
   assets: z
     .array(
       z.object({
@@ -97,6 +116,7 @@ export class ProjectFileError extends Error {
 export interface ProjectArchive {
   manifest: ProjectManifest;
   pages: FilePage[];
+  components?: FilePage[];
   // Icon bytes by their id in the file. Icons the file lacks or that are
   // over the library's limit are left out (blocks keep a placeholder).
   assets: Map<string, Uint8Array>;
@@ -149,12 +169,17 @@ export function readProjectArchive(bytes: Uint8Array, { icons = true } = {}): Pr
   const manifest = parsed.data;
 
   // Then what it lists, each file once, sizes checked before inflating any.
-  const listed = [...manifest.pages, ...manifest.assets].map((item) => item.file);
+  const components = manifest.components ?? [];
+  const listed = [...manifest.pages, ...components, ...manifest.assets].map((item) => item.file);
   const distinct = new Set(listed);
   if (distinct.size !== listed.length || distinct.has(head.name)) {
     broken("the manifest lists a file twice");
   }
-  const pageEntries = manifest.pages.map((page) => {
+  for (const items of [manifest.pages, components, manifest.assets]) {
+    const ids = items.flatMap((item) => (item.id ? [item.id] : []));
+    if (new Set(ids).size !== ids.length) broken("the manifest lists an id twice");
+  }
+  const pageEntries = [...manifest.pages, ...components].map((page) => {
     const found = entry(page.file) ?? broken(`${page.file} is missing`);
     if (found.size > MAX_PAGE_FILE_BYTES) {
       tooLarge(`${page.file} is larger than ${megabytes(MAX_PAGE_FILE_BYTES)}`);
@@ -193,7 +218,12 @@ export function readProjectArchive(bytes: Uint8Array, { icons = true } = {}): Pr
         unzip(() => unzipEntry(bytes, found)),
       );
   }
-  return { manifest, pages, assets };
+  return {
+    manifest,
+    pages: pages.slice(0, manifest.pages.length),
+    components: pages.slice(manifest.pages.length),
+    assets,
+  };
 }
 
 // What a file holds, for the import dialog («2 страницы · 3 фрейма · 11 иконок»).
@@ -221,6 +251,11 @@ export function summarizeProjectFile(
       if (Array.isArray(node.icons)) {
         for (const id of node.icons) if (typeof id === "string") used.add(id);
       }
+      const sequence = node.sequence as { participants?: { icons?: unknown[] }[] } | undefined;
+      if (Array.isArray(sequence?.participants))
+        for (const participant of sequence.participants)
+          if (Array.isArray(participant?.icons))
+            for (const id of participant.icons) if (typeof id === "string") used.add(id);
     }
   }
   return {

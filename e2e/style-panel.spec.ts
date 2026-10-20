@@ -130,11 +130,11 @@ test("«Обрезать содержимое» and «Обложка проек�
   const clip = row("Обрезать содержимое");
   const cover = row("Обложка проекта");
   await expect(clip.getByText("Скрывать всё, что за краем")).toBeVisible();
-  const hint = cover.getByText("Первый фрейм — обложка по умолчанию");
+  const hint = cover.getByText("Первый фрейм по умолчанию");
   await expect(hint).toBeVisible();
-  // A hint under an item is one line (14px; cut when longer, whole in its
-  // tooltip).
+  // A hint under an item is concise and fully readable on one line.
   expect((await hint.boundingBox())?.height, "the cover hint is one line").toBeLessThan(20);
+  expect(await hint.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
   // The rows do not overlap, and neither does their text…
   const [clipBox, coverBox] = [await clip.boundingBox(), await cover.boundingBox()];

@@ -58,6 +58,7 @@ export interface SequencePanelProps {
       sheet: string | null;
       here: boolean;
       formatted: boolean;
+      component?: boolean;
     } | null;
   }[];
   // In its edit mode (else the diagram as an object).
@@ -527,12 +528,14 @@ function ParticipantSections({
           key={`${participant.id}-name`}
           label="Имя"
           value={participant.name}
-          disabled={disabled || (link?.formatted ?? false)}
+          disabled={disabled || !!link?.formatted || !!link?.component}
           onCommit={(name) => name.trim() && panel.onParticipant(participant.id, { name })}
         />
-        {link?.formatted && (
-          <span className="truncate text-[11px] text-muted-foreground">
-            Имя из блока с форматированием — правится на схеме
+        {(link?.component || link?.formatted) && (
+          <span className="text-[11px] text-muted-foreground">
+            {link.component
+              ? "Имя из компонента проекта"
+              : "Имя из блока с форматированием — правится на схеме"}
           </span>
         )}
         <TextField

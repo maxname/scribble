@@ -60,11 +60,6 @@ export function ContainerSections({
           ]}
           onChange={(layout) => onChange({ layout })}
         />
-        {settings.layout !== "free" && (
-          <p className="text-muted-foreground text-xs">
-            Раскладка распределяет дочерние контейнеры. Блоки внутри сохраняют своё расположение.
-          </p>
-        )}
         {panel.onAddChild && (
           <Button
             variant="secondary"
@@ -197,6 +192,7 @@ export function ContainerSections({
           <Input
             id={`${id}-weight`}
             aria-label="Ручной вес контейнера"
+            title="Используется, когда у родителя выбран вес «Вручную»"
             type="number"
             min={0}
             max={1000000}
@@ -208,9 +204,6 @@ export function ContainerSections({
             }}
           />
         </label>
-        <p className="text-muted-foreground text-xs">
-          Используется, когда у родителя выбран вес «Вручную».
-        </p>
       </Section>
       <Section title="Содержимое">
         <Button

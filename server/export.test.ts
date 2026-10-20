@@ -85,8 +85,12 @@ function storedProject(nodes: RawNode[] | Uint8Array): StoredProject {
   return {
     name: "Q4 roadmap",
     pages: [
-      { name: "Page 1", state: nodes instanceof Uint8Array ? nodes.slice() : nodesState(nodes) },
-      { name: "Empty", state: null },
+      {
+        id: "page-one",
+        name: "Page 1",
+        state: nodes instanceof Uint8Array ? nodes.slice() : nodesState(nodes),
+      },
+      { id: "page-two", name: "Empty", state: null },
     ],
     assets: [
       { id: "i1", name: "pg.svg", mime: "image/svg+xml", data: new Uint8Array([60, 115]) },
@@ -104,6 +108,7 @@ function previousFile(stored: StoredProject, now: Date): Uint8Array {
     {
       ...stored,
       pages: stored.pages.map((page) => ({
+        id: page.id,
         name: page.name,
         nodes: page.state ? stateNodes(page.state) : [],
       })),

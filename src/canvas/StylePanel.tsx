@@ -899,7 +899,7 @@ export function StylePanel({
                             label="Обложка проекта"
                             hint={
                               frame.cover.locked
-                                ? "Первый фрейм — обложка по умолчанию"
+                                ? "Первый фрейм по умолчанию"
                                 : "Первой на карточке на главной"
                             }
                             checked={frame.cover.on}

@@ -29,7 +29,12 @@ export function resolveRefs(
   const byId = new Map([...external, ...nodes].map((node) => [node.id, node]));
   return nodes.map((node) => {
     if (node.type === "line" || (!node.ref && !node.componentRef) || !canRefer(node)) return node;
-    const block = node.componentRef ? components.get(node.componentRef) : byId.get(node.ref ?? "");
+    let block = node.componentRef ? components.get(node.componentRef) : byId.get(node.ref ?? "");
+    // A participant or a block may refer to an instance on an unopened page.
+    // That instance's stored text can be stale: resolve its live master first.
+    if (block?.type !== "line" && block?.componentRef && !node.componentRef) {
+      block = resolveRefs([block], [], components)[0];
+    }
     if (!block || block.id === node.id || block.type === "line" || !canRefer(block) || block.ref) {
       return node;
     }

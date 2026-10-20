@@ -162,12 +162,25 @@ function EmptySequence({
       height: px(Math.max(0, empty.lifeline.bottom - empty.lifeline.top)),
     });
     if (!card.current) return;
-    // In the middle of the room right of that place (never left of it).
+    // Prefer the room to the right of the first participant. The card is
+    // screen-sized, while the diagram can be fitted or panned: keep every
+    // action inside the canvas even when that room is narrower than 380 px.
     const area = empty.card;
+    const host = card.current.offsetParent;
+    if (!(host instanceof HTMLElement)) return;
+    card.current.style.width = px(
+      Math.min(380, Math.max(260, host.clientWidth - area.x - 12), host.clientWidth - 24),
+    );
     const width = card.current.offsetWidth;
     const height = card.current.offsetHeight;
-    const left = Math.max(area.x, area.x + (area.width - width) / 2);
-    const top = Math.max(area.y + 8, area.y + (area.height - height) / 2);
+    const left = Math.max(
+      12,
+      Math.min(host.clientWidth - width - 12, area.x + Math.max(0, (area.width - width) / 2)),
+    );
+    const top = Math.max(
+      56,
+      Math.min(host.clientHeight - height - 76, area.y + Math.max(8, (area.height - height) / 2)),
+    );
     card.current.style.transform = `translate(${px(left)}, ${px(top)})`;
   });
   return (
@@ -193,7 +206,7 @@ function EmptySequence({
           className="absolute top-0 left-0 z-10 flex w-[380px] flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground shadow-float"
         >
           <h3 className="font-semibold text-sm">Пустая последовательность</h3>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button onClick={() => editor.addParticipant()}>
               <Icon icon={IconPlus} data-icon="inline-start" />
               Участник

@@ -138,12 +138,20 @@ export async function planExport(
         [projectId],
       )
     : { rows: [] };
+  const components = await db.query<{ id: string; name: string; bytes: number; deleted: boolean }>(
+    `select c.id, c.name, coalesce(octet_length(d.data), 0) as bytes,
+       c.deleted_at is not null as deleted
+     from components c left join documents d on d.name = 'component:' || c.id
+     where c.project_id = $1 order by c.created_at, c.id`,
+    [projectId],
+  );
   return {
     name,
     pages: pages.rows,
     assets: assets.rows,
     presets: presets.rows,
     colors: colors.rows.map((row) => row.color),
+    ...(components.rows.length && { components: components.rows }),
   };
 }
 
@@ -163,8 +171,9 @@ export async function readPageDocument(
   room: number,
   each: (slice: Uint8Array, size: number) => Promise<void>,
   sliceBytes = EXPORT_SLICE_BYTES,
+  documentKind: "page" | "component" = "page",
 ): Promise<number> {
-  const name = `page:${pageId}`;
+  const name = `${documentKind}:${pageId}`;
   const whole = await pool.query<{ size: number | null; data: Buffer | null }>(
     `select octet_length(data) as size,
        case when octet_length(data) <= least($2::bigint, $3::bigint) then data end as data
