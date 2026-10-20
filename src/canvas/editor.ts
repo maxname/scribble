@@ -3624,9 +3624,10 @@ export class CanvasEditor {
     node: StyledNode & ShapeNode,
     world: Point,
     screen: Point,
-    pointerId: number,
+    event: PointerEvent,
     hit: ReturnType<CanvasEditor["seqAt"]>,
   ): boolean {
+    const { pointerId } = event;
     const release = () => {
       if (this.app.canvas.hasPointerCapture(pointerId)) {
         this.app.canvas.releasePointerCapture(pointerId);
@@ -3648,6 +3649,9 @@ export class CanvasEditor {
     const layout = this.seqLayout(node);
     const gap = gapAt(layout, this.diagramLocal(node, world));
     if (gap) {
+      // The popover's search takes the focus: the press must not move it
+      // (no mousedown follows).
+      event.preventDefault();
       this.seqInsert = { nodeId: node.id, index: gap.index };
       this.selectedSeq = null;
       release();
@@ -8323,7 +8327,7 @@ export class CanvasEditor {
         this.exitDiagram();
         return;
       }
-      if (this.seqPress(edited, world, screen, event.pointerId, seq)) return;
+      if (this.seqPress(edited, world, screen, event, seq)) return;
       if (mind) {
         this.selectedMind = { nodeId: edited.id, item: mind };
         this.interaction = {
