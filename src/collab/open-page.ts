@@ -1,7 +1,9 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
+import { isNewerPage } from "@shared/page-schema";
 import * as Y from "yjs";
 import { type BudgetRetry, budgetRetry } from "./budget-retry";
 import { COLLAB_URL } from "./config";
+import { NEWER_PAGE } from "./newer-page";
 import { type CollabRefusal, collabRefusal, REFUSAL_REASONS } from "./refusal";
 
 const SYNC_TIMEOUT = 20_000;
@@ -17,8 +19,11 @@ export interface OpenPage {
 }
 
 // A page document opened away from the canvas (the PNG archive reads pages,
-// the diagram import writes a new one); resolves once it is in. `signal`
-// stops it while it is still opening (closed, rejects with its reason).
+// the diagram import writes a new one, the agent writes the page it works
+// on); resolves once it is in. A page saved by a newer scribble than this
+// tab's is refused (rejects with NEWER_PAGE: this tab would write — and
+// draw — what that version no longer reads). `signal` stops it while it is
+// still opening (closed, rejects with its reason).
 export function openPageDoc(
   id: string,
   token: () => string,
@@ -60,6 +65,12 @@ export function openPageDoc(
       token,
       onSynced: () => {
         settled();
+        // Saved by a newer scribble: not written (nor drawn) from here.
+        if (isNewerPage(doc)) {
+          close();
+          reject(new Error(NEWER_PAGE));
+          return;
+        }
         resolve({
           doc,
           flush: () =>

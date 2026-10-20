@@ -138,4 +138,11 @@ describe("statusPill", () => {
     expect(statusPill("synced", true, null)).toBe("readonly");
     expect(statusPill("connecting", true, null)).toBe("connecting");
   });
+
+  it("says to reload a page saved by a newer scribble, to viewers too", () => {
+    expect(statusPill("synced", true, null, true)).toBe("newer");
+    expect(statusPill("synced", false, null, true)).toBe("newer");
+    expect(statusPill("disconnected", true, null, true)).toBe("reconnecting");
+    expect(statusPill("disconnected", true, "unsaved", true)).toBe("unsaved");
+  });
 });

@@ -87,7 +87,11 @@ export function PageCanvas({
   canEdit: boolean;
   properties: "docked" | "overlay" | null;
 }) {
-  const { doc, status, readOnly, awareness, save } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
+  // `readOnly` covers a page saved by a newer scribble (`newer`) too.
+  const { doc, status, readOnly, newer, awareness, save } = useCollabDoc(
+    `page:${pageId}`,
+    COLLAB_URL,
+  );
   const me = useMe();
   const cursorUser = useMemo<CursorUser | null>(
     () => (me ? { id: me.id, name: me.name, color: userColor(me.id).solid } : null),
@@ -697,7 +701,7 @@ export function PageCanvas({
           className="pointer-events-none absolute inset-y-0 left-0 *:pointer-events-auto"
           style={{ right: overlay ? PROPERTIES_WIDTH : 0 }}
         >
-          <CanvasStatus status={status} readOnly={readOnly} save={save} />
+          <CanvasStatus status={status} readOnly={readOnly} save={save} newer={newer} />
           {agentOn && agentWindow && (
             <AgentPanel
               projectId={projectId}
