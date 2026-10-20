@@ -7063,15 +7063,20 @@ export class CanvasEditor {
   }
 
   // «Тип · W × H» (world px) centred under the selected shapes; hidden for
-  // lines. `title`: what is selected (selection-chip.ts).
+  // lines. `title`: what is selected (selection-chip.ts). The canvas host
+  // describes it too (the chip is drawn, not in the page).
   private renderSizeChip(box: Box | null, pad: number, title: string | null): void {
     this.sizeChip.visible = box !== null;
     if (!box) {
+      this.host.removeAttribute("aria-description");
       return;
     }
     const label = sizeChipLabel(title, box);
     if (this.sizeChipText.text !== label) {
       this.sizeChipText.text = label;
+    }
+    if (this.host.getAttribute("aria-description") !== label) {
+      this.host.setAttribute("aria-description", label);
     }
     this.sizeChipText.resolution = window.devicePixelRatio || 1;
     const width = this.sizeChipText.width + 10;
