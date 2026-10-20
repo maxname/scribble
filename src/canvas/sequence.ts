@@ -302,6 +302,8 @@ export interface SequenceLayout {
   lifelineBottom: number;
   // The distance between neighbouring lifelines (by the density).
   column: number;
+  // Where it is laid out from (the node's top-left corner).
+  origin: { x: number; y: number };
 }
 
 // The diagram laid out from `origin` (the node's top-left corner).
@@ -506,6 +508,7 @@ export function layoutSequence(
     lifelineTop,
     lifelineBottom: bottom,
     column,
+    origin: { x: origin.x, y: origin.y },
   };
 
   function laid(

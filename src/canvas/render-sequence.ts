@@ -12,13 +12,15 @@ import {
   SEQ_TONE_INFO,
   type SequenceLayout,
 } from "./sequence";
-import { HEAD_NAME, MESSAGE_LABEL, messageLabelAnchor } from "./sequence-edit";
+import { emptyPlace, HEAD_NAME, MESSAGE_LABEL, messageLabelAnchor } from "./sequence-edit";
 import { shapeDrawing, shapeTones } from "./shapes";
 import { FONT_STACKS, resolveColor } from "./style";
 
 const INK = 0x3b3430;
 const REPLY = 0x8a817c;
 const VIOLET = 0x6d28d9;
+// An empty diagram's place, not being edited.
+const MUTED = 0xa39a94;
 const color = (hex: string) => resolveColor(hex, false);
 const flat = (points: readonly Point[]) => points.flatMap((p) => [p.x, p.y]);
 
@@ -65,6 +67,21 @@ export function drawSequence(
   const over = new Graphics();
   decor.addChild(under, lines, over);
   const words: Text[] = [];
+
+  // An empty diagram not being edited: its first participant's place, muted
+  // (being edited, the page shows it over the canvas with its card).
+  if (layout.participants.length === 0 && selection === null) {
+    const place = emptyPlace(layout.origin, layout);
+    dashedBox(under, place.head, MUTED);
+    const { x, top, bottom } = place.lifeline;
+    for (let y = top + 4; y < bottom; y += 9) {
+      under.moveTo(x, y).lineTo(x, Math.min(bottom, y + 5));
+    }
+    under.stroke({ width: 1.2, color: MUTED, alpha: 0.6 });
+    const name = label("Участник", 12, "500", MUTED, "sans");
+    name.position.set(x - name.width / 2, place.head.y + (place.head.height - name.height) / 2);
+    words.push(name);
+  }
 
   // Fragments: a tinted frame, its operator on a tag, the condition beside
   // it, dashed splits with their conditions.
@@ -242,12 +259,11 @@ export function drawSequence(
     if (selection?.moving === participant.id) {
       // Dragged elsewhere: its place, dashed.
       const box = head.head;
-      dashedBox(over, {
-        x: box.x + 10,
-        y: box.y + 4,
-        width: box.width - 20,
-        height: box.height - 8,
-      });
+      dashedBox(
+        over,
+        { x: box.x + 10, y: box.y + 4, width: box.width - 20, height: box.height - 8 },
+        VIOLET,
+      );
       continue;
     }
     const figure: Box = {
@@ -284,8 +300,8 @@ export function drawSequence(
   decor.addChild(...words);
 }
 
-// A dashed rounded box in the selection's violet.
-function dashedBox(g: Graphics, box: Box): void {
+// A dashed rounded box.
+function dashedBox(g: Graphics, box: Box, color: number): void {
   const r = 8;
   const { x, y, width, height } = box;
   const segments: [Point, Point][] = [
@@ -324,7 +340,7 @@ function dashedBox(g: Graphics, box: Box): void {
     .arc(x + r, y + height - r, r, Math.PI / 2, Math.PI)
     .moveTo(x, y + r)
     .arc(x + r, y + r, r, Math.PI, Math.PI * 1.5);
-  g.stroke({ width: 1.5, color: VIOLET, alpha: 0.8 });
+  g.stroke({ width: 1.5, color, alpha: 0.8 });
 }
 
 function drawMessage(g: Graphics, message: LaidMessage): void {

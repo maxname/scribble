@@ -3480,14 +3480,14 @@ export class CanvasEditor {
   }
 
   // What a sequence being edited shows picked, and the head being dragged
-  // (drawn as its dashed place).
+  // (drawn as its dashed place); null: it is not being edited.
   private seqSelection(node: StyledNode): SequenceSelection | null {
     if (this.diagramEditing !== node.id) return null;
     const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq : null;
     const drag = this.interaction;
     const moving =
       drag.kind === "seqHead" && drag.id === node.id && drag.moved ? drag.target : null;
-    if (!picked && !moving) return null;
+    // Being edited: never null (an empty one's place is shown over it then).
     return {
       ...(picked?.item && { item: picked.item }),
       ...(picked?.participant && { participant: picked.participant }),
