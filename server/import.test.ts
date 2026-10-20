@@ -109,7 +109,8 @@ describe("readProjectFile", () => {
       }),
       "extra.bin",
     );
-    expect(readProjectFile(zip).pages).toEqual([{ nodes: [] }]);
+    // A version 1 file: its pages follow page schema 0.
+    expect(readProjectFile(zip).pages).toEqual([{ schema: 0, nodes: [] }]);
   });
 
   it.each([

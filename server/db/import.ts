@@ -1,10 +1,12 @@
 import type { Pool } from "pg";
+import * as Y from "yjs";
 import { MAX_DOCUMENT_BYTES } from "../../shared/collab-limits.ts";
+import { pageDoc, pageNodes } from "../../shared/page-doc.ts";
+import { migratePage } from "../../shared/page-schema.ts";
 import { buildPagePreview, type RawNode } from "../../shared/preview.ts";
 import { nodeStyleSchema } from "../../shared/schemas.ts";
 import { checkImage } from "../assets.ts";
 import type { ProjectFile } from "../import.ts";
-import { nodesState } from "../page-doc.ts";
 import { StoreError } from "./errors.ts";
 import { claimOwnedProject, type ProjectLimits } from "./projects.ts";
 import { withTransaction } from "./tx.ts";
@@ -25,6 +27,21 @@ export interface ImportResult {
 }
 
 export class ImportCancelled extends Error {}
+
+// A page's document from its file's nodes (which follow `schema`), converted
+// to the current one: encoded, and its nodes as it holds them then.
+function convertedPage(
+  nodes: readonly RawNode[],
+  schema: number,
+): { state: Uint8Array; nodes: RawNode[] } {
+  const doc = pageDoc(nodes, schema);
+  try {
+    migratePage(doc, { scratch: true });
+    return { state: Y.encodeStateAsUpdate(doc), nodes: pageNodes(doc) };
+  } finally {
+    doc.destroy();
+  }
+}
 
 // Creates a project from a checked .scribble file, all or nothing: the user
 // becomes its owner; icons are checked like uploads and get new ids (blocks
@@ -82,13 +99,14 @@ export function importProject(
       onEvent({ stage: "icons", done: index + 1, total: assets.length });
     }
 
-    // Pages, in order, with their documents and thumbnails.
+    // Pages, in order, with their documents and thumbnails: converted to
+    // the current schema (a page's file says which it follows: version 1
+    // files none, schema 0).
     let frames = 0;
     const replaced = new Set<string>();
     for (const [index, page] of file.pages.entries()) {
       check();
       const nodes: RawNode[] = page.nodes.map((node) => {
-        if (node.type === "frame") frames++;
         if (!Array.isArray(node.icons)) return node;
         return {
           ...node,
@@ -106,7 +124,8 @@ export function importProject(
             }),
         };
       });
-      const state = nodesState(nodes);
+      const { state, nodes: converted } = convertedPage(nodes, page.schema);
+      for (const node of converted) if (node.type === "frame") frames++;
       if (state.byteLength > maxDocumentBytes) {
         const megabytes = Math.round(maxDocumentBytes / 1024 / 1024);
         throw new StoreError(
@@ -122,7 +141,7 @@ export function importProject(
           file.manifest.pages[index]?.name ?? `Страница ${index + 1}`,
           index,
           userId,
-          JSON.stringify(buildPagePreview(nodes)),
+          JSON.stringify(buildPagePreview(converted)),
         ],
       );
       const pageId = inserted.rows[0]?.id as string;
