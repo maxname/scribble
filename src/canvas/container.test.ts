@@ -1,8 +1,8 @@
+import { containerInk } from "@shared/containers";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { readClipboard, serializeNodes } from "./clipboard";
 import {
-  CONTAINER_HEADER,
   CONTAINER_PADDING,
   canContain,
   capturedChildren,
@@ -23,16 +23,20 @@ import {
   copyHolder,
   holderAt,
   laidOutChild,
+  layoutsTouched,
   moveRowPatches,
+  newLanes,
   nodeLookup,
   parseContainer,
   patchContainer,
+  ROWS_HEADER,
   resizeRow,
   rowEdgeAt,
+  rowHeaderAt,
   wrapPlan,
   zoneChipLabel,
 } from "./container";
-import { addNode, positionOf, readNodes, type StyledNode, updateNode } from "./doc";
+import { addNode, changedNodeIds, positionOf, readNodes, type StyledNode, updateNode } from "./doc";
 import { ancestors, descendants, frameTree } from "./frames";
 import { hitTest, type LineNode, type ShapeNode } from "./geometry";
 import { layerRows } from "./layers";
@@ -325,20 +329,20 @@ describe("rows", () => {
       x: 96,
       y: 96,
       width: 960,
-      height: CONTAINER_HEADER + 128 * 3 + 8 * 2 + CONTAINER_PADDING,
+      height: ROWS_HEADER + 128 * 3,
       container: parseContainer({ layout: "rows" }),
     }),
     ...[0, 1, 2].map((n) =>
       box(`lane${n + 1}`, "container", "rows", {
-        x: 96 + CONTAINER_PADDING,
-        y: 96 + CONTAINER_HEADER + n * 136,
-        width: 960 - 2 * CONTAINER_PADDING,
+        x: 96,
+        y: 96 + ROWS_HEADER + n * 128,
+        width: 960,
         height: 128,
       }),
     ),
     box("block", "rect", "lane3", {
       x: 400,
-      y: 96 + CONTAINER_HEADER + 2 * 136 + 32,
+      y: 96 + ROWS_HEADER + 2 * 128 + 32,
       width: 96,
       height: 64,
     }),
@@ -366,14 +370,14 @@ describe("rows", () => {
     settle(doc);
     const before = stored(doc, "block");
     // Lane 3 and its block went down by 96 with it.
-    expect(before).toMatchObject({ x: 400, y: 96 + CONTAINER_HEADER + 2 * 136 + 32 + 96 });
+    expect(before).toMatchObject({ x: 400, y: 96 + ROWS_HEADER + 2 * 128 + 32 + 96 });
     expect(shown(doc, "block")).toMatchObject({ x: before.x, y: before.y });
     // The editor drags what it shows, and writes its position.
     const grabbed = shown(doc, "block");
     updateNode(doc, "block", positionOf(translateNode(grabbed, 16, 0)));
     expect(settle(doc)).toBe(0);
     expect(stored(doc, "block")).toMatchObject({ x: before.x + 16, y: before.y });
-    expect(stored(doc, "lane3").y).toBe(stored(doc, "lane2").y + stored(doc, "lane2").height + 8);
+    expect(stored(doc, "lane3").y).toBe(stored(doc, "lane2").y + stored(doc, "lane2").height);
   });
 
   it("keeps each row's height, the last one taking the rest", () => {
@@ -386,7 +390,7 @@ describe("rows", () => {
     // Narrower: the rows follow its width.
     updateNode(doc, "rows", { width: 640 });
     settle(doc);
-    expect(stored(doc, "lane2").width).toBe(640 - 2 * CONTAINER_PADDING);
+    expect(stored(doc, "lane2").width).toBe(640);
   });
 
   it("orders rows by their y, and a row dragged below another settles under it", () => {
@@ -400,7 +404,7 @@ describe("rows", () => {
       "lane1",
       "lane3",
     ]);
-    expect(stored(doc, "lane2").y).toBe(96 + CONTAINER_HEADER);
+    expect(stored(doc, "lane2").y).toBe(96 + ROWS_HEADER);
   });
 
   it("moves a row up or down with its content", () => {
@@ -412,16 +416,16 @@ describe("rows", () => {
       for (const [id, patch] of patches ?? []) updateNode(doc, id, patch);
     });
     expect(settle(doc)).toBe(0);
-    expect(stored(doc, "lane3").y).toBe(96 + CONTAINER_HEADER + 136);
-    expect(stored(doc, "lane2").y).toBe(96 + CONTAINER_HEADER + 272);
-    expect(stored(doc, "block").y).toBe(96 + CONTAINER_HEADER + 136 + 32);
+    expect(stored(doc, "lane3").y).toBe(96 + ROWS_HEADER + 128);
+    expect(stored(doc, "lane2").y).toBe(96 + ROWS_HEADER + 256);
+    expect(stored(doc, "block").y).toBe(96 + ROWS_HEADER + 128 + 32);
     expect(moveRowPatches(nodes, tree, "rows", "lane1", -1)).toBeNull();
   });
 
   it("finds a row's far edge near the pointer, from the rows or a row", () => {
     const nodes = lanes();
     const tree = frameTree(nodes);
-    const bottom = 96 + CONTAINER_HEADER + 128;
+    const bottom = 96 + ROWS_HEADER + 128;
     expect(rowEdgeAt(nodes, tree, "rows", { x: 300, y: bottom + 3 }, 5)?.row.id).toBe("lane1");
     expect(rowEdgeAt(nodes, tree, "lane2", { x: 300, y: bottom - 2 }, 5)?.row.id).toBe("lane1");
     expect(rowEdgeAt(nodes, tree, "rows", { x: 300, y: bottom + 20 }, 5)).toBeNull();
@@ -440,13 +444,13 @@ describe("rows", () => {
     const tree = frameTree(nodes);
     const rows = nodes[1] as StyledNode & ShapeNode;
     const place = childContainerBox(nodes, tree, rows);
-    expect(place).toMatchObject({ grow: 112 + 8, box: { y: rows.y + rows.height, height: 112 } });
+    expect(place).toMatchObject({ grow: 112, box: { y: rows.y + rows.height, height: 112 } });
     const doc = page(nodes);
     updateNode(doc, "rows", { height: rows.height + (place?.grow ?? 0) });
     const { id: _id, ...fields } = box("lane4", "container", "rows", place?.box);
     addNode(doc, fields as never, "lane4");
     settle(doc);
-    expect(stored(doc, "lane4")).toMatchObject({ y: stored(doc, "lane3").y + 136, height: 112 });
+    expect(stored(doc, "lane4")).toMatchObject({ y: stored(doc, "lane3").y + 128, height: 112 });
   });
 
   it("tells the panel a row's place and its rows", () => {
@@ -564,9 +568,127 @@ describe("treemaps", () => {
     expect(settle(doc)).toBe(0);
     const inner = stored(doc, "inner");
     expect(stored(doc, "deep")).toMatchObject({
-      x: inner.x + CONTAINER_PADDING,
-      y: inner.y + CONTAINER_HEADER,
+      x: inner.x,
+      y: inner.y + ROWS_HEADER,
     });
+  });
+});
+
+describe("what settles", () => {
+  // A treemap whose tiles hold blocks wider than the layout would make them.
+  const wide = (): StyledNode[] => [
+    box("root", "container", undefined, {
+      width: 400,
+      height: 300,
+      container: parseContainer({ layout: "treemap" }),
+    }),
+    box("a", "container", "root", { x: 16, y: 40, width: 600, height: 120 }),
+    box("b", "container", "root", { x: 16, y: 170, width: 600, height: 120 }),
+    box("a1", "rect", "a", { x: 30, y: 74, width: 500, height: 40 }),
+    box("b1", "rect", "b", { x: 30, y: 204, width: 122, height: 30 }),
+    box("loose", "rect", undefined, { x: 2000, y: 2000, width: 50, height: 50 }),
+  ];
+
+  it("never lays a treemap tile out narrower or lower than what it holds", () => {
+    const doc = page(wide());
+    settle(doc);
+    expect(settle(doc)).toBe(0);
+    for (const [tile, block] of [
+      ["a", "a1"],
+      ["b", "b1"],
+    ] as const) {
+      const t = stored(doc, tile);
+      const b = stored(doc, block);
+      expect(b.x + b.width + CONTAINER_PADDING).toBeLessThanOrEqual(t.x + t.width);
+      expect(b.y + b.height + CONTAINER_PADDING).toBeLessThanOrEqual(t.y + t.height);
+    }
+    // The treemap grew round its tiles.
+    const root = stored(doc, "root");
+    expect(root.width).toBeGreaterThan(500);
+  });
+
+  it("settles only the layouts a change touched", () => {
+    const nodes = wide();
+    const tree = frameTree(nodes);
+    // Opening the page, or a change elsewhere, touches none: nothing written.
+    expect(layoutsTouched(nodes, tree, [])).toEqual(new Set());
+    expect(layoutsTouched(nodes, tree, ["loose"])).toEqual(new Set());
+    expect(containerLayoutPatches(nodes, tree, new Map(), new Set()).size).toBe(0);
+    // A block in a tile: the treemap holding it.
+    expect(layoutsTouched(nodes, tree, ["b1"])).toEqual(new Set(["root"]));
+    // A block that left a tile (the tree before the change says where it was).
+    const moved = nodes.map((node) => (node.id === "b1" ? { ...node, parent: undefined } : node));
+    expect(layoutsTouched(moved, frameTree(moved), ["b1"], tree)).toEqual(new Set(["root"]));
+    // Laid-out containers inside a touched one settle too.
+    const nested = [
+      ...nodes.map((node) =>
+        node.id === "a" ? { ...node, container: parseContainer({ layout: "rows" }) } : node,
+      ),
+      box("lane", "container", "a", { x: 16, y: 72, width: 600, height: 80 }),
+    ];
+    expect(layoutsTouched(nested, frameTree(nested), ["root"])).toEqual(new Set(["root", "a"]));
+  });
+
+  it("finds the node ids a transaction changed, added or removed", () => {
+    const doc = page(wide());
+    const seen: Set<string>[] = [];
+    doc.on("afterTransaction", (transaction: Y.Transaction) => {
+      seen.push(changedNodeIds(doc, transaction));
+    });
+    updateNode(doc, "a1", { x: 40 });
+    const { id: _id, ...fields } = box("new", "rect");
+    addNode(doc, fields as never, "new");
+    expect(seen).toEqual([new Set(["a1"]), new Set(["new"])]);
+  });
+});
+
+describe("drawing", () => {
+  it("tells each view its place: lanes by their order, tiles, a treemap's blocks", () => {
+    const nodes: StyledNode[] = [
+      box("table", "container", undefined, { container: parseContainer({ layout: "rows" }) }),
+      box("second", "container", "table", { y: 200, height: 100 }),
+      box("first", "container", "table", { y: 32, height: 100 }),
+      box("map", "container", undefined, {
+        container: parseContainer({ layout: "treemap", showWeight: true }),
+      }),
+      box("tile", "container", "map"),
+      box("block", "rect", "tile"),
+      box("block2", "rect", "tile"),
+    ];
+    const { draws } = containerScene(nodes, frameTree(nodes));
+    expect(draws.get("first")).toEqual({ role: { row: 0 } });
+    expect(draws.get("second")).toEqual({ role: { row: 1 } });
+    expect(draws.get("tile")).toEqual({ role: "tile", weight: 2 });
+    expect(draws.get("map")).toEqual({ blocks: 2 });
+    expect(draws.has("table")).toBe(false);
+  });
+
+  it("picks a lane by its header column", () => {
+    const lanes = newLanes({ x: 0, y: 0 }, 800, 128, 2);
+    expect(lanes.box).toEqual({ x: 0, y: 0, width: 800, height: ROWS_HEADER + 256 });
+    expect(lanes.rows[1]).toEqual({ x: 0, y: ROWS_HEADER + 128, width: 800, height: 128 });
+    const nodes: StyledNode[] = [
+      box("table", "container", undefined, {
+        ...lanes.box,
+        container: parseContainer({ layout: "rows" }),
+      }),
+      ...lanes.rows.map((row, i) => box(`lane${i}`, "container", "table", row)),
+    ];
+    const tree = frameTree(nodes);
+    const at = (x: number, y: number) => rowHeaderAt(nodes, tree, { x, y })?.id ?? null;
+    expect(at(60, ROWS_HEADER + 10)).toBe("lane0");
+    expect(at(119, ROWS_HEADER + 200)).toBe("lane1");
+    // Inside the lane, or in the title band: not a header.
+    expect(at(300, ROWS_HEADER + 10)).toBeNull();
+    expect(at(60, 10)).toBeNull();
+  });
+
+  it("writes captions in their colour's deep tone", () => {
+    expect(containerInk("#7fa0da")).toBe("#1e3a8a");
+    expect(containerInk("#A8A09B")).toBe("#3b3430");
+    // Any other colour: two thirds of the way to ink.
+    expect(containerInk("#ffffff")).toBe("#706b68");
+    expect(containerInk("nope")).toBe("#3b3430");
   });
 });
 

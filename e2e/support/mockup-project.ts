@@ -871,9 +871,9 @@ function checkFrame(): StoredNode[] {
     ownColor: true,
     fill: false,
   });
-  const client = f.container("r-client", "Клиент", [8, 40, 856, 160], { fill: false }, lanes);
-  const api = f.container("r-api", "Order API", [8, 208, 856, 240], { fill: false }, lanes);
-  const operator = f.container("r-operator", "Оператор", [8, 456, 856, 176], {}, lanes);
+  const client = f.container("r-client", "Клиент", [0, 32, 872, 150], { fill: false }, lanes);
+  const api = f.container("r-api", "Order API", [0, 182, 872, 240], { fill: false }, lanes);
+  const operator = f.container("r-operator", "Оператор", [0, 422, 872, 218], {}, lanes);
   const flow = (kind: string, colors: Tone) => ({
     type: "shape",
     colors,
@@ -938,7 +938,7 @@ function platformFrame(): StoredNode[] {
   ];
   for (const [id, name, [x, y, w, h], color, blocks] of groups) {
     f.container(id, name, [x, y, w, h], { color, ownColor: true }, root);
-    const columns = Math.max(1, Math.floor((w - 16) / 130));
+    const columns = Math.max(1, Math.floor((w - 12) / 130));
     blocks.forEach((text, i) => {
       f.block(
         `${id}-${i}`,

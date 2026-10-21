@@ -23,12 +23,15 @@ import {
   copyHolder,
   holderAt,
   laidOutChild,
+  layoutsTouched,
   moveRowPatches,
+  newLanes,
   nodeLookup,
   parseContainer,
   patchContainer,
   resizeRow,
   rowEdgeAt,
+  rowHeaderAt,
   wrapPlan,
   zoneChipLabel,
   zoneName,
@@ -37,7 +40,7 @@ import {
 // page's CSP forbids (no 'unsafe-eval', docker/web-config.sh); this swaps in its
 // eval-free versions.
 import "pixi.js/unsafe-eval";
-import { CONTAINER_GAP, CONTAINER_HEADER, CONTAINER_PADDING, ZONE_NAMES } from "@shared/containers";
+import { ZONE_NAMES } from "@shared/containers";
 import type { ProjectPageBlocks } from "@shared/page-blocks";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -171,6 +174,7 @@ import {
 import { type DiagramPeer, diagramPeers } from "./diagram-presence";
 import {
   addNode,
+  changedNodeIds,
   deleteNode,
   deleteNodes,
   type GeometryPatch,
@@ -1177,12 +1181,16 @@ export class CanvasEditor {
   // Where lines are broken for lines crossing over them (`lineGaps`), kept
   // up to date from one sync to the next by `crossings`.
   private gaps = new Map<string, readonly Gap[]>();
-  // Containers' pills, caption weights and crossings, per document change.
+  // Containers' pills, what their views draw and crossings, per document
+  // change.
   private containers: ContainerScene = {
     marks: new Map(),
-    weights: new Map(),
+    draws: new Map(),
     crossings: new Map(),
   };
+  // Laid-out containers this editor's changes touched, to settle when no
+  // drag is under way (`settleLayouts`).
+  private unsettled = new Set<string>();
   private readonly crossings = new LineCrossings();
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
@@ -1359,9 +1367,18 @@ export class CanvasEditor {
     // Both run after each transaction: observed before the history is made,
     // the nodes are fresh when it announces a new step.
     this.stopObserving = observeNodes(this.doc, (transaction) => {
+      // What the change touched, in the tree before it too (container.ts
+      // layoutsTouched): only those layouts are settled.
+      const before = this.tree;
+      const changed = this.owns(transaction) ? changedNodeIds(this.doc, transaction) : null;
       this.reader.forget(transaction);
       this.sync();
-      if (this.settles(transaction)) this.settleLayouts();
+      if (changed) {
+        for (const id of layoutsTouched(this.nodes, this.tree, changed, before)) {
+          this.unsettled.add(id);
+        }
+        if (this.interaction.kind !== "move") this.settleLayouts();
+      }
     });
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
@@ -2537,13 +2554,13 @@ export class CanvasEditor {
     await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
     const ports = this.portDecor(nodes);
-    const { marks: locks, weights: containerWeights } = this.containers;
+    const { marks: locks, draws: containerDraws } = this.containers;
     const layer = new Container();
     const views = new Map<string, NodeView>();
     for (const node of nodes) {
       const view = new NodeView();
       view.draw(node, false, {
-        containerWeight: containerWeights.get(node.id),
+        container: containerDraws.get(node.id),
         textResolution,
         gaps: gaps.get(node.id),
         locks: locks.get(node.id),
@@ -6208,19 +6225,22 @@ export class CanvasEditor {
   // leaves off its layout stays drawn as stored until the next edit on the
   // page settles it, so two editors never write each other's fixes back
   // and forth.
+  // Only the layouts its changes touched (`unsettled`) are settled, so
+  // opening a page, or an edit elsewhere on it, writes none.
   private settleLayouts(): void {
-    if (this.locked) return;
-    const patches = containerLayoutPatches(this.nodes, this.tree);
+    const scope = this.unsettled;
+    this.unsettled = new Set();
+    if (this.locked || scope.size === 0) return;
+    const patches = containerLayoutPatches(this.nodes, this.tree, new Map(), scope);
     if (patches.size > 0) this.writeLayout(patches, true);
   }
 
   // Whether a transaction's container layouts are this editor's to settle.
-  private settles(transaction: Y.Transaction): boolean {
+  private owns(transaction: Y.Transaction): boolean {
     return (
       transaction.local &&
       !transaction.meta.has(SETTLING) &&
-      !(transaction.origin instanceof Y.UndoManager) &&
-      this.interaction.kind !== "move"
+      !(transaction.origin instanceof Y.UndoManager)
     );
   }
 
@@ -6321,7 +6341,7 @@ export class CanvasEditor {
         ? snapPoint({ x: frame.x + 32, y: frame.y + 64 })
         : snapPoint(screenToWorld(this.camera, { x: 80, y: 80 }));
     const width = snap(frame && frame.type === "frame" ? Math.max(320, frame.width - 64) : 960);
-    const lane = GRID * 8;
+    const lanes = newLanes(at, width, GRID * 8, 3);
     const id = crypto.randomUUID();
     this.history?.step();
     this.doc.transact(() => {
@@ -6329,23 +6349,15 @@ export class CanvasEditor {
         this.doc,
         {
           type: "container",
-          ...at,
-          width,
-          height: CONTAINER_HEADER + lane * 3 + CONTAINER_GAP * 2 + CONTAINER_PADDING,
+          ...lanes.box,
           parent: frame?.id,
           container: parseContainer({ layout: "rows" }),
           text: "Дорожки",
         },
         id,
       );
-      for (let n = 0; n < 3; n++) {
+      for (const [n, box] of lanes.rows.entries()) {
         const row = crypto.randomUUID();
-        const box = {
-          x: at.x + CONTAINER_PADDING,
-          y: at.y + CONTAINER_HEADER + n * (lane + CONTAINER_GAP),
-          width: width - CONTAINER_PADDING * 2,
-          height: lane,
-        };
         addNode(
           this.doc,
           {
@@ -7669,7 +7681,7 @@ export class CanvasEditor {
       const sheet = sheets.find((ref) => ref.frameId === link.frame);
       return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
     };
-    const { marks: locks, weights: containerWeights } = this.containers;
+    const { marks: locks, draws: containerDraws } = this.containers;
     // Ports with a line on them (drawn filled), their numbers on the lines.
     const { used: usedPorts, tags: portTags } = this.portDecor(this.nodes);
     for (const node of this.nodes) {
@@ -7696,7 +7708,7 @@ export class CanvasEditor {
       }
       // A data model as drawn while a table of it is dragged.
       view.draw(node.type === "datamodel" ? this.erShown(node) : this.drawn(node), dark, {
-        containerWeight: containerWeights.get(node.id),
+        container: containerDraws.get(node.id),
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
@@ -10086,12 +10098,24 @@ export class CanvasEditor {
     // A sheet's stamp and legend are drawn over its content and are part of
     // it: pressed, they pick the sheet (only stickers lie above them).
     const sheet = this.sheetDecorAt(world)?.node ?? null;
+    // A lane's header column picks the lane over what holds it (a press
+    // inside the lane reaches what it holds; container.ts rowHeaderAt).
+    const lane = rowHeaderAt(this.nodes, this.tree, world);
+    const laneVisible = lane && visibleAt(this.byId, this.tree, lane.id, world) ? lane : null;
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
       if (!hitTest(node, world, tolerance) || !visibleAt(this.byId, this.tree, node.id, world)) {
         continue;
       }
       if (sheet && node.type !== "sticker") return sheet;
+      if (
+        laneVisible &&
+        (node.type === "frame" ||
+          node.id === laneVisible.id ||
+          ancestors(this.tree, laneVisible.id).includes(node.id))
+      ) {
+        return laneVisible;
+      }
       if (
         node.type === "frame" &&
         !this.tree.parent.has(node.id) &&
@@ -10102,7 +10126,7 @@ export class CanvasEditor {
       }
       return node;
     }
-    return sheet ?? undefined;
+    return sheet ?? laneVisible ?? undefined;
   }
 
   // The frame whose stamp or legend is drawn at a world point (topmost

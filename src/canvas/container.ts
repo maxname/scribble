@@ -21,6 +21,8 @@ import {
   MAX_CONTAINER_DEPTH,
   MIN_CONTAINER_WIDTH,
   MIN_ROW_HEIGHT,
+  ROW_LABEL_WIDTH,
+  ROWS_HEADER,
   ZONE_NAMES,
 } from "@shared/containers";
 import { plural } from "@/lib/plural";
@@ -38,7 +40,7 @@ import {
 import { rowsLayout, treemapLayout } from "./treemap";
 import { boundaryCrossings } from "./zone";
 
-export { CONTAINER_HEADER, CONTAINER_PADDING, MAX_CONTAINER_DEPTH };
+export { CONTAINER_HEADER, CONTAINER_PADDING, MAX_CONTAINER_DEPTH, ROW_LABEL_WIDTH, ROWS_HEADER };
 
 export interface ContainerSettings {
   layout: "free" | "rows" | "treemap";
@@ -321,16 +323,22 @@ export function childContainerBox(
   const byId = nodeLookup(nodes);
   if (containerDepth(byId, tree, parent.id) >= MAX_CONTAINER_DEPTH) return null;
   const settings = parseContainer(parent.container);
-  const x = snapUp(parent.x + CONTAINER_PADDING);
-  const width = Math.max(160, snapDown(parent.x + parent.width - CONTAINER_PADDING) - x);
   if (settings.layout === "rows") {
+    // A lane across the whole table, under the last one.
     const rows = containerRows(nodes, tree, parent.id);
     const height = GRID * 7;
     return {
-      box: { x, y: parent.y + parent.height, width, height },
-      grow: rows.length > 0 ? height + CONTAINER_GAP : 0,
+      box: {
+        x: parent.x,
+        y: rows.length > 0 ? parent.y + parent.height : parent.y + ROWS_HEADER,
+        width: parent.width,
+        height,
+      },
+      grow: rows.length > 0 ? height : 0,
     };
   }
+  const x = snapUp(parent.x + CONTAINER_PADDING);
+  const width = Math.max(160, snapDown(parent.x + parent.width - CONTAINER_PADDING) - x);
   return {
     box: {
       x,
@@ -449,26 +457,78 @@ export type ContainerGeometryPatch = Partial<Box> &
 const sameValue = (a: unknown, b: unknown) =>
   a === b || (typeof a === "object" && JSON.stringify(a) === JSON.stringify(b));
 
-// What makes every «Ряды» and «Тримап» container true in the document: per
+// The laid-out containers a change touches, to be laid out again: those
+// holding (or being) a changed node — in the tree as it is now and as it
+// was (`before`: a node that left, or was deleted, leaves its old holders
+// to settle) —, and the laid-out containers inside them (moved or resized
+// by their parents' layout). An open page changes nothing, so it settles
+// nothing (no write, no «Сохранено» on a mere open).
+export function layoutsTouched(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  changed: Iterable<string>,
+  before?: FrameTree,
+): Set<string> {
+  const byId = nodeLookup(nodes);
+  const laidOut = (id: string) => {
+    const node = byId.get(id);
+    return node?.type === "container" && parseContainer(node.container).layout !== "free";
+  };
+  const touched = new Set<string>();
+  for (const id of changed) {
+    for (const at of [id, ...ancestors(tree, id), ...(before ? ancestors(before, id) : [])]) {
+      if (laidOut(at)) touched.add(at);
+    }
+  }
+  for (const id of descendants(tree, [...touched])) if (laidOut(id)) touched.add(id);
+  return touched;
+}
+
+// How far a container's content reaches from its corner (its padding
+// added), so a tile is never laid out narrower or lower than what it holds.
+function contentExtent(
+  current: ReadonlyMap<string, StyledNode>,
+  tree: FrameTree,
+  kid: StyledNode & ShapeNode,
+): { width: number; height: number } {
+  let width = 0;
+  let height = 0;
+  for (const id of descendants(tree, [kid.id])) {
+    const node = current.get(id);
+    if (!node || node.type === "line") continue;
+    const box = nodeBounds(node);
+    width = Math.max(width, box.x + box.width - kid.x + CONTAINER_PADDING);
+    height = Math.max(height, box.y + box.height - kid.y + CONTAINER_PADDING);
+  }
+  return { width, height };
+}
+
+// What makes the «Ряды» and «Тримап» containers true in the document: per
 // node, the fields to write. Outer containers first, so inner ones are laid
 // out where their parents put them; a child moved by a layout takes its
 // content along (blocks, lines, the stickers and callouts attached to
 // them). `order`: a container's rows in a new order (moving a row up or
-// down). Empty when everything is in place — so writing the patches and
-// asking again gives none.
+// down). `scope`: only these containers (`layoutsTouched`), else every one.
+// Empty when everything is in place — so writing the patches and asking
+// again gives none.
 //
-// Rows: full-width bands from the top, `CONTAINER_GAP` apart, each as tall
-// as it is (at least `MIN_ROW_HEIGHT`); the last one takes the rest. A
-// treemap: tiles by weight, each with room for its name. A container grows
-// when its children need more room.
+// Rows: a table of lanes under the title band (`ROWS_HEADER`), edge to edge
+// across the whole width, each as tall as it is (at least
+// `MIN_ROW_HEIGHT`); the last one takes the rest. A treemap: tiles by
+// weight, each with room for its name and never smaller than what it holds
+// (the treemap grows instead). A container grows when its children need
+// more room.
 export function containerLayoutPatches(
   nodes: readonly StyledNode[],
   tree: FrameTree,
   order: ReadonlyMap<string, readonly string[]> = new Map(),
+  scope?: ReadonlySet<string>,
 ): Map<string, ContainerGeometryPatch> {
   const laidOut = nodes.filter(
     (node): node is StyledNode & ShapeNode =>
-      node.type === "container" && parseContainer(node.container).layout !== "free",
+      node.type === "container" &&
+      parseContainer(node.container).layout !== "free" &&
+      (!scope || scope.has(node.id)),
   );
   const patches = new Map<string, ContainerGeometryPatch>();
   if (laidOut.length === 0) return patches;
@@ -530,28 +590,35 @@ export function containerLayoutPatches(
       return kid?.type === "container" ? [kid] : [];
     });
     if (kids.length === 0) continue;
-    const area = {
-      x: node.x + CONTAINER_PADDING,
-      y: node.y + CONTAINER_HEADER,
-      width: Math.max(MIN_CONTAINER_WIDTH, node.width - CONTAINER_PADDING * 2),
-      height: Math.max(0, node.height - CONTAINER_HEADER - CONTAINER_PADDING),
-    };
     let rects: { id: string; x: number; y: number; width: number; height: number }[];
     if (settings.layout === "rows") {
+      const area = {
+        x: node.x,
+        y: node.y + ROWS_HEADER,
+        width: Math.max(MIN_CONTAINER_WIDTH, node.width),
+        height: Math.max(0, node.height - ROWS_HEADER),
+      };
       const wanted = order.get(id);
       const rows = wanted
         ? wanted.flatMap((row) => kids.filter((kid) => kid.id === row))
         : [...kids].sort((a, b) => a.y - b.y || (index.get(a.id) ?? 0) - (index.get(b.id) ?? 0));
       const heights = rows.map((row) => Math.max(MIN_ROW_HEIGHT, Math.round(row.height)));
-      const above = heights.slice(0, -1).reduce((sum, height) => sum + height + CONTAINER_GAP, 0);
+      const above = heights.slice(0, -1).reduce((sum, height) => sum + height, 0);
       area.height = Math.max(area.height, above + MIN_ROW_HEIGHT);
       heights[heights.length - 1] = area.height - above;
       rects = rowsLayout(
         area,
         rows.map((row, i) => ({ id: row.id, height: heights[i] as number })),
-        CONTAINER_GAP,
+        0,
       );
+      write(id, { width: area.width, height: Math.max(node.height, area.height + ROWS_HEADER) });
     } else {
+      const area = {
+        x: node.x + CONTAINER_PADDING,
+        y: node.y + CONTAINER_HEADER,
+        width: Math.max(MIN_CONTAINER_WIDTH, node.width - CONTAINER_PADDING * 2),
+        height: Math.max(0, node.height - CONTAINER_HEADER - CONTAINER_PADDING),
+      };
       const weights = treemapWeights([...current.values()], tree, kids, settings.treemapWeight);
       const min = { width: MIN_CONTAINER_WIDTH, height: MIN_ROW_HEIGHT };
       const needed = Math.ceil(
@@ -581,11 +648,32 @@ export function containerLayoutPatches(
           minSize: { width: min.width, height: minHeight },
         });
       }
+      // A tile narrower or lower than what it holds: the treemap grows by
+      // the worst shortfall on that axis and is laid out again, until every
+      // tile holds its content (a few tries at most).
+      const extents = new Map(kids.map((kid) => [kid.id, contentExtent(current, tree, kid)]));
+      for (let attempt = 0; attempt < 8; attempt++) {
+        let wide = 1;
+        let tall = 1;
+        for (const rect of rects) {
+          const extent = extents.get(rect.id);
+          if (!extent) continue;
+          wide = Math.max(wide, extent.width / Math.max(1, rect.width));
+          tall = Math.max(tall, extent.height / Math.max(1, rect.height));
+        }
+        if (wide <= 1 && tall <= 1) break;
+        area.width = Math.ceil((area.width + CONTAINER_GAP) * wide) - CONTAINER_GAP;
+        area.height = Math.ceil((area.height + CONTAINER_GAP) * tall) - CONTAINER_GAP;
+        rects = treemapLayout(area, items, {
+          gap: CONTAINER_GAP,
+          minSize: { width: min.width, height: minHeight },
+        });
+      }
+      write(id, {
+        width: area.width + CONTAINER_PADDING * 2,
+        height: Math.max(node.height, area.height + CONTAINER_HEADER + CONTAINER_PADDING),
+      });
     }
-    write(id, {
-      width: area.width + CONTAINER_PADDING * 2,
-      height: Math.max(node.height, area.height + CONTAINER_HEADER + CONTAINER_PADDING),
-    });
     for (const rect of rects) {
       const kid = current.get(rect.id);
       if (!kid || kid.type === "line") continue;
@@ -767,27 +855,91 @@ export function laidOutChild(
   return parent?.type === "container" && parseContainer(parent.container).layout !== "free";
 }
 
+// What a container's view draws besides its settings (render.ts): how its
+// parent lays it out — a lane of a «Ряды» table (by its place: the lanes
+// alternate tones) or a treemap tile —, its weight there («Ingest · 6»)
+// and, for a treemap, how many blocks it holds («· 17 блоков»).
+export interface ContainerDraw {
+  weight?: number;
+  blocks?: number;
+  role?: "tile" | { row: number };
+}
+
 // What the canvas keeps about containers per document change (not per
-// frame drawn): the lines' pills, the caption weights and how many lines
-// cross each zone's boundary.
+// frame drawn): the lines' pills, what each container's view draws and how
+// many lines cross each zone's boundary.
 export interface ContainerScene {
   marks: Map<string, BoundaryMark[]>;
-  weights: Map<string, number>;
+  draws: Map<string, ContainerDraw>;
   crossings: Map<string, number>;
 }
 
 export function containerScene(nodes: readonly StyledNode[], tree: FrameTree): ContainerScene {
+  const byId = nodeLookup(nodes);
   const crossings = new Map<string, number>();
+  const draws = new Map<string, ContainerDraw>();
+  const draw = (id: string, patch: ContainerDraw) => draws.set(id, { ...draws.get(id), ...patch });
   for (const node of nodes) {
-    if (node.type === "container" && parseContainer(node.container).zone !== "none") {
-      crossings.set(node.id, containerCrossingCount(nodes, node));
+    if (node.type !== "container") continue;
+    const settings = parseContainer(node.container);
+    if (settings.zone !== "none") crossings.set(node.id, containerCrossingCount(nodes, node));
+    if (settings.layout === "rows") {
+      containerRows(nodes, tree, node.id).forEach((row, i) => {
+        draw(row.id, { role: { row: i } });
+      });
+    } else if (settings.layout === "treemap") {
+      for (const kid of childContainers(byId, tree, node.id)) draw(kid.id, { role: "tile" });
+      const blocks = [...descendants(tree, [node.id])].filter((id) => {
+        const inner = byId.get(id);
+        return inner !== undefined && containable(inner) && inner.type !== "container";
+      }).length;
+      draw(node.id, { blocks });
     }
   }
-  return {
-    marks: containerBoundaryMarks(nodes),
-    weights: containerCaptionWeights(nodes, tree),
-    crossings,
-  };
+  for (const [id, weight] of containerCaptionWeights(nodes, tree)) draw(id, { weight });
+  return { marks: containerBoundaryMarks(nodes), draws, crossings };
+}
+
+// The lane of a «Ряды» table whose header column (its name on the left)
+// holds `p`: pressed there, the lane is picked (inside it, a press reaches
+// what it holds or starts a marquee). The innermost when tables nest.
+export function rowHeaderAt(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  p: Point,
+): (StyledNode & ShapeNode) | null {
+  const byId = nodeLookup(nodes);
+  let found: (StyledNode & ShapeNode) | null = null;
+  for (const node of nodes) {
+    if (node.type !== "container") continue;
+    const up = tree.parent.get(node.id);
+    const parent = up ? byId.get(up) : undefined;
+    if (parent?.type !== "container" || parseContainer(parent.container).layout !== "rows") {
+      continue;
+    }
+    const header = { x: node.x, y: node.y, width: ROW_LABEL_WIDTH, height: node.height };
+    if (boxContains(header, p) && (!found || ancestors(tree, node.id).includes(found.id))) {
+      found = node;
+    }
+  }
+  return found;
+}
+
+// A new «Ряды» table at `at`, `width` wide, of `count` lanes `lane` tall:
+// its box and its lanes' (the canvas' «Добавить дорожки»).
+export function newLanes(
+  at: Point,
+  width: number,
+  lane: number,
+  count: number,
+): { box: Box; rows: Box[] } {
+  const rows = Array.from({ length: count }, (_, n) => ({
+    x: at.x,
+    y: at.y + ROWS_HEADER + n * lane,
+    width,
+    height: lane,
+  }));
+  return { box: { ...at, width, height: ROWS_HEADER + lane * count }, rows };
 }
 
 // The chip on a selected container with a zone: «DMZ · 3 связи пересекают».
