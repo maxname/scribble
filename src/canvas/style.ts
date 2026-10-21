@@ -200,6 +200,17 @@ export const PALETTE: readonly Swatch[] = [
   { value: "#4c1d95", name: "Тёмно-фиолетовый" },
 ];
 
+// The colour popover's «Палитра схем» (8 columns, one hue each): the pastel
+// fills first, then the borders' mid tones, then the deep tones — graphite
+// above ink in the first column, as the design orders them.
+export const PALETTE_GRID: readonly string[] = [
+  ...PALETTE.slice(8, 16),
+  ...PALETTE.slice(16, 17),
+  ...PALETTE.slice(1, 8),
+  ...PALETTE.slice(0, 1),
+  ...PALETTE.slice(17, 24),
+].map((swatch) => swatch.value);
+
 export interface StylePreset {
   id: string;
   name: string;

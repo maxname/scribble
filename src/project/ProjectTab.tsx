@@ -311,7 +311,7 @@ function ProjectWorkspace({ project, pageId }: { project: Project; pageId: strin
                 {isOwner && (
                   <DropdownMenuItem onClick={() => setDialog("rename")}>
                     <Icon icon={IconPencil} />
-                    Переименовать проект
+                    Переименовать
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuItem onClick={() => setDialog("export")}>

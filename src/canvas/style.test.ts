@@ -7,6 +7,7 @@ import {
   isColor,
   normalizeHex,
   PALETTE,
+  PALETTE_GRID,
   parseStyleObject,
   resolveColor,
   resolveGradientEnd,
@@ -29,6 +30,17 @@ describe("colors", () => {
     expect(isColor("red")).toBe(false);
     expect(isColor("#fff")).toBe(false);
     expect(PALETTE.every((swatch) => isColor(swatch.value))).toBe(true);
+  });
+
+  it("orders the popover's palette fills, borders, deep tones", () => {
+    expect(PALETTE_GRID).toHaveLength(PALETTE.length);
+    expect(new Set(PALETTE_GRID)).toEqual(new Set(PALETTE.map((swatch) => swatch.value)));
+    expect([PALETTE_GRID[0], PALETTE_GRID[2], PALETTE_GRID[8], PALETTE_GRID[16]]).toEqual([
+      "paper",
+      "#e6eefb",
+      "#57504b",
+      "ink",
+    ]);
   });
 
   it("normalizes typed hex input", () => {

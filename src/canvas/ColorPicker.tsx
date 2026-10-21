@@ -1,6 +1,14 @@
-import { IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -24,11 +32,13 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
+import { panelAnchor } from "./panel-anchor";
 import {
   colorAlpha,
   colorToCss,
   normalizeHex,
   PALETTE,
+  PALETTE_GRID,
   resolveColor,
   toCss,
   withAlpha,
@@ -162,6 +172,8 @@ export function ColorPicker({
   onChange(value: string): void;
 }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const anchor = useMemo(() => panelAnchor(() => trigger.current), []);
   const addRecent = useRecentColors((state) => state.add);
   const atOpen = useRef(value);
   const shown = mixed
@@ -201,6 +213,7 @@ export function ColorPicker({
       <PopoverTrigger
         render={
           <Button
+            ref={trigger}
             variant="outline"
             className="w-full justify-start gap-1.75 border-input bg-background px-2 font-normal text-[13px] inset-shadow-field hover:bg-background aria-expanded:border-ring aria-expanded:bg-background dark:border-input dark:bg-background dark:hover:bg-background"
             aria-label={`${label}: ${shown}`}
@@ -230,7 +243,25 @@ export function ColorPicker({
           {shown}
         </span>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-63 gap-3 p-3">
+      {/* Beside the panel, as the design draws it (panel-anchor.ts). */}
+      <PopoverContent
+        side="left"
+        align="center"
+        sideOffset={10}
+        anchor={anchor}
+        className="w-62.5 gap-3 rounded-xl p-3"
+      >
+        <div className="-mb-0.5 flex items-center justify-between gap-2">
+          <span className="font-semibold text-[13px]">{label}</span>
+          <button
+            type="button"
+            aria-label="Закрыть"
+            onClick={() => onOpenChange(false)}
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <Icon icon={IconX} className="size-4" />
+          </button>
+        </div>
         {autoCss && (
           <Button
             variant={value === "auto" ? "secondary" : "outline"}
@@ -242,12 +273,9 @@ export function ColorPicker({
             Авто
           </Button>
         )}
-        <Swatches
-          label={label}
-          colors={PALETTE.map((swatch) => swatch.value)}
-          value={value}
-          onPick={pick}
-        />
+        <Section title="Палитра схем">
+          <Swatches label={label} colors={PALETTE_GRID} value={value} onPick={pick} />
+        </Section>
         <RecentColors value={value} onPick={pick} />
         <ProjectColors value={value} onPick={pick} />
         <CustomColor value={value} onChange={pickCustom} />
