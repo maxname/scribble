@@ -214,6 +214,7 @@ import {
   frameAt,
   frameOrientation,
   frameTree,
+  grownFrame,
   mmToPx,
   newFrameName,
   type Orientation,
@@ -3934,16 +3935,10 @@ export class CanvasEditor {
   private growFrame(node: StyledNode & ShapeNode, layout: { width: number; height: number }): void {
     const parent = this.tree.parent.get(node.id) ?? node.parent;
     const frame = this.nodes.find((other) => other.id === parent);
-    // A sheet of a format keeps its size: what is past its edge is cut.
-    if (frame?.type !== "frame" || frame.format) return;
-    const right = snap(node.x + layout.width + 32);
-    const bottom = snap(node.y + layout.height + 32);
-    if (right > frame.x + frame.width || bottom > frame.y + frame.height) {
-      updateNode(this.doc, frame.id, {
-        width: Math.max(frame.width, right - frame.x),
-        height: Math.max(frame.height, bottom - frame.y),
-      });
-    }
+    if (frame?.type !== "frame") return;
+    // A sheet of a format keeps its size (frames.ts `grownFrame`).
+    const size = grownFrame(frame, { x: node.x, y: node.y, ...layout });
+    if (size) updateNode(this.doc, frame.id, size);
   }
 
   // The sequence diagram the toolbar and the panel work on: the selected one.

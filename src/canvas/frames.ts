@@ -9,7 +9,7 @@
 // Siblings keep the page's z-order; a frame's content is drawn right after
 // the frame (on top of it, under the frame's later siblings).
 import type { StyledNode } from "./doc";
-import { type Box, nodeBounds, type Point } from "./geometry";
+import { type Box, nodeBounds, type Point, snap } from "./geometry";
 
 export interface FrameTree {
   // Effective parent (a frame id) per node in a frame.
@@ -208,6 +208,25 @@ export function dropGroup(
 // The z-order with `group` moved to the front, each part keeping its order.
 export function toFront(order: readonly string[], group: ReadonlySet<string>): string[] {
   return [...order.filter((id) => !group.has(id)), ...order.filter((id) => group.has(id))];
+}
+
+// A frame's size grown to keep `box` inside it, 32 px clear of its right and
+// bottom edges (on the grid; it never shrinks): what a diagram's frame does
+// when the diagram grows, and the agent's own frames with what it puts in
+// them. Null when the box fits already, or when the frame is a sheet of a
+// format (that keeps its size: what is past its edge is cut).
+export function grownFrame(
+  frame: Box & { format?: string },
+  box: Box,
+): { width: number; height: number } | null {
+  if (frame.format) return null;
+  const right = snap(box.x + box.width + 32);
+  const bottom = snap(box.y + box.height + 32);
+  if (right <= frame.x + frame.width && bottom <= frame.y + frame.height) return null;
+  return {
+    width: Math.max(frame.width, right - frame.x),
+    height: Math.max(frame.height, bottom - frame.y),
+  };
 }
 
 // The name a new frame gets: «Фрейм 3» when there are two (a frame is a

@@ -14,6 +14,7 @@ import {
   frameAt,
   frameOrientation,
   frameTree,
+  grownFrame,
   LEGEND_INSET,
   mmToPx,
   newFrameName,
@@ -317,5 +318,28 @@ describe("the stamp and the legend on the sheet", () => {
       width: 400,
       height: 176,
     });
+  });
+});
+
+describe("grownFrame", () => {
+  const frame = { x: 0, y: 0, width: 400, height: 300 };
+
+  it("grows a frame to keep a box 32 px clear of its right and bottom edges, on the grid", () => {
+    expect(grownFrame(frame, { x: 300, y: 200, width: 150, height: 90 })).toEqual({
+      width: 480,
+      height: 320,
+    });
+    // Only the side that needs it; never smaller.
+    expect(grownFrame(frame, { x: 32, y: 200, width: 100, height: 160 })).toEqual({
+      width: 400,
+      height: 400,
+    });
+  });
+
+  it("leaves a frame that holds the box, and a sheet of a format", () => {
+    expect(grownFrame(frame, { x: 32, y: 32, width: 100, height: 100 })).toBeNull();
+    expect(
+      grownFrame({ ...frame, format: "a4" }, { x: 300, y: 200, width: 400, height: 400 }),
+    ).toBeNull();
   });
 });
