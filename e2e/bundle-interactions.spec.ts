@@ -614,6 +614,7 @@ test("lines to gather: «Связи» with «Линия» and «Собрать �
   const project = await createProject({ pages: [{ name: "Связи", nodes: loose }] });
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
+  await canvas.unfoldLines();
   await canvas.layer("Связь a").click();
   await canvas.layer("Связь b").click({ modifiers: ["Shift"] });
   await canvas.layer("Связь c").click({ modifiers: ["Shift"] });

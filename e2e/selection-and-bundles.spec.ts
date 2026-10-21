@@ -141,7 +141,9 @@ test("the mini bar over several lines gathers them as a metro, collecting new on
   await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
   await blockWithLinks(canvas);
   await canvas.showSidebar();
-  const lines = canvas.layers.getByRole("button", { name: "Линия", exact: true });
+  // Unlabelled lines are named by their ends, in their level's folder.
+  await canvas.unfoldLines();
+  const lines = canvas.layers.locator('li[data-kind="line"]').getByRole("button");
   await lines.first().click();
   await lines.nth(1).click({ modifiers: ["Shift"] });
   const bar = page.getByRole("toolbar", { name: "Действия со связями" });

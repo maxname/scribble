@@ -137,7 +137,7 @@ test("coming back while the agent still works, the rest of its edits land on the
   answer.send(`${editsBlock(3, [{ op: "connect", from: "a", to: "b" }])}\nСвязал блоки.`);
   answer.done();
 
-  await expect(canvas.layer("Линия")).toBeVisible();
+  await expect(canvas.layers.locator('li[data-kind="lines"]').first()).toBeVisible();
   await expect(chat.text("Готово · 3 правки")).toBeVisible();
   await expect
     .poll(async () => {
@@ -215,7 +215,7 @@ test("back on the page before the server passes on what went into the background
 
   // The canvas has «Второй» and builds on it before the server passes it on.
   await expect(canvas.layer("Второй блок")).toBeVisible();
-  await expect(canvas.layer("Линия")).toBeVisible();
+  await expect(canvas.layers.locator('li[data-kind="lines"]').first()).toBeVisible();
   own.releaseIncoming();
   await expect(chat.text("Готово · 4 правки")).toBeVisible();
   await expect(chat.text(/Пропущено правок/)).toHaveCount(0);
@@ -361,7 +361,7 @@ test("rolling back leaves a new block something was attached to since, until it 
   if (!host) throw new Error("The canvas is not on screen");
   const centre = { x: (corner.x + opposite.x) / 2, y: (corner.y + opposite.y) / 2 };
   await canvas.drawLine(centre, { x: centre.x + (width + GAP) / host.width, y: centre.y });
-  await expect(canvas.layer("Линия")).toBeVisible();
+  await expect(canvas.layers.locator('li[data-kind="lines"]').first()).toBeVisible();
   await expect
     .poll(async () => lineEnds(await api.storedNodes(project.id, project.pageId)), STORED)
     .toEqual(["API", "Redis"]);
@@ -374,9 +374,10 @@ test("rolling back leaves a new block something was attached to since, until it 
   await expect(canvas.layer("Redis")).toBeVisible();
 
   // Once the line is gone, «Откатить всё» takes Redis away.
-  await canvas.layer("Линия").click();
+  await canvas.unfoldLines();
+  await canvas.layers.locator('li[data-kind="line"]').getByRole("button").first().click();
   await page.keyboard.press("Delete");
-  await expect(canvas.layer("Линия")).toHaveCount(0);
+  await expect(canvas.layers.locator('li[data-kind="line"]')).toHaveCount(0);
   await chat.button("Откатить всё").click();
   await expect(chat.text("Откачено")).toBeVisible();
   await expect(canvas.layer("Redis")).toHaveCount(0);

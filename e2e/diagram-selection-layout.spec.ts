@@ -242,6 +242,8 @@ test(
     await canvas.showSidebar();
     await canvas.layer("План").click();
     await canvas.panel.getByRole("button", { name: /^Редактировать/ }).click();
+    // The map's branches below the centre start folded in the outline.
+    await canvas.unfoldLayer("Раздел");
     await canvas.layer("Деталь").click();
     const structure = canvas.panel.getByRole("combobox", { name: "Структура", exact: true });
     await structure.click();
