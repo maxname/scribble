@@ -3,6 +3,7 @@
 // whenever it stores the document (server/index.ts, as a page's thumbnail)
 // and lists it with the component, so a page draws its instances from the
 // list alone — no other document is opened while a page is.
+import type { MigrationContext } from "./page-schema.ts";
 import type { RawNode } from "./preview.ts";
 
 // The node types a component (and an instance) may be.
@@ -24,3 +25,10 @@ export function componentMaster(nodes: readonly RawNode[]): RawNode | null {
   if (!block) return null;
   return JSON.stringify(block).length <= MAX_MASTER_BYTES ? block : null;
 }
+
+// Page schema step 8 (shared/page-schema.ts), «components are instances
+// again»: converts nothing. It marks the pages that may hold instances
+// written by this version (`componentRef` with the master's fields cached
+// beside it), so step 4 — which strips `componentRef` from older pages —
+// never runs on them, and older clients open them read-only.
+export function componentsAreInstances(_context: MigrationContext): void {}

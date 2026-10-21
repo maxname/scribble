@@ -54,7 +54,7 @@ describe("the registry", () => {
       PAGE_MIGRATIONS.map((_, index) => index + 1),
     );
     expect(PAGE_SCHEMA).toBe(PAGE_MIGRATIONS.length);
-    expect(PAGE_SCHEMA).toBe(7);
+    expect(PAGE_SCHEMA).toBe(8);
     for (const step of PAGE_MIGRATIONS) expect(step.name).not.toBe("");
   });
 });
@@ -437,5 +437,19 @@ describe("step 2: stamps and legends belong to their frame", () => {
     expect(f?.stamp).toEqual({ corner: "right", title: "Лист" });
     expect(g?.legend).toEqual({ corner: "left", view: "brief" });
     expect(migratePage(a)).toBe(false);
+  });
+});
+
+describe("schema 8: components are instances again", () => {
+  const instance = block("i", { componentRef: "c1", text: "Kafka" });
+  it("keeps the instances of pages at schema 7 or later", () => {
+    expect(migrateNodes([instance], 7)).toEqual([instance]);
+    const doc = pageDoc([instance], 7);
+    expect(migratePage(doc)).toBe(true);
+    expect(pageSchema(doc)).toBe(8);
+    expect(pageNodes(doc)).toEqual([instance]);
+  });
+  it("leaves older pages to step 4, which makes instances plain blocks", () => {
+    expect(migrateNodes([instance], 3)).toEqual([block("i", { text: "Kafka" })]);
   });
 });
