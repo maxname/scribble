@@ -3181,7 +3181,7 @@ export class CanvasEditor {
     if (parsed.errors.length === 0 && parsed.settings !== before) {
       this.writeEr(node, parsed.settings, "er:text");
     }
-    return { errors: parsed.errors, notice: null };
+    return { errors: parsed.errors, notice: parsed.notice };
   }
 
   // The card's caret on a table's, a column's or a relation's line: it is
