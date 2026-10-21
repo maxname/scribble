@@ -122,7 +122,10 @@ test("the first click picks the whole bundle, the second the nearest 5px metro l
   await expect(canvas.panel.getByText("1 из 3")).toBeVisible();
   await canvas.panel.getByRole("button", { name: "Выделить весь пучок" }).click();
   await expect(canvas.layer("Связь c")).toHaveAttribute("aria-pressed", "true");
-  // Esc lets go of the bundle: the next click picks it whole again.
+  // Esc lets go of the bundle: the next click picks it whole again. (The
+  // pointer leaves the panel's button first: Esc would close its tooltip.)
+  await page.mouse.move(at.x, at.y);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("Escape");
   await page.mouse.click(at.x, at.y);
   await expect(canvas.layer("Связь b")).toHaveAttribute("aria-pressed", "true");
@@ -157,14 +160,14 @@ test("a line's end dropped on the trunk puts the line in the bundle, its end whe
   // «d» from the block to a fourth target level with its middle, in no bundle.
   const nodes: StoredNode[] = [
     ...fixture(),
-    { id: "t3", type: "rect", text: "Цель 4", x: 900, y: 200, width: 160, height: 96 },
+    { id: "t3", type: "rect", text: "Цель 4", x: 800, y: 200, width: 160, height: 96 },
     {
       id: "d",
       type: "line",
       text: "Связь d",
       x1: 260,
       y1: 248,
-      x2: 900,
+      x2: 800,
       y2: 248,
       startBinding: { nodeId: "source", side: null },
       endBinding: { nodeId: "t3", side: null },
@@ -173,8 +176,11 @@ test("a line's end dropped on the trunk puts the line in the bundle, its end whe
   const project = await createProject({ pages: [{ name: "Обратно", nodes }] });
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
-  await canvas.layer("Связь d").click();
-  await canvas.dragWorld({ x: 900, y: 248 }, { x: 290, y: 243 });
+  // Picked on the canvas (the layer row would scroll its far end into view),
+  // between «Цель 2» and «Цель 4» where only «d» runs.
+  const on = await canvas.world({ x: 780, y: 248 });
+  await page.mouse.click(on.x, on.y);
+  await canvas.dragWorld({ x: 800, y: 248 }, { x: 290, y: 243 });
   const stored = () => api.storedNodes(project.id, project.pageId);
   await expect.poll(async () => memberIds(await stored()), STORED).toEqual(["a", "b", "c", "d"]);
   await expect

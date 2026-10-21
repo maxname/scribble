@@ -116,7 +116,8 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     to: 6,
     name: "bundles' links carry their bundle",
     run: bundlesOntoLines,
-  },  {
+  },
+  {
     to: 7,
     name: "nested frames, zones and lanes become containers",
     run: legacyIntoContainers,

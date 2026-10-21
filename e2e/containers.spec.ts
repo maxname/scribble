@@ -49,7 +49,7 @@ test("a drawn container takes whole blocks; dissolving and undo keep their data"
   await palette.getByRole("button", { name: /^Контейнер нарисуйте рамку/ }).click();
   await expect(palette).toBeHidden();
   // The panel's «Новый контейнер»: capture is a switch there, on by default.
-  const capture = canvas.panel.getByRole("switch", { name: "Захватить блоки", exact: true });
+  const capture = canvas.panel.getByRole("switch", { name: /^Захватить блоки/ });
   await expect(capture).toBeChecked();
   await expect(
     canvas.panel.getByRole("radiogroup", { name: "Цвет контейнера" }).getByRole("radio", {
@@ -119,7 +119,7 @@ test("capture can be switched off; «В контейнер» wraps the selection
   const palette = await canvas.openPalette();
   await palette.getByRole("textbox", { name: "Что вставить" }).fill("Контейнер");
   await palette.getByRole("button", { name: /^Контейнер нарисуйте рамку/ }).click();
-  const capture = canvas.panel.getByRole("switch", { name: "Захватить блоки", exact: true });
+  const capture = canvas.panel.getByRole("switch", { name: /^Захватить блоки/ });
   await capture.click();
   await expect(capture).not.toBeChecked();
   await canvas.dragWorld({ x: 32, y: 32 }, { x: 400, y: 256 });
@@ -205,12 +205,12 @@ test("rows, treemap weights, zone, colour and border survive reopening; nesting 
   await segment("Раскладка", "Ряды").click();
   await segment("Раскладка", "Тримап").click();
   await segment("Вес", "Вручную").click();
-  await canvas.panel.getByRole("switch", { name: "Вес в подписи", exact: true }).click();
+  await canvas.panel.getByRole("switch", { name: /^Вес в подписи/ }).click();
   await canvas.panel.getByRole("combobox", { name: "Зона", exact: true }).click();
   await page.getByRole("option", { name: "DMZ", exact: true }).click();
-  await canvas.panel.getByRole("switch", { name: "Шифрование на входе", exact: true }).click();
+  await canvas.panel.getByRole("switch", { name: /^Шифрование на входе/ }).click();
   await segment("Протокол", "mTLS").click();
-  await canvas.panel.getByRole("switch", { name: "Замки на пересечениях", exact: true }).click();
+  await canvas.panel.getByRole("switch", { name: /^Замки на пересечениях/ }).click();
   await segment("Линия", "Пунктир").click();
   const getRoot = async () =>
     (await api.storedNodes(project.id, project.pageId)).find((node) => node.id === "root");
@@ -257,9 +257,7 @@ test("rows, treemap weights, zone, colour and border survive reopening; nesting 
   await canvas.layer("Система").click();
   await expect(segment("Раскладка", "Тримап")).toHaveAttribute("aria-pressed", "true");
   await expect(segment("Протокол", "mTLS")).toHaveAttribute("aria-pressed", "true");
-  await expect(
-    canvas.panel.getByRole("switch", { name: "Вес в подписи", exact: true }),
-  ).toBeChecked();
+  await expect(canvas.panel.getByRole("switch", { name: /^Вес в подписи/ })).toBeChecked();
   await page.screenshot({ path: testInfo.outputPath("container-settings.png") });
   const nest = canvas.panel.getByRole("button", { name: "Вложенный контейнер", exact: true });
   // On one line in the panel.
@@ -416,7 +414,7 @@ test("an encrypted zone puts protocol pills on crossing lines and counts them on
   await canvas.layer("DMZ").click();
   await expect(canvas.host).toHaveAttribute("aria-description", "DMZ · 1 связь пересекает");
   await expect(canvas.panel.getByText("DMZ · 1 связь пересекает", { exact: true })).toBeVisible();
-  await canvas.panel.getByRole("switch", { name: "Шифрование на входе", exact: true }).click();
+  await canvas.panel.getByRole("switch", { name: /^Шифрование на входе/ }).click();
   // Nothing selected (its outline would cover the boundary): no pill.
   const empty = await canvas.world({ x: 720, y: 520 });
   await page.mouse.click(empty.x, empty.y);
@@ -565,15 +563,13 @@ test("the corner label switch hides a container's caption and persists", async (
   await expect.poll(ink).toBeGreaterThan(20);
   await canvas.showSidebar();
   await canvas.layer("Платформа данных").click();
-  await canvas.panel.getByRole("switch", { name: "Метка в углу", exact: true }).click();
+  await canvas.panel.getByRole("switch", { name: /^Метка в углу/ }).click();
   await expect.poll(ink).toBe(0);
   canvas = await openPage(page, project.id, project.pageId);
   await expect.poll(ink).toBe(0);
   await canvas.showSidebar();
   await canvas.layer("Платформа данных").click();
-  await expect(
-    canvas.panel.getByRole("switch", { name: "Метка в углу", exact: true }),
-  ).not.toBeChecked();
+  await expect(canvas.panel.getByRole("switch", { name: /^Метка в углу/ })).not.toBeChecked();
   await page.screenshot({
     path: testInfo.outputPath("container-corner-label-hidden.png"),
     animations: "disabled",

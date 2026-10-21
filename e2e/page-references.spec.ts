@@ -81,7 +81,7 @@ test("a participant stands for a block of its page only; undo restores its link"
   await search.fill("Remote");
   await expect(popup.getByText("Ничего не нашлось", { exact: true })).toBeVisible();
   await search.fill("Shared");
-  await popup.getByRole("checkbox", { name: "Shared API", exact: true }).check();
+  await popup.getByRole("checkbox", { name: /^Shared API/ }).check();
   await popup.getByRole("button", { name: /^Добавить · 1$/ }).click();
   await expect.poll(participants, STORED).toMatchObject([{ name: "Shared API", ref: "api" }]);
   await page.keyboard.press("Escape");

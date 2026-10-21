@@ -248,8 +248,10 @@ describe("REST API with Postgres", () => {
     const small = (await call("owner", "POST", `/api/projects/${pid}/pages`, { name: "Small" }))
       .body;
     const docs = createDocumentStore(pool);
+    // One state: its length varies with the document's random client id.
+    const smallState = nodesState([]);
     await docs.store(`page:${page.id}`, new Uint8Array(1536 * 1024).fill(1));
-    await docs.store(`page:${small.id}`, nodesState([]));
+    await docs.store(`page:${small.id}`, smallState);
     const app = testApp({ ...DEFAULT_WORKERS, maxExportMb: 1 });
     const get = (query = "") =>
       app.request(`/api/projects/${pid}/export${query}`, {
@@ -263,7 +265,7 @@ describe("REST API with Postgres", () => {
     expect(error.code).toBe("export_limit");
     expect(error.details).toEqual({
       limit: 1024 * 1024,
-      bytes: 1536 * 1024 + nodesState([]).length,
+      bytes: 1536 * 1024 + smallState.length,
     });
     // One page within it goes through.
     const one = await get(`?page=${small.id}`);
