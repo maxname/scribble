@@ -11,7 +11,7 @@ import type { NewNode } from "../canvas/doc";
 import type { GroupRef } from "../canvas/geometry";
 import { GRID } from "../canvas/geometry";
 import { labelBelow, type ShapeId, shapeInfo } from "../canvas/shapes";
-import { BUILT_IN_PRESETS, type NodeStyle } from "../canvas/style";
+import { type NodeStyle, nearestPreset } from "../canvas/style";
 import type { Diagram, DiagramNode, Direction } from "./model";
 
 export interface ConvertOptions {
@@ -114,28 +114,6 @@ export function layoutDiagram(diagram: Diagram, direction: Direction): void {
     box.width = laid.width;
     box.height = laid.height + FRAME_TOP / 2;
   }
-}
-
-function rgb(hexColor: string): [number, number, number] {
-  const n = Number.parseInt(hexColor.slice(1, 7), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-// The palette's solid preset closest to a colour.
-function nearestPreset(color: string): Partial<NodeStyle> {
-  const target = rgb(color);
-  let best = BUILT_IN_PRESETS[0]?.style ?? {};
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (const preset of BUILT_IN_PRESETS) {
-    if (preset.style.fillStyle !== "solid" || !preset.style.fillColor?.startsWith("#")) continue;
-    const c = rgb(preset.style.fillColor);
-    const d = (c[0] - target[0]) ** 2 + (c[1] - target[1]) ** 2 + (c[2] - target[2]) ** 2;
-    if (d < bestDistance) {
-      bestDistance = d;
-      best = preset.style;
-    }
-  }
-  return best;
 }
 
 export function diagramToNodes(source: Diagram, options: ConvertOptions): Converted {
