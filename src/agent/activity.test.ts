@@ -4,6 +4,7 @@ import { addNode, readNodes } from "@/canvas/doc";
 import { nodeBounds } from "@/canvas/geometry";
 import { agentWork, partialEdits } from "./activity";
 import { type AgentEdit, writeEdits } from "./edits";
+import { resultFrameId } from "./result-frame";
 
 const F = "ffffffff-0000-4000-8000-000000000001";
 const G = "eeeeeeee-0000-4000-8000-000000000002";
@@ -102,7 +103,7 @@ describe("agentWork", () => {
     for (const node of nodes) addNode(doc, node, node.id);
     writeEdits(doc, edits, ids);
     const after = readNodes(doc);
-    const frame = after.find((n) => n.type === "frame" && n.agentCreated);
+    const frame = after.find((n) => n.id === resultFrameId("result-diagram"));
     expect(frame).toBeDefined();
     if (!frame || !preview.box) throw new Error("missing agent result frame");
     expect(preview.box).toEqual(nodeBounds(frame));

@@ -40,6 +40,7 @@ import "pixi.js/unsafe-eval";
 import { CONTAINER_GAP, CONTAINER_HEADER, CONTAINER_PADDING, ZONE_NAMES } from "@shared/containers";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { AgentMarks } from "@/agent/agent-marks";
 import {
   type EditRecord,
   type RollbackResult,
@@ -214,6 +215,7 @@ import {
   frameAt,
   frameOrientation,
   frameTree,
+  grownFrame,
   mmToPx,
   newFrameName,
   type Orientation,
@@ -700,6 +702,9 @@ export interface EditorState {
   // The sequence being edited: what the page shows over it (its places:
   // `seqPlaces`, read after each frame). Absent or null: none.
   seqEdit?: SeqEditState | null;
+  // The agent's new frames labelled «… · Новый фрейм · агент» now (while its
+  // edits are outlined: src/agent/agent-marks.ts), as drawn.
+  agentFrames?: string[];
 }
 
 export interface EditorOptions {
@@ -773,7 +778,6 @@ const AGENT_MARK_COLOR = 0x059669;
 // to undo each (src/agent/edits.ts).
 export type AgentWriteResult = WriteResult;
 export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
-type AgentMark = "added" | "changed";
 const SELECTION_WIDTH = 1.5; // screen px
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
@@ -1155,8 +1159,8 @@ export class CanvasEditor {
   // Shape a line end would attach to (highlighted while drawing/dragging ends).
   private connectTarget: ConnectTarget | null = null;
   // What the agent's last edits added or changed, outlined in green until
-  // the next action.
-  private marks = new Map<string, AgentMark>();
+  // the next action (its new frames labelled meanwhile).
+  private readonly marks = new AgentMarks();
   // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable
   // panel. Resized in the next frame, right before it is drawn (a canvas is
   // blank once resized), what comes into view included.
@@ -1457,18 +1461,15 @@ export class CanvasEditor {
 
   // Writes the agent's edits into the page (one undo step for an answer:
   // `newStep` for its first block, later blocks join it) and outlines what
-  // they added or changed in green until the next action. Null for viewers.
+  // they added or changed in green until the next action (src/agent/
+  // agent-marks.ts: its new frames labelled meanwhile). Null for viewers.
   applyAgentEdits(write: AgentWriter, newStep: boolean): AgentWriteResult | null {
     if (this.options.readOnly || !this.history) return null;
     if (newStep) this.history.step();
     const result = write(this.doc);
-    for (const record of result.records) {
-      for (const change of record.changes) {
-        if (change.kind === "add") this.marks.set(change.id, "added");
-        else if (!this.marks.has(change.id)) this.marks.set(change.id, "changed");
-      }
-    }
+    this.marks.apply(result.records);
     this.render();
+    this.emit();
     return result;
   }
 
@@ -1479,25 +1480,29 @@ export class CanvasEditor {
     if (records.length === 0) return { reverted: [], conflicts: [], left: [] };
     this.history.step();
     const result = rollbackEdits(this.doc, records);
-    for (const record of records) for (const change of record.changes) this.marks.delete(change.id);
+    this.marks.forget(records);
     this.render();
+    this.emit();
     return result;
   }
 
-  // The agent's last edits outlined again and brought into view.
+  // The agent's last edits outlined again (its new frames labelled again)
+  // and brought into view.
   showAgentEdits(ids: readonly string[]): void {
     const alive = new Set(this.nodes.map((node) => node.id));
     const present = ids.filter((id) => alive.has(id));
-    for (const id of present) if (!this.marks.has(id)) this.marks.set(id, "changed");
+    this.marks.show(present);
     this.reveal(present);
     this.render();
+    this.emit();
   }
 
-  // The green outlines go away at the next action on the canvas.
+  // The green outlines (and the agent's frame labels) go away at the next
+  // action on the canvas.
   private clearAgentMarks(): void {
-    if (this.marks.size === 0) return;
-    this.marks.clear();
+    if (!this.marks.clear()) return;
     this.render();
+    this.emit();
   }
 
   // Brings a world box into the part of the canvas not covered (screen px
@@ -3934,16 +3939,10 @@ export class CanvasEditor {
   private growFrame(node: StyledNode & ShapeNode, layout: { width: number; height: number }): void {
     const parent = this.tree.parent.get(node.id) ?? node.parent;
     const frame = this.nodes.find((other) => other.id === parent);
-    // A sheet of a format keeps its size: what is past its edge is cut.
-    if (frame?.type !== "frame" || frame.format) return;
-    const right = snap(node.x + layout.width + 32);
-    const bottom = snap(node.y + layout.height + 32);
-    if (right > frame.x + frame.width || bottom > frame.y + frame.height) {
-      updateNode(this.doc, frame.id, {
-        width: Math.max(frame.width, right - frame.x),
-        height: Math.max(frame.height, bottom - frame.y),
-      });
-    }
+    if (frame?.type !== "frame") return;
+    // A sheet of a format keeps its size (frames.ts `grownFrame`).
+    const size = grownFrame(frame, { x: node.x, y: node.y, ...layout });
+    if (size) updateNode(this.doc, frame.id, size);
   }
 
   // The sequence diagram the toolbar and the panel work on: the selected one.
@@ -4842,10 +4841,12 @@ export class CanvasEditor {
     this.pickSeq(node.id, null);
   }
 
-  // Make a local participant a real block beside its diagram, as one undo step.
-  makeParticipantBlock(participantId: string): void {
-    const node = this.ensureSequence();
-    if (!node || this.agentLocked(node.id)) return;
+  // Make a local participant of a sequence a real block beside the diagram,
+  // linked to it, as one undo step (the participant panel's button, and the
+  // agent's «Добавить на схему» — the participant need not be picked).
+  makeParticipantBlock(sequenceId: string, participantId: string): void {
+    const node = this.byId.get(sequenceId);
+    if (this.locked || node?.type !== "sequence" || this.agentLocked(node.id)) return;
     // As stored (it stands for no block here, so it shows its own name).
     const settings = node.sequence ?? parseSequence(null);
     const participant = settings.participants.find((item) => item.id === participantId);
@@ -6902,6 +6903,7 @@ export class CanvasEditor {
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
       seqEdit: this.seqEditState(),
+      agentFrames: this.marks.labelled(this.byId),
       deleteUsed: this.deleteUsed && {
         names: this.deleteUsed.names,
         referrers: this.deleteUsed.referrers.map((referrer) => ({
@@ -8001,9 +8003,7 @@ export class CanvasEditor {
       // The sheet's format at the right, where the name leaves room for it.
       const caption = this.placeSheetCaption(frame, corner, width);
       const name = this.fitFrameLabel(
-        frame.agentCreated
-          ? `${frame.text.trim().split("\n")[0] || "Фрейм"} · Новый фрейм · агент`
-          : frame.text.trim().split("\n")[0] || "Фрейм",
+        this.marks.frameLabel(frame),
         caption ? width - caption - SHEET_CAPTION_GAP : width,
         text.style,
       );

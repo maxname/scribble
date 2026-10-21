@@ -1,12 +1,28 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
-import { containerLayoutPatches, parseContainer } from "@/canvas/container";
+import {
+  autoBundle,
+  gatherSettings,
+  isBundleBlock,
+  memberOf,
+  storedBundles,
+} from "@/canvas/bundle";
+import { dissolveBundle, gatherBundle, takeOutOfBundle } from "@/canvas/bundle-doc";
+import {
+  type ContainerPatch,
+  canContain,
+  containerLayoutPatches,
+  MAX_CONTAINER_DEPTH,
+  parseContainer,
+  patchContainer,
+  wrapPlan,
+} from "@/canvas/container";
 import { linkParticipants } from "@/canvas/convert";
 import { diagramScale } from "@/canvas/diagram";
 import {
   addNode,
-  deleteNode,
+  deleteNodes,
   MAX_TEXT_LENGTH,
   type NewNode,
   NODES,
@@ -18,10 +34,10 @@ import {
   updateNodeStyle,
   writeNodeFields,
 } from "@/canvas/doc";
-import { erFromModel, layoutEr, parseEr } from "@/canvas/er-diagram";
-import { parseErDdl } from "@/canvas/er-text";
-import { frameTree } from "@/canvas/frames";
-import { type Box, snap } from "@/canvas/geometry";
+import { erFromModel, erWrite, layoutEr, parseEr } from "@/canvas/er-diagram";
+import { parseErDdl, parseErMermaid } from "@/canvas/er-text";
+import { frameTree, grownFrame } from "@/canvas/frames";
+import { nodeBounds, snap } from "@/canvas/geometry";
 import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
 import { parseOutline } from "@/canvas/mindmap-text";
 import { referrerLabel, referrersOf } from "@/canvas/refs";
@@ -47,6 +63,25 @@ const size = z.number().finite().min(8).max(20_000);
 const text = z.string().max(MAX_TEXT_LENGTH);
 const style = nodeStyleSchema.partial();
 
+// A container's settings as the agent writes them (src/canvas/container.ts
+// `ContainerSettings`): its layout, what a treemap measures and its weight
+// in its parent's treemap «Вручную», its zone, encryption at its border
+// (its protocol, or none), its own colour and its border.
+const containerSettings = z.object({
+  layout: z.enum(["free", "rows", "treemap"]).optional(),
+  measure: z.enum(["blocks", "edges", "manual"]).optional(),
+  weight: z.number().finite().min(0).max(1e6).optional(),
+  zone: z.enum(["none", "internet", "dmz", "internal"]).optional(),
+  encryption: z.enum(["none", "TLS", "mTLS"]).optional(),
+  color: z
+    .string()
+    .regex(/^#[\da-f]{6}$/i)
+    .optional(),
+  border: z.enum(["solid", "dashed", "none"]).optional(),
+  fill: z.boolean().optional(),
+});
+export type AgentContainer = z.infer<typeof containerSettings>;
+
 export const agentEditSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("set"),
@@ -57,12 +92,18 @@ export const agentEditSchema = z.discriminatedUnion("op", [
     y: coord.optional(),
     width: size.optional(),
     height: size.optional(),
-    // A frame's id (or key) to move the block into; null: onto the page.
+    // A frame's or container's id (or key) to move the block into; null:
+    // onto the page.
     parent: ref.nullable().optional(),
-    // A sequence diagram's scenario as Mermaid, a mind map's outline.
+    // A sequence diagram's scenario as Mermaid, a mind map's outline, a
+    // data model as SQL or a Mermaid erDiagram.
     mermaid: z.string().max(20_000).optional(),
     outline: z.string().max(20_000).optional(),
     ddl: z.string().max(20_000).optional(),
+    // A container's settings (what is given changes).
+    container: containerSettings.optional(),
+    // A line: the block whose bundle it joins; null: out of its bundle.
+    bundle: ref.nullable().optional(),
   }),
   z.object({
     op: z.literal("add"),
@@ -91,8 +132,11 @@ export const agentEditSchema = z.discriminatedUnion("op", [
     y: coord,
     width: size,
     height: size,
+    // A frame or a container (a frame added stands on the page).
     parent: ref.optional(),
     style: style.optional(),
+    // A container's settings.
+    container: containerSettings.optional(),
   }),
   z.object({
     op: z.literal("connect"),
@@ -103,8 +147,50 @@ export const agentEditSchema = z.discriminatedUnion("op", [
     style: style.optional(),
   }),
   z.object({ op: z.literal("delete"), id: ref }),
+  // «В контейнер»: a new container round these blocks and containers (of
+  // one level), as the canvas makes one (src/canvas/container.ts `wrapPlan`).
+  z.object({
+    op: z.literal("wrap"),
+    key: ref,
+    ids: z.array(ref).min(1).max(200),
+    text: text.optional(),
+    container: containerSettings.optional(),
+  }),
+  // A bundle of links at a block: these links (else the block's links in no
+  // other bundle) gathered there as a bus or metro lanes; «none» takes it
+  // apart. Only the route changes.
+  z.object({
+    op: z.literal("bundle"),
+    block: ref,
+    links: z.array(ref).max(200).optional(),
+    mode: z.enum(["bus", "metro", "none"]).optional(),
+  }),
 ]);
 export type AgentEdit = z.infer<typeof agentEditSchema>;
+
+// The key of the element an edit makes (an added element, a line, a
+// wrapping container): its id comes from the answer's `ids`.
+export function editKey(edit: AgentEdit): string | undefined {
+  return edit.op === "add" || edit.op === "connect" || edit.op === "wrap" ? edit.key : undefined;
+}
+
+// What a container's settings in an edit change (src/canvas/container.ts
+// `patchContainer` applies it: a colour given becomes the container's own).
+export function containerPatch(settings: AgentContainer = {}): ContainerPatch {
+  const { layout, measure, weight, zone, encryption, color, border, fill } = settings;
+  return {
+    ...(layout && { layout }),
+    ...(measure && { treemapWeight: measure }),
+    ...(weight !== undefined && { weight }),
+    ...(zone && { zone }),
+    ...(encryption && {
+      encryption: encryption === "none" ? { on: false } : { on: true, protocol: encryption },
+    }),
+    ...(color && { color: color.toLowerCase() }),
+    ...(border && { border }),
+    ...(fill !== undefined && { fill }),
+  };
+}
 
 export const MAX_EDITS = 300;
 
@@ -207,19 +293,22 @@ function same(a: unknown, b: unknown): boolean {
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? (value as Fields)[key] : undefined;
 
-// The elements an element hangs on: its frame, its line's ends, the element
-// a sticker or callout is attached to.
+// The elements an element hangs on: its frame or container, its line's ends
+// and the block whose bundle the line is in, the element a sticker or
+// callout is attached to.
 function refsOf(get: (key: string) => unknown): string[] {
   return [
     get("parent"),
     field(get("startBinding"), "nodeId"),
     field(get("endBinding"), "nodeId"),
+    get("type") === "line" ? get("bundle") : undefined,
     field(get("note"), "attached"),
     field(get("callout"), "target"),
   ].filter((ref): ref is string => typeof ref === "string");
 }
 
-// A frame goes with its content, a block with the lines attached to it.
+// A frame or a container goes with its content, a block with the lines,
+// stickers and callouts attached to it.
 function withDependents(doc: Y.Doc, ids: ReadonlySet<string>): Set<string> {
   const doomed = new Set(ids);
   const nodes = readNodes(doc);
@@ -229,9 +318,18 @@ function withDependents(doc: Y.Doc, ids: ReadonlySet<string>): Set<string> {
     for (const node of nodes) {
       if (doomed.has(node.id)) continue;
       const inside = node.type !== "line" && node.parent && doomed.has(node.parent);
+      const about =
+        node.type === "sticker"
+          ? node.note?.attached
+          : node.type === "callout"
+            ? node.callout?.target
+            : undefined;
       const attached =
-        node.type === "line" &&
-        [node.startBinding?.nodeId, node.endBinding?.nodeId].some((end) => end && doomed.has(end));
+        (node.type === "line" &&
+          [node.startBinding?.nodeId, node.endBinding?.nodeId].some(
+            (end) => end && doomed.has(end),
+          )) ||
+        (about !== undefined && doomed.has(about));
       if (inside || attached) {
         doomed.add(node.id);
         grew = true;
@@ -260,6 +358,12 @@ export interface WriteResult {
 // elements' keys their ids (shared by all of an answer's blocks); `first` is
 // the index the first written edit gets among the answer's written edits.
 // Each edit sees what the ones before it did (a block added, then renamed).
+// After each one touching a container or what is in one, laid-out
+// containers are settled where their layout puts their children
+// (src/canvas/container.ts), and a frame grows to keep what it put in it —
+// a diagram's frame, as on the canvas, and the answer's own frames
+// (`grownFrame`: a sheet of a format keeps its size); what that moved is
+// part of the edit's record, so rolling it back puts it back.
 export function writeEdits(
   doc: Y.Doc,
   edits: readonly AgentEdit[],
@@ -268,19 +372,9 @@ export function writeEdits(
   first = 0,
 ): WriteResult {
   const map = doc.getMap<Y.Map<unknown>>(NODES);
+  const order = doc.getArray<string>(ORDER);
   const nodes = readNodes(doc);
-  // The node as it is now (earlier edits may have added or changed it).
-  const nodeAt = (id: string) => {
-    const fields = map.get(id);
-    return fields instanceof Y.Map ? parseNodeFields(id, (key) => fields.get(key)) : null;
-  };
   const resolve = resolver(nodes, ids);
-  // Boxes of the blocks (existing and added), for line ends and parents.
-  const boxes = new Map<string, Box & { frame: boolean }>();
-  for (const node of nodes) {
-    if (node.type !== "line")
-      boxes.set(node.id, { ...node, frame: node.type === "frame" || node.type === "container" });
-  }
   // New lines look like the page's lines.
   const pageLine = nodes.findLast((node) => node.type === "line");
   const lineStyle = pageLine ? { ...pageLine.style } : { ...defaults, ...LINE_DEFAULTS };
@@ -288,46 +382,192 @@ export function writeEdits(
   const gone = new Set<string>();
   const records: EditRecord[] = [];
   const skipped: WriteResult["skipped"] = [];
-  const frameOf = (value: string | null | undefined) => {
-    const id = value ? resolve(value) : null;
-    return id && boxes.get(id)?.frame && !gone.has(id) ? id : null;
+  // The frames this answer makes (its own frames and its diagrams' result
+  // frames): they grow with whatever it puts in them.
+  const made = Object.values(ids);
+  const answerFrames = new Set([...made, ...made.map(resultFrameId)]);
+
+  // --- reading the document as the edits leave it ---
+  const live = (id: string | null | undefined): id is string =>
+    !!id && !gone.has(id) && map.get(id) instanceof Y.Map;
+  // The node as it is now (earlier edits may have added or changed it).
+  const nodeAt = (id: string | null | undefined): StyledNode | null => {
+    const fields = live(id) ? map.get(id) : undefined;
+    return fields && id ? parseNodeFields(id, (key) => fields.get(key)) : null;
   };
-  const order = doc.getArray<string>(ORDER);
-  const record = (index: number, changes: NodeChange[]) =>
+  const typeOf = (id: string) => {
+    const type = live(id) ? map.get(id)?.get("type") : undefined;
+    return typeof type === "string" ? type : undefined;
+  };
+  const parentOf = (id: string) => {
+    const parent = map.get(id)?.get("parent");
+    return typeof parent === "string" && live(parent) ? parent : null;
+  };
+  // How many containers deep a node is (itself counted when one).
+  const depthOf = (id: string): number => {
+    let depth = 0;
+    const seen = new Set<string>();
+    for (let at: string | null = id; at && !seen.has(at); at = parentOf(at)) {
+      seen.add(at);
+      if (typeOf(at) === "container") depth++;
+    }
+    return depth;
+  };
+  // The outermost frame up a node's parents (a diagram's sheet).
+  const sheetOf = (id: string): string | null => {
+    let sheet: string | null = null;
+    const seen = new Set<string>();
+    for (let at: string | null = id; at && !seen.has(at); at = parentOf(at)) {
+      seen.add(at);
+      if (typeOf(at) === "frame") sheet = at;
+    }
+    return sheet;
+  };
+  // Whether a laid-out container is on the page («Ряды», «Тримап»).
+  const laidOut = () =>
+    [...map.values()].some(
+      (node) =>
+        node instanceof Y.Map &&
+        node.get("type") === "container" &&
+        parseContainer(node.get("container")).layout !== "free",
+    );
+  let settling = laidOut();
+  // The bundles as stored, read again after an edit that changes them.
+  let bundleCache: ReturnType<typeof storedBundles> | null = null;
+  const bundles = () => {
+    bundleCache ??= storedBundles(readNodes(doc));
+    return bundleCache;
+  };
+  // Lines in a bundle and blocks with bundle settings: what a bundle edit
+  // (or a deletion tidying bundles) may change besides its own elements.
+  const bundled = () =>
+    [...map.entries()].flatMap(([id, node]) =>
+      node instanceof Y.Map && node.has("bundle") && !gone.has(id) ? [id] : [],
+    );
+
+  // --- what an edit did, for its record ---
+  const snapshot = (list: Iterable<string>) =>
+    new Map([...list].map((id) => [id, fieldsOf(map, id)] as const));
+  // The fields that changed since `before` on the elements still there.
+  const changesSince = (before: ReadonlyMap<string, Fields | null>): NodeChange[] =>
+    [...before].flatMap(([id, was]): NodeChange[] => {
+      const now = was ? fieldsOf(map, id) : null;
+      if (!was || !now) return [];
+      const fields: Record<string, { before: unknown; after: unknown }> = {};
+      for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+        if (!same(was[key], now[key])) fields[key] = { before: was[key], after: now[key] };
+      }
+      return Object.keys(fields).length > 0 ? [{ kind: "set", id, fields }] : [];
+    });
+  // A field change joins the edit's own change of that element, if any.
+  const noteField = (changes: NodeChange[], id: string, key: string, before: unknown) => {
+    const after = fieldsOf(map, id)?.[key];
+    const own = changes.find((change) => change.id === id && change.kind !== "delete");
+    if (own?.kind === "add") {
+      own.fields = fieldsOf(map, id) ?? own.fields;
+      return;
+    }
+    if (own?.kind === "set") {
+      const field = own.fields[key];
+      if (field) field.after = after;
+      else own.fields[key] = { before, after };
+      return;
+    }
+    changes.push({ kind: "set", id, fields: { [key]: { before, after } } });
+  };
+  // The frame holding `id` grown to keep it (see above).
+  const grow = (id: string, changes: NodeChange[]) => {
+    const node = nodeAt(id);
+    if (!node || node.type === "line") return;
+    const holder = nodeAt(node.parent);
+    if (holder?.type !== "frame") return;
+    if (!DIAGRAMS.has(node.type) && !answerFrames.has(holder.id)) return;
+    const size = grownFrame(holder, nodeBounds(node));
+    if (!size) return;
+    const was = fieldsOf(map, holder.id) ?? {};
+    writeNodeFields(doc, holder.id, size);
+    noteField(changes, holder.id, "width", was.width);
+    noteField(changes, holder.id, "height", was.height);
+    touched.add(holder.id);
+  };
+  // Laid-out containers written where their layout puts their children.
+  const settle = (changes: NodeChange[]) => {
+    const now = readNodes(doc);
+    for (const [id, patch] of containerLayoutPatches(now, frameTree(now))) {
+      const was = fieldsOf(map, id) ?? {};
+      writeNodeFields(doc, id, patch);
+      for (const key of Object.keys(patch)) noteField(changes, id, key, was[key]);
+    }
+  };
+  // Whether an element is a container or in one (what may move a layout:
+  // its rows, its tiles, a treemap's weights).
+  const contained = (id: string | null | undefined) => !!id && depthOf(id) > 0;
+  // The edit's record; `layout`: it touched a container or what is in one,
+  // so the layouts are settled first (only then: it reads the whole page).
+  const record = (index: number, changes: NodeChange[], layout = false) => {
+    if (settling && layout) settle(changes);
     records.push({ index: first + index, changes });
-  // The element right after the edit made it.
-  const added = (index: number, id: string) =>
-    record(index, [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }]);
+  };
+  // Whether a new element of `type` may go into `holder`: a frame takes any
+  // (but a frame), a container blocks and containers, four deep at most.
+  const holds = (holder: string, type: string): boolean => {
+    const kind = typeOf(holder);
+    if (kind === "frame") return type !== "frame";
+    if (kind !== "container" || !CONTAINABLE.has(type)) return false;
+    return depthOf(holder) + (type === "container" ? 1 : 0) <= MAX_CONTAINER_DEPTH;
+  };
 
   // Writes one edit; returns why it was not written (null: it was).
   const write = (edit: AgentEdit): SkipReason | null => {
     const index = records.length;
     if (edit.op === "set") {
       const id = resolve(edit.id);
-      const node = id && !gone.has(id) ? nodeAt(id) : null;
+      const node = nodeAt(id);
       if (!id || !node) return "missing";
-      const erInput =
+      const er =
         node.type === "datamodel" && (edit.mermaid !== undefined || edit.ddl !== undefined)
           ? edit.ddl !== undefined
-            ? parseDdl(edit.ddl)
-            : parseMermaidEr(edit.mermaid ?? "erDiagram")
+            ? parseErDdl(edit.ddl, node.er ?? parseEr(null), erIds(id))
+            : parseErMermaid(edit.mermaid ?? "", node.er ?? parseEr(null), erIds(id))
           : null;
-      if (erInput && (erInput.errors.length > 0 || erInput.model.tables.length === 0))
-        return "invalid";
-      const was = fieldsOf(map, id) ?? {};
+      if (er && er.errors.length > 0) return "invalid";
+      // Into a frame or a container (a frame stays on the page, a sticker
+      // over everything), or onto the page; checked before anything is
+      // written.
+      const moves =
+        edit.parent !== undefined &&
+        node.type !== "line" &&
+        node.type !== "frame" &&
+        node.type !== "sticker";
+      const parent = moves && typeof edit.parent === "string" ? resolve(edit.parent) : null;
+      if (moves && edit.parent !== null) {
+        if (!live(parent)) return "missing";
+        const now = readNodes(doc);
+        const byId = new Map(now.map((item) => [item.id, item]));
+        if (!canContain(byId, frameTree(now), parent, [id])) return "invalid";
+      }
+      // A line into the bundle of a block it ends on (there already).
+      const joins = node.type === "line" && typeof edit.bundle === "string";
+      const block = joins && edit.bundle ? resolve(edit.bundle) : null;
+      if (joins) {
+        const ends = [node.startBinding?.nodeId, node.endBinding?.nodeId] as const;
+        if (!block || !bundles().has(block) || memberOf(block, ...ends, typeOf) !== block)
+          return "invalid";
+      }
+      const watched = snapshot([
+        id,
+        ...(node.type === "line" && edit.bundle !== undefined ? bundled() : []),
+      ]);
+      // In a container before, or after (moved into one).
+      const laidIn = contained(id);
       if (node.type !== "line") {
         const geometry: Record<string, unknown> = {};
         if (edit.x !== undefined) geometry.x = snap(edit.x);
         if (edit.y !== undefined) geometry.y = snap(edit.y);
         if (edit.width !== undefined) geometry.width = Math.max(16, snap(edit.width));
         if (edit.height !== undefined) geometry.height = Math.max(16, snap(edit.height));
-        if (edit.parent !== undefined) {
-          const parent = frameOf(edit.parent);
-          if (parent !== id) geometry.parent = parent;
-        }
+        if (moves) geometry.parent = parent;
         writeNodeFields(doc, id, geometry);
-        const box = boxes.get(id);
-        if (box) boxes.set(id, { ...box, ...(geometry as Partial<Box>) });
       }
       if (edit.style) updateNodeStyle(doc, id, edit.style);
       // A new scenario or outline, keeping what stays the same.
@@ -353,190 +593,53 @@ export function writeEdits(
           height: laid.height * scale,
         });
       }
-      if (node.type === "datamodel" && erInput) {
-        let serial = 0;
-        const newId = () => `${id.slice(0, 70)}:er:${++serial}:${crypto.randomUUID().slice(0, 8)}`;
-        const er =
-          edit.ddl !== undefined
-            ? parseErDdl(edit.ddl, node.er ?? parseEr(null), newId).settings
-            : {
-                ...erFromModel(erInput.model, newId),
-                notation: node.er?.notation ?? "crow",
-                showTypes: node.er?.showTypes ?? true,
-                keysOnly: node.er?.keysOnly ?? false,
-              };
-        const laid = layoutEr(er);
-        const scale = diagramScale(node);
-        writeNodeFields(doc, id, { er, width: laid.width * scale, height: laid.height * scale });
+      // Tables and columns keep their ids, places and widths by name.
+      if (er && node.type === "datamodel") {
+        const now = nodeAt(id);
+        const at = now && now.type !== "line" ? now : node;
+        writeNodeFields(doc, id, erWrite(er.settings, at, diagramScale(node)));
       }
+      if (edit.container && node.type === "container") {
+        const settings = patchContainer(
+          node.container ?? parseContainer(null),
+          containerPatch(edit.container),
+        );
+        writeNodeFields(doc, id, { container: settings });
+        settling ||= settings.layout !== "free";
+      }
+      if (node.type === "line" && edit.bundle === null) takeOutOfBundle(doc, [id]);
+      if (block) {
+        const blockNode = nodeAt(block);
+        const stored = blockNode?.type !== "line" ? blockNode?.bundle : undefined;
+        gatherBundle(doc, block, [id], gatherSettings(bundles().get(block), stored));
+      }
+      if (node.type === "line" && edit.bundle !== undefined) bundleCache = null;
       if (edit.text !== undefined) {
         const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
         if (node.rich) updateNodeRich(doc, id, null, words);
         else writeNodeFields(doc, id, { text: words });
       }
-      const now = fieldsOf(map, id) ?? {};
-      const changed: Record<string, { before: unknown; after: unknown }> = {};
-      for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
-        if (!same(was[key], now[key])) changed[key] = { before: was[key], after: now[key] };
-      }
-      const changes: NodeChange[] = [{ kind: "set", id, fields: changed }];
-      const current = nodeAt(id);
-      const holder =
-        current && current.type !== "line" && current.parent ? nodeAt(current.parent) : null;
-      if (current && current.type !== "line" && holder?.type === "frame" && holder.agentCreated) {
-        const size = {
-          width: Math.max(holder.width, current.x - holder.x + current.width + 32),
-          height: Math.max(holder.height, current.y - holder.y + current.height + 32),
-        };
-        const fields: Record<string, { before: unknown; after: unknown }> = {};
-        if (size.width !== holder.width) fields.width = { before: holder.width, after: size.width };
-        if (size.height !== holder.height)
-          fields.height = { before: holder.height, after: size.height };
-        if (Object.keys(fields).length) {
-          writeNodeFields(doc, holder.id, size);
-          boxes.set(holder.id, { ...holder, ...size, frame: true });
-          touched.add(holder.id);
-          changes.push({ kind: "set", id: holder.id, fields });
-        }
-      }
-      record(index, changes);
+      const changes = changesSince(watched);
+      if (changes.length === 0) changes.push({ kind: "set", id, fields: {} });
+      grow(id, changes);
+      record(index, changes, laidIn || contained(id));
       touched.add(id);
-    } else if (edit.op === "add") {
-      const id = ids[edit.key];
-      if (!id) return "invalid";
-      if (map.has(id)) return "taken";
-      const box = {
-        x: snap(edit.x),
-        y: snap(edit.y),
-        width: Math.max(16, snap(edit.width)),
-        height: Math.max(16, snap(edit.height)),
-      };
-      // A sticker: the agent's note on top of the diagram, «Агент» on it.
-      if (edit.type === "sticker") {
-        const target = resolve(edit.attach ?? "");
-        const note: StickerNote = {
-          color: edit.color ?? "yellow",
-          size: "m",
-          agent: true,
-          at: new Date().toISOString(),
-          ...(target && !gone.has(target) && boxes.has(target) && { attached: target }),
-        };
-        addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
-        added(index, id);
-        touched.add(id);
-        return null;
-      }
-      let parent = frameOf(edit.parent);
-      // Text diagrams are self-contained objects inside a printable result
-      // frame. Existing explicitly chosen parents are kept.
-      if (edit.type === "sequence" || edit.type === "mindmap" || edit.type === "datamodel") {
-        let at = { x: box.x, y: box.y };
-        const content = (() => {
-          if (edit.type === "sequence") {
-            const sequence = linkParticipants(
-              parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
-                participants: [],
-                items: [],
-              }).settings,
-              readNodes(doc),
-            );
-            const laid = layoutSequence(sequence, at);
-            return { sequence, width: laid.width, height: laid.height };
-          }
-          if (edit.type === "mindmap") {
-            const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
-              root: { id: "root", text: "", children: [] },
-            }).settings;
-            const laid = layoutMindmap(mindmap, at);
-            return { mindmap, width: laid.width, height: laid.height };
-          }
-          const parsed =
-            edit.ddl !== undefined
-              ? parseDdl(edit.ddl)
-              : parseMermaidEr(edit.mermaid ?? "erDiagram");
-          if (parsed.model.tables.length === 0) return null;
-          let serial = 0;
-          const er = erFromModel(parsed.model, () => `${id}:er:${++serial}`);
-          const laid = layoutEr(er);
-          return { er, width: laid.width, height: laid.height };
-        })();
-        if (!content) return "invalid";
-        const name =
-          edit.type === "sequence"
-            ? "Последовательность"
-            : edit.type === "mindmap"
-              ? "Карта мыслей"
-              : "Модель данных";
-        let madeFrame: string | null = null;
-        if (!parent) {
-          if (map.has(resultFrameId(id))) return "taken";
-          const frame = resultFrame(
-            id,
-            { ...at, width: content.width, height: content.height },
-            edit.text?.trim() || name,
-            readNodes(doc),
-          );
-          addNode(doc, frame.node, frame.id);
-          parent = frame.id;
-          madeFrame = frame.id;
-          at = frame.origin;
-          boxes.set(frame.id, { ...frame.node, frame: true });
-          touched.add(frame.id);
-        }
-        addNode(doc, { type: edit.type, ...at, ...content, parent, text: name }, id);
-        const holder = parent ? nodeAt(parent) : null;
-        const frameChanges: NodeChange[] = [];
-        if (!madeFrame && holder?.type === "frame" && holder.agentCreated && !holder.format) {
-          const fields: Record<string, { before: unknown; after: unknown }> = {};
-          const width = Math.max(holder.width, at.x - holder.x + content.width + 32);
-          const height = Math.max(holder.height, at.y - holder.y + content.height + 32);
-          if (width !== holder.width) fields.width = { before: holder.width, after: width };
-          if (height !== holder.height) fields.height = { before: holder.height, after: height };
-          if (Object.keys(fields).length) {
-            writeNodeFields(doc, holder.id, { width, height });
-            boxes.set(holder.id, { ...holder, width, height, frame: true });
-            touched.add(holder.id);
-            frameChanges.push({ kind: "set", id: holder.id, fields });
-          }
-        }
-        // Remove the child before its frame when this one edit is rolled back.
-        record(index, [
-          { kind: "add", id, fields: fieldsOf(map, id) ?? {} },
-          ...(madeFrame
-            ? [{ kind: "add" as const, id: madeFrame, fields: fieldsOf(map, madeFrame) ?? {} }]
-            : []),
-          ...frameChanges,
-        ]);
-        boxes.set(id, { ...at, width: content.width, height: content.height, frame: false });
-        touched.add(id);
-        return null;
-      }
-      const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
-      const node: NewNode = {
-        type: edit.type === "shape" && !kind ? "rect" : edit.type,
-        ...box,
-        ...(kind && { kind }),
-        ...(edit.type === "container" && { container: parseContainer(null) }),
-        ...(edit.type === "frame" && { agentCreated: true as const }),
-        ...(parent && { parent }),
-        text:
-          edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
-        // Frames are sheets, like the ones the frame tool draws.
-        style: { ...(edit.type === "frame" ? FRAME_STYLE : defaults), ...edit.style },
-      };
-      addNode(doc, node, id);
-      added(index, id);
-      boxes.set(id, { ...box, frame: edit.type === "frame" || edit.type === "container" });
-      touched.add(id);
-    } else if (edit.op === "connect") {
+      return null;
+    }
+    if (edit.op === "add") return add(edit, index);
+    if (edit.op === "connect") {
       const from = resolve(edit.from);
       const to = resolve(edit.to);
-      const a = from && !gone.has(from) ? boxes.get(from) : undefined;
-      const b = to && !gone.has(to) ? boxes.get(to) : undefined;
+      const a = nodeAt(from);
+      const b = nodeAt(to);
       const id = edit.key ? ids[edit.key] : crypto.randomUUID();
-      if (!from || !to || !a || !b) return "missing";
-      if (from === to || !id) return "invalid";
+      if (!from || !to || !a || !b || a.type === "line" || b.type === "line") return "missing";
+      if (from === to || !id || a.type === "sticker" || b.type === "sticker") return "invalid";
       if (map.has(id)) return "taken";
+      // It joins a bundle there that collects new links (bundle.ts).
+      const bundle = autoBundle(from, to, bundles(), (other) =>
+        other === id ? "line" : typeOf(other),
+      );
       addNode(
         doc,
         {
@@ -547,69 +650,320 @@ export function writeEdits(
           y2: b.y + b.height / 2,
           startBinding: { nodeId: from, side: null },
           endBinding: { nodeId: to, side: null },
+          ...(bundle && { bundle }),
           text: edit.text ?? "",
           style: { ...lineStyle, ...edit.style },
         },
         id,
       );
-      added(index, id);
-      touched.add(id);
-    } else {
-      const id = resolve(edit.id);
-      if (!id || gone.has(id) || !map.has(id)) return "missing";
-      const doomed = withDependents(doc, new Set([id]));
-      const places = order.toArray();
+      if (bundle) bundleCache = null;
+      // (A treemap may be measured by its links.)
       record(
         index,
-        [...doomed].map((victim) => ({
-          kind: "delete",
-          id: victim,
-          fields: fieldsOf(map, victim) ?? {},
-          index: places.indexOf(victim),
-        })),
+        [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }],
+        contained(from) || contained(to),
       );
-      for (const victim of doomed) {
-        deleteNode(doc, victim);
-        gone.add(victim);
-        boxes.delete(victim);
-      }
+      touched.add(id);
+      return null;
     }
+    if (edit.op === "delete") {
+      const id = resolve(edit.id);
+      if (!live(id)) return "missing";
+      const doomed = withDependents(doc, new Set([id]));
+      const places = order.toArray();
+      // Bundles left with one link are taken apart with it (doc.ts
+      // `tidyBundles`): those changes are the edit's too.
+      const watched = snapshot(bundled().filter((other) => !doomed.has(other)));
+      const changes: NodeChange[] = [...doomed].map((victim) => ({
+        kind: "delete",
+        id: victim,
+        fields: fieldsOf(map, victim) ?? {},
+        index: places.indexOf(victim),
+      }));
+      // Whether it takes something out of a container (or a link a
+      // treemap may be measured by), read before it goes.
+      const laidIn = [...doomed].some(
+        (victim) =>
+          contained(victim) ||
+          ["startBinding", "endBinding"].some((end) =>
+            contained(field(map.get(victim)?.get(end), "nodeId") as string | undefined),
+          ),
+      );
+      deleteNodes(doc, doomed);
+      for (const victim of doomed) gone.add(victim);
+      bundleCache = null;
+      record(index, [...changes, ...changesSince(watched)], laidIn);
+      return null;
+    }
+    if (edit.op === "wrap") return wrap(edit, index);
+    return bundle(edit, index);
+  };
+
+  // A new element: a sticker, a frame (on the page), a diagram (on its
+  // sheet, or a result frame of its own), a block or a container.
+  const add = (edit: Extract<AgentEdit, { op: "add" }>, index: number): SkipReason | null => {
+    const id = ids[edit.key];
+    if (!id) return "invalid";
+    if (map.has(id)) return "taken";
+    const box = {
+      x: snap(edit.x),
+      y: snap(edit.y),
+      width: Math.max(16, snap(edit.width)),
+      height: Math.max(16, snap(edit.height)),
+    };
+    // A sticker: the agent's note on top of the diagram, «Агент» on it.
+    if (edit.type === "sticker") {
+      const target = resolve(edit.attach ?? "");
+      const about = nodeAt(target);
+      const note: StickerNote = {
+        color: edit.color ?? "yellow",
+        size: "m",
+        agent: true,
+        at: new Date().toISOString(),
+        ...(target && about && about.type !== "line" && { attached: target }),
+      };
+      addNode(doc, { type: "sticker", ...box, note, text: edit.text ?? "" }, id);
+      record(index, [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }]);
+      touched.add(id);
+      return null;
+    }
+    const named = edit.parent !== undefined ? resolve(edit.parent) : null;
+    // Text diagrams are self-contained objects on a sheet: the frame named
+    // (a container's sheet when a container is named), else a result frame
+    // of their own.
+    if (DIAGRAMS.has(edit.type)) {
+      let parent = live(named) ? sheetOf(named) : null;
+      let at = { x: box.x, y: box.y };
+      const content = (() => {
+        if (edit.type === "sequence") {
+          const sequence = linkParticipants(
+            parseMermaidSequence(edit.mermaid ?? "sequenceDiagram", {
+              participants: [],
+              items: [],
+            }).settings,
+            readNodes(doc),
+          );
+          const laid = layoutSequence(sequence, at);
+          return { sequence, width: laid.width, height: laid.height };
+        }
+        if (edit.type === "mindmap") {
+          const mindmap = parseOutline(edit.outline ?? `# ${edit.text ?? "Тема"}`, {
+            root: { id: "root", text: "", children: [] },
+          }).settings;
+          const laid = layoutMindmap(mindmap, at);
+          return { mindmap, width: laid.width, height: laid.height };
+        }
+        const parsed =
+          edit.ddl !== undefined ? parseDdl(edit.ddl) : parseMermaidEr(edit.mermaid ?? "erDiagram");
+        if (parsed.errors.length > 0 || parsed.model.tables.length === 0) return null;
+        let serial = 0;
+        const er = erFromModel(parsed.model, () => `${id}:er:${++serial}`);
+        const laid = layoutEr(er);
+        return { er, width: laid.width, height: laid.height };
+      })();
+      if (!content) return "invalid";
+      const name =
+        edit.type === "sequence"
+          ? "Последовательность"
+          : edit.type === "mindmap"
+            ? "Карта мыслей"
+            : "Модель данных";
+      const changes: NodeChange[] = [];
+      let frame: string | null = null;
+      if (!parent) {
+        if (map.has(resultFrameId(id))) return "taken";
+        const sheet = resultFrame(
+          id,
+          { ...at, width: content.width, height: content.height },
+          edit.text?.trim() || name,
+          readNodes(doc),
+        );
+        addNode(doc, sheet.node, sheet.id);
+        parent = sheet.id;
+        frame = sheet.id;
+        at = sheet.origin;
+        touched.add(sheet.id);
+      }
+      const diagram = edit.type as "sequence" | "mindmap" | "datamodel";
+      addNode(doc, { type: diagram, ...at, ...content, parent, text: name }, id);
+      // The diagram before its frame, so rolling this one edit back removes
+      // the diagram first.
+      changes.push({ kind: "add", id, fields: fieldsOf(map, id) ?? {} });
+      if (frame) changes.push({ kind: "add", id: frame, fields: fieldsOf(map, frame) ?? {} });
+      else grow(id, changes);
+      record(index, changes);
+      touched.add(id);
+      return null;
+    }
+    // A frame is a sheet on the page; a block or a container goes into the
+    // frame or container named, when that can take it.
+    const type = edit.type === "shape" && !isShapeKind(edit.kind) ? "rect" : edit.type;
+    let parent: string | null = null;
+    if (edit.type !== "frame" && edit.parent !== undefined) {
+      if (!live(named)) return "missing";
+      if (!holds(named, type)) return "invalid";
+      parent = named;
+    }
+    const kind = edit.type === "shape" && isShapeKind(edit.kind) ? edit.kind : undefined;
+    const node: NewNode = {
+      type,
+      ...box,
+      ...(kind && { kind }),
+      ...(edit.type === "container" && {
+        container: patchContainer(parseContainer(null), containerPatch(edit.container)),
+      }),
+      ...(parent && { parent }),
+      text:
+        edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
+      // Frames are sheets, like the ones the frame tool draws; containers
+      // look as their settings say.
+      style: {
+        ...(edit.type === "frame" ? FRAME_STYLE : edit.type === "container" ? {} : defaults),
+        ...edit.style,
+      },
+    };
+    addNode(doc, node, id);
+    if (edit.type === "container") settling ||= laidOut();
+    const changes: NodeChange[] = [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }];
+    grow(id, changes);
+    record(index, changes, contained(id));
+    touched.add(id);
     return null;
   };
+
+  // «В контейнер»: a container round the blocks and containers named (one
+  // level: their holder takes it), under the first of them in the z-order.
+  const wrap = (edit: Extract<AgentEdit, { op: "wrap" }>, index: number): SkipReason | null => {
+    const id = ids[edit.key];
+    if (!id) return "invalid";
+    if (map.has(id)) return "taken";
+    const members = edit.ids.map(resolve);
+    if (members.some((member) => !live(member))) return "missing";
+    const now = readNodes(doc);
+    const plan = wrapPlan(now, frameTree(now), members as string[]);
+    if (!plan || "notice" in plan) return "invalid";
+    const watched = snapshot(plan.members);
+    addNode(
+      doc,
+      {
+        type: "container",
+        ...plan.box,
+        parent: plan.parent,
+        container: patchContainer(parseContainer(null), containerPatch(edit.container)),
+        text: edit.text ?? "Контейнер",
+      },
+      id,
+    );
+    for (const member of plan.members) {
+      const grouped = map.get(member)?.get("groups");
+      writeNodeFields(doc, member, {
+        parent: id,
+        ...(Array.isArray(grouped) && grouped.length > 0 && { groups: [] }),
+      });
+    }
+    const listed = order.toArray();
+    const at = listed.findIndex((entry) => plan.members.includes(entry));
+    if (at >= 0 && listed.at(-1) === id) {
+      order.delete(listed.length - 1, 1);
+      order.insert(at, [id]);
+    }
+    settling ||= laidOut();
+    // The members back first, so rolling it back can then remove the
+    // container (nothing is in it any more).
+    const changes = [
+      ...changesSince(watched),
+      { kind: "add" as const, id, fields: fieldsOf(map, id) ?? {} },
+    ];
+    grow(id, changes);
+    record(index, changes, true);
+    touched.add(id);
+    for (const member of plan.members) touched.add(member);
+    return null;
+  };
+
+  // A bundle at a block: links gathered as a bus or metro lanes (its
+  // settings kept, the mode given), or taken apart («none»).
+  const bundle = (edit: Extract<AgentEdit, { op: "bundle" }>, index: number): SkipReason | null => {
+    const block = resolve(edit.block);
+    const node = nodeAt(block);
+    if (!block || !node) return "missing";
+    if (!isBundleBlock(node.type) || node.type === "line") return "invalid";
+    const current = bundles().get(block);
+    if (edit.mode === "none") {
+      if (!current && !node.bundle) return "invalid";
+      const watched = snapshot([block, ...bundled()]);
+      dissolveBundle(doc, block);
+      bundleCache = null;
+      record(index, changesSince(watched));
+      touched.add(block);
+      return null;
+    }
+    const ends = (line: StyledNode) =>
+      line.type === "line" ? ([line.startBinding?.nodeId, line.endBinding?.nodeId] as const) : null;
+    let links: string[];
+    if (edit.links) {
+      const named = edit.links.map(resolve);
+      const lines = named.map(nodeAt);
+      if (lines.some((line) => !line)) return "missing";
+      const valid = lines.every((line) => {
+        const pair = line && ends(line);
+        return pair !== null && memberOf(block, ...pair, typeOf) === block;
+      });
+      if (!valid) return "invalid";
+      links = named as string[];
+    } else {
+      // The block's links in no other bundle.
+      const others = new Set(
+        [...bundles().values()].flatMap((other) => (other.block === block ? [] : other.members)),
+      );
+      links = readNodes(doc).flatMap((line) => {
+        const pair = ends(line);
+        return pair && !others.has(line.id) && memberOf(block, ...pair, typeOf) === block
+          ? [line.id]
+          : [];
+      });
+    }
+    const members = new Set([...(current?.members ?? []), ...links]);
+    if (members.size < 2) return "invalid";
+    const settings = gatherSettings(current, node.bundle, edit.mode ? { mode: edit.mode } : {});
+    const watched = snapshot([block, ...bundled(), ...links]);
+    gatherBundle(doc, block, links, settings);
+    bundleCache = null;
+    record(index, changesSince(watched));
+    touched.add(block);
+    for (const link of members) touched.add(link);
+    return null;
+  };
+
   doc.transact(() => {
     edits.forEach((edit, index) => {
       const reason = write(edit);
       if (reason) skipped.push({ index, reason });
     });
-    // What the layouts moved of the edits' own elements is how the edits
-    // left them (a rollback compares with that).
-    const settled = settleLayouts(doc);
-    for (const record of records) {
-      for (const change of record.changes) {
-        const patch = settled.get(change.id);
-        if (!patch) continue;
-        if (change.kind === "add") change.fields = fieldsOf(map, change.id) ?? change.fields;
-        if (change.kind !== "set") continue;
-        for (const [key, value] of Object.entries(patch)) {
-          const field = change.fields[key];
-          if (field) field.after = value;
-        }
-      }
-    }
   });
   return { touched: [...touched].filter((id) => !gone.has(id)), records, skipped };
 }
 
+// The diagrams laid out from text (they stand on a sheet).
+const DIAGRAMS: ReadonlySet<string> = new Set(["sequence", "mindmap", "datamodel"]);
+// What a container takes in (src/canvas/container.ts `containable`).
+const CONTAINABLE: ReadonlySet<string> = new Set(["rect", "ellipse", "shape", "container"]);
+
+// New ids for the tables and columns a data model's text brings in (the
+// ones it keeps keep theirs).
+function erIds(id: string): () => string {
+  let serial = 0;
+  return () => `${id.slice(0, 70)}:er:${++serial}:${crypto.randomUUID().slice(0, 8)}`;
+}
+
 // Containers laid out as rows or a treemap are written where their layout
-// puts them after the agent's edits, in the same transaction (the writer
-// makes the change, so it settles it: src/canvas/container.ts); what was
-// written, by node. Lines are taken as stored: a bound line's ends follow
-// its blocks on read anyway.
-function settleLayouts(doc: Y.Doc): ReadonlyMap<string, Fields> {
+// puts them after a rollback, in its transaction (the writer makes the
+// change, so it settles it: src/canvas/container.ts). Lines are taken as
+// stored: a bound line's ends follow its blocks on read anyway.
+function settleLayouts(doc: Y.Doc): void {
   const nodes = readNodes(doc);
   const patches = containerLayoutPatches(nodes, frameTree(nodes));
   for (const [id, patch] of patches) writeNodeFields(doc, id, patch);
-  return patches;
 }
 
 // What a rollback could not undo: an element someone changed since the
@@ -723,7 +1077,8 @@ export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): Rollb
           else {
             const by = referrer(change.id);
             if (by) conflict(change, "used", now, by);
-            else deleteNode(doc, change.id);
+            // (A bundle it leaves with one link is taken apart with it.)
+            else deleteNodes(doc, [change.id]);
           }
           continue;
         }
@@ -869,7 +1224,8 @@ export function describeProposal(nodes: readonly StyledNode[], proposal: Proposa
   const resolve = resolver(nodes, proposal.ids);
   const added = new Map<string, string>();
   for (const edit of proposal.edits) {
-    if (edit.op === "add") added.set(proposal.ids[edit.key] ?? "", edit.text?.trim() || "");
+    if (edit.op === "add" || edit.op === "wrap")
+      added.set(proposal.ids[edit.key] ?? "", edit.text?.trim() || "");
   }
   const nameOf = (value: string): string => {
     const id = resolve(value);
@@ -894,12 +1250,29 @@ export function describeProposal(nodes: readonly StyledNode[], proposal: Proposa
           ),
           ...(["x", "y"].some((key) => key in edit) ? ["место"] : []),
           ...(["width", "height"].some((key) => key in edit) ? ["размер"] : []),
-          ...(edit.parent !== undefined ? ["другой фрейм"] : []),
-          ...(edit.mermaid !== undefined ? ["сценарий"] : []),
+          ...(edit.parent !== undefined ? ["перенос"] : []),
+          ...(edit.mermaid !== undefined || edit.ddl !== undefined ? ["сценарий"] : []),
           ...(edit.outline !== undefined ? ["конспект"] : []),
+          ...(edit.container ? ["настройки"] : []),
+          ...(edit.bundle === null ? ["из пучка"] : edit.bundle ? ["в пучок"] : []),
         ];
         return { op: "set", name: nameOf(edit.id), detail: changes.join(", ") || "без изменений" };
       }
+      case "wrap":
+        return {
+          op: "wrap",
+          name: short(edit.text?.trim() || "Контейнер"),
+          detail: `в контейнер: ${edit.ids.length}`,
+        };
+      case "bundle":
+        return {
+          op: "bundle",
+          name: nameOf(edit.block),
+          detail:
+            edit.mode === "none"
+              ? "разобрать пучок"
+              : `пучок: ${edit.mode === "metro" ? "метро" : "шина"}`,
+        };
       case "add":
         return {
           op: "add",

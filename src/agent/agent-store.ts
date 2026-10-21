@@ -20,7 +20,7 @@ import type {
   RollbackSummary,
   WriteResult,
 } from "./edits";
-import { restoreProposal, rollbackEdits, withDependentEdits, writeEdits } from "./edits";
+import { editKey, restoreProposal, rollbackEdits, withDependentEdits, writeEdits } from "./edits";
 import { parseWork } from "./work";
 
 // The conversation with the agent on each page. The answer streams into the
@@ -999,9 +999,8 @@ export const useAgent = create<AgentState>()((set, get) => {
             continue;
           }
           for (const edit of block.edits) {
-            if ((edit.op === "add" || edit.op === "connect") && edit.key && !ids[edit.key]) {
-              ids[edit.key] = crypto.randomUUID();
-            }
+            const key = editKey(edit);
+            if (key && !ids[key]) ids[key] = crypto.randomUUID();
           }
           queue.push(block.edits);
         }

@@ -16,4 +16,28 @@ describe("agentSystem", () => {
     expect(viewer).not.toContain("<edits");
     expect(viewer).toContain("только на просмотр");
   });
+
+  it("describes containers, wrapping, bundles and data models without contradicting itself", () => {
+    const editor = agentSystem("Страница «A».", true);
+    // Data models are the agent's to rewrite now.
+    expect(editor).not.toContain("правятся только людьми");
+    expect(editor).toContain('"ddl":"…"');
+    expect(editor).toContain("«-- Связь:»");
+    // Containers: what they hold, how deep, laid out by their layout; zones
+    // and lanes are containers.
+    expect(editor).toContain('"type":"container"');
+    expect(editor).toContain("только блоки и контейнеры");
+    expect(editor).toContain("до 4 контейнеров");
+    expect(editor).toContain("Ряды и плитки ставит раскладка");
+    expect(editor).toContain("Зоны безопасности и дорожки — тоже контейнеры");
+    expect(editor).toContain('"op":"wrap"');
+    // Frames stand on the page.
+    expect(editor).toContain("Фреймы всегда на странице");
+    expect(editor).not.toContain('"parent":"<id фрейма>"');
+    // Bundles change the route only.
+    expect(editor).toContain('"op":"bundle"');
+    expect(editor).toContain("Пучок меняет только маршрут");
+    const viewer = agentSystem("Страница «A».", false);
+    expect(viewer).not.toContain('"op":"wrap"');
+  });
 });

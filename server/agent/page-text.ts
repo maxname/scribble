@@ -1,8 +1,11 @@
+import { CONTAINER_COLORS, isContainerZone, ZONE_NAMES } from "../../shared/containers.ts";
+import { parseErModel, toErDdl } from "../../shared/er-model.ts";
 import type { RawNode } from "../../shared/preview.ts";
 
-// The open page as text for the agent: frames with their content (indented),
-// then the connections between blocks, the groups and what is selected. Ids
-// are kept so the agent can name elements back (@[id]).
+// The open page as text for the agent: frames (sheets, always on the page)
+// with their containers and blocks nested under what holds them, then the
+// connections between blocks, the groups and what is selected. Ids are kept
+// so the agent can name elements back (@[id]).
 
 // More than this many elements are summarized by a count.
 export const MAX_DESCRIBED_NODES = 1500;
@@ -18,10 +21,7 @@ const TYPE_NAMES: Record<string, string> = {
   sequence: "диаграмма последовательности",
   mindmap: "карта мыслей",
   datamodel: "модель данных",
-  table: "таблица",
-  zone: "зона безопасности",
   container: "контейнер",
-  lanes: "дорожки",
   steps: "описание шагов",
   callout: "выноска",
 };
@@ -108,48 +108,22 @@ function mindmapText(value: unknown): string[] {
   return out;
 }
 
-// Server-side description reads the stored model directly. Frontend layout
-// modules depend on the bundler and must not be loaded by the Node server.
-function dataModelText(value: unknown): string[] {
-  const record = (v: unknown): Record<string, unknown> =>
-    typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
-  const rows = (v: unknown) => (Array.isArray(v) ? v.map(record) : []);
-  const raw = record(value);
-  const tables = rows(raw.tables).slice(0, 100);
-  const relations = rows(raw.relations);
-  const quote = (v: unknown) => `"${str(v).replace(/"/g, '""')}"`;
-  const name = (table: Record<string, unknown>) =>
-    `${table.schema ? `${quote(table.schema)}.` : ""}${quote(table.name)}`;
-  const out: string[] = [];
-  for (const entry of tables) {
-    const table = record(entry.table);
-    const columns = rows(table.columns).slice(0, 200);
-    const keys = columns.filter((column) => column.pk === true);
-    const lines = columns.map((column) => {
-      const relation = relations.find(
-        (r) => record(r.from).table === entry.id && record(r.from).column === column.id,
-      );
-      return `  ${quote(column.name)} ${str(column.type) || "text"}${column.pk === true && keys.length === 1 ? " PRIMARY KEY" : relation?.cardinality === "1:1" ? " UNIQUE" : ""}`;
-    });
-    if (keys.length > 1)
-      lines.push(`  PRIMARY KEY (${keys.map((column) => quote(column.name)).join(", ")})`);
-    for (const column of columns) {
-      const fk = record(column.fk);
-      const target = tables.find((t) => t.id === fk.table);
-      const targetTable = record(target?.table);
-      const targetColumn = rows(targetTable.columns).find((c) => c.id === fk.column);
-      if (target && targetColumn)
-        lines.push(
-          `  FOREIGN KEY (${quote(column.name)}) REFERENCES ${name(targetTable)} (${quote(targetColumn.name)})`,
-        );
-    }
-    out.push(
-      `CREATE TABLE ${name(table)} (`,
-      ...lines.map((line, i) => `${line}${i < lines.length - 1 ? "," : ""}`),
-      ");",
-    );
-  }
-  return out;
+// A data model as the SQL its card shows (shared/er-model.ts `toErDdl`):
+// tables, keys, and what keys cannot say — relations without a key column,
+// many-to-many ones — as «-- Связь:» lines, so a model the agent writes back
+// keeps them. At most MAX_MODEL_LINES lines: past them the agent is told the
+// model is too big to be rewritten whole.
+export const MAX_MODEL_LINES = 400;
+export function dataModelText(value: unknown): string[] {
+  const lines = toErDdl(parseErModel(value, () => ({})))
+    .text.replace(/\n+$/, "")
+    .split("\n");
+  if (lines.length === 1 && lines[0] === "") return ["-- Пустая модель: таблиц нет."];
+  if (lines.length <= MAX_MODEL_LINES) return lines;
+  return [
+    ...lines.slice(0, MAX_MODEL_LINES),
+    `-- …и ещё ${lines.length - MAX_MODEL_LINES} строк: модель слишком большая, чтобы переписать её целиком.`,
+  ];
 }
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
@@ -169,22 +143,97 @@ function colour(value: unknown): string {
   return text === "ink" ? "чёрный" : text === "paper" ? "белый" : text;
 }
 
-function shapeLine(node: RawNode, alias: (id: string) => string): string {
+// A node's line: its id, type, words and box, how it looks, and `extra`
+// (what it is in the page's structure: a container's settings, a bundle).
+function shapeLine(node: RawNode, alias: (id: string) => string, extra: string[] = []): string {
   const kind = node.type === "shape" && str(node.kind) ? ` ${str(node.kind)}` : "";
   const parts = [
     `${alias(String(node.id))} · ${TYPE_NAMES[str(node.type)] ?? str(node.type)}${kind}`,
     label(node),
     `(${Math.round(num(node.x))}, ${Math.round(num(node.y))}, ${Math.round(num(node.width))}×${Math.round(num(node.height))})`,
   ];
-  const fillStyle = str(node.fillStyle);
-  if (fillStyle && fillStyle !== "none") parts.push(`заливка ${colour(node.fillColor)}`);
-  if (node.strokeStyle === "none") parts.push("без границы");
-  else if (node.strokeColor && node.strokeColor !== "ink")
-    parts.push(`граница ${colour(node.strokeColor)}`);
+  // A container's look is its settings (in `extra`), not its style.
+  if (node.type !== "container") {
+    const fillStyle = str(node.fillStyle);
+    if (fillStyle && fillStyle !== "none") parts.push(`заливка ${colour(node.fillColor)}`);
+    if (node.strokeStyle === "none") parts.push("без границы");
+    else if (node.strokeColor && node.strokeColor !== "ink")
+      parts.push(`граница ${colour(node.strokeColor)}`);
+  }
   if (Array.isArray(node.icons) && node.icons.length > 0) parts.push(`иконок ${node.icons.length}`);
   if (node.type === "frame") parts.push(...sheetParts(node));
+  parts.push(...extra);
   return parts.filter(Boolean).join(" ");
 }
+
+// A container's settings (src/canvas/container.ts `parseContainer` — keep in
+// step): its zone, encryption at its border, colour and border, and how its
+// child containers are laid out — «Ряды» in their order (top to bottom), a
+// treemap by what (with «Вручную» each child says its weight).
+const TREEMAP_BY: Record<string, string> = {
+  blocks: "по числу блоков",
+  edges: "по числу связей",
+  manual: "по весу",
+};
+function containerParts(node: RawNode, rows: readonly string[]): string[] {
+  const settings = record(node.container) ?? {};
+  const encryption = record(settings.encryption) ?? {};
+  const parts: string[] = [];
+  if (isContainerZone(settings.zone)) parts.push(`зона ${ZONE_NAMES[settings.zone]}`);
+  if (encryption.on === true) {
+    parts.push(`шифрование на границе ${encryption.protocol === "mTLS" ? "mTLS" : "TLS"}`);
+  }
+  if (settings.ownColor === true && typeof settings.color === "string") {
+    const color = settings.color.toLowerCase();
+    const named = CONTAINER_COLORS.find((option) => option.value === color);
+    parts.push(`цвет ${named ? named.name.toLowerCase() : color}`);
+  }
+  if (settings.border === "dashed") parts.push("граница пунктиром");
+  else if (settings.border === "none") parts.push("без границы");
+  if (settings.layout === "rows") {
+    parts.push(rows.length > 0 ? `ряды сверху вниз: ${rows.join(", ")}` : "ряды");
+  } else if (settings.layout === "treemap") {
+    parts.push(`тримап ${TREEMAP_BY[str(settings.treemapWeight)] ?? TREEMAP_BY.blocks}`);
+  }
+  return parts;
+}
+
+// What can gather a bundle of links (src/canvas/bundle.ts `isBundleBlock`).
+const BUNDLE_BLOCKS = new Set(["rect", "ellipse", "triangle", "shape"]);
+
+// The bundles of links on the page (src/canvas/bundle.ts `bundleMembers` —
+// keep in step): by block, its links — lines naming it in `bundle`, one end
+// on it and the other on another node — and how many run out of it; fewer
+// than two links is no bundle.
+function pageBundles(
+  lines: readonly RawNode[],
+  byId: ReadonlyMap<string, RawNode>,
+): Map<string, { links: string[]; out: number }> {
+  const bundles = new Map<string, { links: string[]; out: number }>();
+  for (const line of lines) {
+    const block = str(line.bundle);
+    if (!block || !BUNDLE_BLOCKS.has(str(byId.get(block)?.type))) continue;
+    const from = bound(line.startBinding);
+    const to = bound(line.endBinding);
+    const other = from === block ? to : to === block ? from : null;
+    const end = other ? str(byId.get(other)?.type) : "";
+    if (!other || other === block || !end || end === "line" || end === "sticker") continue;
+    const entry = bundles.get(block) ?? { links: [], out: 0 };
+    entry.links.push(String(line.id));
+    if (from === block) entry.out++;
+    bundles.set(block, entry);
+  }
+  for (const [block, entry] of bundles) if (entry.links.length < 2) bundles.delete(block);
+  return bundles;
+}
+
+const BUNDLE_MODES: Record<string, string> = { bus: "шина", tree: "шина", metro: "метро" };
+const linksWord = (n: number) =>
+  n % 10 === 1 && n % 100 !== 11
+    ? "связь"
+    : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)
+      ? "связи"
+      : "связей";
 
 // The sheet a frame is (src/canvas/frames.ts, stamp.ts, legend.ts — keep in
 // step): its format, print margins, stamp and legend.
@@ -272,6 +321,40 @@ export function shortIds(ids: readonly string[]): Map<string, string> {
   );
 }
 
+// The encrypted borders a link crosses: of the containers encrypting their
+// border, those holding one of its ends (at any depth) and not the other —
+// ends bound to blocks only, a link ending on the container itself does not
+// cross it. (The canvas marks crossings by geometry: container.ts
+// `containerBoundaryMarks`; nested as they are stored, the two agree.)
+function encryptedBorders(
+  shapes: readonly RawNode[],
+  children: ReadonlyMap<string, readonly RawNode[]>,
+): (from: string | null, to: string | null) => { id: string; protocol: string }[] {
+  const borders = shapes.flatMap((node) => {
+    const encryption = record(record(node.container)?.encryption);
+    if (node.type !== "container" || encryption?.on !== true) return [];
+    const inside = new Set<string>();
+    const take = (id: string) => {
+      for (const kid of children.get(id) ?? []) {
+        const kidId = String(kid.id);
+        if (inside.has(kidId)) continue;
+        inside.add(kidId);
+        take(kidId);
+      }
+    };
+    take(String(node.id));
+    return [
+      { id: String(node.id), inside, protocol: encryption.protocol === "mTLS" ? "mTLS" : "TLS" },
+    ];
+  });
+  return (from, to) =>
+    from && to
+      ? borders.filter(
+          ({ id, inside }) => from !== id && to !== id && inside.has(from) !== inside.has(to),
+        )
+      : [];
+}
+
 export function describePage(
   pageName: string,
   nodes: readonly RawNode[],
@@ -286,10 +369,14 @@ export function describePage(
   const roots: RawNode[] = [];
   for (const node of shapes) {
     const parent = str(node.parent);
-    // A parent that is missing, not a frame, or a cycle leaves the node on the page.
+    // Frames stand on the page; a parent that is missing, not a frame or a
+    // container, or a cycle leaves the node on the page too.
     const holder = parent && byId.get(parent)?.type;
     const ok =
-      parent && (holder === "frame" || holder === "container") && !inCycle(byId, String(node.id));
+      node.type !== "frame" &&
+      parent &&
+      (holder === "frame" || holder === "container") &&
+      !inCycle(byId, String(node.id));
     if (ok) {
       const list = children.get(parent) ?? [];
       list.push(node);
@@ -298,12 +385,45 @@ export function describePage(
       roots.push(node);
     }
   }
+  const bundles = pageBundles(lines, byId);
+  const bundleOf = new Map<string, string>();
+  for (const [block, { links }] of bundles) for (const id of links) bundleOf.set(id, block);
 
   const out: string[] = [`Страница «${pageName}». Координаты в px: x, y, ширина×высота.`];
   if (nodes.length === 0) {
     out.push("Страница пустая.");
     return out.join("\n");
   }
+  // What a node is in the page's structure, after how it looks: a
+  // container's settings and rows, a tile's weight, a block's bundle.
+  const structure = (node: RawNode): string[] => {
+    const id = String(node.id);
+    const parts: string[] = [];
+    if (node.type === "container") {
+      const rows = (children.get(id) ?? [])
+        .filter((kid) => kid.type === "container")
+        .sort((a, b) => num(a.y) - num(b.y))
+        .map((kid) => alias(String(kid.id)));
+      parts.push(...containerParts(node, rows));
+    }
+    const holder = record(byId.get(str(node.parent))?.container);
+    if (
+      node.type === "container" &&
+      holder?.layout === "treemap" &&
+      holder.treemapWeight === "manual"
+    ) {
+      const weight = record(node.container)?.weight;
+      parts.push(`вес ${typeof weight === "number" && Number.isFinite(weight) ? weight : 1}`);
+    }
+    const bundle = bundles.get(id);
+    if (bundle) {
+      const n = bundle.links.length;
+      const way = bundle.out === n ? "из блока" : bundle.out === 0 ? "в блок" : "в обе стороны";
+      const mode = BUNDLE_MODES[str(record(node.bundle)?.mode)] ?? "шина";
+      parts.push(`пучок связей: ${mode}, ${n} ${linksWord(n)} ${way}`);
+    }
+    return parts;
+  };
   let budget = MAX_DESCRIBED_NODES;
   let skipped = 0;
   const walk = (list: readonly RawNode[], depth: number) => {
@@ -312,7 +432,7 @@ export function describePage(
         skipped++;
       } else {
         budget--;
-        out.push(`${"  ".repeat(depth)}- ${shapeLine(node, alias)}`);
+        out.push(`${"  ".repeat(depth)}- ${shapeLine(node, alias, structure(node))}`);
         // Diagrams laid out from text: the text itself.
         const content =
           node.type === "sequence"
@@ -327,7 +447,7 @@ export function describePage(
           out.push(
             `${pad}${node.type === "sequence" ? "Mermaid:" : node.type === "datamodel" ? "DDL:" : "Конспект:"}`,
           );
-          for (const line of content) out.push(`${pad}| ${line}`);
+          for (const line of content) out.push(`${pad}|${line ? ` ${line}` : ""}`);
         }
       }
       walk(children.get(String(node.id)) ?? [], depth + 1);
@@ -338,25 +458,32 @@ export function describePage(
 
   if (lines.length > 0) {
     out.push("", "Линии:");
-    const end = (id: string | null, x: unknown, y: unknown) => {
-      const node = id ? byId.get(id) : undefined;
-      return node
-        ? `${alias(String(id))}${label(node) ? ` ${label(node, END_LABEL)}` : ""}`
-        : `точка (${Math.round(num(x))}, ${Math.round(num(y))})`;
+    const named = (id: string) => {
+      const node = byId.get(id);
+      return `${alias(id)}${node && label(node) ? ` ${label(node, END_LABEL)}` : ""}`;
     };
+    const end = (id: string | null, x: unknown, y: unknown) =>
+      id && byId.has(id) ? named(id) : `точка (${Math.round(num(x))}, ${Math.round(num(y))})`;
+    const crossings = encryptedBorders(shapes, children);
     for (const line of lines) {
       if (budget <= 0) {
         skipped++;
         continue;
       }
       budget--;
+      const from = bound(line.startBinding);
+      const to = bound(line.endBinding);
       const arrows = [line.startArrow, line.endArrow].some((a) => a && a !== "none")
         ? ` стрелки ${str(line.startArrow) || "none"}/${str(line.endArrow) || "none"}`
         : "";
       const style =
         line.strokeStyle && line.strokeStyle !== "solid" ? ` ${str(line.strokeStyle)}` : "";
+      const bundle = bundleOf.get(String(line.id));
+      const through = crossings(from, to).map(
+        ({ id, protocol }) => ` через шифрованную границу ${named(id)} (${protocol})`,
+      );
       out.push(
-        `- ${alias(String(line.id))}: ${end(bound(line.startBinding), line.x1, line.y1)} → ${end(bound(line.endBinding), line.x2, line.y2)}${label(line) ? ` подпись ${label(line)}` : " без подписи"}${arrows}${style}`,
+        `- ${alias(String(line.id))}: ${end(from, line.x1, line.y1)} → ${end(to, line.x2, line.y2)}${label(line) ? ` подпись ${label(line)}` : " без подписи"}${arrows}${style}${bundle ? ` в пучке ${alias(bundle)}` : ""}${through.join("")}`,
       );
     }
   }

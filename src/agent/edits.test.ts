@@ -21,6 +21,7 @@ import {
   writeEdits,
   writeProposal,
 } from "./edits";
+import { resultFrameId } from "./result-frame";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -715,7 +716,12 @@ describe("agent result frames", () => {
     if (diagram?.type !== "mindmap" || !diagram.parent) throw new Error("no framed result");
     const frame = byId(doc).get(diagram.parent);
     if (frame?.type !== "frame") throw new Error("no frame");
-    expect(frame.agentCreated).toBe(true);
+    // Its id is the diagram's result frame's, unlike the diagram's from the
+    // start (the agent sees ids cut to 8 characters); nothing marks it as
+    // the agent's in the page.
+    expect(frame.id).toBe(resultFrameId("result-map"));
+    expect(frame.id.slice(0, 8)).not.toBe("result-m");
+    expect(doc.getMap<Y.Map<unknown>>("nodes").get(frame.id)?.has("agentCreated")).toBe(false);
     expect(frame.x >= 864 || frame.y >= 464).toBe(true);
     expect(diagram.x + diagram.width).toBeLessThan(frame.x + frame.width);
     expect(diagram.y + diagram.height).toBeLessThan(frame.y + frame.height);

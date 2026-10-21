@@ -9,6 +9,13 @@
 // layouts are cached by the settings object).
 import { DATAMODEL_PAD } from "@shared/datamodel";
 import {
+  type ErEnd,
+  type ErRelation,
+  MAX_ER_RELATIONS,
+  MAX_ER_TABLES,
+  parseErModel,
+} from "@shared/er-model";
+import {
   type Cardinality,
   type DataModelSource,
   findTable,
@@ -33,6 +40,10 @@ import {
 } from "./er";
 import { type Box, GRID, type Point, snap } from "./geometry";
 
+// A relation's ends and the model's limits are shared with the server
+// (shared/er-model.ts).
+export { type ErEnd, type ErRelation, MAX_ER_RELATIONS, MAX_ER_TABLES };
+
 export interface ErTable {
   id: string;
   x: number;
@@ -41,17 +52,6 @@ export interface ErTable {
   // when its words need it (`erTableWidth`).
   width: number;
   table: TableSettings;
-}
-export interface ErEnd {
-  table: string;
-  column?: string;
-}
-export interface ErRelation {
-  id: string;
-  from: ErEnd;
-  to: ErEnd;
-  cardinality: Cardinality;
-  label?: string;
 }
 export interface ErSettings {
   tables: ErTable[];
@@ -80,95 +80,23 @@ export type ErTablePatch = {
   shown?: number;
 };
 
-export const MAX_ER_TABLES = 100;
-export const MAX_ER_RELATIONS = 1000;
 export const ER_PAD = DATAMODEL_PAD;
 // The smallest object (an empty model).
 const MIN_SIZE = { width: 160, height: 96 };
 
-const record = (v: unknown): Record<string, unknown> =>
-  typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
-const idOf = (v: unknown) => (typeof v === "string" ? v.slice(0, 100) : "");
 const position = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100000, v)) : 0;
-const columnKey = (table: string, column: string) => `${table}\u0000${column}`;
 
-// The model as stored (anything else read as an empty model): tables with
-// unique ids (at most MAX_ER_TABLES), foreign keys only to columns of the
-// model, relations only between its tables and columns; a foreign key no
-// relation starts from gets one (`fk:<table>:<column>`, many-to-one: how
-// tables made before relations were kept carry theirs).
+// The model as stored (anything else read as an empty model): its tables and
+// relations as shared/er-model.ts `parseErModel` reads them, each table at
+// its place with its width, and how the object shows them.
 export function parseEr(value: unknown): ErSettings {
-  const raw = record(value);
-  const seen = new Set<string>();
-  const tables: ErTable[] = [];
-  for (const item of Array.isArray(raw.tables) ? raw.tables.slice(0, MAX_ER_TABLES) : []) {
-    const row = record(item);
-    const id = idOf(row.id);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    tables.push({
-      id,
-      x: position(row.x),
-      y: position(row.y),
-      width: Math.max(TABLE_MIN_WIDTH, Math.min(1000, position(row.width) || TABLE_WIDTH)),
-      table: parseTable(row.table),
-    });
-  }
-  const columns = new Set<string>();
-  for (const table of tables) {
-    for (const column of table.table.columns) columns.add(columnKey(table.id, column.id));
-  }
-  for (const table of tables) {
-    if (!table.table.columns.some((column) => column.fk)) continue;
-    table.table = {
-      ...table.table,
-      columns: table.table.columns.map((column) => {
-        if (!column.fk || columns.has(columnKey(column.fk.table, column.fk.column))) return column;
-        const { fk: _fk, ...plain } = column;
-        return plain;
-      }),
-    };
-  }
-  const relations: ErRelation[] = [];
-  const relationIds = new Set<string>();
-  const end = (v: unknown): ErEnd | null => {
-    const e = record(v);
-    const table = idOf(e.table);
-    const column = idOf(e.column);
-    if (!seen.has(table) || (column && !columns.has(columnKey(table, column)))) return null;
-    return { table, ...(column && { column }) };
-  };
-  for (const item of Array.isArray(raw.relations) ? raw.relations.slice(0, MAX_ER_RELATIONS) : []) {
-    const row = record(item);
-    const id = idOf(row.id);
-    const from = end(row.from);
-    const to = end(row.to);
-    if (!id || relationIds.has(id) || !from || !to) continue;
-    relationIds.add(id);
-    relations.push({
-      id,
-      from,
-      to,
-      cardinality: row.cardinality === "1:1" || row.cardinality === "n:n" ? row.cardinality : "n:1",
-      ...(typeof row.label === "string" && row.label && { label: row.label.slice(0, 200) }),
-    });
-  }
-  // Foreign keys no relation starts from: theirs.
-  const keyed = new Set(
-    relations.flatMap((r) => (r.from.column ? [columnKey(r.from.table, r.from.column)] : [])),
-  );
-  for (const table of tables) {
-    for (const column of table.table.columns) {
-      if (!column.fk || keyed.has(columnKey(table.id, column.id))) continue;
-      relations.push({
-        id: `fk:${table.id}:${column.id}`,
-        from: { table: table.id, column: column.id },
-        to: column.fk,
-        cardinality: "n:1",
-      });
-    }
-  }
+  const raw = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const { tables, relations } = parseErModel(raw, (row) => ({
+    x: position(row.x),
+    y: position(row.y),
+    width: Math.max(TABLE_MIN_WIDTH, Math.min(1000, position(row.width) || TABLE_WIDTH)),
+  }));
   return {
     tables,
     relations,

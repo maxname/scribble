@@ -10,7 +10,6 @@
 import {
   type DataColumn,
   type DataModelParse,
-  type DataModelSource,
   type DataTable,
   findColumn,
   findTable,
@@ -934,74 +933,8 @@ export function parseDdl(text: string): DataModelParse {
 
 // --- writing ---
 
-// PostgreSQL's reserved words, and the ones the reader takes as a line's
-// keyword: quoted when they are names.
-const RESERVED = new Set(
-  (
-    "all analyse analyze and any array as asc asymmetric both case cast check collate column " +
-    "constraint create current_catalog current_date current_role current_time current_timestamp " +
-    "current_user default deferrable desc distinct do else end except false fetch for foreign " +
-    "from grant group having in initially intersect into lateral leading limit localtime " +
-    "localtimestamp not null offset on only or order placing primary references returning " +
-    "select session_user some symmetric table then to trailing true union unique user using " +
-    "variadic when where window with key index fulltext spatial like exclude period go"
-  ).split(" "),
-);
-
-// A name as PostgreSQL needs it: bare when lower case and plain, else quoted.
-export function sqlName(name: string): string {
-  return /^[a-z_][a-z0-9_$]*$/.test(name) && !RESERVED.has(name)
-    ? name
-    : `"${name.replace(/"/g, '""')}"`;
-}
-
-const tableName = (t: { name: string; schema?: string }) =>
-  t.schema !== undefined ? `${sqlName(t.schema)}.${sqlName(t.name)}` : sqlName(t.name);
-
-// The model as PostgreSQL: a CREATE TABLE per table in order, a one-column
-// primary key and NOT NULL / UNIQUE on their columns, a composite primary
-// key and the foreign keys as table constraints — a key to a table further
-// on as ALTER TABLE at the end, so the script runs as it is. Relations
-// without a key are noted in comments. A column without a type gets «text».
-export function toDdl(model: DataModelSource): string {
-  const blocks: string[] = [];
-  const later: string[] = [];
-  model.tables.forEach((table, index) => {
-    const keys = table.columns.filter((col) => col.pk);
-    const lines = table.columns.map((col) => {
-      let line = `    ${sqlName(col.name)} ${col.type.trim() || "text"}`;
-      if (col.pk && keys.length === 1) line += " PRIMARY KEY";
-      if (col.nullable === false && !col.pk) line += " NOT NULL";
-      if (col.unique && !(col.pk && keys.length === 1)) line += " UNIQUE";
-      return line;
-    });
-    if (keys.length > 1)
-      lines.push(`    PRIMARY KEY (${keys.map((k) => sqlName(k.name)).join(", ")})`);
-    for (const col of table.columns) {
-      if (!col.fk) continue;
-      const target = findTable(model.tables, col.fk, table.schema);
-      const ref = tableName({ name: col.fk.table, schema: col.fk.schema });
-      const key = `FOREIGN KEY (${sqlName(col.name)}) REFERENCES ${ref} (${sqlName(col.fk.column)})`;
-      if (target && model.tables.indexOf(target) > index) {
-        later.push(`ALTER TABLE ${tableName(table)} ADD ${key};`);
-      } else lines.push(`    ${key}`);
-    }
-    blocks.push(`CREATE TABLE ${tableName(table)} (\n${lines.join(",\n")}\n);`);
-  });
-  if (later.length > 0) blocks.push(later.join("\n"));
-  const loose = model.relations.filter((r) => r.from.column === undefined);
-  if (loose.length > 0) {
-    blocks.push(
-      loose
-        .map(
-          (r) =>
-            `-- Связь без внешнего ключа: ${r.from.table} ${r.cardinality} ${r.to.table}${r.label ? ` «${r.label}»` : ""}`,
-        )
-        .join("\n"),
-    );
-  }
-  return `${blocks.join("\n\n")}\n`;
-}
+// The model as PostgreSQL (shared with the server: shared/er-model.ts).
+export { sqlName, toDdl } from "@shared/er-model";
 
 // --- detection ---
 

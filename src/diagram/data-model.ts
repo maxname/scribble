@@ -4,59 +4,27 @@
 // the relations between them. The relations are derived from the foreign
 // keys (`relationsFromKeys`), plus relations a Mermaid diagram draws without
 // a key column.
+import type {
+  DataColumn,
+  DataModelSource,
+  DataRelation,
+  DataTable,
+  RelationEnd,
+} from "@shared/er-model";
 import type { DiagramError } from "./model";
 
-// A column of a table (a table of a schema, when the source names one).
-export interface DataRef {
-  table: string;
-  schema?: string;
-  column: string;
-}
-
-export interface DataColumn {
-  name: string;
-  // As written («numeric(14,2)», «timestamp with time zone», «text[]»).
-  type: string;
-  pk?: true;
-  // The column it refers to.
-  fk?: DataRef;
-  // false: NOT NULL. Absent: may be null (SQL's default) or not said; a
-  // primary key column never has it (it is never null).
-  nullable?: boolean;
-  // A one-column UNIQUE key (Mermaid «UK»).
-  unique?: true;
-}
-
-export interface DataTable {
-  name: string;
-  schema?: string;
-  columns: DataColumn[];
-}
-
-// «n:1»: many `from` rows to one `to` row (a foreign key goes from the
-// many side); «1:1»; «n:n» (a Mermaid relation only).
-export type Cardinality = "n:1" | "1:1" | "n:n";
-
-// A table, and its column when the relation comes from a key; a Mermaid
-// relation without a key column joins the tables themselves.
-export interface RelationEnd {
-  table: string;
-  schema?: string;
-  column?: string;
-}
-
-export interface DataRelation {
-  from: RelationEnd;
-  to: RelationEnd;
-  cardinality: Cardinality;
-  // A Mermaid relation's words.
-  label?: string;
-}
-
-export interface DataModelSource {
-  tables: DataTable[];
-  relations: DataRelation[];
-}
+// The model's shape and how a reference finds its table are shared with
+// the server (shared/er-model.ts), which writes models as SQL too.
+export type {
+  Cardinality,
+  DataColumn,
+  DataModelSource,
+  DataRef,
+  DataRelation,
+  DataTable,
+  RelationEnd,
+} from "@shared/er-model";
+export { findTable } from "@shared/er-model";
 
 // A statement or a line that was read past: a CREATE INDEX, a COMMENT ON, a
 // CHECK, a foreign key whose column can't be told.
@@ -74,24 +42,6 @@ export interface DataModelParse {
 
 const same = (a: string | undefined, b: string | undefined) =>
   (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
-
-// The table a reference means: by schema and name when it has a schema, else
-// by name — in `schema` (the referring table's) first, then one without a
-// schema or in «public», then the only one so named. Names compare ignoring
-// case, as unquoted SQL names do.
-export function findTable(
-  tables: readonly DataTable[],
-  ref: { table: string; schema?: string },
-  schema?: string,
-): DataTable | undefined {
-  const named = tables.filter((t) => same(t.name, ref.table));
-  if (ref.schema !== undefined) return named.find((t) => same(t.schema, ref.schema));
-  return (
-    named.find((t) => same(t.schema, schema)) ??
-    named.find((t) => t.schema === undefined || same(t.schema, "public")) ??
-    (named.length === 1 ? named[0] : undefined)
-  );
-}
 
 export function findColumn(table: DataTable, name: string): DataColumn | undefined {
   return table.columns.find((c) => same(c.name, name));

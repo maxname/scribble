@@ -4,26 +4,12 @@
 // in one data-model object (er-diagram.ts), which lays them out and draws
 // the relations from the foreign keys.
 import dagre from "@dagrejs/dagre";
+import type { TableSettings } from "@shared/er-model";
 import type { Point } from "./geometry";
 
-export interface TableColumn {
-  id: string;
-  name: string;
-  type: string;
-  pk?: true;
-  // The referenced column: a table of the model and its column.
-  fk?: { table: string; column: string };
-}
-
-export interface TableSettings {
-  name: string;
-  schema?: string;
-  columns: TableColumn[];
-  // Only the header and a «N колонок · развернуть» row.
-  collapsed?: true;
-  // How many columns are shown; the rest are «+ ещё N колонок».
-  shown?: number;
-}
+// A table as stored and how it is read (shared with the server, which
+// writes models as SQL for the agent: shared/er-model.ts).
+export { MAX_COLUMNS, parseTable, type TableColumn, type TableSettings } from "@shared/er-model";
 
 export const TABLE_HEADER = 34;
 export const TABLE_ROW = 24;
@@ -32,7 +18,6 @@ export const TABLE_WIDTH = 240;
 export const TABLE_MIN_WIDTH = 128;
 export const TABLE_MAX_WIDTH = 480;
 export const TABLE_RADIUS = 6;
-export const MAX_COLUMNS = 200;
 export const DEFAULT_SHOWN = 6;
 
 // The words' sizes (px at scale 1), in IBM Plex Mono but «+ ещё N колонок».
@@ -62,49 +47,6 @@ export const TABLE_COLORS = {
   fk: { fill: "#e6eefb", text: "#1e3a6e" },
   relation: "#57504b",
 };
-
-const text = (value: unknown, max: number) =>
-  typeof value === "string" ? value.trim().slice(0, max) : "";
-
-// A table's settings as stored: columns with ids (no repeats), at most
-// MAX_COLUMNS; a foreign key is kept as it is (the model drops the ones
-// pointing nowhere: er-diagram.ts `parseEr`).
-export function parseTable(value: unknown): TableSettings {
-  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-  const columns: TableColumn[] = [];
-  const seen = new Set<string>();
-  for (const item of Array.isArray(raw.columns) ? raw.columns.slice(0, MAX_COLUMNS) : []) {
-    if (typeof item !== "object" || item === null) continue;
-    const column = item as Record<string, unknown>;
-    const id = text(column.id, 100);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const fk = column.fk as { table?: unknown; column?: unknown } | undefined;
-    columns.push({
-      id,
-      name: text(column.name, 80),
-      type: text(column.type, 40),
-      ...(column.pk === true && { pk: true as const }),
-      ...(fk &&
-        typeof fk.table === "string" &&
-        typeof fk.column === "string" &&
-        fk.table.length <= 100 &&
-        fk.column.length <= 100 && { fk: { table: fk.table, column: fk.column } }),
-    });
-  }
-  const schema = text(raw.schema, 40);
-  const shown =
-    typeof raw.shown === "number" && Number.isInteger(raw.shown) && raw.shown >= 1
-      ? Math.min(raw.shown, MAX_COLUMNS)
-      : undefined;
-  return {
-    name: text(raw.name, 80) || "table",
-    ...(schema && { schema }),
-    columns,
-    ...(raw.collapsed === true && { collapsed: true as const }),
-    ...(shown && { shown }),
-  };
-}
 
 export function tableTone(table: TableSettings) {
   return table.columns.some((column) => column.fk) ? TABLE_TONES.fact : TABLE_TONES.dim;

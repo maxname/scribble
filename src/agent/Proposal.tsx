@@ -1,6 +1,8 @@
 import {
   IconArrowRight,
+  IconArrowsSplit,
   IconCheck,
+  IconContainer,
   IconLock,
   IconMinus,
   IconPencil,
@@ -25,6 +27,7 @@ import {
   useAgent,
 } from "./agent-store";
 import { type AgentEdit, describeProposal, type ProposalRow, rollbackNote } from "./edits";
+import { type LocalParticipant, localParticipants } from "./participants";
 import type { AgentAsk, AgentWorkText, StepState } from "./work";
 import { stepStates } from "./work";
 
@@ -37,6 +40,8 @@ const OP_ICONS = {
   add: IconPlus,
   connect: IconArrowRight,
   delete: IconMinus,
+  wrap: IconContainer,
+  bundle: IconArrowsSplit,
 } as const;
 
 const MAX_ROWS = 8;
@@ -85,9 +90,18 @@ export function ResultCard({
   const reapply = useAgent((state) => state.reapply);
   const show = useAgent((state) => state.show);
   const pageDoc = useActivePage((state) => state.doc);
+  // The page's canvas, when it is open here and takes edits.
+  const editor = useActivePage((state) =>
+    state.pageId === pageId && state.access === "edit" ? state.editor : null,
+  );
   const proposal = message.proposal;
   const fresh = useMemo(
     () => (proposal ? grouped(describeProposal([...nodes.values()], proposal)) : []),
+    [nodes, proposal],
+  );
+  // The participants it left local, as the page has them now.
+  const local = useMemo(
+    () => (proposal ? localParticipants(proposal, [...nodes.values()]) : []),
     [nodes, proposal],
   );
   // Names as they were while the edits were being made (deleted elements
@@ -193,6 +207,12 @@ export function ResultCard({
         {leftNote && (
           <div className="px-1.5 py-1 text-[12px] text-warning leading-snug">{leftNote}</div>
         )}
+        {canEdit && editor && !message.streaming && local.length > 0 && (
+          <LocalParticipants
+            local={local}
+            onAdd={(item) => editor.makeParticipantBlock(item.sequence, item.participant)}
+          />
+        )}
         {message.decision === "rolledback" && message.rollback && (
           <div className="px-1.5 py-1 text-[12px] text-muted-foreground">
             Откатил(а) {message.rollback.by} в {time.format(new Date(message.rollback.at))}
@@ -235,6 +255,47 @@ export function ResultCard({
     </div>
   );
 }
+
+const MAX_LOCAL = 4;
+
+// «Не нашёл X на схеме — сделал локального участника X. Добавить блок на
+// схему?» per participant a sequence of the answer stands for no block
+// with, each with «Добавить на схему» (a block beside the diagram, linked
+// to it: one undo step).
+function LocalParticipants({
+  local,
+  onAdd,
+}: {
+  local: readonly LocalParticipant[];
+  onAdd(item: LocalParticipant): void;
+}) {
+  return (
+    <div className="mt-1 flex flex-col gap-2 border-t px-1.5 pt-2 pb-0.5">
+      {local.slice(0, MAX_LOCAL).map((item) => (
+        <div
+          key={`${item.sequence}:${item.participant}`}
+          className="flex flex-col items-start gap-1.5 text-[12.5px] leading-snug"
+        >
+          <span>
+            Не нашёл <span className="font-medium">{item.name}</span> на схеме — сделал локального
+            участника <span className="font-medium">{item.name}</span>. Добавить блок на схему?
+          </span>
+          <Button variant="outline" onClick={() => onAdd(item)}>
+            <Icon icon={IconPlus} data-icon="inline-start" />
+            Добавить на схему
+          </Button>
+        </div>
+      ))}
+      {local.length > MAX_LOCAL && (
+        <span className="text-[12px] text-muted-foreground">
+          и ещё {local.length - MAX_LOCAL} {plural(local.length - MAX_LOCAL, PARTICIPANTS)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const PARTICIPANTS = ["участник", "участника", "участников"] as const;
 
 // «Фрейм «PROD» закрыт для правок других, пока …» — the agent's area
 // (src/agent/activity.ts), when it works inside frames.
