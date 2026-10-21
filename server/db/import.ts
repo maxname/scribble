@@ -86,7 +86,9 @@ export function importProject(
       [projectId, userId],
     );
 
-    // Icons: new ids for those that pass the upload checks.
+    // Icons: new ids for those that pass the upload checks. One transaction
+    // has one now(): each is a millisecond after the one before, so the
+    // library keeps the file's order (it lists them by creation).
     const assetIds = new Map<string, string>();
     const assets = file.manifest.assets;
     for (const [index, asset] of assets.entries()) {
@@ -95,9 +97,9 @@ export function importProject(
       const image = bytes ? checkImage(bytes) : null;
       if (bytes && image?.ok) {
         const inserted = await client.query<{ id: string }>(
-          `insert into assets (project_id, name, mime, data, size, created_by)
-           values ($1, $2, $3, $4, $5, $6) returning id`,
-          [projectId, asset.name, image.mime, Buffer.from(bytes), bytes.length, userId],
+          `insert into assets (project_id, name, mime, data, size, created_by, created_at)
+           values ($1, $2, $3, $4, $5, $6, now() + $7 * interval '1 millisecond') returning id`,
+          [projectId, asset.name, image.mime, Buffer.from(bytes), bytes.length, userId, index],
         );
         assetIds.set(asset.id, inserted.rows[0]?.id as string);
       }
