@@ -3,7 +3,15 @@ import * as Y from "yjs";
 import { parseContainer } from "./container";
 import { addNode, readNodes } from "./doc";
 import { frameTree } from "./frames";
-import { gatherLegend, LEGEND_SECTIONS, legendRows, parseLegend, repeatedLegend } from "./legend";
+import {
+  gatherLegend,
+  LEGEND_SECTIONS,
+  legendCaption,
+  legendRows,
+  parseLegend,
+  repeatedLegend,
+  rowsLabel,
+} from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
 
 function page() {
@@ -108,7 +116,7 @@ describe("legend", () => {
       ["contours", "DEV · разработка", 2],
       ["contours", "Данные", 1],
       ["links", "Синхронный вызов", 1],
-      ["links", "Асинхронно", 2],
+      ["links", "Событие", 2],
       ["elements", "Витрины данных", 1],
     ]);
     // A container's colour on its tint (or white paper without a fill; its
@@ -175,5 +183,19 @@ describe("legend", () => {
       settings: { corner: "left", repeat: true, hidden: ["x"] },
     });
     expect(repeatedLegend([{ id: "a" }, { id: "d", legend: { corner: "left" } }])).toBeNull();
+  });
+
+  it("captions a picked legend with how it gathers and its rows", () => {
+    const row = {
+      key: "port",
+      section: "elements" as const,
+      label: "Порт с номером",
+      swatch: { kind: "port" as const },
+      count: 4,
+    };
+    const rows = Array.from({ length: 7 }, (_, i) => ({ ...row, key: `r${i}` }));
+    expect(legendCaption({ corner: "left" }, rows)).toBe("Собрана автоматически · 7 строк");
+    expect(legendCaption({ corner: "left", rows: [row] }, rows)).toBe("Свои строки · 1 строка");
+    expect(rowsLabel(3)).toBe("3 строки");
   });
 });

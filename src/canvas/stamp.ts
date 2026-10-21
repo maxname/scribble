@@ -72,6 +72,30 @@ export function stampDate(iso: string | undefined): string {
   return `${day}.${month}.${year}`;
 }
 
+// A date typed in the panel («13.10.2026», «1.2.26», «2026-10-13») as
+// yyyy-mm-dd; "" clears it; null: not a date.
+export function parseStampDate(typed: string): string | null | "" {
+  const words = typed.trim();
+  if (!words) return "";
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(words);
+  const ru = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/.exec(words);
+  const [year, month, day] = iso
+    ? [Number(iso[1]), Number(iso[2]), Number(iso[3])]
+    : ru
+      ? [Number(ru[3]) + ((ru[3] as string).length === 2 ? 2000 : 0), Number(ru[2]), Number(ru[1])]
+      : [0, 0, 0];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    !year ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
 export interface SheetNumber {
   n: number;
   of: number;
@@ -120,6 +144,13 @@ export function stampValues(
     approver: fields.approver ?? "",
     sheet: defaults.sheet,
   };
+}
+
+// The panel's heading under «Штамп» when it is picked: its view and the
+// sheet's number («Полный · лист 1 из 3»).
+export function stampCaption(fields: StampFields, values: StampValues): string {
+  const view = fields.line ? "Строка" : "Полный";
+  return values.sheet ? `${view} · лист ${values.sheet.n} из ${values.sheet.of}` : view;
 }
 
 // --- the project's sheets (stamps' numbers, links between sheets) ---

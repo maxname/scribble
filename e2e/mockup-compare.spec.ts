@@ -599,12 +599,8 @@ test.describe("screens", () => {
     const frame = FRAMES.parts;
     const legend = await screen(m, frame.x + 120, frame.y + frame.height - 120);
     await page.mouse.click(legend.x, legend.y);
-    await m.canvas.panel.getByText("Легенда", { exact: true }).first().scrollIntoViewIfNeeded();
-    await shoot(
-      page,
-      "5.4",
-      "Приближение: легенда — поле фрейма, нажатие на неё выбирает фрейм (в макете легенда — свой выделяемый элемент).",
-    );
+    await expect(m.canvas.panel.getByRole("heading", { name: "Легенда", level: 2 })).toBeVisible();
+    await shoot(page, "5.4");
   });
 
   test("5.5 a block's port", async ({ page, createProject, api }) => {

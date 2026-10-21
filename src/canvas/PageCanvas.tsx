@@ -67,6 +67,7 @@ import { useExportPrefs } from "./export-prefs";
 import type { SheetPanel } from "./FramePanel";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
+import { legendCaption } from "./legend";
 import { MindEditInput } from "./MindEditInput";
 import { PagePanel } from "./PagePanel";
 import { ProjectStylePanel } from "./ProjectStylePanel";
@@ -76,6 +77,7 @@ import { SequenceText } from "./SequenceText";
 import { SmartBlockList } from "./SmartBlockList";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
 import { shapeInfo } from "./shapes";
+import { stampCaption } from "./stamp";
 import { noteWhen, type StickerNote } from "./sticker";
 import { type NodeStyle, parseStyleObject } from "./style";
 import { useDefaultStyle } from "./style-defaults";
@@ -533,7 +535,9 @@ export function PageCanvas({
       diagram: editedDiagram ? { id: editedDiagram, picked: pickedInDiagram } : null,
     });
   }, [editedDiagram, pickedInDiagram]);
-  const heading = state.selection ? diagramHeading(state.selection) : null;
+  const heading = state.selection
+    ? (diagramHeading(state.selection) ?? sheetPartHeading(state.selection.sheet))
+    : null;
 
   useEffect(() => {
     editorRef.current?.setReadOnly(locked);
@@ -1094,14 +1098,6 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addSteps(state.selection.ids[0] as string)
                       : undefined,
-                  onAddLanes:
-                    state.selection.ids.length === 1
-                      ? () => editorRef.current?.addLanes()
-                      : undefined,
-                  onAddZone:
-                    state.selection.ids.length === 1
-                      ? () => editorRef.current?.addZone()
-                      : undefined,
                   clip: state.selection.clip,
                   onClip: (clip) => editorRef.current?.setClip(clip),
                   cover: coverControl,
@@ -1415,6 +1411,19 @@ const SHAPE_TOOLS: ReadonlySet<Tool> = new Set<Tool>([
   "shape",
   "line",
 ]);
+
+// The panel's heading for a sheet's stamp or legend picked on the canvas:
+// «Штамп» / «Полный · лист 1 из 3», «Легенда» / «Собрана автоматически ·
+// 7 строк». Null for anything else.
+function sheetPartHeading(sheet: SheetState | null): { title: string; caption: string } | null {
+  if (sheet?.part === "stamp" && sheet.stamp) {
+    return { title: "Штамп", caption: stampCaption(sheet.stamp.fields, sheet.stamp.values) };
+  }
+  if (sheet?.part === "legend" && sheet.legend) {
+    return { title: "Легенда", caption: legendCaption(sheet.legend.settings, sheet.legend.rows) };
+  }
+  return null;
+}
 
 // The frame panel's sheet sections, wired to the editor (frames.ts).
 function sheetPanel(sheet: SheetState, editor: () => CanvasEditor | null): SheetPanel {

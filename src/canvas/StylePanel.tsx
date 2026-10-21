@@ -21,7 +21,7 @@ import {
   IconLayoutAlignTop,
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
-  IconLayoutRows,
+  IconLayoutList,
   IconLine,
   IconLineHeight,
   IconLink,
@@ -29,7 +29,7 @@ import {
   IconMessage2,
   IconNote,
   IconPlus,
-  IconShield,
+  IconRubberStamp,
   IconSquare,
   IconSquarePlus,
   IconStackBack,
@@ -103,7 +103,14 @@ import {
   calloutPrinted,
 } from "./callout";
 import { type ErPanelProps, ErSections } from "./ErPanel";
-import { SheetDecorSection, type SheetPanel, SheetSizeSection } from "./FramePanel";
+import {
+  LegendSections,
+  SheetDecorSection,
+  type SheetPanel,
+  SheetSizeSection,
+  StampSections,
+} from "./FramePanel";
+import type { SheetPart } from "./frames";
 import type { CanvasNode, Side } from "./geometry";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { type MindmapPanelProps, MindmapSections } from "./MindmapPanel";
@@ -286,6 +293,12 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   datamodel: IconTableColumn,
 };
 
+// A sheet's stamp or legend picked on its own.
+const SHEET_PART_ICONS: Record<SheetPart, IconType> = {
+  stamp: IconRubberStamp,
+  legend: IconLayoutList,
+};
+
 const CSS_DIRECTION: Record<GradientDirection, string> = {
   south: "to bottom",
   north: "to top",
@@ -454,10 +467,6 @@ export interface StylePanelProps {
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
     // A single frame as a sheet: «Размер» and «Оформление листа».
     sheet?: SheetPanel;
-    // Swimlanes across the frame.
-    onAddLanes?(): void;
-    // A security zone in the frame.
-    onAddZone?(): void;
     // A frame with steps and no list of them: put one under its content.
     onAddSteps?(): void;
   };
@@ -631,6 +640,8 @@ export function StylePanel({
       </FieldRow>
     </>
   );
+  // A sheet's stamp or legend picked on the canvas: the panel is that part's.
+  const sheetPart = frame?.sheet?.part ?? null;
 
   return (
     <aside
@@ -652,9 +663,11 @@ export function StylePanel({
                   icon={
                     group
                       ? IconGroup
-                      : title && !sequence && !mindmap && !er
-                        ? IconSelectionMany
-                        : TARGET_ICONS[target]
+                      : sheetPart
+                        ? SHEET_PART_ICONS[sheetPart]
+                        : title && !sequence && !mindmap && !er
+                          ? IconSelectionMany
+                          : TARGET_ICONS[target]
                   }
                   className="size-4"
                 />
@@ -705,6 +718,12 @@ export function StylePanel({
         </div>
 
         {sticker && <StickerSections sticker={sticker} disabled={disabled} />}
+        {sheetPart === "stamp" && frame?.sheet && (
+          <StampSections sheet={frame.sheet} disabled={disabled} />
+        )}
+        {sheetPart === "legend" && frame?.sheet && (
+          <LegendSections sheet={frame.sheet} disabled={disabled} />
+        )}
         {port && <PortSection port={port} disabled={disabled} />}
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
         {callout && <CalloutSection callout={callout} disabled={disabled} />}
@@ -714,6 +733,7 @@ export function StylePanel({
         {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
         {er && <ErSections panel={er} disabled={disabled} />}
         {!sticker &&
+          !sheetPart &&
           !port &&
           !stepsList &&
           !callout &&
@@ -858,28 +878,6 @@ export function StylePanel({
                         >
                           <Icon icon={IconListNumbers} data-icon="inline-start" />
                           Добавить описание шагов
-                        </Button>
-                      )}
-                      {frame.onAddLanes && (
-                        <Button
-                          variant="outline"
-                          className="mt-1 w-full"
-                          disabled={disabled}
-                          onClick={frame.onAddLanes}
-                        >
-                          <Icon icon={IconLayoutRows} data-icon="inline-start" />
-                          Добавить дорожки
-                        </Button>
-                      )}
-                      {frame.onAddZone && (
-                        <Button
-                          variant="outline"
-                          className="mt-1 w-full"
-                          disabled={disabled}
-                          onClick={frame.onAddZone}
-                        >
-                          <Icon icon={IconShield} data-icon="inline-start" />
-                          Добавить зону безопасности
                         </Button>
                       )}
                     </Section>

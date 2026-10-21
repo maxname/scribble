@@ -237,7 +237,9 @@ import {
   resizedFormat,
   type SheetCorner,
   type SheetFormat,
+  type SheetPart,
   sheetCaption,
+  sheetPartChip,
   toFront,
   visibleAt,
 } from "./frames";
@@ -679,6 +681,8 @@ export interface SheetState {
   // Without a legend of its own: the sheet whose legend shows here too
   // («На каждом листе»), by name.
   repeated: string | null;
+  // Its stamp or legend picked on the canvas (the panel is that part's).
+  part: SheetPart | null;
 }
 
 // A top-level frame of the page (the page panel's «Фреймы»).
@@ -1678,6 +1682,7 @@ export class CanvasEditor {
   selectIds(ids: readonly string[]): void {
     const alive = new Set(this.nodes.map((node) => node.id));
     const picked = ids.filter((id) => alive.has(id));
+    this.sheetPart = null;
     if (!this.locked) {
       this.tool = "select";
       // The diagram being edited, picked as a whole: nothing picked in it.
@@ -6534,7 +6539,37 @@ export class CanvasEditor {
       stamp: frame.stamp ? { fields: frame.stamp, values: this.stampValuesOf(frame) } : null,
       legend: frame.legend ? { settings: frame.legend, rows: this.gatherLegend(frame.id) } : null,
       repeated: from ? layerName(from) : null,
+      part: this.selectedSheetPart()?.part ?? null,
     };
+  }
+
+  // --- a sheet's stamp and legend picked on their own (the design's 5.4) ---
+
+  // The part picked: it holds while its frame alone is selected and still
+  // has it (its own legend: one repeated from another sheet is not).
+  private sheetPart: { frame: string; part: SheetPart } | null = null;
+
+  private selectedSheetPart(): { frame: StyledNode & ShapeNode; part: SheetPart } | null {
+    const picked = this.sheetPart;
+    if (!picked || this.selectedIds.length !== 1 || this.selectedIds[0] !== picked.frame) {
+      return null;
+    }
+    const frame = this.nodes.find((node) => node.id === picked.frame);
+    if (frame?.type !== "frame" || !frame[picked.part]) return null;
+    return { frame, part: picked.part };
+  }
+
+  // The picked part's box on the sheet (world), as last drawn.
+  private sheetPartBox(): Box | null {
+    const picked = this.selectedSheetPart();
+    return (picked && this.shapes.get(picked.frame.id)?.sheetParts[picked.part]) ?? null;
+  }
+
+  // Delete on a picked part switches it off (one undo step).
+  private deleteSheetPart(part: SheetPart): void {
+    this.sheetPart = null;
+    if (part === "stamp") this.setFrameStamp(false);
+    else this.setFrameLegend(false);
   }
 
   // The selected frames (sheets).
@@ -8491,7 +8526,9 @@ export class CanvasEditor {
         this.frameLabelTexts.set(frame.id, text);
         this.frameLabels.addChild(text);
       }
-      const selected = this.selectedIds.includes(frame.id);
+      // (Not while its stamp or legend is picked on its own.)
+      const selected =
+        this.selectedIds.includes(frame.id) && this.selectedSheetPart()?.frame.id !== frame.id;
       const dropping = frame.id === dropTarget;
       // Muted, in the ring colour when selected.
       const fill = dropping ? 0xffffff : selected ? this.ring : this.surface.frameLabel;
@@ -9178,6 +9215,27 @@ export class CanvasEditor {
           hovered.type === "frame" ? this.frameOutlineRadius : 5,
         );
       }
+    }
+    // A sheet's stamp or legend picked on its own: outlined with its handles
+    // and a chip («легенда · авто»), its frame not.
+    const sheetPart = this.selectedSheetPart();
+    const partBox = this.sheetPartBox();
+    if (sheetPart && partBox) {
+      this.strokeScreenBox(partBox, 1, 2);
+      for (const handle of BOX_HANDLES) {
+        this.drawHandle(worldToScreen(this.camera, boxHandlePoint(partBox, handle)));
+      }
+      const { frame, part } = sheetPart;
+      this.renderGroupChip(null);
+      this.renderSizeChip(
+        partBox,
+        1,
+        null,
+        sheetPartChip(part, { line: !!frame.stamp?.line, frozen: !!frame.legend?.rows }),
+      );
+      this.renderConnectTarget();
+      this.renderBundleGrip();
+      return;
     }
     const nodes = this.selectedNodes();
     const single = nodes.length === 1;
@@ -9907,10 +9965,12 @@ export class CanvasEditor {
     }
     const node = this.selectedNode();
     // A diagram being edited is not scaled (its corners belong to its items),
-    // a row or a tile is sized by its container's layout.
+    // a row or a tile is sized by its container's layout; a sheet's picked
+    // stamp or legend keeps its frame's handles off.
     if (
       !node ||
       this.locked ||
+      this.selectedSheetPart() ||
       node.id === this.diagramEditing ||
       laidOutChild(this.nodes, this.tree, node)
     ) {
@@ -9984,7 +10044,7 @@ export class CanvasEditor {
     const tolerance = HIT_TOLERANCE / this.camera.zoom;
     // A sheet's stamp and legend are drawn over its content and are part of
     // it: pressed, they pick the sheet (only stickers lie above them).
-    const sheet = this.sheetDecorAt(world);
+    const sheet = this.sheetDecorAt(world)?.node ?? null;
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
       if (!hitTest(node, world, tolerance) || !visibleAt(this.byId, this.tree, node.id, world)) {
@@ -10005,25 +10065,43 @@ export class CanvasEditor {
   }
 
   // The frame whose stamp or legend is drawn at a world point (topmost
-  // first), where its clipping frames let it show.
-  private sheetDecorAt(world: Point): StyledNode | null {
+  // first), where its clipping frames let it show, and which of the two.
+  private sheetDecorAt(world: Point): { node: StyledNode; part: SheetPart } | null {
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
-      const boxes = node.type === "frame" ? this.shapes.get(node.id)?.sheetBoxes : undefined;
-      if (
-        boxes?.some(
-          (box) =>
-            world.x >= box.x &&
-            world.x <= box.x + box.width &&
-            world.y >= box.y &&
-            world.y <= box.y + box.height,
-        ) &&
-        visibleAt(this.byId, this.tree, node.id, world)
-      ) {
-        return node;
+      const parts = node.type === "frame" ? this.shapes.get(node.id)?.sheetParts : undefined;
+      if (!parts || !visibleAt(this.byId, this.tree, node.id, world)) continue;
+      for (const part of ["stamp", "legend"] as const) {
+        const box = parts[part];
+        if (
+          box &&
+          world.x >= box.x &&
+          world.x <= box.x + box.width &&
+          world.y >= box.y &&
+          world.y <= box.y + box.height
+        ) {
+          return { node, part };
+        }
       }
     }
     return null;
+  }
+
+  // The stamp or legend a press picks on its own: it is on top there (only
+  // stickers lie above), and the frame's own (a legend repeated from another
+  // sheet picks the sheet).
+  private sheetPartAt(screen: Point): { frame: string; part: SheetPart } | null {
+    const found = this.sheetDecorAt(screenToWorld(this.camera, screen));
+    const node = found?.node;
+    if (
+      !found ||
+      node?.type !== "frame" ||
+      this.nodeAt(screen)?.id !== node.id ||
+      !node[found.part]
+    ) {
+      return null;
+    }
+    return { frame: found.node.id, part: found.part };
   }
 
   private setCursor(cursor: string): void {
@@ -10092,6 +10170,15 @@ export class CanvasEditor {
     this.app.canvas.setPointerCapture(event.pointerId);
     this.clearAgentMarks();
     this.selectedPort = null;
+    const sheetPart =
+      !this.locked &&
+      this.tool === "select" &&
+      !this.spaceDown &&
+      !event.shiftKey &&
+      event.button === 0
+        ? this.sheetPartAt(screen)
+        : null;
+    this.sheetPart = null;
     const rowEdge = this.tool === "select" && !this.spaceDown ? this.rowEdge(world) : null;
     // Inside the diagram being edited: an item or a head picks it, a press on
     // a lifeline pulls a new message, a map's node is picked and dragged to
@@ -10197,6 +10284,16 @@ export class CanvasEditor {
       const spot = this.addPortAt(screen) as { nodeId: string; side: Side; t: number };
       this.app.canvas.releasePointerCapture(event.pointerId);
       this.addPort(spot.nodeId, spot.side, spot.t);
+      return;
+    } else if (sheetPart) {
+      // A press on a sheet's stamp or legend picks it on its own (its frame
+      // selected, the panel the part's); it stays in its corner — no drag.
+      this.context = [];
+      this.selectedIds = [sheetPart.frame];
+      this.sheetPart = sheetPart;
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      this.render();
+      this.emit();
       return;
     } else if (!this.locked && this.tool === "select" && this.plusAt(screen)) {
       const plus = this.plusAt(screen) as { id: string; side: Side };
@@ -11171,6 +11268,9 @@ export class CanvasEditor {
         this.cancelInteraction();
       } else if (this.tool !== "select") {
         this.tool = "select";
+      } else if (this.selectedSheetPart()) {
+        // A sheet's stamp or legend: back to the sheet.
+        this.sheetPart = null;
       } else if (this.context.length > 0) {
         // Inside a group: back to the group itself.
         const group = this.context.at(-1) as string;
@@ -11186,7 +11286,9 @@ export class CanvasEditor {
     }
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
+      const part = this.selectedSheetPart();
       if (this.selectedPort) this.deletePort();
+      else if (part) this.deleteSheetPart(part.part);
       else this.deleteSelection();
       return;
     }
