@@ -156,23 +156,24 @@ export function frameAt(
 ): string | null {
   const banned = new Set([...exclude, ...descendants(tree, exclude)]);
   const order = drawOrder(nodes, tree);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   for (let i = order.length - 1; i >= 0; i--) {
     const node = order[i] as StyledNode;
     if (node.type === "frame" && !banned.has(node.id) && contains(nodeBounds(node), p)) {
-      if (visibleAt(nodes, tree, node.id, p)) return node.id;
+      if (visibleAt(byId, tree, node.id, p)) return node.id;
     }
   }
   return null;
 }
 
-// Whether a node's frames that clip let `p` through.
+// Whether a node's frames that clip let `p` through (`byId`: the nodes by
+// id, built once by the caller — it is asked in loops over the page).
 export function visibleAt(
-  nodes: readonly StyledNode[],
+  byId: ReadonlyMap<string, StyledNode>,
   tree: FrameTree,
   id: string,
   p: Point,
 ): boolean {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
   return ancestors(tree, id).every((up) => {
     const frame = byId.get(up);
     return frame?.type !== "frame" || frame.clip === false || contains(nodeBounds(frame), p);

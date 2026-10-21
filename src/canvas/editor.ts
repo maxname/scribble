@@ -1885,9 +1885,23 @@ export class CanvasEditor {
     this.renderCursors();
   }
 
+  // Cursors draw themselves on every change; React hears only when what it
+  // shows from awareness changed — who else edits the diagram I edit.
+  private peersKey = "null";
   private readonly awarenessChanged = (): void => {
     this.renderCursors();
-    this.emit();
+    const peers = this.diagramEditing
+      ? diagramPeers(
+          this.awareness?.getStates() ?? new Map(),
+          this.diagramEditing,
+          this.me?.id ?? null,
+        )
+      : null;
+    const key = JSON.stringify(peers);
+    if (key !== this.peersKey) {
+      this.peersKey = key;
+      this.emit();
+    }
   };
 
   // Shares what my agent is working on (null: it is not), so others see it
@@ -3045,7 +3059,7 @@ export class CanvasEditor {
       const middle = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
       const at = worldToScreen(this.camera, { x: node.x + node.width + 12, y: middle.y });
       if (at.x < 0 || at.y < 0 || at.x > width || at.y > height) continue;
-      if (!visibleAt(this.nodes, this.tree, node.id, middle)) continue;
+      if (!visibleAt(this.byId, this.tree, node.id, middle)) continue;
       return { id: hint.id, x: at.x, y: at.y };
     }
     return null;
@@ -10027,7 +10041,7 @@ export class CanvasEditor {
     const sheet = this.sheetDecorAt(world);
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
-      if (!hitTest(node, world, tolerance) || !visibleAt(this.nodes, this.tree, node.id, world)) {
+      if (!hitTest(node, world, tolerance) || !visibleAt(this.byId, this.tree, node.id, world)) {
         continue;
       }
       if (sheet && node.type !== "sticker") return sheet;
@@ -10058,7 +10072,7 @@ export class CanvasEditor {
             world.y >= box.y &&
             world.y <= box.y + box.height,
         ) &&
-        visibleAt(this.nodes, this.tree, node.id, world)
+        visibleAt(this.byId, this.tree, node.id, world)
       ) {
         return node;
       }

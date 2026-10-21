@@ -140,13 +140,14 @@ export function holderAt(
 ): string | null {
   const banned = new Set([...exclude, ...descendants(tree, exclude)]);
   const order = drawOrder(nodes, tree);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   for (let i = order.length - 1; i >= 0; i--) {
     const node = order[i];
     if (!node || (node.type !== "container" && node.type !== "frame") || banned.has(node.id))
       continue;
     if (
       boxContains(node, point) &&
-      visibleAt(nodes, tree, node.id, point) &&
+      visibleAt(byId, tree, node.id, point) &&
       canContain(nodes, tree, node.id, moving)
     )
       return node.id;
