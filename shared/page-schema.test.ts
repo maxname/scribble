@@ -54,7 +54,7 @@ describe("the registry", () => {
       PAGE_MIGRATIONS.map((_, index) => index + 1),
     );
     expect(PAGE_SCHEMA).toBe(PAGE_MIGRATIONS.length);
-    expect(PAGE_SCHEMA).toBe(4);
+    expect(PAGE_SCHEMA).toBe(5);
     for (const step of PAGE_MIGRATIONS) expect(step.name).not.toBe("");
   });
 });

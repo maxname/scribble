@@ -21,6 +21,7 @@
 // clocks. What the merge can still produce — an id twice in the z-order when
 // both replicas add the same node — the readers tolerate (the first wins).
 import * as Y from "yjs";
+import { tablesIntoDataModels } from "./datamodel.ts";
 import { referencesToLocal } from "./page-references.ts";
 import { uuidV5 } from "./uuid-v5.ts";
 
@@ -103,6 +104,11 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     to: 4,
     name: "references stay within their page",
     run: referencesToLocal,
+  },
+  {
+    to: 5,
+    name: "tables become one data model per sheet",
+    run: tablesIntoDataModels,
   },
 ];
 
