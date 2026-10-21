@@ -17,7 +17,7 @@ import {
 } from "./connectors";
 import type { StyledNode } from "./doc";
 import type { Point } from "./geometry";
-import { countCrossings, RoutedSegments } from "./routing";
+import { countCrossings, pathCrosses, RoutedSegments } from "./routing";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -276,6 +276,25 @@ describe("orthogonalRoute", () => {
       { x: 429, y: 900 },
       { x: 429, y: 470 },
     ]);
+  });
+
+  it("squeezes through gaps narrower than two clearances instead of crossing blocks", () => {
+    // Blocks a grid row apart (30px, like the mockup's columns): the start's
+    // stub ends within the clearance of the block above it, and a column of
+    // blocks stands between the ends.
+    const column = (x: number) => [100, 182, 264].map((y) => ({ x, y, width: 200, height: 52 }));
+    const left = column(0);
+    const middle = column(280);
+    const target = { x: 560, y: 100, width: 200, height: 52 };
+    const blocks = [...left, ...middle, target];
+    const start = { x: 100, y: 264 }; // the lowest left block's top
+    const end = { x: 660, y: 152 }; // the target's bottom
+    const points = orthogonalRoute(start, "top", end, "bottom", blocks);
+    const path = [start, ...points, end];
+    expect(axisAligned(path)).toBe(true);
+    // Leaves through the gap above its block, crosses no block on the way.
+    const inner = path.slice(1, -1);
+    expect(pathCrosses(inner, blocks)).toBe(false);
   });
 
   it("goes round another line when that is cheaper than crossing it", () => {

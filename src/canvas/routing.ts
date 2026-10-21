@@ -10,6 +10,10 @@ import { BoxGrid } from "./spatial";
 
 // Clearance kept between a route and the shapes it passes.
 export const CLEARANCE = 16;
+// The clearance a route falls back to where shapes stand closer than two
+// clearances apart (blocks a grid row apart, a stub end between two blocks):
+// through the gap rather than across the shapes.
+export const TIGHT_CLEARANCE = 8;
 // One bend costs as much as this much extra length (prefers simple routes).
 export const BEND_COST = 48;
 // Crossing another line costs this much extra length.

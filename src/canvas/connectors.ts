@@ -39,6 +39,7 @@ import {
   routeCost,
   SEARCH_MARGIN,
   type Segment,
+  TIGHT_CLEARANCE,
 } from "./routing";
 import { BoxGrid } from "./spatial";
 
@@ -227,7 +228,14 @@ export function orthogonalRoute(
   const cost = (path: Point[]) => routeCost(path, near(path));
   const crossing = !placed && any && countCrossings(full(middle), near(full(middle))) > 0;
   if (blocked || crossing) {
-    const around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
+    let around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
+    // No way round at full clearance (shapes closer than two clearances, or
+    // a stub end within one): squeeze through the gaps instead of crossing
+    // the shapes.
+    if (!around && blocked) {
+      const tight = shapes.all().map((box) => inflate(box, TIGHT_CLEARANCE - 0.5));
+      around = findRouteCached(p1, sd, p2, ed, tight, others, preferred);
+    }
     // A detour round other lines only when it is cheaper than crossing them.
     if (around && (blocked || cost(full(around.slice(1, -1))) < cost(full(middle)))) {
       middle = around.slice(1, -1);
