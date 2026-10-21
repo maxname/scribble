@@ -422,13 +422,13 @@ export function DiagramImportDialog({
                   >
                     Предпросмотр
                   </Label>
-                  <div className="relative flex h-[calc(340px+52px)] overflow-hidden rounded-[10px] border bg-canvas bg-[radial-gradient(color-mix(in_oklab,var(--foreground)_12%,transparent)_1px,transparent_1px)] bg-size-[16px_16px]">
+                  <div className="relative flex h-[calc(340px+52px)] overflow-hidden rounded-[10px] border bg-document bg-[radial-gradient(color-mix(in_oklab,var(--document-foreground)_12%,transparent)_1px,transparent_1px)] bg-size-[16px_16px]">
                     {preview ? (
                       <div className="m-4 flex flex-1 border border-[#ddd8d5] bg-white p-3">
                         <DiagramPreview items={preview.nodes} />
                       </div>
                     ) : (
-                      <p className="m-auto max-w-56 text-center text-muted-foreground text-xs">
+                      <p className="m-auto max-w-56 text-center text-document-muted-foreground text-xs">
                         Здесь появится схема — вставьте код слева или перетащите файл
                       </p>
                     )}

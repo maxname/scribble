@@ -134,6 +134,7 @@ import {
   sheetArea,
 } from "./convert";
 import { drawExtent, overlaps, staleViews, viewBox } from "./cull";
+import { type DeskLayout, deskLayout, deskNode, deskSheet, NO_DESK } from "./desk";
 import {
   CORNER_HANDLES,
   type CornerHandle,
@@ -819,7 +820,6 @@ interface AgentView {
   cursor: CursorView;
 }
 
-const AGENT_COLOR = 0x6d28d9;
 const MAX_AGENT_AREA = 500;
 
 const finitePoint = (value: unknown): value is Point =>
@@ -1044,6 +1044,8 @@ export class CanvasEditor {
   private readonly plusHint = new Container();
   // «Добавить порт» by the selected block's edge.
   private readonly addPortHint = new Container();
+  // The two hints' pills: white, tinted with the desk's hint tone.
+  private readonly hintPills: Graphics[] = [];
   private readonly sizeChip = new Container();
   private readonly sizeChipBg = new Graphics();
   private readonly sizeChipText = new Text({
@@ -1247,7 +1249,9 @@ export class CanvasEditor {
       });
       text.resolution = window.devicePixelRatio || 1;
       text.position.set(9, (26 - text.height) / 2);
-      const bg = new Graphics().roundRect(0, 0, text.width + 18, 26, 7).fill({ color: 0x28211d });
+      const bg = new Graphics().roundRect(0, 0, text.width + 18, 26, 7).fill({ color: 0xffffff });
+      bg.tint = this.surface.hint;
+      this.hintPills.push(bg);
       this.plusHint.addChild(bg, text);
       this.plusHint.visible = false;
     }
@@ -1258,7 +1262,9 @@ export class CanvasEditor {
       });
       text.resolution = window.devicePixelRatio || 1;
       text.position.set(8, (24 - text.height) / 2);
-      const bg = new Graphics().roundRect(0, 0, text.width + 16, 24, 6).fill({ color: 0x28211d });
+      const bg = new Graphics().roundRect(0, 0, text.width + 16, 24, 6).fill({ color: 0xffffff });
+      bg.tint = this.surface.hint;
+      this.hintPills.push(bg);
       this.addPortHint.addChild(bg, text);
       this.addPortHint.visible = false;
     }
@@ -1545,11 +1551,12 @@ export class CanvasEditor {
     return this.options.readOnly;
   }
 
-  // The UI theme: the canvas stays light paper in both (surface.ts), a little
-  // dimmer in the dark one; what is drawn on it follows the paper, not the
-  // chrome.
+  // The UI theme: the desk follows it (surface.ts), sheets keep their print
+  // colours, what lies on the dark desk outside them takes dark ones
+  // (desk.ts).
   setDark(dark: boolean): void {
     this.options = { ...this.options, dark };
+    for (const pill of this.hintPills) pill.tint = this.surface.hint;
     this.render();
   }
 
@@ -2059,7 +2066,7 @@ export class CanvasEditor {
         ];
         view.frame
           .roundRect(b.x - pad, b.y - pad, b.width + 2 * pad, b.height + 2 * pad, 9)
-          .fill({ color: AGENT_COLOR, alpha: 0.04 });
+          .fill({ color: this.ring, alpha: 0.04 });
         const outline = { points: roundedPolygon(corners, 9), closed: true };
         for (const dash of dashSegments(outline, [5, 4])) {
           view.frame.poly(
@@ -2067,7 +2074,7 @@ export class CanvasEditor {
             false,
           );
         }
-        view.frame.stroke({ width: 1.5, color: AGENT_COLOR });
+        view.frame.stroke({ width: 1.5, color: this.ring });
         const label = `✦ Агент · ${agent.label}`;
         if (view.text.text !== label) view.text.text = label;
         view.text.resolution = resolution;
@@ -2080,7 +2087,7 @@ export class CanvasEditor {
         );
         const chipX = Math.round(b.x - pad);
         const chipY = Math.round(b.y - pad - 24 - (named ? FRAME_LABEL_SIZE + FRAME_LABEL_GAP : 0));
-        view.chip.roundRect(chipX, chipY, view.text.width + 14, 20, 5).fill(AGENT_COLOR);
+        view.chip.roundRect(chipX, chipY, view.text.width + 14, 20, 5).fill(this.ring);
         view.text.position.set(chipX + 7, chipY + (20 - view.text.height) / 2);
       }
       const cursor = view.cursor;
@@ -2091,10 +2098,10 @@ export class CanvasEditor {
         cursor.shape
           .clear()
           .poly(CURSOR_PATH.map((v) => v * CURSOR_SCALE))
-          .fill(AGENT_COLOR)
+          .fill(this.ring)
           .stroke({ width: 1.5, color: 0xffffff, join: "round" })
           .roundRect(14, 13, cursor.text.width + 14, 20, 5)
-          .fill(AGENT_COLOR);
+          .fill(this.ring);
         const p = worldToScreen(this.camera, agent.cursor);
         cursor.root.position.set(Math.round(p.x - 3), Math.round(p.y - 2));
       }
@@ -7047,14 +7054,51 @@ export class CanvasEditor {
   // What a line's label sits on: the fill of the innermost frame it is in
   // that has one, else `page` (the canvas; white paper in exports).
   // `hidden`: a frame left out of the picture (its fill does not count).
-  private surfaceOf(node: StyledNode, dark: boolean, page: number, hidden?: string): number {
+  // `look`: the frames as drawn (on the dark desk: `drawn`).
+  private surfaceOf(
+    node: StyledNode,
+    dark: boolean,
+    page: number,
+    hidden?: string,
+    look: (frame: StyledNode) => StyledNode = (frame) => frame,
+  ): number {
     for (const id of ancestors(this.tree, node.id)) {
-      const frame = id === hidden ? undefined : this.nodes.find((candidate) => candidate.id === id);
+      const found = id === hidden ? undefined : this.nodes.find((candidate) => candidate.id === id);
+      const frame = found && look(found);
       if (frame && (frame.style.fillStyle === "solid" || frame.style.fillStyle === "gradient")) {
         return resolveColor(frame.style.fillColor, dark);
       }
     }
     return page;
+  }
+
+  // Which nodes the dark desk draws in dark colours and its sheets
+  // (desk.ts), made again when the page changes; none on the light desk.
+  private deskMemo: { nodes: readonly StyledNode[]; tree: FrameTree; layout: DeskLayout } | null =
+    null;
+  private get deskLayout(): DeskLayout {
+    if (!this.surface.dark) return NO_DESK;
+    const memo = this.deskMemo;
+    if (memo?.nodes === this.nodes && memo.tree === this.tree) return memo.layout;
+    const layout = deskLayout(this.nodes, this.tree);
+    this.deskMemo = { nodes: this.nodes, tree: this.tree, layout };
+    return layout;
+  }
+
+  // A node as the canvas draws it: in dark colours on the dark desk, a sheet
+  // on it on light paper, else as stored (print colours).
+  private drawn(node: StyledNode): StyledNode {
+    const { desk, sheets } = this.deskLayout;
+    if (desk.has(node.id)) return deskNode(node);
+    return sheets.has(node.id) ? deskSheet(node, this.surface.sheet) : node;
+  }
+  private readonly drawnFrame = (node: StyledNode) => this.drawn(node);
+
+  // Whether the node being edited lies on the dark desk outside any sheet
+  // (drawn in dark colours): the editing hint under it takes the desk's
+  // tokens, else the paper's.
+  editingOnDarkDesk(): boolean {
+    return this.editingId !== null && this.deskLayout.desk.has(this.editingId);
   }
 
   // Label sharpness for the zoom, settled: while the zoom keeps changing the
@@ -7087,8 +7131,9 @@ export class CanvasEditor {
       return;
     }
     this.keepDiagramEdit();
-    // The diagram keeps its print colours in the dark theme (no inversion), on
-    // a canvas that stays light paper (surface.ts).
+    // Sheets keep their print colours in the dark theme (no inversion); what
+    // lies on the dark desk outside them is mapped to dark colours before it
+    // is drawn (`drawn`, desk.ts), so views always draw the colours given.
     const dark = false;
     const resolution = this.settledTextResolution();
     this.world.position.set(this.camera.x, this.camera.y);
@@ -7137,13 +7182,16 @@ export class CanvasEditor {
         this.hiddenViews.delete(node.id);
       }
       // A data model as drawn while a table of it is dragged.
-      view.draw(node.type === "datamodel" ? this.erShown(node) : node, dark, {
+      view.draw(node.type === "datamodel" ? this.erShown(node) : this.drawn(node), dark, {
         containerWeight: containerWeights.get(node.id),
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
         image: this.image,
-        surface: node.type === "line" ? this.surfaceOf(node, dark, this.surface.canvas) : undefined,
+        surface:
+          node.type === "line"
+            ? this.surfaceOf(node, dark, this.surface.canvas, undefined, this.drawnFrame)
+            : undefined,
         ...(node.type === "sticker" && this.stickerExtras(node)),
         ...(node.type !== "line" &&
           node.ports?.length && {
@@ -7681,7 +7729,7 @@ export class CanvasEditor {
     if (!(editable instanceof HTMLDivElement) || !node) {
       return null;
     }
-    const rich = richFromDom(editable, textColorCss(node.style), node.style.fontSize);
+    const rich = richFromDom(editable, textColorCss(this.drawn(node).style), node.style.fontSize);
     const words = richPlain(rich);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, words);
     // An auto-sized sticker grows (and shrinks) with its text, as the canvas
@@ -7785,9 +7833,11 @@ export class CanvasEditor {
   }
 
   // The style of the block being edited and the zoom (screen px per world px).
+  // On the dark desk the style as drawn there (desk.ts), so the field, the
+  // text toolbar and what is read back from the field share its colours.
   editingStyle(): NodeStyle {
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
-    return node?.style ?? DEFAULT_STYLE;
+    return node ? this.drawn(node).style : DEFAULT_STYLE;
   }
 
   get zoom(): number {
@@ -7863,7 +7913,8 @@ export class CanvasEditor {
       this.positionFrameName(textarea, node);
       return;
     }
-    const { style } = node;
+    // On the dark desk its colours as drawn there (desk.ts).
+    const { style } = this.drawn(node);
     const zoom = this.camera.zoom;
     const laid = labelLayout(node);
     // The words' colour as the canvas draws them, translucent ones as faint
