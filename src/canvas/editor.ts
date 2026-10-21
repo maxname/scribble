@@ -6105,10 +6105,16 @@ export class CanvasEditor {
     }
     this.dashScreenBox(plan.box, 0, 8, this.ring, SELECTION_WIDTH);
     const box = this.screenBox(plan.box);
-    this.wrapTag.style.fill = this.ring;
+    // A ring chip under the box (its top is where the mini bar over the
+    // selection sits), readable over whatever lies there.
+    this.wrapTag.style.fill = 0xffffff;
     this.wrapTag.resolution = window.devicePixelRatio || 1;
-    // Under the box: its top is where the mini bar over the selection sits.
-    this.wrapTag.position.set(Math.round(box.x + 2), Math.round(box.y + box.height + 6));
+    const x = Math.round(box.x);
+    const y = Math.round(box.y + box.height + 6);
+    this.overlay
+      .roundRect(x, y, Math.ceil(this.wrapTag.width) + 12, 18, 5)
+      .fill({ color: this.ring });
+    this.wrapTag.position.set(x + 6, y + Math.round((18 - this.wrapTag.height) / 2));
     this.wrapTag.visible = true;
   }
 
