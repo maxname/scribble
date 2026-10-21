@@ -222,8 +222,8 @@ describe("REST API with Postgres", () => {
         name: "Q4 roadmap",
         pages: [
           // As the export decoded stored pages before.
-          { name: page.name, nodes: stateNodes(state) },
-          { name: second.name, nodes: [] },
+          { id: page.id, name: page.name, nodes: stateNodes(state) },
+          { id: second.id, name: second.name, nodes: [] },
         ],
         assets: [{ id: asset.id, name: "pg.svg", mime: "image/svg+xml", data: svg }],
         presets: [{ name: "Service", style }],
