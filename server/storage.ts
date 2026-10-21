@@ -1,11 +1,18 @@
 import type { Pool } from "pg";
-import type { PagePreview } from "../shared/preview.ts";
+import type { PagePreview, RawNode } from "../shared/preview.ts";
+import { saveComponentMaster } from "./db/components.ts";
 import { parseDocumentName } from "./documents.ts";
 
 export interface DocumentStore {
   fetch(name: string): Promise<Uint8Array | null>;
-  // `preview`: a page's thumbnail, saved with it (pages only).
-  store(name: string, state: Uint8Array, preview?: PagePreview | null): Promise<void>;
+  // `preview`: a page's thumbnail, saved with it (pages only); `master`: a
+  // component's master block (components only: component-master.ts).
+  store(
+    name: string,
+    state: Uint8Array,
+    preview?: PagePreview | null,
+    master?: RawNode | null,
+  ): Promise<void>;
 }
 
 // One row per Yjs document; `data` holds the full encoded document state.
@@ -26,7 +33,7 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
     // Persists only documents whose page/component still exists: Hocuspocus
     // stores debounced, so a write can arrive after the page was deleted and
     // must not resurrect its row.
-    async store(name, state, preview) {
+    async store(name, state, preview, master) {
       const ref = parseDocumentName(name);
       if (!ref || ref.kind === "project") {
         return;
@@ -44,6 +51,9 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
           ref.id,
           JSON.stringify(preview),
         ]);
+      }
+      if (ref.kind === "component" && master !== undefined) {
+        await saveComponentMaster(pool, ref.id, master);
       }
     },
   };

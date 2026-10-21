@@ -45,13 +45,12 @@ export function remapProjectNode(node: RawNode, ids: ProjectIdentityMap): RawNod
         next.lostRef = value.ref;
       }
     }
+    // An instance of a component the file lacks becomes a plain block: it
+    // keeps the master's fields it cached (src/canvas/components.ts).
     if (typeof value.componentRef === "string") {
       const component = ids.components.get(value.componentRef);
       if (component) next.componentRef = component;
-      else {
-        delete next.componentRef;
-        next.lostRef = value.componentRef;
-      }
+      else delete next.componentRef;
     }
     if (record(value.link) && typeof value.link.page === "string") {
       const page =
