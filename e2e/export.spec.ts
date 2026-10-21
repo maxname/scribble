@@ -125,8 +125,9 @@ async function exportArchive(
     return { name: archive.suggestedFilename(), files: Object.entries(unzipSync(bytes)) };
   }
   await start();
-  // Done: the dialog closes once the file is in place.
-  await expect(dialog).toBeHidden({ timeout: 30_000 });
+  // Done: the dialog closes once the file is in place (a dozen pictures
+  // take some 30 s on CI's software renderer).
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
   const saved = Object.entries(await savedFiles(page));
   expect(saved, "one file, no swap file left").toHaveLength(1);
   const [name, bytes] = saved[0] as [string, Uint8Array];
@@ -255,6 +256,8 @@ for (const via of ["file", "download"] as const) {
     page,
     createProject,
   }) => {
+    // Twelve pictures are drawn twice over.
+    test.slow();
     await saving(page, via);
     const project = await createProject({
       pages: [1, 2, 3, 4].map((n) =>
