@@ -51,7 +51,7 @@ async function deleteSource(page: Page, canvas: CanvasPage, referrer: string) {
   await expect(dialog).toBeHidden();
 }
 
-test("a participant stands for a block of its page only; undo restores its link", async ({
+test("a participant stands for a block of its page; undo restores its link", async ({
   page,
   api,
   createProject,
@@ -72,13 +72,15 @@ test("a participant stands for a block of its page only; undo restores its link"
         | undefined
     )?.participants;
 
-  // «Взять блоки со схемы» lists this page's blocks only.
+  // «Взять блоки со схемы» lists this page's blocks, then the other pages'
+  // from the project's block index (cross-page-participants.spec.ts).
   await canvas.insert("Последовательность");
   await page.getByRole("button", { name: "Взять блоки со схемы", exact: true }).click();
   const search = page.getByRole("textbox", { name: "Найти блок" });
   const popup = page.getByRole("dialog").filter({ has: search });
-  await expect(popup.getByRole("checkbox")).toHaveCount(1);
-  await search.fill("Remote");
+  await expect(popup.getByRole("list", { name: "Блоки со схемы" })).toContainText("Shared API");
+  await expect(popup.getByRole("region", { name: "Другие страницы" })).toContainText("Remote DB");
+  await search.fill("Nothing like it");
   await expect(popup.getByText("Ничего не нашлось", { exact: true })).toBeVisible();
   await search.fill("Shared");
   await popup.getByRole("checkbox", { name: /^Shared API/ }).check();
