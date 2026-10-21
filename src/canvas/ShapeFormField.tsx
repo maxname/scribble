@@ -1,4 +1,4 @@
-import { IconChevronDown, IconSearch, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconSearch, IconSelector, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useRef, useState } from "react";
 import { Icon } from "@/components/icon";
@@ -54,24 +54,22 @@ export function ShapeFormField({
             />
           }
         >
-          {/* In the panel the name alone: the heading shows the form, and
-              «Прямоугольник» must fit whole beside the label column. */}
-          {bar && (
-            <ShapeGlyph
-              id={value}
-              width={18}
-              height={11}
-              mono
-              className="flex-none text-foreground"
-            />
-          )}
+          {/* The form's outline, then (in the panel) its name — cut when
+              long, whole in the tooltip — and the chevron (the design). */}
+          <ShapeGlyph
+            id={value}
+            width={18}
+            height={11}
+            mono
+            className="flex-none text-foreground"
+          />
           {!bar && (
             <span title={shapeInfo(value).name} className="min-w-0 flex-1 truncate text-left">
               {shapeInfo(value).name}
             </span>
           )}
           <Icon
-            icon={IconChevronDown}
+            icon={bar ? IconChevronDown : IconSelector}
             className={cn("flex-none text-muted-foreground", bar ? "size-2.5" : "size-3.5")}
           />
         </PopoverTrigger>
