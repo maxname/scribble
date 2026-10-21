@@ -1,26 +1,7 @@
 import {
-  IconArrowBackUp,
-  IconArrowForwardUp,
-  IconArrowRight,
-  IconBinaryTree2,
-  IconBracketsContain,
-  IconCircle,
-  IconCirclePlus,
   IconDots,
-  IconDownload,
   IconFileZip,
-  IconFrame,
-  IconLine,
-  IconNote,
-  IconNotes,
   IconPhoto,
-  IconPlus,
-  IconPointer,
-  IconSquare,
-  IconTriangle,
-  IconUserPlus,
-  IconZoomIn,
-  IconZoomOut,
   IconZoomReset,
   type TablerIcon,
 } from "@tabler/icons-react";
@@ -64,18 +45,42 @@ import { PngExportForm } from "./PngExport";
 import type { PaletteTab } from "./palette";
 import {
   fitToolbar,
+  guessWidth,
   reachesCorner,
   TOOLBAR_GUTTER,
   TOOLBAR_METRICS,
   type ToolbarSlot,
   toolbarWidth,
 } from "./toolbar-fit";
+import {
+  ToolbarBranchLayout,
+  ToolbarColumnLink,
+  ToolbarEllipse,
+  ToolbarExport,
+  ToolbarFragment,
+  ToolbarFrame,
+  ToolbarInsert,
+  ToolbarLine,
+  ToolbarMessage,
+  ToolbarMindNode,
+  ToolbarNote,
+  ToolbarParticipant,
+  ToolbarPointer,
+  ToolbarRect,
+  ToolbarRedo,
+  ToolbarSticker,
+  ToolbarTable,
+  ToolbarTriangle,
+  ToolbarUndo,
+  ToolbarZoomIn,
+  ToolbarZoomOut,
+} from "./toolbar-icons";
 
 interface ToolInfo {
   tool: Tool;
   label: string;
   shortcut: string;
-  icon: typeof IconPointer;
+  icon: TablerIcon;
   // The lower, the sooner it goes to «⋯» on a narrow canvas.
   priority: number;
 }
@@ -83,13 +88,13 @@ interface ToolInfo {
 const NEVER = Number.POSITIVE_INFINITY;
 
 const TOOLS: ToolInfo[] = [
-  { tool: "select", label: "Выделение", shortcut: "V", icon: IconPointer, priority: NEVER },
-  { tool: "frame", label: "Фрейм", shortcut: "F", icon: IconFrame, priority: 63 },
-  { tool: "rect", label: "Прямоугольник", shortcut: "R", icon: IconSquare, priority: 66 },
-  { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: IconCircle, priority: 62 },
-  { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle, priority: 61 },
-  { tool: "line", label: "Линия", shortcut: "L", icon: IconLine, priority: 65 },
-  { tool: "sticker", label: "Стикер", shortcut: "S", icon: IconNote, priority: 60 },
+  { tool: "select", label: "Выделение", shortcut: "V", icon: ToolbarPointer, priority: NEVER },
+  { tool: "frame", label: "Фрейм", shortcut: "F", icon: ToolbarFrame, priority: 63 },
+  { tool: "rect", label: "Прямоугольник", shortcut: "R", icon: ToolbarRect, priority: 66 },
+  { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: ToolbarEllipse, priority: 62 },
+  { tool: "triangle", label: "Треугольник", shortcut: "T", icon: ToolbarTriangle, priority: 61 },
+  { tool: "line", label: "Линия", shortcut: "L", icon: ToolbarLine, priority: 65 },
+  { tool: "sticker", label: "Стикер", shortcut: "S", icon: ToolbarSticker, priority: 60 },
 ];
 
 // Inside a diagram (its edit mode) its own tools, with their words, instead
@@ -97,12 +102,16 @@ const TOOLS: ToolInfo[] = [
 interface DiagramAction {
   id: string;
   label: string;
-  shortcut: string;
-  icon: typeof IconPointer;
+  shortcut?: string;
+  icon: TablerIcon;
   priority: number;
   run(editor: CanvasEditor): void;
-  // Whether it has something to act on (else it is disabled).
+  // Whether it has something to act on (else it is disabled, its tooltip
+  // saying why: `reason`).
   ready?(state: EditorState): boolean;
+  reason?: string;
+  // Whether it is armed (drawn pressed).
+  pressed?(state: EditorState): boolean;
 }
 
 const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
@@ -111,19 +120,28 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       id: "er:table",
       label: "Таблица",
       shortcut: "T",
-      icon: IconCirclePlus,
+      icon: ToolbarTable,
       priority: 66,
       run: (e) => e.addErTable(),
     },
     {
-      id: "er:column",
-      label: "Колонка",
-      shortcut: "Enter",
-      icon: IconCirclePlus,
-      priority: 62,
-      run: (e) => e.addErColumn(),
-      // Into the picked table (the spec: «выделена таблица»).
-      ready: (state) => !!state.selection?.er?.picked && !state.selection.er.picked.relation,
+      id: "er:link",
+      label: "Связь колонок",
+      icon: ToolbarColumnLink,
+      priority: 64,
+      run: (e) => e.linkErColumn(),
+      // From the picked column to the one clicked next in another table.
+      ready: (state) =>
+        !!state.selection?.er?.picked?.column && !state.selection.er.picked.relation,
+      reason: "Сначала выберите колонку",
+      pressed: (state) => !!state.selection?.er?.link,
+    },
+    {
+      id: "er:note",
+      label: "Заметка",
+      icon: ToolbarNote,
+      priority: 61,
+      run: (e) => e.addErNote(),
     },
   ],
   sequence: [
@@ -131,7 +149,7 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       id: "seq:participant",
       label: "Участник",
       shortcut: "P",
-      icon: IconUserPlus,
+      icon: ToolbarParticipant,
       priority: 66,
       run: (e) => e.addParticipant(),
     },
@@ -139,7 +157,7 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       id: "seq:message",
       label: "Сообщение",
       shortcut: "M",
-      icon: IconArrowRight,
+      icon: ToolbarMessage,
       priority: 66,
       run: (e) => e.addSeqMessage(),
     },
@@ -147,7 +165,7 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       id: "seq:fragment",
       label: "Фрагмент",
       shortcut: "G",
-      icon: IconBracketsContain,
+      icon: ToolbarFragment,
       priority: 62,
       run: (e) => e.wrapSeq("alt"),
     },
@@ -155,7 +173,7 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       id: "seq:note",
       label: "Заметка",
       shortcut: "N",
-      icon: IconNotes,
+      icon: ToolbarNote,
       priority: 61,
       run: (e) => e.addSeqNote(),
     },
@@ -165,27 +183,46 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       id: "mind:node",
       label: "Узел",
       shortcut: "Tab",
-      icon: IconCirclePlus,
+      icon: ToolbarMindNode,
       priority: 66,
       run: (e) => e.addMindChild(),
     },
   ],
 };
 
+// Inside a diagram: the pointer and «Фрейм» (which leaves the diagram and
+// arms the frame tool on the page — `CanvasEditor.setTool`), its own tools,
+// then the sticker with its word.
 const DIAGRAM_TOOLS: ToolInfo[] = TOOLS.filter(
-  (tool) => tool.tool === "select" || tool.tool === "sticker",
+  (tool) => tool.tool === "select" || tool.tool === "frame" || tool.tool === "sticker",
 );
+// The tools drawn as icons in the toggle group inside a diagram.
+const DIAGRAM_ICON_TOOLS = new Set<Tool>(["select", "frame"]);
 
 const ZOOM_STEP = 1.25;
 
-// Widths before a control was ever on screen (px): tools are toggles (36),
-// the other icons buttons (32).
-const GUESS: Record<string, number> = { zoom: 48 };
-const guess = (id: string) => GUESS[id] ?? (id.startsWith("tool:") ? 36 : 32);
+// Words of the controls drawn with them (a diagram's tools), for the width
+// guessed before they were on screen (toolbar-fit.ts `guessWidth`).
+const LABELS: Record<string, string> = {
+  "mind:layout": "Структура ветки",
+  "tool:sticker": "Стикер",
+  ...Object.fromEntries(
+    Object.values(DIAGRAM_ACTIONS)
+      .flat()
+      .map((action) => [action.id, action.label]),
+  ),
+};
 
 // The agent's bubble in the canvas' bottom-right corner (right-4, 42 px) and
 // some air.
 const BUBBLE_CORNER = 16 + 42 + 8;
+
+// Every control is 32 px square (the design's «Панель холста»); a diagram's
+// tools carry their words at 12.5 px, 7 px before the icon and 9 after.
+const ICON_CONTROL = "size-8 min-w-8 px-0";
+const WORDED = "h-8 gap-1.5 pr-[9px] pl-[7px] font-normal text-[12.5px]";
+// The design's icons: 16 px, stroked 1.75.
+const STROKE = 1.75;
 
 const PRESSED =
   "aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary";
@@ -196,12 +233,19 @@ const OPEN =
 // triangle in the bottom-right corner; pressed (the active tool's look)
 // while what it opens is open (`aria-expanded`), or `active` (something it
 // opened by way of its menu is).
+// `iconClassName` sizes the icon (default 16 px); the marker is 7 px (its
+// own size: buttons make an svg without one 16 px).
 export function MenuButton({
   icon,
   active = false,
   className,
+  iconClassName,
   ...props
-}: ComponentProps<typeof Button> & { icon: TablerIcon; active?: boolean }) {
+}: ComponentProps<typeof Button> & {
+  icon: TablerIcon;
+  active?: boolean;
+  iconClassName?: string;
+}) {
   return (
     <Button
       variant="ghost"
@@ -210,12 +254,13 @@ export function MenuButton({
       className={cn("relative", OPEN, className)}
       {...props}
     >
-      <Icon icon={icon} />
+      <Icon icon={icon} stroke={STROKE} className={iconClassName} />
       <svg
         width="7"
         height="7"
         viewBox="0 0 8 8"
-        className="absolute right-0.75 bottom-0.75"
+        className="absolute right-0.75 bottom-0.75 size-1.75"
+        data-menu-marker=""
         aria-hidden
       >
         <path d="M7 1v6H1z" fill="currentColor" opacity=".7" />
@@ -295,7 +340,7 @@ export function CanvasToolbar({
   });
   const slots: ToolbarSlot[] = diagram
     ? [
-        ...tools.filter((t) => t.tool === "select").map(toolSlot),
+        ...tools.filter((t) => DIAGRAM_ICON_TOOLS.has(t.tool)).map(toolSlot),
         ...actions.map((action) => ({
           id: action.id,
           group: "tools",
@@ -304,9 +349,10 @@ export function CanvasToolbar({
         ...(diagram === "mindmap"
           ? [{ id: "mind:layout", group: "tools", priority: editing(61) }]
           : []),
-        ...tools.filter((t) => t.tool !== "select").map(toolSlot),
+        ...tools.filter((t) => !DIAGRAM_ICON_TOOLS.has(t.tool)).map(toolSlot),
       ]
-    : [...tools.map(toolSlot), { id: "insert", group: "insert", priority: editing(64) }];
+    : // «+ Вставить» right after the tools, no separator between (the design).
+      [...tools.map(toolSlot), { id: "insert", group: "tools", priority: editing(64) }];
   slots.push(
     { id: "undo", group: "history", unit: "history", priority: editing(20) },
     { id: "redo", group: "history", unit: "history", priority: editing(20) },
@@ -320,7 +366,8 @@ export function CanvasToolbar({
   const widths = useRef(new Map<string, number>());
   const [, setMeasured] = useState(0);
   const [room, setRoom] = useState<number | null>(null);
-  const widthOf = (id: string) => widths.current.get(id) ?? guess(id);
+  const widthOf = (id: string) =>
+    widths.current.get(id) ?? guessWidth(id, diagram ? LABELS[id] : undefined);
   const available = room === null ? Number.POSITIVE_INFINITY : room - 2 * TOOLBAR_GUTTER;
   const hidden = fitToolbar(slots, widthOf, available, TOOLBAR_METRICS);
   const shown = (id: string) => !hidden.has(id);
@@ -363,7 +410,7 @@ export function CanvasToolbar({
   const separator = (
     <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
   );
-  const groups = ["tools", "insert", "history", "zoom", "export"].filter((group) =>
+  const groups = ["tools", "history", "zoom", "export"].filter((group) =>
     slots.some((slot) => slot.group === group && shown(slot.id)),
   );
   const between = (group: string) => (groups.indexOf(group) > 0 ? separator : null);
@@ -376,12 +423,12 @@ export function CanvasToolbar({
             value={tool}
             aria-label={label}
             data-toolbar-slot={`tool:${tool}`}
-            className={PRESSED}
+            className={cn(ICON_CONTROL, PRESSED)}
             disabled={locked && tool !== "select"}
           />
         }
       >
-        <Icon icon={icon} />
+        <Icon icon={icon} stroke={STROKE} />
       </TooltipTrigger>
       <TooltipContent side="top">
         {label} <Kbd>{shortcut}</Kbd>
@@ -392,7 +439,7 @@ export function CanvasToolbar({
   const iconButton = (
     id: string,
     label: string,
-    icon: typeof IconPointer,
+    icon: TablerIcon,
     onClick: () => void,
     tip: ReactNode,
     disabled = false,
@@ -410,7 +457,7 @@ export function CanvasToolbar({
           />
         }
       >
-        <Icon icon={icon} />
+        <Icon icon={icon} stroke={STROKE} />
       </TooltipTrigger>
       <TooltipContent side="top">{tip}</TooltipContent>
     </Tooltip>
@@ -442,9 +489,9 @@ export function CanvasToolbar({
           disabled={locked || action.ready?.(state) === false}
           onClick={run(action.run)}
         >
-          <Icon icon={action.icon} />
+          <Icon icon={action.icon} stroke={STROKE} />
           {action.label}
-          <DropdownMenuShortcut>{action.shortcut}</DropdownMenuShortcut>
+          {action.shortcut && <DropdownMenuShortcut>{action.shortcut}</DropdownMenuShortcut>}
         </DropdownMenuItem>
       );
     }
@@ -452,7 +499,7 @@ export function CanvasToolbar({
       return (
         <DropdownMenuSub key={id}>
           <DropdownMenuSubTrigger disabled={locked}>
-            <Icon icon={IconBinaryTree2} />
+            <Icon icon={ToolbarBranchLayout} stroke={STROKE} />
             Структура ветки
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
@@ -473,7 +520,7 @@ export function CanvasToolbar({
           disabled={locked && tool.tool !== "select"}
           onClick={() => editor()?.setTool(tool.tool)}
         >
-          <Icon icon={tool.icon} />
+          <Icon icon={tool.icon} stroke={STROKE} />
           {tool.label}
           <DropdownMenuShortcut>{tool.shortcut}</DropdownMenuShortcut>
         </DropdownMenuItem>
@@ -483,7 +530,7 @@ export function CanvasToolbar({
       case "insert":
         return (
           <DropdownMenuItem key={id} disabled={locked} onClick={() => insert.onOpenChange("all")}>
-            <Icon icon={IconPlus} />
+            <Icon icon={ToolbarInsert} stroke={STROKE} />
             Вставить…
             <DropdownMenuShortcut>/</DropdownMenuShortcut>
           </DropdownMenuItem>
@@ -495,7 +542,7 @@ export function CanvasToolbar({
             disabled={locked || !state.canUndo}
             onClick={() => editor()?.undo()}
           >
-            <Icon icon={IconArrowBackUp} />
+            <Icon icon={ToolbarUndo} stroke={STROKE} />
             Отменить
             <DropdownMenuShortcut>⌘Z</DropdownMenuShortcut>
           </DropdownMenuItem>
@@ -507,7 +554,7 @@ export function CanvasToolbar({
             disabled={locked || !state.canRedo}
             onClick={() => editor()?.redo()}
           >
-            <Icon icon={IconArrowForwardUp} />
+            <Icon icon={ToolbarRedo} stroke={STROKE} />
             Повторить
             <DropdownMenuShortcut>⇧⌘Z</DropdownMenuShortcut>
           </DropdownMenuItem>
@@ -519,7 +566,7 @@ export function CanvasToolbar({
             closeOnClick={false}
             onClick={() => editor()?.zoomBy(1 / ZOOM_STEP)}
           >
-            <Icon icon={IconZoomOut} />
+            <Icon icon={ToolbarZoomOut} stroke={STROKE} />
             Отдалить
           </DropdownMenuItem>
         );
@@ -540,7 +587,7 @@ export function CanvasToolbar({
             closeOnClick={false}
             onClick={() => editor()?.zoomBy(ZOOM_STEP)}
           >
-            <Icon icon={IconZoomIn} />
+            <Icon icon={ToolbarZoomIn} stroke={STROKE} />
             Приблизить
           </DropdownMenuItem>
         );
@@ -548,7 +595,7 @@ export function CanvasToolbar({
         return (
           <DropdownMenuSub key={id}>
             <DropdownMenuSubTrigger disabled={!canExport}>
-              <Icon icon={IconDownload} />
+              <Icon icon={ToolbarExport} stroke={STROKE} />
               Экспорт
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent>{exportItems}</DropdownMenuSubContent>
@@ -564,7 +611,7 @@ export function CanvasToolbar({
       ref={bar}
       role="toolbar"
       aria-label="Панель холста"
-      className="absolute bottom-4 left-1/2 flex w-max -translate-x-1/2 items-center gap-0.5 rounded-[12px] border bg-card p-1 text-secondary-foreground shadow-toolbar [&_button]:rounded-lg [&_button:disabled]:text-input [&_button:disabled]:opacity-100"
+      className="absolute bottom-4 left-1/2 flex w-max -translate-x-1/2 items-center gap-0.5 rounded-[12px] border bg-card p-1 text-secondary-foreground shadow-toolbar [&_button]:rounded-lg [&_button:disabled]:text-input [&_button:disabled]:opacity-100 [&_button[data-disabled]]:text-input [&_button[data-disabled]]:opacity-100"
     >
       <ToggleGroup
         aria-label="Инструменты"
@@ -578,32 +625,46 @@ export function CanvasToolbar({
         }}
       >
         {tools
-          .filter((t) => (!diagram || t.tool === "select") && shown(`tool:${t.tool}`))
+          .filter((t) => (!diagram || DIAGRAM_ICON_TOOLS.has(t.tool)) && shown(`tool:${t.tool}`))
           .map(toolItem)}
       </ToggleGroup>
       {actions
         .filter((action) => shown(action.id))
-        .map((action) => (
-          <Tooltip key={action.id}>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  data-toolbar-slot={action.id}
-                  className="gap-1.5 px-2 font-normal text-[13px]"
-                  disabled={locked || action.ready?.(state) === false}
-                  onClick={run(action.run)}
-                />
-              }
-            >
-              <Icon icon={action.icon} data-icon="inline-start" />
-              {action.label}
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {action.label} <Kbd>{action.shortcut}</Kbd>
-            </TooltipContent>
-          </Tooltip>
-        ))}
+        .map((action) => {
+          // Disabled for want of something to act on: still hovered and
+          // focused, its tooltip saying why.
+          const waiting = action.ready?.(state) === false;
+          return (
+            <Tooltip key={action.id}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    data-toolbar-slot={action.id}
+                    aria-pressed={action.pressed ? action.pressed(state) : undefined}
+                    className={cn(WORDED, PRESSED)}
+                    disabled={locked || waiting}
+                    focusableWhenDisabled={!locked && waiting}
+                    onClick={run(action.run)}
+                  />
+                }
+              >
+                <Icon icon={action.icon} stroke={STROKE} />
+                {action.label}
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {action.label}
+                {waiting && action.reason ? ` · ${action.reason.toLowerCase()}` : null}
+                {action.shortcut && (
+                  <>
+                    {" "}
+                    <Kbd>{action.shortcut}</Kbd>
+                  </>
+                )}
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
       {diagram === "mindmap" && shown("mind:layout") && (
         <Popover open={structureMenu} onOpenChange={setStructureMenu}>
           <Tooltip>
@@ -614,14 +675,14 @@ export function CanvasToolbar({
                     <Button
                       variant="ghost"
                       data-toolbar-slot="mind:layout"
-                      className="gap-1.5 px-2 font-normal text-[13px] aria-expanded:bg-muted"
+                      className={cn(WORDED, "aria-expanded:bg-muted")}
                       disabled={locked}
                     />
                   }
                 />
               }
             >
-              <Icon icon={IconBinaryTree2} data-icon="inline-start" />
+              <Icon icon={ToolbarBranchLayout} stroke={STROKE} />
               Структура ветки
             </TooltipTrigger>
             <TooltipContent side="top">Для выбранной ветки, иначе для всей карты</TooltipContent>
@@ -649,7 +710,7 @@ export function CanvasToolbar({
       {/* Inside a diagram the sticker comes after its tools, with its word. */}
       {diagram &&
         tools
-          .filter((t) => t.tool !== "select" && shown(`tool:${t.tool}`))
+          .filter((t) => !DIAGRAM_ICON_TOOLS.has(t.tool) && shown(`tool:${t.tool}`))
           .map(({ tool, label, shortcut, icon }) => (
             <Tooltip key={tool}>
               <TooltipTrigger
@@ -658,13 +719,13 @@ export function CanvasToolbar({
                     variant="ghost"
                     aria-pressed={state.tool === tool}
                     data-toolbar-slot={`tool:${tool}`}
-                    className={`gap-1.5 px-2 font-normal text-[13px] ${PRESSED}`}
+                    className={cn(WORDED, PRESSED)}
                     disabled={locked}
                     onClick={() => editor()?.setTool(state.tool === tool ? "select" : tool)}
                   />
                 }
               >
-                <Icon icon={icon} data-icon="inline-start" />
+                <Icon icon={icon} stroke={STROKE} />
                 {label}
               </TooltipTrigger>
               <TooltipContent side="top">
@@ -681,28 +742,26 @@ export function CanvasToolbar({
           onOpenChange={(open) => insert.onOpenChange(open ? "all" : null)}
         >
           {shown("insert") && (
-            <>
-              {between("insert")}
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <PopoverTrigger
-                      render={
-                        <MenuButton
-                          icon={IconPlus}
-                          aria-label="Вставить"
-                          data-toolbar-slot="insert"
-                          disabled={locked}
-                        />
-                      }
-                    />
-                  }
-                />
-                <TooltipContent side="top">
-                  Вставить <Kbd>/</Kbd>
-                </TooltipContent>
-              </Tooltip>
-            </>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <PopoverTrigger
+                    render={
+                      <MenuButton
+                        icon={ToolbarInsert}
+                        iconClassName="size-4.5"
+                        aria-label="Вставить"
+                        data-toolbar-slot="insert"
+                        disabled={locked}
+                      />
+                    }
+                  />
+                }
+              />
+              <TooltipContent side="top">
+                Вставить <Kbd>/</Kbd>
+              </TooltipContent>
+            </Tooltip>
           )}
           <PopoverContent
             anchor={shown("insert") ? undefined : more}
@@ -735,7 +794,7 @@ export function CanvasToolbar({
           {iconButton(
             "undo",
             "Отменить",
-            IconArrowBackUp,
+            ToolbarUndo,
             () => editor()?.undo(),
             <>
               Отменить <Kbd>⌘Z</Kbd>
@@ -745,7 +804,7 @@ export function CanvasToolbar({
           {iconButton(
             "redo",
             "Повторить",
-            IconArrowForwardUp,
+            ToolbarRedo,
             () => editor()?.redo(),
             <>
               Повторить <Kbd>⇧⌘Z</Kbd>
@@ -761,7 +820,7 @@ export function CanvasToolbar({
           {iconButton(
             "zoom-out",
             "Отдалить",
-            IconZoomOut,
+            ToolbarZoomOut,
             () => editor()?.zoomBy(1 / ZOOM_STEP),
             <>
               Отдалить <Kbd>⌘ + колесо</Kbd>
@@ -773,7 +832,7 @@ export function CanvasToolbar({
                 <Button
                   variant="ghost"
                   data-toolbar-slot="zoom"
-                  className="min-w-12 px-1.5 font-display text-[13px] font-medium tabular-nums"
+                  className="min-w-15 px-1.5 font-display text-[13px] font-medium tabular-nums"
                   onClick={() => editor()?.resetZoom()}
                 />
               }
@@ -785,7 +844,7 @@ export function CanvasToolbar({
           {iconButton(
             "zoom-in",
             "Приблизить",
-            IconZoomIn,
+            ToolbarZoomIn,
             () => editor()?.zoomBy(ZOOM_STEP),
             <>
               Приблизить <Kbd>⌘ + колесо</Kbd>
@@ -805,7 +864,7 @@ export function CanvasToolbar({
                     render={
                       <MenuButton
                         ref={exportButton}
-                        icon={IconDownload}
+                        icon={ToolbarExport}
                         aria-label="Экспорт"
                         active={exportOpen}
                         data-toolbar-slot="export"
@@ -866,7 +925,7 @@ export function CanvasToolbar({
                   />
                 }
               >
-                <Icon icon={IconDots} />
+                <Icon icon={IconDots} stroke={STROKE} />
               </TooltipTrigger>
               <TooltipContent side="top">Ещё инструменты</TooltipContent>
             </Tooltip>
