@@ -341,6 +341,7 @@ import {
   roundedPolyline,
 } from "./outline";
 import type { PaletteTab } from "./palette";
+import { mixedStyleKeys } from "./panel-values";
 import {
   type BlockIndex,
   blockIndex,
@@ -523,6 +524,8 @@ export interface Selection {
   shapes: number;
   // The panel shows (and edits from) the topmost selected node's style.
   style: NodeStyle;
+  // The style fields the selected nodes differ on (the panel's «Смешано»).
+  mixed: (keyof NodeStyle)[];
   // The topmost selected shape's icons (asset ids); empty for lines.
   icons: string[];
   // How they look (by asset id; plain ones absent).
@@ -7409,6 +7412,7 @@ export class CanvasEditor {
             kinds: nodes.map((node) => node.type),
             shapes: this.layoutUnits().length,
             style: top.style,
+            mixed: mixedStyleKeys(nodes.map((node) => node.style)),
             icons: top.type === "line" ? [] : (top.icons ?? []),
             iconLooks: top.type === "line" ? {} : (top.iconLooks ?? {}),
             iconUses: top.type === "line" ? {} : this.iconUses(top.icons ?? []),

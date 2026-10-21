@@ -1387,6 +1387,7 @@ export function PageCanvas({
           }
           bent={state.selection?.bent}
           style={state.selection?.style ?? defaultStyle}
+          mixed={state.selection?.mixed}
           disabled={locked}
           onChange={changeStyle}
         />

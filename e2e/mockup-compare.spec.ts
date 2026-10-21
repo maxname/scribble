@@ -15,6 +15,7 @@ import type { Page } from "@playwright/test";
 import { AgentWindow } from "./support/agent.ts";
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
+import { BASE_URL } from "./support/env.ts";
 import { expect, type TestProject, test } from "./support/fixtures.ts";
 import {
   type BundleMode,
@@ -36,6 +37,11 @@ const OUT = resolve(process.env.MOCKUP_OUT ?? "output/compare");
 const NOTES = resolve(OUT, "notes");
 const COMPARE = process.env.MOCKUP_COMPARE === "1";
 const COMPOSE = process.env.MOCKUP_COMPOSE === "1";
+// MOCKUP_WEB: the SPA's files from another dev server (a worktree's, e.g.
+// http://localhost:5174) under the stack's origin, so sign-in and CORS hold.
+const WEB = process.env.MOCKUP_WEB?.replace(/\/+$/, "");
+// A fulfilled page counts as public: let it reach the local API.
+test.use(WEB ? { launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } } : {});
 
 test.describe.configure({ mode: "parallel" });
 test.setTimeout(120_000);
@@ -213,6 +219,13 @@ if (!COMPOSE) {
 
 test.describe("screens", () => {
   test.skip(COMPOSE, "composing only");
+  test.beforeEach(async ({ page }) => {
+    if (!WEB) return;
+    await page.route(`${BASE_URL}/**`, async (route) => {
+      const response = await route.fetch({ url: route.request().url().replace(BASE_URL, WEB) });
+      await route.fulfill({ response });
+    });
+  });
 
   test("1.1 page of frames", async ({ page, createProject, api }) => {
     await openMockup(page, createProject, api, { camera: OVERVIEW, open: OVERVIEW_OPEN });
