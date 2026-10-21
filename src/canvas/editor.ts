@@ -6091,7 +6091,7 @@ export class CanvasEditor {
   }
 
   // The container «В контейнер» would make: its box dashed with «Новый
-  // контейнер» in its corner, the blocks it would take veiled.
+  // контейнер» under its corner, the blocks it would take veiled.
   private renderWrapPreview(): void {
     this.wrapTag.visible = false;
     if (!this.wrapPreview || this.locked || this.interaction.kind !== "idle") return;
@@ -6107,7 +6107,8 @@ export class CanvasEditor {
     const box = this.screenBox(plan.box);
     this.wrapTag.style.fill = this.ring;
     this.wrapTag.resolution = window.devicePixelRatio || 1;
-    this.wrapTag.position.set(Math.round(box.x + 8), Math.round(box.y + 6));
+    // Under the box: its top is where the mini bar over the selection sits.
+    this.wrapTag.position.set(Math.round(box.x + 2), Math.round(box.y + box.height + 6));
     this.wrapTag.visible = true;
   }
 
@@ -9274,8 +9275,17 @@ export class CanvasEditor {
     // A selected group is drawn as one box (its members are not outlined).
     const group = this.selectedGroupId();
     for (const node of group ? [] : nodes) {
-      // A picked port is the selection: its ring (drawPorts), not its block's.
-      if (this.selectedPort?.nodeId === node.id) continue;
+      // A picked port is the selection: a ring round it (screen-sized, so it
+      // shows at any zoom), not its block's outline and handles.
+      if (this.selectedPort?.nodeId === node.id) {
+        const port = this.portOf(node.id, this.selectedPort.portId);
+        if (port && node.type !== "line") {
+          const p = worldToScreen(this.camera, sidePoint(node, port.side, port.t));
+          this.overlay.circle(p.x, p.y, 10).fill({ color: this.ring, alpha: 0.16 });
+          this.overlay.circle(p.x, p.y, 6).stroke({ width: 2, color: this.ring });
+        }
+        continue;
+      }
       if (node.id === this.diagramEditing && node.type !== "line") {
         this.renderEditFrame(node.type === "datamodel" ? this.erShown(node) : node);
         continue;

@@ -150,15 +150,16 @@ export function snapToGuides(
     for (const target of targets) {
       // The holder's middle (the column's centre) wins whenever it is in
       // reach; otherwise the closest stop, ties to the nearest neighbour.
-      own.forEach((a, j) => {
-        stops(target.box, axis).forEach((b, i) => {
-          const diff = b - a;
-          if (Math.abs(diff) > reach) return;
+      const theirs = stops(target.box, axis);
+      for (let j = 0; j < own.length; j += 1) {
+        for (let i = 0; i < theirs.length; i += 1) {
+          const diff = (theirs[i] as number) - (own[j] as number);
+          if (Math.abs(diff) > reach) continue;
           const level = target.holds ? (i === 1 && j === 1 ? 0 : 2) : 1;
           const rank = level * 1000 + Math.abs(diff) * 10 + distance(at, target.box) / 1e6;
           if (!best || rank < best.rank) best = { diff, target, rank };
-        });
-      });
+        }
+      }
     }
     if (best) {
       delta[axis] = raw[axis] + best.diff;
