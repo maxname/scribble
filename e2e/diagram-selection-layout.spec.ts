@@ -54,7 +54,7 @@ test(
     const column = canvas.panel.getByRole("textbox", { name: "Имя колонки", exact: true });
     await column.fill(longName);
     await column.press("Tab");
-    const type = canvas.panel.getByRole("textbox", { name: "Тип", exact: true });
+    const type = canvas.panel.getByRole("textbox", { name: "Тип колонки", exact: true });
     await type.fill(longType);
     await type.press("Tab");
     await page.getByRole("button", { name: "Выбрать таблицу table_1", exact: true }).click();

@@ -1770,6 +1770,7 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
 // A one-line field written when it loses focus or on Enter.
 export function TextField({
   label,
+  name = label,
   value,
   placeholder,
   mono = false,
@@ -1777,6 +1778,9 @@ export function TextField({
   onCommit,
 }: {
   label: string;
+  // The field's accessible name when the label alone is ambiguous in the
+  // panel (a table's «Имя» beside its column's).
+  name?: string;
   value: string;
   placeholder?: string;
   mono?: boolean;
@@ -1789,7 +1793,7 @@ export function TextField({
     <div className="flex items-center gap-2">
       <span className="w-18 shrink-0 text-muted-foreground text-xs">{label}</span>
       <Input
-        aria-label={label}
+        aria-label={name}
         className={cn("min-w-0 flex-1", mono && "font-mono text-[13px]")}
         value={draft}
         placeholder={placeholder}

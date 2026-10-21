@@ -167,6 +167,7 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
         <TextField
           key={`${table.id}-name`}
           label="Имя"
+          name="Имя таблицы"
           value={table.table.name}
           mono
           disabled={disabled}
@@ -252,6 +253,7 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           <TextField
             key={`${column.id}-name`}
             label="Имя"
+            name="Имя колонки"
             value={column.name}
             mono
             disabled={disabled}
@@ -260,6 +262,7 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           <TextField
             key={`${column.id}-type`}
             label="Тип"
+            name="Тип колонки"
             value={column.type}
             placeholder="bigint"
             mono
