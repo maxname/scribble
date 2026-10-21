@@ -487,6 +487,7 @@ import {
 } from "./style";
 import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
+import type { TemplateCopy } from "./templates";
 import {
   blockOrigin,
   ellipsize,
@@ -5725,6 +5726,30 @@ export class CanvasEditor {
     this.reveal([id]);
     // Opened straight away (its items picked and added in its own mode).
     this.enterDiagram(id);
+  }
+
+  // «Шаблоны проекта»: a copy of one of the project's diagrams (templates.ts
+  // `templateCopy`) where `placeNew` finds room (or where it was dropped),
+  // one undo step, selected and brought into view — not opened. Its id, or
+  // null when the page takes no edits.
+  insertTemplate(copy: TemplateCopy, drop?: Point): string | null {
+    if (!this.ready || this.locked) return null;
+    const size = { width: copy.width, height: copy.height };
+    const { at, frame } = this.placeNew(size, drop);
+    this.history?.step();
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      addNode(this.doc, { ...copy, ...at, ...(frame && { parent: frame.id }) } as NewNode, id);
+      if (frame) this.growFrame({ ...frame, id, x: at.x, y: at.y, parent: frame.id }, size);
+    });
+    if (this.diagramEditing) this.exitDiagram();
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [id];
+    this.reveal([id]);
+    this.render();
+    this.emit();
+    return id;
   }
 
   // «Превратить» (convert.ts): the selected blocks as a sequence diagram or a

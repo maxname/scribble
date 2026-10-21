@@ -1,8 +1,9 @@
 // The «+ Вставить» palette (opened by its toolbar button, «/» on «Всё» and
 // ⇧A on «Блоки»): a search over everything and its sections — Всё, Блоки,
-// Диаграммы, Компоненты, Иконки (Tab / ⇧Tab). The first item is
-// highlighted, ↑↓ move, Enter or a click puts it in (the page does:
-// `onChoose`), a tile or row can be dragged onto the canvas instead.
+// Диаграммы, Компоненты, Иконки (Tab / ⇧Tab), as the design's 1.2–1.5 draw
+// them. The first item is highlighted, ↑↓ move, Enter or a click puts it in
+// (the page does: `onChoose`), a tile or row can be dragged onto the canvas
+// instead.
 import { IconSearch } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
@@ -21,13 +22,13 @@ import { Icon } from "@/components/icon";
 import { Spinner } from "@/components/ui/spinner";
 import { hasCyrillic, iconifyEnabled, searchIcons } from "./iconify";
 import {
+  chipSubtitle,
   choosable,
   chooseOrder,
   cycleTab,
   describeItem,
   diagramInfo,
   emptyActions,
-  GROUP_ROWS,
   INSERT_DRAG_TYPE,
   itemKey,
   moveActive,
@@ -41,13 +42,21 @@ import {
   searchPalette,
   tabSections,
 } from "./palette";
-import { ItemBadge, KeyCap, Marked, SectionTitle } from "./palette-ui";
+import { ItemBadge, Marked, SectionTitle } from "./palette-ui";
 import { useProjectComponents } from "./use-components";
+import { usePaletteTemplates } from "./use-templates";
 
 // Iconify is asked a moment after the last key.
 const ICONIFY_DELAY = 250;
+// Iconify's icons asked for (the palette lists a few of them).
+const ICONIFY_ASKED = 12;
 // Words to try in Iconify (English names).
 const ICONIFY_WORDS = ["postgres", "kafka", "kubernetes", "nginx", "redis", "server"];
+
+// A bordered card or row (the design's): the input's tone with a hairline;
+// highlighted — by the keyboard or the pointer — with the accent.
+const BORDERED =
+  "min-w-0 rounded-lg border bg-background text-left outline-none transition-colors hover:bg-accent data-[active]:bg-accent";
 
 export interface InsertPaletteProps {
   projectId: string;
@@ -81,6 +90,8 @@ export function InsertPalette({
   const assets = useAssets(projectId).data ?? [];
   // The project's components that have a master to put in.
   const components = useProjectComponents(projectId).palette;
+  // The project's diagrams, put in as copies.
+  const templates = usePaletteTemplates(projectId);
 
   // Opened again on another section («/» while open on «Блоки»…).
   useEffect(() => {
@@ -116,7 +127,8 @@ export function InsertPalette({
             {
               components,
               assets,
-              iconify: (found?.icons ?? []).slice(0, GROUP_ROWS),
+              templates,
+              iconify: (found?.icons ?? []).slice(0, ICONIFY_ASKED),
               sets: Object.fromEntries(
                 Object.entries(found?.sets ?? {}).map(([prefix, set]) => [prefix, set.name]),
               ),
@@ -124,7 +136,7 @@ export function InsertPalette({
             tab,
           )
         : [],
-    [searching, query, components, assets, found, tab],
+    [searching, query, components, assets, templates, found, tab],
   );
   const rows = groups.flatMap((group) => group.rows);
   const empty = searching && rows.length === 0 && tab !== "components";
@@ -135,6 +147,7 @@ export function InsertPalette({
         recent: recentItems(recent, assets, components),
         assets,
         components,
+        templates,
         agent,
       });
   const order: PaletteItem[] = searching
@@ -177,7 +190,7 @@ export function InsertPalette({
       item.kind === "named";
     return {
       "data-palette-index": i,
-      "data-active": i === current || undefined,
+      "data-active": (i >= 0 && i === current) || undefined,
       onMouseMove: () => i >= 0 && i !== current && setActive(i),
       onClick: () => choose(item),
       draggable,
@@ -191,9 +204,9 @@ export function InsertPalette({
   };
 
   return (
-    <div className="flex min-h-0 flex-col gap-2.5 text-[13px]">
-      <label className="flex h-9 flex-none items-center gap-2 rounded-lg border border-input bg-background pr-2 pl-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
-        <Icon icon={IconSearch} className="size-4 flex-none text-muted-foreground" />
+    <div className="flex min-h-0 flex-col gap-3 text-[13px]">
+      <label className="flex h-9 flex-none items-center gap-2 rounded-lg border border-input bg-background px-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/18">
+        <Icon icon={IconSearch} className="size-[15px] flex-none text-muted-foreground" />
         <input
           ref={search}
           value={query}
@@ -222,13 +235,15 @@ export function InsertPalette({
           }}
           className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
         />
-        <KeyCap>Esc</KeyCap>
+        <span className="flex-none font-medium font-mono text-[11px] text-muted-foreground">
+          Esc
+        </span>
       </label>
 
       <div
         role="tablist"
         aria-label="Разделы"
-        className="flex flex-none gap-1 rounded-lg bg-muted p-1"
+        className="flex flex-none gap-0.5 rounded-lg bg-muted p-0.5"
       >
         {PALETTE_TABS.map((item) => (
           <button
@@ -241,7 +256,7 @@ export function InsertPalette({
               refocus();
             }}
             className={cn(
-              "h-7 min-w-0 flex-1 rounded-md px-1 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              "h-[26px] min-w-0 flex-1 rounded-md px-1 text-[12px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
               tab === item.id
                 ? "bg-card font-medium text-foreground shadow-control"
                 : "text-muted-foreground hover:text-foreground",
@@ -254,36 +269,38 @@ export function InsertPalette({
 
       <div
         ref={list}
-        className="-mx-3 flex max-h-[min(56vh,440px)] min-h-24 flex-col gap-2.5 overflow-y-auto px-3"
+        className="-mx-3 flex max-h-[min(56vh,460px)] min-h-24 flex-col gap-3 overflow-y-auto px-3"
       >
         {searching && !empty && (
-          <Results groups={groups} projectId={projectId} current={current} itemProps={itemProps} />
+          <Results groups={groups} projectId={projectId} itemProps={itemProps} />
         )}
         {empty && (
           <>
-            <div className="flex flex-col gap-1">
-              <span className="break-words font-medium text-sm">
+            <div className="flex flex-col items-center gap-1 px-2 pt-[18px] pb-1.5 text-center">
+              <span className="break-words font-semibold text-[13.5px]">
                 Ничего не нашлось по «{query.trim()}»
               </span>
-              {iconifyPending && (
+              {iconifyPending ? (
                 <span className="flex items-center gap-1.5 text-muted-foreground text-xs">
                   <Spinner className="size-3" />
                   Ищу иконки в Iconify
                 </span>
+              ) : (
+                <span className="text-muted-foreground text-xs">
+                  Нет такого блока, компонента или иконки в каталоге и в проекте
+                </span>
               )}
             </div>
-            <SectionTitle>Можно так</SectionTitle>
-            <div className="-mx-1 flex flex-col">
-              {actions.map((row, i) => (
+            <RowGroup title="Можно так">
+              {actions.map((row) => (
                 <ResultRow
                   key={row.key}
                   row={row}
                   projectId={projectId}
-                  active={i === current}
                   props={itemProps(row.item)}
                 />
               ))}
-            </div>
+            </RowGroup>
           </>
         )}
         {tab === "components" && components.length === 0 && (
@@ -300,7 +317,6 @@ export function InsertPalette({
               key={section.id}
               section={section}
               projectId={projectId}
-              current={current}
               itemProps={itemProps}
               onLink={() => {
                 const link = section.link;
@@ -336,16 +352,10 @@ export function InsertPalette({
         )}
       </div>
 
-      <div className="flex flex-none items-center gap-3 border-t pt-2.5 text-[11.5px] text-muted-foreground">
-        <span className="flex items-center gap-1">
-          <KeyCap>↵</KeyCap> вставить
-        </span>
-        <span className="flex items-center gap-1">
-          <KeyCap>↑↓</KeyCap> выбрать
-        </span>
-        <span className="flex items-center gap-1">
-          <KeyCap>Tab</KeyCap> — раздел
-        </span>
+      <div className="-mx-3 -mb-3 mt-0.5 flex flex-none items-center gap-3.5 whitespace-nowrap border-t px-3 py-[9px] text-[11.5px] text-muted-foreground">
+        <span>↵ вставить</span>
+        <span>↑↓ выбрать</span>
+        <span>Tab — раздел</span>
         <span className="ml-auto truncate">Ctrl V текста Mermaid → диаграмма</span>
       </div>
     </div>
@@ -356,96 +366,94 @@ type ItemProps = (item: PaletteItem) => Record<string, unknown> & {
   "data-palette-index": number;
 };
 
+// A group of 40 px rows under its title (search results, «Можно так»).
+function RowGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a group of results, not form fields (a fieldset's min-content width would also stop the rows from truncating)
+    <div role="group" aria-label={title} className="flex flex-col gap-0.5">
+      <div className="px-2">
+        <SectionTitle>{title}</SectionTitle>
+      </div>
+      {children}
+    </div>
+  );
+}
+
 function Results({
   groups,
   projectId,
-  current,
   itemProps,
 }: {
   groups: ReturnType<typeof searchPalette>;
   projectId: string;
-  current: number;
   itemProps: ItemProps;
 }) {
   return (
     <>
       {groups.map((group) => (
-        // biome-ignore lint/a11y/useSemanticElements: a group of results, not form fields (a fieldset's min-content width would also stop the rows from truncating)
-        <div
-          key={group.title}
-          role="group"
-          aria-label={group.title}
-          className="flex flex-col gap-0.5"
-        >
-          <SectionTitle>{group.title}</SectionTitle>
-          <div className="-mx-1 flex flex-col">
-            {group.rows.map((row) => {
-              const props = itemProps(row.item);
-              return (
-                <ResultRow
-                  key={row.key}
-                  row={row}
-                  projectId={projectId}
-                  active={props["data-palette-index"] === current}
-                  props={props}
-                />
-              );
-            })}
-          </div>
-        </div>
+        <RowGroup key={group.title} title={group.title}>
+          {group.rows.map((row) => (
+            <ResultRow key={row.key} row={row} projectId={projectId} props={itemProps(row.item)} />
+          ))}
+        </RowGroup>
       ))}
     </>
   );
 }
 
-// A 40 px row: the tinted badge, the name (what matched in bold), what it
-// is, the kind word; ↵ on the highlighted one.
+// A 40 px row: the tinted badge, the name (what matched highlighted), what it
+// is; on the right the kind word, ↵ on the highlighted one instead.
 function ResultRow({
   row,
   projectId,
-  active,
   props,
 }: {
   row: PaletteRow;
   projectId: string;
-  active: boolean;
   props: Record<string, unknown>;
 }) {
+  const active = props["data-active"] === true;
   return (
     <button
       type="button"
       title={row.title}
       {...props}
-      className={cn(
-        "flex h-10 flex-none items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
-        active && "bg-accent",
-      )}
+      className="flex h-10 flex-none items-center gap-2.5 rounded-lg px-2 text-left outline-none data-[active]:bg-accent"
     >
       <ItemBadge item={row.item} projectId={projectId} />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate font-medium text-[13px] leading-tight">
-          <Marked text={row.title} marks={row.marks} />
+        <span className="truncate font-medium text-[13px] leading-[1.3]">
+          <Marked text={row.title} marks={row.marks} highlight />
         </span>
-        <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
+        <span className="truncate text-[11px] text-muted-foreground leading-[1.35]">
           {row.subtitle}
         </span>
       </span>
-      {row.tag && <span className="flex-none text-[11.5px] text-muted-foreground">{row.tag}</span>}
-      {active && <KeyCap>↵</KeyCap>}
+      {(active || row.tag) && (
+        <span className="flex-none whitespace-nowrap text-[11px] text-muted-foreground">
+          {active ? "↵" : row.tag}
+        </span>
+      )}
     </button>
   );
 }
 
+// Columns of a section's chips or tiles (Tailwind needs the whole class).
+const COLUMNS: Record<number, string> = {
+  1: "grid-cols-1",
+  3: "grid-cols-3",
+  4: "grid-cols-4",
+  6: "grid-cols-6",
+};
+
 function Section({
   section,
   projectId,
-  current,
   itemProps,
   onLink,
 }: {
   section: PaletteSection;
   projectId: string;
-  current: number;
   itemProps: ItemProps;
   onLink(): void;
 }) {
@@ -453,36 +461,31 @@ function Section({
     <button
       type="button"
       onClick={onLink}
-      className="flex-none font-medium text-[11.5px] text-primary outline-none hover:underline focus-visible:underline"
+      className="flex-none text-[11.5px] text-primary outline-none hover:underline focus-visible:underline"
     >
       {section.link.label}
     </button>
   );
-  const isActive = (item: PaletteItem) => itemProps(item)["data-palette-index"] === current;
+  const columns = COLUMNS[section.columns ?? 4] ?? COLUMNS[4];
   return (
     <div className="flex flex-col gap-1.5">
       {section.title && <SectionTitle aside={link}>{section.title}</SectionTitle>}
       {section.layout === "chips" && (
-        <div className="grid grid-cols-4 gap-1">
+        <div className={cn("grid gap-1.5", columns)}>
           {section.items.map((item) => (
-            <Choice key={itemKey(item)} item={item} active={isActive(item)} props={itemProps(item)}>
-              <span className="flex h-11 items-center gap-1.5 px-1">
-                <ItemBadge item={item} projectId={projectId} size={26} />
-                <span className="flex min-w-0 flex-col">
-                  <span
-                    className={cn(
-                      "font-medium text-[12px] leading-tight",
-                      section.id === "recent" ? "truncate" : "line-clamp-2 break-words",
-                    )}
-                  >
-                    {describeItem(item).title}
-                  </span>
-                  {/* What a recent insert is. */}
-                  {section.id === "recent" && (
-                    <span className="truncate text-[11px] text-muted-foreground leading-tight">
-                      {describeItem(item).tag}
-                    </span>
-                  )}
+            <Choice
+              key={itemKey(item)}
+              item={item}
+              props={itemProps(item)}
+              className={cn(BORDERED, "flex h-[52px] items-center gap-2 px-2")}
+            >
+              <ItemBadge item={item} projectId={projectId} />
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate font-medium text-[12px] leading-[1.3]">
+                  {describeItem(item).title}
+                </span>
+                <span className="truncate text-[10.5px] text-muted-foreground leading-[1.35]">
+                  {chipSubtitle(item, section.id)}
                 </span>
               </span>
             </Choice>
@@ -490,72 +493,67 @@ function Section({
         </div>
       )}
       {section.layout === "tiles" && (
+        <div className={cn("grid gap-1.5", columns)}>
+          {section.items.map((item) => (
+            <Choice
+              key={itemKey(item)}
+              item={item}
+              props={itemProps(item)}
+              className={cn(
+                BORDERED,
+                "flex h-[66px] flex-col items-center justify-center gap-[5px] px-1.5",
+              )}
+            >
+              <ItemBadge item={item} projectId={projectId} />
+              <span className="line-clamp-2 w-full break-words text-center font-medium text-[12px] leading-[1.2]">
+                {describeItem(item).title}
+              </span>
+            </Choice>
+          ))}
+        </div>
+      )}
+      {section.layout === "grid" && (
         <div className="grid grid-cols-6 gap-1">
           {section.items.map((item) => (
-            <Choice key={itemKey(item)} item={item} active={isActive(item)} props={itemProps(item)}>
-              <span className="flex h-[76px] flex-col items-center justify-center gap-1.5 px-0.5">
-                <ItemBadge item={item} projectId={projectId} size={30} />
-                <span className="line-clamp-2 w-full break-words text-center text-[11px] text-secondary-foreground leading-tight">
-                  {item.kind === "upload" ? "Загрузить" : describeItem(item).title}
-                </span>
+            <Choice
+              key={itemKey(item)}
+              item={item}
+              props={itemProps(item)}
+              className="flex h-[76px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-lg px-0.5 text-left outline-none transition-colors hover:bg-accent data-[active]:bg-accent"
+            >
+              <ItemBadge item={item} projectId={projectId} size={30} />
+              <span className="line-clamp-2 w-full break-words text-center text-[11px] text-secondary-foreground leading-tight">
+                {item.kind === "upload" ? "Загрузить" : describeItem(item).title}
               </span>
             </Choice>
           ))}
         </div>
       )}
-      {section.layout === "rows" && section.id === "diagrams" && (
-        <div className="grid grid-cols-3 gap-1">
-          {section.items.map((item) => (
-            <Choice key={itemKey(item)} item={item} active={isActive(item)} props={itemProps(item)}>
-              <span className="flex h-11 items-center gap-2 px-1.5">
-                <ItemBadge item={item} projectId={projectId} />
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate font-medium text-[12.5px] leading-tight">
-                    {describeItem(item).title}
-                  </span>
-                  <span className="truncate text-[11px] text-muted-foreground leading-tight">
-                    {describeItem(item).subtitle}
-                  </span>
-                </span>
-              </span>
-            </Choice>
-          ))}
-        </div>
-      )}
-      {section.layout === "rows" && section.id !== "diagrams" && (
-        <div className="-mx-1 flex flex-col">
+      {section.layout === "rows" && (
+        <div className="flex flex-col gap-1.5">
           {section.items.map((item) => {
             const words = describeItem(item);
             const content = (
               <>
                 <ItemBadge item={item} projectId={projectId} />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium text-[13px] leading-tight">
+                  <span className="truncate font-medium text-[12.5px] leading-[1.3]">
                     {words.title}
                   </span>
-                  <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
+                  <span className="truncate text-[11px] text-muted-foreground leading-[1.35]">
                     {words.subtitle}
                   </span>
                 </span>
               </>
             );
+            const look = cn(BORDERED, "flex h-10 flex-none items-center gap-2.5 px-2");
             // «Из выделения» says how; there is nothing to choose.
             return choosable(item) ? (
-              <button
-                key={itemKey(item)}
-                type="button"
-                title={words.title}
-                {...itemProps(item)}
-                className={cn(
-                  "flex h-10 items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
-                  isActive(item) && "bg-accent",
-                )}
-              >
+              <Choice key={itemKey(item)} item={item} props={itemProps(item)} className={look}>
                 {content}
-                {isActive(item) && <KeyCap>↵</KeyCap>}
-              </button>
+              </Choice>
             ) : (
-              <div key={itemKey(item)} className="flex h-10 items-center gap-2.5 px-1.5">
+              <div key={itemKey(item)} className={cn(look, "hover:bg-background")}>
                 {content}
               </div>
             );
@@ -563,28 +561,23 @@ function Section({
         </div>
       )}
       {section.layout === "cards" && (
-        <div className="flex gap-2">
+        <div className="grid grid-cols-3 gap-[9px]">
           {section.items.map((item) =>
             item.kind === "diagram" ? (
               <Choice
                 key={itemKey(item)}
                 item={item}
-                active={isActive(item)}
                 props={itemProps(item)}
-                className="w-[182px] flex-none border"
+                className="flex min-w-0 flex-col gap-1.5 rounded-[10px] border bg-background p-2 text-left outline-none transition-[border-color,box-shadow] hover:border-ring/60 data-[active]:border-ring data-[active]:ring-3 data-[active]:ring-ring/15"
               >
-                <span className="flex flex-col gap-1.5 p-1.5">
-                  <span className="flex h-21 items-center justify-center rounded-md bg-document">
-                    <DiagramPreview id={item.diagram} />
-                  </span>
-                  <span className="flex flex-col px-0.5 pb-0.5">
-                    <span className="truncate font-medium text-[13px]">
-                      {diagramInfo(item.diagram).name}
-                    </span>
-                    <span className="truncate text-[11.5px] text-muted-foreground">
-                      {diagramInfo(item.diagram).card}
-                    </span>
-                  </span>
+                <span className="flex h-[86px] items-center justify-center rounded-md border border-[#eee9e6] bg-white">
+                  <DiagramPreview id={item.diagram} />
+                </span>
+                <span className="font-semibold text-[12.5px] leading-[1.3]">
+                  {diagramInfo(item.diagram).name}
+                </span>
+                <span className="text-[11px] text-muted-foreground leading-[1.35]">
+                  {diagramInfo(item.diagram).card}
                 </span>
               </Choice>
             ) : null,
@@ -595,16 +588,14 @@ function Section({
   );
 }
 
-// A tile or a card: highlighted like a row.
+// A chip, tile, row or card that puts its item in.
 function Choice({
   item,
-  active,
   props,
   className,
   children,
 }: {
   item: PaletteItem;
-  active: boolean;
   props: Record<string, unknown>;
   className?: string;
   children: ReactNode;
@@ -616,92 +607,70 @@ function Choice({
       // A name cut short is whole in the tooltip.
       title={describeItem(item).title}
       {...props}
-      className={cn(
-        "min-w-0 rounded-lg text-left outline-none transition-colors hover:bg-accent",
-        active && "bg-accent",
-        className,
-      )}
+      className={className}
     >
       {children}
     </button>
   );
 }
 
-// The diagrams' cards: a small picture of each (in print colours, on the
-// paper tone).
+// The diagrams' cards: a small picture of each, as the design draws it (in
+// print colours, on a white sheet).
 function DiagramPreview({ id }: { id: PaletteDiagram }) {
-  const ink = "#57504b";
-  const line = { stroke: ink, strokeWidth: 1.2, fill: "none", strokeLinecap: "round" } as const;
   if (id === "sequence") {
     return (
-      <svg viewBox="0 0 160 80" className="h-[72px] w-[150px]" aria-hidden>
-        {[24, 80, 136].map((x, i) => (
-          <g key={x}>
-            <rect
-              x={x - 18}
-              y={6}
-              width={36}
-              height={14}
-              rx={3}
-              fill={["#fdebdd", "#e6eefb", "#e3f2ea"][i]}
-              stroke={["#e39a62", "#7fa0da", "#6fb08c"][i]}
-            />
-            <path d={`M${x} 20V76`} {...line} strokeDasharray="2 2.5" opacity={0.6} />
-          </g>
-        ))}
-        <rect x={77} y={30} width={6} height={30} rx={1} fill="#e6eefb" stroke="#7fa0da" />
-        <path d="M24 32H76M71 29l5 3-5 3" {...line} />
-        <path d="M83 44H135M130 41l5 3-5 3" {...line} />
-        <path d="M135 52H84M89 49l-5 3 5 3" {...line} strokeDasharray="3 2" />
-        <path d="M76 66H25M30 63l-5 3 5 3" {...line} strokeDasharray="3 2" />
+      <svg viewBox="0 0 150 78" className="h-[78px] w-[150px]" aria-hidden>
+        <path
+          d="M22 14V76M75 14V76M128 14V76"
+          stroke="#a58be0"
+          strokeWidth={1.2}
+          strokeDasharray="2 3"
+        />
+        <g fill="#eee7fb" stroke="#a58be0">
+          <rect x={8} y={2} width={28} height={11} rx={2} />
+          <rect x={61} y={2} width={28} height={11} rx={2} />
+          <rect x={114} y={2} width={28} height={11} rx={2} />
+        </g>
+        <g stroke="#4c1d95" strokeWidth={1.3} fill="none">
+          <path d="M22 28H72M72 25l3 3-3 3M75 44h50M125 41l3 3-3 3" />
+          <path d="M128 60H25" strokeDasharray="3 2" />
+          <path d="M25 57l-3 3 3 3" />
+        </g>
       </svg>
     );
   }
   if (id === "mindmap") {
     return (
-      <svg viewBox="0 0 160 80" className="h-[72px] w-[150px]" aria-hidden>
+      <svg viewBox="0 0 150 78" className="h-[78px] w-[150px]" aria-hidden>
         <path
-          d="M66 40C52 40 50 18 34 18M66 40C52 40 50 62 34 62"
-          stroke="#e39a62"
-          strokeWidth={2}
+          d="M75 39C95 39 100 16 118 16M75 39C95 39 100 39 118 39M75 39C95 39 100 62 118 62M75 39C55 39 50 22 32 22M75 39C55 39 50 56 32 56"
+          stroke="#6fb08c"
+          strokeWidth={1.4}
           fill="none"
         />
-        <path
-          d="M94 40c14 0 16-22 32-22M94 40c14 0 16 22 32 22"
-          stroke="#7fa0da"
-          strokeWidth={2}
-          fill="none"
-        />
-        <rect x={60} y={31} width={40} height={18} rx={9} fill="#3b3430" />
-        <rect x={10} y={12} width={26} height={12} rx={6} fill="#fdebdd" stroke="#e39a62" />
-        <rect x={10} y={56} width={26} height={12} rx={6} fill="#fdebdd" stroke="#e39a62" />
-        <rect x={124} y={12} width={26} height={12} rx={6} fill="#e6eefb" stroke="#7fa0da" />
-        <rect x={124} y={56} width={26} height={12} rx={6} fill="#e6eefb" stroke="#7fa0da" />
+        <rect x={56} y={31} width={38} height={16} rx={8} fill="#14532d" />
+        <g fill="#e3f2ea" stroke="#6fb08c">
+          <rect x={116} y={10} width={28} height={11} rx={5.5} />
+          <rect x={116} y={33} width={28} height={11} rx={5.5} />
+          <rect x={116} y={56} width={28} height={11} rx={5.5} />
+          <rect x={6} y={16} width={28} height={11} rx={5.5} />
+          <rect x={6} y={50} width={28} height={11} rx={5.5} />
+        </g>
       </svg>
     );
   }
   return (
-    <svg viewBox="0 0 160 80" className="h-[72px] w-[150px]" aria-hidden>
-      {[
-        { x: 12, y: 10, tone: ["#fcf3d2", "#d2ae3c"] },
-        { x: 100, y: 22, tone: ["#e6eefb", "#7fa0da"] },
-      ].map(({ x, y, tone }) => (
-        <g key={x}>
-          <rect x={x} y={y} width={48} height={52} rx={4} fill="#ffffff" stroke={tone[1]} />
-          <path d={`M${x} ${y + 12}h48`} stroke={tone[1]} />
-          <rect x={x + 0.5} y={y + 0.5} width={47} height={11.5} rx={3.5} fill={tone[0]} />
-          {[22, 32, 42].map((dy) => (
-            <path
-              key={dy}
-              d={`M${x + 6} ${y + dy}h${dy === 22 ? 22 : 30}`}
-              {...line}
-              opacity={0.55}
-            />
-          ))}
-        </g>
-      ))}
-      <path d="M60 42H80V44H100" {...line} />
-      <path d="M95 40l5 4-5 4M60 38v8" {...line} />
+    <svg viewBox="0 0 150 78" className="h-[78px] w-[150px]" aria-hidden>
+      <g fill="#fff" stroke="#d9b84a">
+        <rect x={8} y={8} width={50} height={58} rx={3} />
+        <rect x={92} y={18} width={50} height={44} rx={3} />
+      </g>
+      <g fill="#fcf3d2">
+        <rect x={8.5} y={8.5} width={49} height={12} />
+        <rect x={92.5} y={18.5} width={49} height={12} />
+      </g>
+      <path d="M12 30h40M12 40h40M12 50h40M96 40h40M96 50h40" stroke="#e7ddb8" />
+      <path d="M58 40C75 40 75 45 92 45" stroke="#5c4500" strokeWidth={1.3} fill="none" />
     </svg>
   );
 }
