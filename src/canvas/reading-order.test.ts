@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readingOrder } from "./reading-order";
+import { placedReadingOrder, readingOrder } from "./reading-order";
 
 const box = (id: string, x: number, y: number, width = 100, height = 100) => ({
   id,
@@ -31,5 +31,25 @@ describe("readingOrder", () => {
   it("keeps the given order for equal boxes and handles flat ones", () => {
     const items = [box("a", 0, 0, 100, 0), box("b", 0, 0, 100, 0), box("c", -50, 0, 10, 0)];
     expect(ids(readingOrder(items, (item) => item))).toEqual(["c", "a", "b"]);
+  });
+});
+
+describe("placedReadingOrder", () => {
+  it("reads placed frames by rows, those without a place last as given", () => {
+    const frames = [
+      { id: "c", x: 0, y: 1200, width: 1600, height: 1100 },
+      // A few pixels lower than «a»: still on its row.
+      { id: "b", x: 1700, y: 12, width: 1600, height: 1100 },
+      { id: "a", x: 0, y: 0, width: 1600, height: 1100 },
+      { id: "old" },
+      { id: "d", x: 1700, y: 1200, width: 1600, height: 1100 },
+    ];
+    expect(placedReadingOrder(frames).map((frame) => frame.id)).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
+      "old",
+    ]);
   });
 });

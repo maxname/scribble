@@ -145,7 +145,15 @@ export function PageCanvas({
       pageId,
       pages: (project?.pages ?? []).map((page) => ({
         id: page.id,
-        frames: (page.preview?.frames ?? []).map((frame) => ({ id: frame.id, name: frame.name })),
+        // With their places: the sheets are numbered in reading order.
+        frames: (page.preview?.frames ?? []).map(({ id, name, x, y, width, height }) => ({
+          id,
+          name,
+          x,
+          y,
+          width,
+          height,
+        })),
       })),
     }),
     [project, pageId],

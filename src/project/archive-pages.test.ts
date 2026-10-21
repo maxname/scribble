@@ -15,7 +15,6 @@ import {
   PNG_BYTES_PER_PIXEL,
   progressLabel,
   progressShare,
-  readingOrder,
   uniqueName,
 } from "./archive-pages";
 
@@ -524,18 +523,5 @@ describe("archivePages", () => {
       expect(log).not.toContain("close");
       expect(onSaving).not.toHaveBeenCalled();
     });
-  });
-});
-
-describe("the export dialog's frames", () => {
-  it("go in reading order, those without a place last as given", () => {
-    const frames = [
-      { id: "c", x: 0, y: 1200 },
-      { id: "b", x: 1700, y: 0 },
-      { id: "a", x: 0, y: 0 },
-      { id: "old" },
-      { id: "d", x: 1700, y: 1200 },
-    ];
-    expect(readingOrder(frames).map((frame) => frame.id)).toEqual(["a", "b", "c", "d", "old"]);
   });
 });

@@ -6,6 +6,7 @@
 // default to the frame's and the project's names, the number is counted
 // across the project's sheets (its top-level frames, page after page).
 import type { SheetCorner } from "./frames";
+import { type MaybePlaced, placedReadingOrder } from "./reading-order";
 
 export const STAMP_STATUSES = ["draft", "review", "approved", "archived"] as const;
 export type StampStatus = (typeof STAMP_STATUSES)[number];
@@ -107,11 +108,11 @@ export interface SheetNumber {
 // many sheets the other pages have.
 export function sheetNumber(
   frameId: string,
-  frames: readonly { id: string; x: number; y: number }[],
+  frames: readonly ({ id: string } & MaybePlaced)[],
   before: number,
   after: number,
 ): SheetNumber | null {
-  const sorted = [...frames].sort((a, b) => a.y - b.y || a.x - b.x);
+  const sorted = placedReadingOrder(frames);
   const index = sorted.findIndex((frame) => frame.id === frameId);
   if (index === -1) return null;
   return { n: before + index + 1, of: before + sorted.length + after };
@@ -163,17 +164,18 @@ export interface SheetRef {
   n: number;
 }
 
-// Every sheet of the project in order: the pages' top-level frames, this
-// page's live ones (in reading order) in place of its thumbnail's.
+// Every sheet of the project in order: the pages' top-level frames in
+// reading order (reading-order.ts, as the export lists them), this page's
+// live ones in place of its thumbnail's.
 export function projectSheets(
-  pages: readonly { id: string; frames: readonly { id: string; name: string }[] }[],
+  pages: readonly { id: string; frames: readonly ({ id: string; name: string } & MaybePlaced)[] }[],
   pageId: string,
-  live: readonly { id: string; name: string; x: number; y: number }[],
+  live: readonly ({ id: string; name: string } & MaybePlaced)[],
 ): SheetRef[] {
-  const here = [...live].sort((a, b) => a.y - b.y || a.x - b.x);
+  const here = placedReadingOrder(live);
   const sheets: SheetRef[] = [];
   for (const page of pages) {
-    for (const frame of page.id === pageId ? here : page.frames) {
+    for (const frame of page.id === pageId ? here : placedReadingOrder(page.frames)) {
       sheets.push({ pageId: page.id, frameId: frame.id, name: frame.name, n: sheets.length + 1 });
     }
   }

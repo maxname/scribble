@@ -375,7 +375,7 @@ import {
   subtractBox,
 } from "./polyline";
 import { extractCanvas } from "./readback";
-import { readingOrder } from "./reading-order";
+import { type MaybePlaced, readingOrder } from "./reading-order";
 import {
   canRefer,
   detachReferrers,
@@ -6547,14 +6547,15 @@ export class CanvasEditor {
   private projectName = "";
   // The project's pages with their sheets (top-level frames, from their
   // thumbnails), and this page's id.
-  private projectPages: { id: string; frames: { id: string; name: string }[] }[] = [];
+  private projectPages: { id: string; frames: ({ id: string; name: string } & MaybePlaced)[] }[] =
+    [];
   private pageId = "";
 
   // The project's name and sheets (stamps' numbers, links between sheets).
   setProjectInfo(info: {
     name: string;
     pageId: string;
-    pages: { id: string; frames: { id: string; name: string }[] }[];
+    pages: { id: string; frames: ({ id: string; name: string } & MaybePlaced)[] }[];
   }): void {
     this.projectName = info.name;
     if (info.pageId !== this.pageId) {
@@ -6599,6 +6600,8 @@ export class CanvasEditor {
         name: frame.text.trim().split("\n")[0] || "Фрейм",
         x: frame.x,
         y: frame.y,
+        width: frame.width,
+        height: frame.height,
       }));
     return projectSheets(this.projectPages, this.pageId, live);
   }
