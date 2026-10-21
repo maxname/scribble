@@ -28,8 +28,12 @@ export function remapProjectNode(node: RawNode, ids: ProjectIdentityMap): RawNod
       next.iconLooks = Object.fromEntries(
         Object.entries(value.iconLooks).map(([id, look]) => [ids.assets.get(id) ?? id, look]),
       );
-    if (typeof value.ref === "string") {
-      const mapped = typeof value.refPage === "string" ? ids.pages.get(value.refPage) : undefined;
+    // A reference without a page is to a block of its own page (as every one
+    // is now: shared/page-references.ts): left as it is. One with a page was
+    // written across pages; its page is remapped here, and the page's
+    // conversion makes it local when its block is elsewhere.
+    if (typeof value.ref === "string" && typeof value.refPage === "string") {
+      const mapped = ids.pages.get(value.refPage);
       const page =
         (mapped && (!ids.pageNodes || ids.pageNodes.get(mapped)?.has(value.ref))
           ? mapped

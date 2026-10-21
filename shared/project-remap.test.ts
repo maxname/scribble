@@ -66,4 +66,15 @@ describe("portable project identities", () => {
       remapProjectNode({ id: "instance", componentRef: "absent", text: "Cache" }, ids()),
     ).toEqual({ id: "instance", lostRef: "absent", text: "Cache" });
   });
+  it("leaves references within their page as they are", () => {
+    // Its block on the same page, or gone from it (the link is kept).
+    for (const ref of ["block", "deleted"]) {
+      const node = { id: "alias", type: "rect", ref, text: "Cached" };
+      expect(remapProjectNode(node, ids())).toEqual(node);
+    }
+    const participant = { id: "p", name: "API", ref: "block" };
+    expect(
+      remapProjectNode({ id: "seq", sequence: { participants: [participant], items: [] } }, ids()),
+    ).toEqual({ id: "seq", sequence: { participants: [participant], items: [] } });
+  });
 });

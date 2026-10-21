@@ -113,14 +113,12 @@ test("a real project copy survives editing, undo, reload and portable archive ro
     );
 
     const pageIndex = imported.pages.findIndex((item) =>
-      item.nodes.some(
-        (node) => node.type === "rect" && !node.ref && !node.componentRef && !node.groups,
-      ),
+      item.nodes.some((node) => node.type === "rect" && !node.ref && !node.groups),
     );
     const selectedPage = imported.pages[pageIndex];
     const pageId = imported.manifest.pages[pageIndex]?.id;
     const target = selectedPage?.nodes.find(
-      (node) => node.type === "rect" && !node.ref && !node.componentRef && !node.groups,
+      (node) => node.type === "rect" && !node.ref && !node.groups,
     );
     if (!target || !pageId || !selectedPage)
       throw new Error("The project has no editable ordinary block");
@@ -189,7 +187,7 @@ test("a real project copy survives editing, undo, reload and portable archive ro
       icons: source.assets.size,
       components: source.components?.length ?? 0,
       references: source.pages.reduce(
-        (sum, item) => sum + item.nodes.filter((node) => node.ref || node.componentRef).length,
+        (sum, item) => sum + item.nodes.filter((node) => node.ref).length,
         0,
       ),
       fingerprint: expected,
