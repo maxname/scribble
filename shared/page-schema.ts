@@ -21,6 +21,7 @@
 // clocks. What the merge can still produce — an id twice in the z-order when
 // both replicas add the same node — the readers tolerate (the first wins).
 import * as Y from "yjs";
+import { referencesToLocal } from "./page-references.ts";
 import { uuidV5 } from "./uuid-v5.ts";
 
 export const META = "meta";
@@ -92,9 +93,16 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
   },
   {
     to: 3,
-    name: "containers, ER objects and project references",
-    // Additive model: preserve old frames, zones, lanes and tables verbatim.
+    // Nothing is converted: pages at this schema may hold containers, data
+    // models and the cross-page references of an earlier draft, which old
+    // clients would drop — they open such pages read-only. Steps 4+ convert.
+    name: "a boundary for containers and data models",
     run() {},
+  },
+  {
+    to: 4,
+    name: "references stay within their page",
+    run: referencesToLocal,
   },
 ];
 
