@@ -34,7 +34,6 @@ import {
   IconRotate,
   IconRubberStamp,
   IconSelector,
-  IconShield,
   IconSquare,
   IconSquarePlus,
   IconTableColumn,
