@@ -30,6 +30,15 @@ export interface ToolbarMetrics {
 // The bar's classes: `p-1` and a 1px border, `gap-0.5`, separators `mx-1`.
 export const TOOLBAR_METRICS: ToolbarMetrics = { padding: 10, gap: 2, separator: 9, overflow: 32 };
 
+// A control's width before it was ever on screen (px): every icon control
+// is 32 (tools too), «100%» 60 (48 for its words, 6 a side); one with its
+// words (a diagram's tools: 7 px in, a 16 px icon, 6 px, the words at
+// 12.5 px, 9 px out) about 7 px a letter more.
+export function guessWidth(id: string, label?: string): number {
+  if (id === "zoom") return 60;
+  return label ? Math.round(7 + 16 + 6 + label.length * 7 + 9) : 32;
+}
+
 // The space kept between the bar and the canvas' sides.
 export const TOOLBAR_GUTTER = 8;
 

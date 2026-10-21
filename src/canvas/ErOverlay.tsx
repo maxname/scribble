@@ -214,6 +214,11 @@ export function ErOverlay({ editor, er }: { editor: CanvasEditor; er: ErState })
           </div>
         </>
       )}
+      {er.link && !connection && (
+        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 rounded-lg border bg-card px-3 py-2 text-xs shadow-panel">
+          Щёлкните колонку другой таблицы, чтобы создать внешний ключ · Esc — отменить
+        </div>
+      )}
     </section>
   );
 }
