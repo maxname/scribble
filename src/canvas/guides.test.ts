@@ -85,6 +85,8 @@ describe("guideTargets", () => {
       ["x", "центр колонки", "to"],
       ["y", "= PROD", "to"],
     ]);
+    // The blocks beside are lined up with, not spaced from.
+    expect(snap.gaps.filter((gap) => gap.axis === "x")).toEqual([]);
   });
 
   it("prefers the column's centre to a closer edge of a block elsewhere", () => {

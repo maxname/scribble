@@ -15,6 +15,9 @@ export interface GuideTarget {
   // The frame or container holding the dragged blocks: its middle is called
   // «центр колонки» / «середина ряда», its name goes by the line's far end.
   holds?: boolean;
+  // A block of a container beside the holder: lined up with, but not one of
+  // the neighbours whose gaps are evened out.
+  beside?: boolean;
 }
 
 // A node the guides may look at (editor.ts gathers those on screen).
@@ -61,7 +64,11 @@ export function guideTargets(
     if (up === parent) {
       targets.push({ box: node.box, name: node.name });
     } else if (up !== null && beside.has(up)) {
-      targets.push({ box: node.box, name: shortName(byId.get(up)?.name ?? node.name) });
+      targets.push({
+        box: node.box,
+        name: shortName(byId.get(up)?.name ?? node.name),
+        beside: true,
+      });
     }
   }
   return targets;
@@ -123,8 +130,8 @@ function neighbours(box: Box, targets: readonly GuideTarget[], axis: Axis) {
   let before: Box | null = null;
   let after: Box | null = null;
   const end = box[axis] + box[SIZE[axis]];
-  for (const { box: t } of targets) {
-    if (!sideBySide(box, t, axis)) continue;
+  for (const { box: t, beside } of targets) {
+    if (beside || !sideBySide(box, t, axis)) continue;
     const tEnd = t[axis] + t[SIZE[axis]];
     if (tEnd <= box[axis] && (!before || tEnd > before[axis] + before[SIZE[axis]])) before = t;
     if (t[axis] >= end && (!after || t[axis] < after[axis])) after = t;
