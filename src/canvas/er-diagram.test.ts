@@ -31,14 +31,17 @@ import {
   erKeepPick,
   erRelationName,
   erRows,
+  erSchemaOptions,
   erTableHeight,
   erTableRelations,
   erTableWidth,
   erTabPick,
   erTruncation,
+  erTypeOptions,
   erWrite,
   layoutEr,
   MAX_ER_TABLES,
+  matchingOptions,
   moveErColumn,
   normalizeEr,
   parseEr,
@@ -612,14 +615,14 @@ describe("picking", () => {
       {
         id: "fk:fact:client_id",
         from: "client_id",
-        to: "dim.dim_id",
+        to: "dim",
         cardinality: "N:1",
         incoming: false,
       },
       {
         id: "fk:fact:product_id",
         from: "product_id",
-        to: "product.product_pk",
+        to: "product",
         cardinality: "N:1",
         incoming: false,
       },
@@ -652,5 +655,36 @@ describe("limits", () => {
       "Взяты первые 100 таблиц из 105, в 2 таблицах — первые 200 колонок.",
     );
     expect(erTruncation({ tables: [], relations: [] })).toBeNull();
+  });
+});
+
+describe("the fields' lists", () => {
+  it("offers the model's types, most used first, then the usual ones", () => {
+    const types = erTypeOptions(shop());
+    expect(types.slice(0, 3)).toEqual(["bigint", "text", "numeric(14,2)"]);
+    expect(types).toContain("uuid");
+    expect(new Set(types).size).toBe(types.length);
+  });
+
+  it("offers the model's schemas, then public", () => {
+    const model = parseEr({
+      tables: [
+        table("a", 0, 0, [], { schema: "dm" }),
+        table("b", 0, 0, [], { schema: "core" }),
+        table("c", 0, 0, []),
+      ],
+    });
+    expect(erSchemaOptions(model)).toEqual(["core", "dm", "public"]);
+    expect(
+      erSchemaOptions(parseEr({ tables: [table("a", 0, 0, [], { schema: "public" })] })),
+    ).toEqual(["public"]);
+  });
+
+  it("shows the whole list for an item or nothing, else what holds the words", () => {
+    const items = ["bigint", "integer", "numeric(14,2)"];
+    expect(matchingOptions(items, "")).toEqual(items);
+    expect(matchingOptions(items, "BIGINT")).toEqual(items);
+    expect(matchingOptions(items, "int")).toEqual(["bigint", "integer"]);
+    expect(matchingOptions(items, "uuid")).toEqual([]);
   });
 });

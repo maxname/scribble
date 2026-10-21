@@ -44,3 +44,9 @@ export const IconParagraphSpacing = createReactComponent(
     ["path", { d: "M12 10.5v3", key: "c" }],
   ],
 );
+
+// A block with a port on its side.
+export const IconBlockPort = createReactComponent("outline", "block-port", "BlockPort", [
+  ["rect", { x: "4", y: "5", width: "10", height: "14", rx: "2", key: "a" }],
+  ["circle", { cx: "17.5", cy: "12", r: "2.5", key: "b" }],
+]);

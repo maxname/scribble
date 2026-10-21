@@ -1,7 +1,8 @@
-// The properties panel: number fields commit a typed 0 (audit C6), the
-// frame section's switch rows with hints stay apart (D2), the panel rules
-// (segments of three or more under their label, no grey paragraphs) and the
-// selection chip «Тип · W × H».
+// The properties panel: the design's grid (3.1: «Порядок» in the label
+// column, paired fields, no grey paragraphs), several blocks (1.6: «Смешано»,
+// «По ширине» / «По высоте»), a picked port (5.5), number fields commit a
+// typed 0 (audit C6), the frame section's switch rows with hints stay apart
+// (D2) and the selection chip «Тип · W × H».
 
 import type { Locator } from "@playwright/test";
 import { openPage } from "./support/canvas.ts";
@@ -24,42 +25,77 @@ test("the chip under a drawn rectangle names it: «Прямоугольник ·
   await expect(canvas.host).not.toHaveAttribute("aria-description", /×/);
 });
 
-test("the block panel: «Порядок» under its label across the panel, no grey paragraphs", {
+test("the block panel follows the design's grid: «Порядок» in the label column, paired fields", {
   tag: "@layout",
 }, async ({ page, createProject }) => {
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.drawRect();
 
-  const label = canvas.panel.getByText("Порядок", { exact: true });
+  const box = async (locator: Locator) => {
+    const found = await locator.boundingBox();
+    if (!found) throw new Error("Not on screen");
+    return found;
+  };
+  const panelBox = await box(canvas.panel);
+  const label = await box(canvas.panel.getByText("Порядок", { exact: true }));
   const order = canvas.panel.getByRole("group", { name: "Порядок" });
-  await expect(order).toBeVisible();
-  const [labelBox, orderBox, panelBox] = [
-    await label.boundingBox(),
-    await order.boundingBox(),
-    await canvas.panel.boundingBox(),
-  ];
-  if (!labelBox || !orderBox || !panelBox) throw new Error("The panel is not on screen");
-  // Under its label, not beside it, and across the panel (12px in on each side).
-  expect(orderBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height - 0.5);
-  expect(orderBox.x).toBeLessThanOrEqual(labelBox.x + 0.5);
-  expect(orderBox.width).toBeGreaterThan(panelBox.width - 2 * 12 - 4);
-  // Its four buttons share it equally.
+  const orderBox = await box(order);
+  // Beside its label, after the 72px label column, to the panel's edge.
+  expect(Math.abs(orderBox.y + orderBox.height / 2 - (label.y + label.height / 2))).toBeLessThan(2);
+  expect(orderBox.x).toBeGreaterThanOrEqual(label.x + 72);
+  expect(orderBox.x + orderBox.width).toBeGreaterThan(panelBox.x + panelBox.width - 12 - 2);
+  // Its four buttons (to the front, forward, backward, to the back) share it.
   const widths = await order
     .getByRole("button")
     .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().width));
   expect(widths).toHaveLength(4);
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(1);
 
-  // Every segmented control with three options or more sits under its label
-  // at the panel's width: «Шрифт», «Начертание», «Тип границы».
-  for (const name of ["Шрифт", "Начертание", "Тип границы"]) {
-    const group = canvas.panel.getByRole("group", { name, exact: true });
-    await expect(group, `«${name}»`).toBeVisible();
-    expect((await group.boundingBox())?.width ?? 0, `«${name}» across the panel`).toBeGreaterThan(
-      panelBox.width - 2 * 12 - 4,
-    );
-  }
+  // Pairs on one line: fill colour | fill type, border colour | border,
+  // font | size, emphasis | text colour, line height | paragraph spacing.
+  const sameRow = async (a: Locator, b: Locator) => {
+    const [first, second] = [await box(a), await box(b)];
+    expect(Math.abs(first.y - second.y), "on one line").toBeLessThan(2);
+    expect(first.x + first.width).toBeLessThanOrEqual(second.x + 0.5);
+  };
+  await sameRow(
+    canvas.panel.getByRole("button", { name: /^Цвет заливки:/ }),
+    canvas.panel.getByRole("combobox", { name: "Тип заливки" }),
+  );
+  await sameRow(
+    canvas.panel.getByRole("button", { name: /^Цвет границы:/ }),
+    canvas.panel.getByRole("button", { name: /^Граница:/ }),
+  );
+  await sameRow(
+    canvas.panel.getByRole("group", { name: "Шрифт", exact: true }),
+    canvas.panel.getByRole("textbox", { name: "Размер шрифта" }),
+  );
+  await sameRow(
+    canvas.panel.getByRole("group", { name: "Начертание", exact: true }),
+    canvas.panel.getByRole("button", { name: /^Цвет текста:/ }),
+  );
+  await sameRow(
+    canvas.panel.getByRole("textbox", { name: "Высота строки" }),
+    canvas.panel.getByRole("textbox", { name: "Отступ между абзацами" }),
+  );
+  // The text colour is written as HEX; the position is named beside the grid.
+  await expect(
+    canvas.panel.getByRole("button", { name: /^Цвет текста: #[0-9A-F]{6}$/ }),
+  ).toBeVisible();
+  await expect(canvas.panel.getByText("По центру", { exact: true })).toBeVisible();
+  await canvas.panel.getByRole("button", { name: "Сверху слева" }).first().click();
+  await expect(canvas.panel.getByText("Слева, сверху", { exact: true })).toBeVisible();
+
+  // The border field opens its width and dash: «Тип границы» under its label.
+  await canvas.panel.getByRole("button", { name: /^Граница:/ }).click();
+  const dashes = page.getByRole("group", { name: "Тип границы", exact: true });
+  await expect(dashes).toBeVisible();
+  await dashes.getByRole("button", { name: "Пунктир", exact: true }).click();
+  await page.getByRole("textbox", { name: "Толщина границы" }).fill("3");
+  await page.getByRole("textbox", { name: "Толщина границы" }).press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(canvas.panel.getByRole("button", { name: "Граница: 3 px" })).toBeVisible();
 
   // Grey text is labels, values and one-line hints — no paragraphs.
   await expect(canvas.panel.locator("p")).toHaveCount(0);
@@ -71,6 +107,101 @@ test("the block panel: «Порядок» under its label across the panel, no g
         .filter((text) => text.length > 40),
     );
   expect(grey, "grey text longer than a hint").toEqual([]);
+});
+
+test("several blocks: «Смешано» where they differ, «По ширине» / «По высоте»", async ({
+  page,
+  createProject,
+}) => {
+  const block = { type: "rect" as const, width: 160, height: 64, text: "" };
+  const project = await createProject({
+    pages: [
+      {
+        name: "Схема",
+        nodes: [
+          { id: "a", ...block, x: 0, y: 0, fillColor: "#fefae8", fillStyle: "solid" },
+          { id: "b", ...block, x: 256, y: 0, fillColor: "#eaf2fd", fillStyle: "solid" },
+          { id: "c", ...block, x: 512, y: 0, fillColor: "#eaf2fd", fillStyle: "solid" },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(canvas.panel.getByRole("heading", { name: "Выбрано: 3", level: 2 })).toBeVisible();
+  // Different fills: «Смешано»; the same border: its name.
+  await expect(canvas.panel.getByRole("button", { name: "Цвет заливки: Смешано" })).toBeVisible();
+  await expect(
+    canvas.panel.getByRole("button", { name: /^Цвет границы: (?!Смешано)/ }),
+  ).toBeVisible();
+  // Two distribute buttons named apart.
+  await expect(canvas.panel.getByRole("button", { name: "По ширине" })).toBeEnabled();
+  await expect(canvas.panel.getByRole("button", { name: "По высоте" })).toBeEnabled();
+  await expect(canvas.panel.getByText("Распределить")).toHaveCount(0);
+
+  // A colour picked for all of them: no longer mixed.
+  await canvas.panel.getByRole("button", { name: "Цвет заливки: Смешано" }).click();
+  await page.getByRole("button", { name: "Белый", exact: true }).first().click();
+  await page.keyboard.press("Escape");
+  await expect(canvas.panel.getByRole("button", { name: "Цвет заливки: Белый" })).toBeVisible();
+});
+
+test("a picked port: «Порт · Block · :5432», the protocol from a list, its lines", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [
+      {
+        name: "Схема",
+        nodes: [
+          { id: "a", type: "rect", x: 0, y: 0, width: 160, height: 96, text: "A" },
+          {
+            id: "b",
+            type: "rect",
+            x: 320,
+            y: 0,
+            width: 160,
+            height: 96,
+            text: "Postgres",
+            ports: [{ id: "p", side: "left", t: 0.5, number: "5432", protocol: "postgresql" }],
+          },
+          {
+            id: "link",
+            type: "line",
+            x1: 160,
+            y1: 48,
+            x2: 320,
+            y2: 48,
+            startBinding: { nodeId: "a", side: "right" },
+            endBinding: { nodeId: "b", side: "left", port: "p" },
+            routing: "straight",
+            text: "SQL",
+          },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  const block = await canvas.world({ x: 400, y: 24 });
+  await page.mouse.click(block.x, block.y);
+  const port = await canvas.world({ x: 320, y: 48 });
+  await page.mouse.click(port.x, port.y);
+
+  await expect(canvas.panel.getByRole("heading", { name: "Порт", level: 2 })).toBeVisible();
+  await expect(canvas.panel.getByText("Postgres · :5432", { exact: true })).toBeVisible();
+  // The protocol as the list spells it, chosen from the list.
+  const protocol = canvas.panel.getByRole("combobox", { name: "Протокол" });
+  await expect(protocol).toHaveText(/PostgreSQL/);
+  await protocol.click();
+  await page.getByRole("option", { name: "gRPC", exact: true }).click();
+  await expect(protocol).toHaveText(/gRPC/);
+  // «Связи» with its count and the line.
+  await expect(canvas.panel.getByRole("button", { name: "Связи", exact: true })).toBeVisible();
+  await expect(canvas.panel.getByText(/A → Postgres/)).toBeVisible();
+  // No delete button: Delete removes a picked port on the canvas.
+  await expect(canvas.panel.getByRole("button", { name: "Удалить порт" })).toHaveCount(0);
 });
 
 test("a typed 0 in «Между абзацами» is kept", async ({ page, createProject }) => {

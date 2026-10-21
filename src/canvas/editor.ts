@@ -319,9 +319,11 @@ import {
   type MindmapLayout,
   type MindmapSettings,
   type MindNode,
+  type MindPlus,
   mindColors,
   mindHit,
   mindNeighbour,
+  mindPlusAt,
   moveNode,
   outdent,
   parseMindmap,
@@ -339,6 +341,7 @@ import {
   roundedPolyline,
 } from "./outline";
 import type { PaletteTab } from "./palette";
+import { mixedStyleKeys } from "./panel-values";
 import {
   type BlockIndex,
   blockIndex,
@@ -489,6 +492,7 @@ import {
 } from "./style";
 import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
+import type { TemplateCopy } from "./templates";
 import {
   blockOrigin,
   ellipsize,
@@ -522,6 +526,8 @@ export interface Selection {
   shapes: number;
   // The panel shows (and edits from) the topmost selected node's style.
   style: NodeStyle;
+  // The style fields the selected nodes differ on (the panel's «Смешано»).
+  mixed: (keyof NodeStyle)[];
   // The topmost selected shape's icons (asset ids); empty for lines.
   icons: string[];
   // How they look (by asset id; plain ones absent).
@@ -3922,6 +3928,14 @@ export class CanvasEditor {
     return mindHit(this.mindLayout(node), this.diagramLocal(node, world));
   }
 
+  // The «+» of the picked node of the map being edited a press at `world`
+  // is on (mindmap.ts `mindPlusAt`).
+  private mindPlusAt(world: Point, node: StyledNode & ShapeNode): MindPlus | null {
+    const picked = this.pickedMind();
+    if (picked?.node.id !== node.id || this.agentLocked(node.id)) return null;
+    return mindPlusAt(this.mindLayout(node), picked.item, this.diagramLocal(node, world));
+  }
+
   // Keys for the picked node: true when handled.
   private mindKey(event: KeyboardEvent): boolean {
     const picked = this.pickedMind();
@@ -5745,6 +5759,30 @@ export class CanvasEditor {
     this.enterDiagram(id);
   }
 
+  // «Шаблоны проекта»: a copy of one of the project's diagrams (templates.ts
+  // `templateCopy`) where `placeNew` finds room (or where it was dropped),
+  // one undo step, selected and brought into view — not opened. Its id, or
+  // null when the page takes no edits.
+  insertTemplate(copy: TemplateCopy, drop?: Point): string | null {
+    if (!this.ready || this.locked) return null;
+    const size = { width: copy.width, height: copy.height };
+    const { at, frame } = this.placeNew(size, drop);
+    this.history?.step();
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      addNode(this.doc, { ...copy, ...at, ...(frame && { parent: frame.id }) } as NewNode, id);
+      if (frame) this.growFrame({ ...frame, id, x: at.x, y: at.y, parent: frame.id }, size);
+    });
+    if (this.diagramEditing) this.exitDiagram();
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [id];
+    this.reveal([id]);
+    this.render();
+    this.emit();
+    return id;
+  }
+
   // «Превратить» (convert.ts): the selected blocks as a sequence diagram or a
   // mind map, on the frame holding them right of (else below) them; the
   // blocks stay. The diagram is selected, not opened; one undo step. (A data
@@ -7404,6 +7442,7 @@ export class CanvasEditor {
             kinds: nodes.map((node) => node.type),
             shapes: this.layoutUnits().length,
             style: top.style,
+            mixed: mixedStyleKeys(nodes.map((node) => node.style)),
             icons: top.type === "line" ? [] : (top.icons ?? []),
             iconLooks: top.type === "line" ? {} : (top.iconLooks ?? {}),
             iconUses: top.type === "line" ? {} : this.iconUses(top.icons ?? []),
@@ -7698,6 +7737,8 @@ export class CanvasEditor {
                 : null,
             editing: this.mindEditing?.nodeId === node.id ? this.mindEditing.item : null,
             links: this.mindLinks(node),
+            // The picked node's «+» (child, sibling) where it can be edited.
+            plus: !this.locked && !this.agentLocked(node.id),
           },
         }),
         ...(node.type === "sequence" && {
@@ -10191,6 +10232,8 @@ export class CanvasEditor {
     const mind = edited ? this.mindAt(world, edited) : null;
     if (this.mindEditing) this.finishMindEdit(this.mindEditing.text);
     if (this.seqLabel) this.finishSeqLabel(this.seqLabel.text);
+    // The picked map node's «+» (they may lie past the edit frame).
+    const plus = edited && event.button === 0 ? this.mindPlusAt(world, edited) : null;
 
     const wantsPan = event.button === 1 || this.spaceDown;
     if (wantsPan) {
@@ -10200,6 +10243,13 @@ export class CanvasEditor {
         start: screen,
         camera: this.camera,
       };
+    } else if (plus) {
+      // No mousedown after it: its focus change would end the new node's
+      // field (and drop the empty node) as soon as it opens.
+      event.preventDefault();
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      if (plus === "child") this.addMindChild();
+      else this.addMindSibling();
     } else if (edited) {
       const inside = inEditFrame(this.screenBox(nodeBounds(edited)), screen);
       const action = pressAction(inside, seq !== null || mind !== null);
