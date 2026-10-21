@@ -117,6 +117,7 @@ export function patchContainer(
 export const zoneName = (settings: ContainerSettings): string | null =>
   settings.zone === "none" ? null : ZONE_NAMES[settings.zone];
 
+// Geometry of boxes: a point in one, its centre, one wholly in another.
 export const boxContains = (box: Box, point: Point): boolean =>
   point.x >= box.x &&
   point.x <= box.x + box.width &&
@@ -130,6 +131,7 @@ export const whollyInside = (outer: Box, inner: Box): boolean =>
   boxContains(outer, inner) &&
   boxContains(outer, { x: inner.x + inner.width, y: inner.y + inner.height });
 
+// The nodes by id, made once for a pass over them (not a find per node).
 type Lookup = ReadonlyMap<string, StyledNode>;
 export const nodeLookup = (nodes: readonly StyledNode[]): Lookup =>
   new Map(nodes.map((node) => [node.id, node]));
