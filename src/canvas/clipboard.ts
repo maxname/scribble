@@ -231,6 +231,9 @@ export function assignCopyIds(
                   sequence: {
                     ...node.sequence,
                     participants: node.sequence.participants.map(({ ref, ...participant }) => {
+                      // Another page's block (participant-links.ts): the link
+                      // names its page, so it holds wherever the copy goes.
+                      if (ref && participant.refPage) return { ...participant, ref };
                       const to = target(ref);
                       return to ? { ...participant, ref: to } : participant;
                     }),

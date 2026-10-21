@@ -38,6 +38,7 @@ import {
 // eval-free versions.
 import "pixi.js/unsafe-eval";
 import { CONTAINER_GAP, CONTAINER_HEADER, CONTAINER_PADDING, ZONE_NAMES } from "@shared/containers";
+import type { ProjectPageBlocks } from "@shared/page-blocks";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { AgentMarks } from "@/agent/agent-marks";
@@ -328,6 +329,17 @@ import {
   roundedPolyline,
 } from "./outline";
 import type { PaletteTab } from "./palette";
+import {
+  type BlockIndex,
+  blockIndex,
+  crossLink,
+  crossPage,
+  type ElsewherePage,
+  linkElsewhere,
+  NO_INDEX,
+  participantsFor,
+  shownParticipant,
+} from "./participant-links";
 import { plusHintAt } from "./plus-hint";
 import {
   controlPath,
@@ -558,6 +570,10 @@ export interface Selection {
       form: string;
       frame: string | null;
     }[];
+    // The project's other pages and their blocks a participant may stand
+    // for (the block index, participant-links.ts), and this page's id.
+    elsewhere: readonly ElsewherePage[];
+    pageId: string | null;
     // Each participant with the block it stands for (null: its own): the
     // block's name and form, the sheet it is on (null: the page) and whether
     // that is the diagram's sheet.
@@ -573,9 +589,12 @@ export interface Selection {
         // Its words are formatted: the participant's name is not changed
         // from the diagram.
         formatted: boolean;
+        // Another page's block (its name comes from the block index).
+        page?: { id: string; name: string };
       } | null;
       // It stands for a block no longer on the page (deleted without
-      // asking): it shows the name and icon it keeps, the link stays.
+      // asking), or one the index of another page no longer lists: it shows
+      // the name and icon it keeps, the link stays.
       lost: boolean;
     }[];
     text: string;
@@ -3884,7 +3903,8 @@ export class CanvasEditor {
     if (node.type !== "sequence") return linked;
     const wanted = new Map<string, string[]>();
     for (const participant of node.sequence?.participants ?? []) {
-      if (participant.ref) {
+      // Another page's block is the block index's (`namedSequence`).
+      if (participant.ref && !crossPage(participant, this.here)) {
         wanted.set(participant.ref, [...(wanted.get(participant.ref) ?? []), participant.id]);
       }
     }
@@ -3898,17 +3918,23 @@ export class CanvasEditor {
     return linked;
   }
 
-  // Participants standing for blocks take the blocks' names.
+  // Participants standing for blocks take the blocks' names (another page's
+  // from the block index).
   private seqNames(node: StyledNode): Record<string, string> {
     const names: Record<string, string> = {};
     for (const [participant, block] of this.seqLinked(node)) {
       names[participant] = layerName(block);
     }
+    for (const participant of node.type === "sequence" ? (node.sequence?.participants ?? []) : []) {
+      const block = crossLink(participant, this.elsewhere, this.here)?.block;
+      if (block) names[participant.id] = block.name;
+    }
     return names;
   }
 
   // The diagram's scenario as shown: linked participants with their blocks'
-  // names and icons (read live, never written back).
+  // names and icons (read live — another page's from the block index —,
+  // never written back).
   private namedSequence(node: StyledNode & ShapeNode): SequenceSettings {
     const settings = node.sequence ?? parseSequence(null);
     const linked = this.seqLinked(node);
@@ -3916,7 +3942,9 @@ export class CanvasEditor {
       ...settings,
       participants: settings.participants.map((p) => {
         const block = linked.get(p.id);
-        return block ? { ...p, name: layerName(block), icons: block.icons ?? [] } : p;
+        return block
+          ? { ...p, name: layerName(block), icons: block.icons ?? [] }
+          : shownParticipant(p, crossLink(p, this.elsewhere, this.here));
       }),
     };
   }
@@ -3956,7 +3984,27 @@ export class CanvasEditor {
             ]
           : [];
       }),
+      elsewhere: this.elsewhere.pages,
+      pageId: this.here,
       links: settings.participants.map((participant) => {
+        const cross = crossLink(participant, this.elsewhere, this.here);
+        if (cross) {
+          const found = cross.block;
+          return {
+            participant: participant.id,
+            name: participant.name,
+            block: found && {
+              id: found.id,
+              name: found.name,
+              form: found.form,
+              sheet: found.frame,
+              here: false,
+              formatted: false,
+              page: { id: found.page, name: found.pageName },
+            },
+            lost: cross.lost,
+          };
+        }
         const block = linked.get(participant.id) ?? null;
         const referred = block?.ref ? byId.get(block.ref) : undefined;
         const source = (referred && this.asBlock(referred)) || block;
@@ -4191,6 +4239,8 @@ export class CanvasEditor {
       kind?: ParticipantKind;
       tone?: SeqTone;
       ref?: string | null;
+      // With `ref`: the page of that block when it is another page's.
+      refPage?: string;
     },
   ): void {
     const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
@@ -4224,18 +4274,31 @@ export class CanvasEditor {
       }
       if (patch.kind) next.kind = patch.kind;
       if (patch.tone) next.tone = patch.tone;
+      const elsewhere = (page: string | undefined, ref: string | undefined) =>
+        page && ref && page !== this.here ? this.elsewhere.get(page, ref) : null;
       if (patch.ref === null) {
-        // Unlinked: the block's name and icon stay as its own.
-        const block = p.ref ? this.plusBlock(p.ref) : null;
-        if (block) {
-          next.name = layerName(block);
-          if (block.icons?.length) next.icons = block.icons;
+        // Unlinked: the block's name and icon stay as its own (another
+        // page's as the block index shows them).
+        const block = p.ref && !crossPage(p, this.here) ? this.plusBlock(p.ref) : null;
+        const other = elsewhere(p.refPage, p.ref);
+        const shown = block
+          ? { name: layerName(block), icons: block.icons ?? [] }
+          : other && { name: other.name, icons: other.icons };
+        if (shown) {
+          next.name = shown.name;
+          if (shown.icons.length) next.icons = [...shown.icons];
           else delete next.icons;
         }
         delete next.ref;
+        delete next.refPage;
+      } else if (patch.ref && patch.refPage && patch.refPage !== this.here) {
+        // Another page's block: its name, kind and icon kept as its own.
+        const other = elsewhere(patch.refPage, patch.ref);
+        if (other) return linkElsewhere(next, other);
       } else if (patch.ref) {
         const block = this.plusBlock(patch.ref);
         next.ref = patch.ref;
+        delete next.refPage;
         if (block) {
           next.name = layerName(block);
           next.kind = participantKindOf(block);
@@ -4826,7 +4889,10 @@ export class CanvasEditor {
 
   // The «+» popover's choice: a participant standing for a block, or a new
   // one of a kind, put in its gap (those right of it shift) and picked.
-  insertSeqParticipant(choice: { block: string } | { name: string; kind: ParticipantKind }): void {
+  // `page`: the block is another page's (from the block index).
+  insertSeqParticipant(
+    choice: { block: string; page?: string } | { name: string; kind: ParticipantKind },
+  ): void {
     const open = this.seqInsert;
     this.seqInsert = null;
     const node = open ? this.nodes.find((other) => other.id === open.nodeId) : undefined;
@@ -4839,6 +4905,11 @@ export class CanvasEditor {
     let participant: Participant | undefined;
     if (settings.participants.length >= MAX_PARTICIPANTS) {
       participant = undefined;
+    } else if ("block" in choice && choice.page) {
+      const other = this.elsewhere.get(choice.page, choice.block);
+      participant = other
+        ? participantsFor([other], settings.participants, this.here)[0]
+        : undefined;
     } else if ("block" in choice) {
       const block = this.plusBlock(choice.block);
       participant = block
@@ -4884,7 +4955,12 @@ export class CanvasEditor {
 
   // «Взять блоки со схемы»: participants standing for these blocks, left to
   // right, after the others.
-  addSeqBlocks(ids: readonly string[]): void {
+  // `elsewhere`: blocks of other pages (from the block index), after this
+  // page's, in the order picked.
+  addSeqBlocks(
+    ids: readonly string[],
+    elsewhere: readonly { page: string; id: string }[] = [],
+  ): void {
     const node = this.ensureSequence();
     if (!node) return;
     const settings = node.sequence ?? parseSequence(null);
@@ -4892,7 +4968,12 @@ export class CanvasEditor {
       const block = this.plusBlock(id);
       return block ? [this.seqBlock(block)] : [];
     });
-    const made = participantsFromBlocks(blocks, settings.participants);
+    const local = participantsFromBlocks(blocks, settings.participants);
+    const others = elsewhere.flatMap(({ page, id }) => this.elsewhere.get(page, id) ?? []);
+    const made = [
+      ...local,
+      ...participantsFor(others, [...settings.participants, ...local], this.here),
+    ];
     if (made.length === 0) return;
     this.writeSequence(node, { ...settings, participants: [...settings.participants, ...made] });
     this.tool = "select";
@@ -4908,7 +4989,14 @@ export class CanvasEditor {
     // As stored (it stands for no block here, so it shows its own name).
     const settings = node.sequence ?? parseSequence(null);
     const participant = settings.participants.find((item) => item.id === participantId);
-    if (!participant || (participant.ref && this.plusBlock(participant.ref))) return;
+    // Not one standing for a block here or on another page (a lost link may
+    // get a block of its own).
+    const elsewhere = participant && crossLink(participant, this.elsewhere, this.here);
+    if (!participant || (participant.ref && this.plusBlock(participant.ref)) || elsewhere?.block) {
+      return;
+    }
+    // Its block is this page's now.
+    const { refPage: _page, ...localPart } = participant;
     const kind = PARTICIPANT_INFO[participant.kind].shape;
     const [width, height] = shapeInfo(kind).size;
     const parent =
@@ -4944,7 +5032,7 @@ export class CanvasEditor {
         sequence: {
           ...settings,
           participants: settings.participants.map((item) =>
-            item.id === participantId ? { ...participant, ref: id } : item,
+            item.id === participantId ? { ...localPart, ref: id } : item,
           ),
         },
       });
@@ -4991,6 +5079,14 @@ export class CanvasEditor {
     } else {
       const participant = named.participants.find((p) => p.id === id);
       if (!participant) return;
+      // Another page's block is renamed there (its document is not open).
+      const other = crossLink(participant, this.elsewhere, this.here)?.block;
+      if (other) {
+        this.options.onNotice?.(
+          `Имя «${participant.name}» берётся из блока на странице «${other.pageName}» — измените его там`,
+        );
+        return;
+      }
       const block = participant.ref ? this.plusBlock(participant.ref) : null;
       if (block && !this.seqNameBlock(block)) {
         this.options.onNotice?.(
@@ -6056,8 +6152,32 @@ export class CanvasEditor {
     pages: { id: string; frames: { id: string; name: string }[] }[];
   }): void {
     this.projectName = info.name;
-    this.pageId = info.pageId;
+    if (info.pageId !== this.pageId) {
+      this.pageId = info.pageId;
+      this.elsewhere = blockIndex(this.elsewhereData, this.here);
+    }
     this.projectPages = info.pages;
+    this.render();
+    this.emit();
+  }
+
+  // This page's id (null until the project's info came).
+  private get here(): string | null {
+    return this.pageId || null;
+  }
+
+  // The project's block index (shared/page-blocks.ts, `useProjectBlocks`)
+  // and the other pages' blocks in it (participant-links.ts): what
+  // participants standing for blocks of other pages show. Read only — no
+  // other page's document is opened and nothing is written back.
+  private elsewhereData: readonly ProjectPageBlocks[] | undefined;
+  private elsewhere: BlockIndex = NO_INDEX;
+
+  // The block index came or changed (refetched on focus and every 30 s).
+  setProjectBlocks(pages: readonly ProjectPageBlocks[] | undefined): void {
+    if (pages === this.elsewhereData) return;
+    this.elsewhereData = pages;
+    this.elsewhere = blockIndex(pages, this.here);
     this.render();
     this.emit();
   }

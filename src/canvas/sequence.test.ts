@@ -44,6 +44,22 @@ const settings = parseSequence({
 });
 
 describe("parseSequence", () => {
+  it("keeps a participant's page only with its block", () => {
+    const { participants } = parseSequence({
+      participants: [
+        { id: "a", name: "A", ref: "b1", refPage: "page-2" },
+        { id: "b", name: "B", refPage: "page-2" },
+        { id: "c", name: "C", ref: "b3", refPage: 7 },
+      ],
+      items: [],
+    });
+    expect(participants.map((p) => [p.ref, p.refPage])).toEqual([
+      ["b1", "page-2"],
+      [undefined, undefined],
+      ["b3", undefined],
+    ]);
+  });
+
   it("drops messages to unknown participants and closes open fragments", () => {
     const parsed = parseSequence({
       participants: [{ id: "a", name: "A" }],

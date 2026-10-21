@@ -248,4 +248,24 @@ describe("references in copies", () => {
       { id: "p2", name: "Elsewhere", kind: "service", tone: "blue" },
     ]);
   });
+
+  it("keeps a participant's link to another page's block wherever it is pasted", () => {
+    const cross: StyledNode = {
+      ...sequence,
+      sequence: {
+        participants: [
+          { id: "p", name: "DB", kind: "database", tone: "green", ref: "db", refPage: "p2" },
+        ],
+        items: [],
+      },
+    };
+    const [copy] = assignCopyIds(
+      placeCopies([cross], viewport, 1),
+      () => "copy",
+      () => false,
+    );
+    expect(copy?.node.type === "sequence" && copy.node.sequence?.participants).toEqual([
+      { id: "p", name: "DB", kind: "database", tone: "green", ref: "db", refPage: "p2" },
+    ]);
+  });
 });

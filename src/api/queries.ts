@@ -1,4 +1,5 @@
 import { decodeProblem } from "@shared/image-size";
+import type { ProjectPageBlocks } from "@shared/page-blocks";
 import type { CreatePreset } from "@shared/schemas";
 import { type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -22,6 +23,7 @@ export const keys = {
   page: (projectId: string, pageId: string) => ["projects", projectId, "pages", pageId] as const,
   members: (projectId: string) => ["projects", projectId, "members"] as const,
   components: (projectId: string) => ["projects", projectId, "components"] as const,
+  blocks: (projectId: string) => ["projects", projectId, "blocks"] as const,
   presets: (projectId: string) => ["projects", projectId, "presets"] as const,
   colors: (projectId: string) => ["projects", projectId, "colors"] as const,
   assets: (projectId: string) => ["projects", projectId, "assets"] as const,
@@ -239,6 +241,23 @@ export function useComponents(projectId: string) {
   return useQuery({
     queryKey: keys.components(projectId),
     queryFn: () => api.get<Component[]>(`/projects/${projectId}/components`),
+  });
+}
+
+// --- the project's block index ---
+
+// Every page's referable blocks (shared/page-blocks.ts), stored by the server
+// with each page: what participants on other pages stand for. Fresh enough by
+// refetching — on focus and every 30 s while a page is open (`live`).
+export function useProjectBlocks(projectId: string, live = true) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.blocks(projectId),
+    queryFn: () =>
+      api.get<{ pages: ProjectPageBlocks[] }>(`/projects/${projectId}/blocks`).then((r) => r.pages),
+    refetchOnWindowFocus: true,
+    refetchInterval: live ? 30_000 : false,
+    staleTime: 5_000,
   });
 }
 
