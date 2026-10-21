@@ -5,8 +5,10 @@ import {
   IconListTree,
   IconTrash,
 } from "@tabler/icons-react";
+import { useId } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
 import { plural } from "@/lib/plural";
 import { DiagramEditAction } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
@@ -139,44 +141,8 @@ export function MindmapSections({
         </Section>
       )}
 
-      {node && picked && (
-        <Section
-          title={isRoot ? "Центр" : "Узел"}
-          aside={isRoot ? undefined : `уровень ${picked.depth}`}
-        >
-          <TextField
-            key={`${node.id}-text`}
-            label="Текст"
-            value={node.text}
-            disabled={disabled}
-            onCommit={(text) => panel.onNode(node.id, { text })}
-          />
-        </Section>
-      )}
-
       {node && picked && !isRoot && (
         <Section title="Ветка" aside={colorName(picked.color)}>
-          <FieldRow label="Цвет">
-            <div className="flex flex-1 flex-wrap gap-1">
-              {MIND_COLORS.map((color) => (
-                <button
-                  key={color}
-                  type="button"
-                  aria-label={MIND_COLOR_INFO[color].name}
-                  aria-pressed={node.color === color}
-                  disabled={disabled}
-                  onClick={() =>
-                    panel.onNode(node.id, { color: node.color === color ? null : color })
-                  }
-                  className="size-6 rounded-full border-2 outline-none aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
-                  style={{
-                    background: MIND_COLOR_INFO[color].fill,
-                    borderColor: MIND_COLOR_INFO[color].line,
-                  }}
-                />
-              ))}
-            </div>
-          </FieldRow>
           <ChoiceSelect
             label="Структура"
             showLabel
@@ -198,41 +164,55 @@ export function MindmapSections({
               })
             }
           />
+          <BranchColors
+            worn={picked.color}
+            own={node.color ?? null}
+            disabled={disabled}
+            onPick={(color) => panel.onNode(node.id, { color })}
+          />
         </Section>
       )}
 
       {node && picked && (
         <Section title="Метки">
-          <Segmented
-            label="Прогресс"
-            showLabel
-            value={[node.progress === undefined ? "none" : String(node.progress)]}
+          <ProgressRow
+            key={`${node.id}-progress`}
+            value={node.progress ?? 0}
             disabled={disabled}
-            onChange={([value]) =>
-              value && panel.onNode(node.id, { progress: value === "none" ? null : Number(value) })
-            }
-            items={["none", "25", "50", "75", "100"].map((value) => ({
-              value,
-              label: value === "none" ? "Без прогресса" : `${value}%`,
-              content: <span className="text-[11px]">{value === "none" ? "—" : value}</span>,
-            }))}
+            onChange={(value) => panel.onNode(node.id, { progress: value > 0 ? value : null })}
           />
-          <Segmented
-            label="Приоритет"
-            showLabel
-            value={[node.priority ? String(node.priority) : "none"]}
+          <FieldRow label="Приоритет">
+            <Segmented
+              label="Приоритет"
+              value={[node.priority ? String(node.priority) : "none"]}
+              disabled={disabled}
+              onChange={([value]) =>
+                value &&
+                panel.onNode(node.id, {
+                  priority: value === "none" ? null : (Number(value) as 1 | 2 | 3),
+                })
+              }
+              items={["none", "1", "2", "3"].map((value) => ({
+                value,
+                label: value === "none" ? "Без приоритета" : `Приоритет ${value}`,
+                content: <span className="text-[12.5px]">{value === "none" ? "—" : value}</span>,
+              }))}
+            />
+          </FieldRow>
+        </Section>
+      )}
+
+      {node && picked && (
+        // What the design's 2.7 leaves out but the map keeps: the words (typed
+        // on the canvas too), done, a note (the centre's is its second line),
+        // a link to a sheet, folding, and the node's place.
+        <Section title="Ещё" defaultOpen={false}>
+          <TextField
+            key={`${node.id}-text`}
+            label="Текст"
+            value={node.text}
             disabled={disabled}
-            onChange={([value]) =>
-              value &&
-              panel.onNode(node.id, {
-                priority: value === "none" ? null : (Number(value) as 1 | 2 | 3),
-              })
-            }
-            items={["none", "1", "2", "3"].map((value) => ({
-              value,
-              label: value === "none" ? "Без приоритета" : `Приоритет ${value}`,
-              content: <span className="text-xs">{value === "none" ? "—" : value}</span>,
-            }))}
+            onCommit={(text) => panel.onNode(node.id, { text })}
           />
           <SwitchRow
             label="Готово"
@@ -242,14 +222,14 @@ export function MindmapSections({
           />
           <TextField
             key={`${node.id}-note`}
-            label="Заметка"
+            label={isRoot ? "Подпись" : "Заметка"}
             value={node.note ?? ""}
             placeholder="Необязательно"
             disabled={disabled}
             onCommit={(note) => panel.onNode(node.id, { note })}
           />
           <ChoiceSelect
-            label="Ссылка на лист"
+            label="Лист"
             showLabel
             items={[
               { value: "none", label: "Нет" },
@@ -268,20 +248,6 @@ export function MindmapSections({
               onChange={(collapsed) => panel.onNode(node.id, { collapsed })}
             />
           )}
-        </Section>
-      )}
-
-      {node && picked && (
-        <Section title="Место">
-          <Button
-            variant="outline"
-            className="w-full"
-            disabled={disabled}
-            onClick={panel.onAddChild}
-          >
-            Дочерний узел{" "}
-            <span className="ml-auto font-mono text-muted-foreground text-xs">Tab</span>
-          </Button>
           {!isRoot && (
             <div className="flex gap-1">
               <Button
@@ -337,10 +303,85 @@ export function MindmapSections({
   );
 }
 
-// «Синяя» (the section «Ветка»'s aside).
+// «Зелёный» (the section «Ветка»'s aside).
 function colorName(color: MindColor): string {
   const name = MIND_COLOR_INFO[color].name;
   return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+// «Цвет ветки — все потомки»: eight light swatches in a row, the colour the
+// branch wears ringed. A pick sets the branch's own colour; picking its own
+// again drops it (the branch then wears its parent's or its place's).
+function BranchColors({
+  worn,
+  own,
+  disabled,
+  onPick,
+}: {
+  worn: MindColor;
+  own: MindColor | null;
+  disabled: boolean;
+  onPick(color: MindColor | null): void;
+}) {
+  const id = useId();
+  return (
+    <>
+      <span id={id} className="text-[11px] text-muted-foreground">
+        Цвет ветки — все потомки
+      </span>
+      <fieldset aria-labelledby={id} className="flex justify-between">
+        {MIND_COLORS.map((color) => (
+          <button
+            key={color}
+            type="button"
+            aria-label={colorName(color)}
+            aria-pressed={worn === color}
+            disabled={disabled}
+            onClick={() => onPick(own === color ? null : color)}
+            className="size-6 rounded-md border outline-none ring-offset-2 ring-offset-sidebar focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:ring-[1.5px] aria-pressed:ring-ring"
+            // The branch's print colours (as drawn on the canvas).
+            style={{
+              background: MIND_COLOR_INFO[color].fill,
+              borderColor: MIND_COLOR_INFO[color].line,
+            }}
+          />
+        ))}
+      </fieldset>
+    </>
+  );
+}
+
+// «Прогресс»: any whole percent on a slider (0: no mark), the value beside it.
+function ProgressRow({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: number;
+  disabled: boolean;
+  onChange(value: number): void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex min-h-8 items-center gap-2">
+      <span id={id} className="w-18 flex-none text-muted-foreground text-xs">
+        Прогресс
+      </span>
+      <Slider
+        aria-labelledby={id}
+        className="flex-1"
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        disabled={disabled}
+        onValueChange={(next) => onChange(Array.isArray(next) ? (next[0] ?? 0) : (next as number))}
+      />
+      <span className="w-8 flex-none text-right font-medium font-mono text-xs tabular-nums">
+        {value > 0 ? `${value}%` : "—"}
+      </span>
+    </div>
+  );
 }
 
 // «Ветку → блоки на схеме», and on the line under it why it is off.

@@ -6,9 +6,10 @@ import {
   useState,
 } from "react";
 import { plural } from "@/lib/plural";
+import { ComboField } from "./ComboField";
 import type { CanvasEditor, Selection } from "./editor";
 import { TABLE_HEADER, TABLE_ROW, type TableColumn } from "./er";
-import { erDrawnColumn, layoutEr } from "./er-diagram";
+import { erDrawnColumn, erTypeOptions, layoutEr } from "./er-diagram";
 import type { Point } from "./geometry";
 
 type ErState = NonNullable<Selection["er"]>;
@@ -30,6 +31,7 @@ const DRAG_SLOP = 3;
 export function ErOverlay({ editor, er }: { editor: CanvasEditor; er: ErState }) {
   const { settings, picked, edit } = er;
   const laid = layoutEr(settings, undefined, erDrawnColumn(picked));
+  const types = erTypeOptions(settings);
   const root = useRef<HTMLElement>(null);
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const link = useRef<SVGPathElement>(null);
@@ -154,6 +156,8 @@ export function ErOverlay({ editor, er }: { editor: CanvasEditor; er: ErState })
                 column={column}
                 index={index}
                 editing={edit?.table === table.id && edit.column === column.id}
+                types={types}
+                typeWidth={table.types}
                 onConnect={(from) => {
                   linkFrom.current = from;
                   link.current?.setAttribute("d", "");
@@ -186,13 +190,13 @@ export function ErOverlay({ editor, er }: { editor: CanvasEditor; er: ErState })
             {chosen && (
               <button
                 type="button"
-                className="pointer-events-auto absolute left-0 flex h-6 min-w-30 items-center justify-center gap-1.5 rounded-md border border-ring/60 border-dashed bg-card/95 px-2 text-[11px] text-muted-foreground shadow-control hover:text-foreground"
+                className="pointer-events-auto absolute left-0 flex h-6 min-w-30 items-center justify-between gap-1.5 rounded-md border border-ring/60 border-dashed bg-card/95 px-3 font-medium text-[12px] text-primary shadow-control hover:bg-primary-soft"
                 style={{ top: "calc(100% + 6px)", width: "100%" }}
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => editor.addErColumn(table.id)}
               >
                 + Колонка
-                <span className="font-mono text-[10.5px] opacity-75">Enter</span>
+                <span className="font-mono font-normal text-[10.5px] opacity-75">Enter</span>
               </button>
             )}
           </div>
@@ -304,6 +308,8 @@ function ColumnRow({
   column,
   index,
   editing,
+  types,
+  typeWidth,
   onConnect,
 }: {
   editor: CanvasEditor;
@@ -312,6 +318,8 @@ function ColumnRow({
   column: TableColumn;
   index: number;
   editing: boolean;
+  types: readonly string[];
+  typeWidth: number;
   onConnect(from: Point): void;
 }) {
   return (
@@ -325,7 +333,13 @@ function ColumnRow({
       }}
     >
       {editing ? (
-        <ColumnFields editor={editor} table={table} column={column} />
+        <ColumnFields
+          editor={editor}
+          table={table}
+          column={column}
+          types={types}
+          typeWidth={typeWidth}
+        />
       ) : (
         <button
           type="button"
@@ -366,20 +380,31 @@ function ColumnRow({
   );
 }
 
-// The picked column's name and type, typed over its row. Enter keeps them
-// and adds the next column (renamed in place: typing goes on), Esc drops
-// them, leaving the fields keeps them.
+// The picked column's name and type, typed over its row (the design's 2.9):
+// two white fields on the row — the name ringed, the type with its list of
+// the model's and the usual types (⇕, ↑↓). Enter keeps them and adds the
+// next column (renamed in place: typing goes on), Esc drops them, leaving
+// the fields keeps them; a type picked from the list is kept at once.
 function ColumnFields({
   editor,
   table,
   column,
+  types,
+  typeWidth,
 }: {
   editor: CanvasEditor;
   table: string;
   column: TableColumn;
+  // What the type's list offers (er-diagram.ts `erTypeOptions`).
+  types: readonly string[];
+  // The table's type column (its own units; 0: types hidden).
+  typeWidth: number;
 }) {
   const [name, setName] = useState(column.name);
   const [type, setType] = useState(column.type);
+  // The latest words, for leaving (a pick from the list writes at once).
+  const latest = useRef({ name, type });
+  latest.current = { name, type };
   const done = useRef(false);
   const first = useRef<HTMLInputElement>(null);
   // Its name selected to be typed over, once.
@@ -390,8 +415,9 @@ function ColumnFields({
   const keep = () => {
     if (done.current) return;
     done.current = true;
-    if (name !== column.name || type !== column.type) {
-      editor.setErColumn(table, column.id, { name, type });
+    const words = latest.current;
+    if (words.name !== column.name || words.type !== column.type) {
+      editor.setErColumn(table, column.id, words);
     }
   };
   const key = (event: KeyPress<HTMLInputElement>) => {
@@ -406,11 +432,20 @@ function ColumnFields({
       editor.finishErEdit(column.id);
     }
   };
+  // Print paper and ink: the fields lie on the table in both themes.
+  const field = "h-full rounded-[4px] border bg-white text-[#28211d] font-mono font-medium";
+  const font = { fontSize: "calc(var(--z) * 11px)" };
   return (
     <fieldset
-      className="absolute inset-0 flex bg-card ring-2 ring-ring"
+      className="absolute inset-0 flex min-w-0 items-stretch bg-white"
+      style={{
+        gap: "calc(var(--z) * 6px)",
+        padding:
+          "calc(var(--z) * 2px) calc(var(--z) * 4px) calc(var(--z) * 2px) calc(var(--z) * 2px)",
+      }}
       onBlur={(event) => {
-        if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+        const next = event.relatedTarget as Element | null;
+        if (event.currentTarget.contains(next) || next?.closest("[data-combo-popup]")) return;
         keep();
         editor.finishErEdit(column.id);
       }}
@@ -418,19 +453,28 @@ function ColumnFields({
       <input
         aria-label="Имя колонки на схеме"
         ref={first}
-        className="min-w-0 flex-1 bg-transparent px-2 font-mono outline-none"
-        style={{ fontSize: "calc(var(--z) * 11.5px)" }}
+        className={`${field} min-w-0 flex-1 border-(--document-ring) px-1.5 outline-none ring-3 ring-(--document-ring)/18`}
+        style={font}
         value={name}
         onChange={(event) => setName(event.target.value)}
         onKeyDown={key}
       />
-      <input
-        aria-label="Тип колонки на схеме"
-        className="w-1/3 min-w-0 bg-transparent px-1 font-mono text-muted-foreground outline-none"
-        style={{ fontSize: "calc(var(--z) * 11.5px)" }}
+      <ComboField
+        label="Тип колонки на схеме"
         value={type}
-        onChange={(event) => setType(event.target.value)}
+        items={types}
+        className={`${field} flex-none border-[#ddd8d5] pl-1.5`}
+        inputClassName="h-full bg-transparent"
+        inputStyle={font}
         onKeyDown={key}
+        onValueChange={(next, picked) => {
+          setType(next);
+          if (picked && next !== column.type) {
+            latest.current = { name: latest.current.name, type: next };
+            editor.setErColumn(table, column.id, latest.current);
+          }
+        }}
+        style={{ width: `calc(var(--z) * ${Math.max(96, typeWidth + 30)}px)` }}
       />
     </fieldset>
   );

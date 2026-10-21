@@ -719,7 +719,8 @@ export function erTabPick(settings: ErSettings, pick: ErPick | null, back: boole
 }
 
 // A relation as words: «client_id → dim_client» from its table, «fact_sales.
-// client_id ←» into it (a table's own end without a column: its name).
+// client_id ←» into it (a table's own end without a column, and the other
+// table's end at its primary key: the table's name).
 export interface ErRelationRow {
   id: string;
   from: string;
@@ -739,7 +740,7 @@ export function erTableRelations(settings: ErSettings, table: string): ErRelatio
     const t = byId.get(end.table);
     const column = t?.table.columns.find((c) => c.id === end.column);
     if (own) return column?.name ?? t?.table.name ?? "";
-    return t ? (column ? `${t.table.name}.${column.name}` : t.table.name) : "";
+    return t ? (column && !column.pk ? `${t.table.name}.${column.name}` : t.table.name) : "";
   };
   const rows = (incoming: boolean) =>
     settings.relations
@@ -763,6 +764,55 @@ export function erRelationName(settings: ErSettings, relation: ErRelation): stri
   const to = settings.tables.find((t) => t.id === relation.to.table);
   const column = from?.table.columns.find((c) => c.id === relation.from.column);
   return `${column?.name ?? from?.table.name ?? ""} → ${to?.table.name ?? ""}`;
+}
+
+// --- the fields' lists ---
+
+// The column types the in-place type field offers (the design's 2.9
+// «numeric(14,2) ⌄»): the model's own, most used first, then the usual
+// PostgreSQL ones it does not use yet.
+export const ER_COMMON_TYPES = [
+  "bigint",
+  "integer",
+  "text",
+  "varchar(255)",
+  "numeric(14,2)",
+  "boolean",
+  "date",
+  "timestamp",
+  "timestamptz",
+  "uuid",
+  "jsonb",
+] as const;
+
+export function erTypeOptions(settings: ErSettings): string[] {
+  const used = new Map<string, number>();
+  for (const t of settings.tables) {
+    for (const c of t.table.columns) {
+      const type = c.type.trim();
+      if (type) used.set(type, (used.get(type) ?? 0) + 1);
+    }
+  }
+  const own = [...used].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([t]) => t);
+  return [...own, ...ER_COMMON_TYPES.filter((type) => !used.has(type))];
+}
+
+// The schemas the panel's «Схема» offers: the model's, then «public».
+export function erSchemaOptions(settings: ErSettings): string[] {
+  const schemas = new Set<string>();
+  for (const t of settings.tables) if (t.table.schema?.trim()) schemas.add(t.table.schema.trim());
+  return [
+    ...[...schemas].sort((a, b) => a.localeCompare(b)),
+    ...(schemas.has("public") ? [] : ["public"]),
+  ];
+}
+
+// What such a list shows for the words in its field: all of it while they
+// are empty or one of its items, else the items holding them (any case).
+export function matchingOptions(items: readonly string[], value: string): string[] {
+  const query = value.trim().toLowerCase();
+  if (!query || items.some((item) => item.toLowerCase() === query)) return [...items];
+  return items.filter((item) => item.toLowerCase().includes(query));
 }
 
 // --- making one ---
