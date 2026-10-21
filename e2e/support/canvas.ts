@@ -274,6 +274,15 @@ export class CanvasPage {
       .click();
   }
 
+  // Unfolds every folder of lines shown in «Структура страницы» (each
+  // level's lines are listed in one, folded at first).
+  async unfoldLines(): Promise<void> {
+    const folded = this.layers
+      .locator('li[data-kind="lines"]')
+      .getByRole("button", { name: "Развернуть" });
+    while ((await folded.count()) > 0) await folded.first().click();
+  }
+
   // The canvas' status pill by its words («Нет связи · правки не сохранены»).
   status(label: string): Locator {
     return this.page.getByText(label, { exact: true });

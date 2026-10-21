@@ -378,7 +378,7 @@ export function IconLibrarySection({
           onClick={picker.open}
           className="mx-1 mt-2 flex h-8 w-[calc(100%-0.5rem)] items-center justify-center gap-1.5 rounded-lg border border-input border-dashed text-[13px] text-muted-foreground outline-none transition-colors hover:border-ring/60 hover:bg-card hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
         >
-          <Icon icon={IconPhotoPlus} className="size-4" />
+          <Icon icon={IconUpload} className="size-3.5" />
           Загрузить
         </button>
       )}
