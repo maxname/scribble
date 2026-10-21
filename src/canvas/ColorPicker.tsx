@@ -141,23 +141,34 @@ function Sample({ value, className }: { value: string; className?: string }) {
 // recent colours, the project's colours and a custom colour (area, hue,
 // transparency, eyedropper, HEX). Values are print colours ("ink", "paper",
 // #rrggbb or #rrggbbaa). With `autoCss`, an «Авто» choice (value "auto") is
-// offered, previewed as `autoCss`.
+// offered, previewed as `autoCss`. `mixed`: the selection has several
+// colours (the field reads «Смешано» until one is picked); `hex`: the field
+// writes the colour as HEX (the text colour, as in the design).
 export function ColorPicker({
   label,
   value,
   autoCss,
+  mixed = false,
+  hex = false,
   disabled,
   onChange,
 }: {
   label: string;
   value: string;
   autoCss?: string;
+  mixed?: boolean;
+  hex?: boolean;
   disabled?: boolean;
   onChange(value: string): void;
 }) {
   const [open, setOpen] = useState(false);
   const addRecent = useRecentColors((state) => state.add);
   const atOpen = useRef(value);
+  const shown = mixed
+    ? "Смешано"
+    : hex && value !== "auto"
+      ? colorToCss(value, false).toUpperCase()
+      : colorName(value);
 
   // Closing after a change remembers the colour among the recent ones.
   const onOpenChange = (next: boolean) => {
@@ -175,12 +186,12 @@ export function ColorPicker({
       addRecent(next);
       atOpen.current = next;
     }
-    if (next !== value) {
+    if (next !== value || mixed) {
       onChange(next);
     }
   };
   const pickCustom = (next: string) => {
-    if (next !== value) {
+    if (next !== value || mixed) {
       onChange(next);
     }
   };
@@ -192,13 +203,15 @@ export function ColorPicker({
           <Button
             variant="outline"
             className="w-full justify-start gap-1.75 border-input bg-background px-2 font-normal text-[13px] inset-shadow-field hover:bg-background aria-expanded:border-ring aria-expanded:bg-background dark:border-input dark:bg-background dark:hover:bg-background"
-            aria-label={`${label}: ${colorName(value)}`}
-            title={colorName(value)}
+            aria-label={`${label}: ${shown}`}
+            title={shown}
             disabled={disabled}
           />
         }
       >
-        {value === "auto" && autoCss ? (
+        {mixed ? (
+          <span className="size-4 shrink-0 rounded-[4px] border border-foreground/25 border-dashed" />
+        ) : value === "auto" && autoCss ? (
           <span
             className="size-4 shrink-0 rounded-[4px] border border-foreground/15"
             style={{ background: autoCss }}
@@ -206,8 +219,15 @@ export function ColorPicker({
         ) : (
           <Sample value={value} className="size-4 rounded-[4px]" />
         )}
-        <span className={cn("truncate", isCustom(value) && "font-mono text-xs")}>
-          {colorName(value)}
+        <span
+          className={cn(
+            "truncate",
+            mixed
+              ? "text-muted-foreground"
+              : (hex || isCustom(value)) && value !== "auto" && "font-mono text-xs",
+          )}
+        >
+          {shown}
         </span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-63 gap-3 p-3">
