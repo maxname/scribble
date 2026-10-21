@@ -1,4 +1,5 @@
 import { boundaryPoint, type StyledShape } from "@/canvas/connectors";
+import { parseContainer } from "@/canvas/container";
 import type { NewNode } from "@/canvas/doc";
 import type { Point } from "@/canvas/geometry";
 import { ShapeMarks } from "@/canvas/ShapeGlyph";
@@ -30,7 +31,15 @@ function outline(node: Exclude<NewNode, { type: "line" | "shape" }>): Subpath[] 
     case "triangle":
       return parsePath(`M${x + w / 2} ${y}L${x + w} ${y + h}H${x}Z`);
     default:
-      return parsePath(rectPath(x, y, w, h, node.type === "frame" ? 4 : (node.style?.radius ?? 0)));
+      return parsePath(
+        rectPath(
+          x,
+          y,
+          w,
+          h,
+          node.type === "frame" ? 4 : node.type === "container" ? 8 : (node.style?.radius ?? 0),
+        ),
+      );
   }
 }
 
@@ -84,24 +93,33 @@ export function DiagramPreview({ items }: { items: readonly Item[] }) {
       </defs>
       {blocks.map((b) => {
         const style = { ...DEFAULT_STYLE, ...b.node.style } as NodeStyle;
-        const fill =
-          b.node.type === "frame"
+        // A container (a subgraph, a package): its colour, a faint tint inside.
+        const container = b.node.type === "container" ? parseContainer(b.node.container) : null;
+        const fill = container
+          ? container.color
+          : b.node.type === "frame"
             ? toCss(resolveColor(style.fillColor, false))
             : style.fillStyle === "none"
               ? "none"
               : toCss(resolveColor(style.fillColor, false));
-        const stroke =
-          style.strokeStyle === "none" ? "none" : toCss(resolveColor(style.strokeColor, false));
+        const stroke = container
+          ? container.color
+          : style.strokeStyle === "none"
+            ? "none"
+            : toCss(resolveColor(style.strokeColor, false));
         const textColor = toCss(resolveTextColor(style, false));
         const lines = (b.node.text ?? "").split("\n").slice(0, 3);
         const below = b.node.type === "shape" && b.node.kind && labelBelow(b.node.kind);
         const isFrame = b.node.type === "frame";
         const cx = b.node.x + b.node.width / 2;
-        const cy = isFrame
-          ? b.node.y - 6
-          : below
-            ? b.node.y + b.node.height + 16
-            : b.node.y + b.node.height / 2;
+        const cy = container
+          ? b.node.y + 18
+          : isFrame
+            ? b.node.y - 6
+            : below
+              ? b.node.y + b.node.height + 16
+              : b.node.y + b.node.height / 2;
+        const corner = isFrame || container;
         return (
           <g key={b.id}>
             {b.node.type === "shape" ? (
@@ -115,6 +133,7 @@ export function DiagramPreview({ items }: { items: readonly Item[] }) {
               <path
                 d={d(outline(b.node))}
                 fill={fill}
+                fillOpacity={container ? (container.fill ? 0.07 : 0) : undefined}
                 stroke={stroke}
                 strokeWidth={1.5}
                 strokeLinejoin="round"
@@ -124,13 +143,13 @@ export function DiagramPreview({ items }: { items: readonly Item[] }) {
               <text
                 // biome-ignore lint/suspicious/noArrayIndexKey: lines of a label
                 key={i}
-                x={isFrame ? b.node.x : cx}
+                x={container ? b.node.x + 16 : isFrame ? b.node.x : cx}
                 y={cy + (i - (lines.length - 1) / 2) * 15}
-                textAnchor={isFrame ? "start" : "middle"}
+                textAnchor={corner ? "start" : "middle"}
                 dominantBaseline="middle"
-                fontSize={isFrame ? 12 : 12.5}
+                fontSize={corner ? 12 : 12.5}
                 fontWeight={isFrame ? 500 : 600}
-                fill={isFrame ? "#706762" : textColor}
+                fill={container ? "#3b3430" : isFrame ? "#706762" : textColor}
                 fontFamily="IBM Plex Sans Variable, sans-serif"
               >
                 {line.length > 26 ? `${line.slice(0, 25)}…` : line}

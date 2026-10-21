@@ -1,9 +1,12 @@
 // A diagram to canvas nodes (pure): laid out when the source has no
 // positions (dagre, layered, in the chosen direction), sized to fit labels,
 // on the 16px grid, coloured from the source or from the schemes' palette,
-// lines attached to their blocks, subgraphs/packages as frames, draw.io
-// containers as groups, all inside one new frame when asked.
+// lines attached to their blocks, subgraphs/packages as containers (four
+// levels deep at most: deeper ones stand in the fourth level's container),
+// draw.io containers as groups, all inside one new frame when asked.
 import dagre from "@dagrejs/dagre";
+import { MAX_CONTAINER_DEPTH } from "@shared/containers";
+import { parseContainer } from "../canvas/container";
 import type { NewNode } from "../canvas/doc";
 import type { GroupRef } from "../canvas/geometry";
 import { GRID } from "../canvas/geometry";
@@ -208,10 +211,21 @@ export function diagramToNodes(source: Diagram, options: ConvertOptions): Conver
     bottom = Math.max(bottom, y + h);
   };
 
-  // Frames first (behind their content), outer ones before inner ones.
+  // Containers first (behind their content), outer ones before inner ones.
   const depth = (id: string | undefined): number => {
     const box = diagram.boxes.find((b) => b.id === id);
     return box?.parent ? 1 + depth(box.parent) : 0;
+  };
+  // A subgraph's containers from the outermost to itself.
+  const containerChain = (box: (typeof diagram.boxes)[number]): string[] => {
+    const chain: string[] = [];
+    for (let id: string | undefined = box.id; id; ) {
+      const at = diagram.boxes.find((b) => b.id === id);
+      if (!at) break;
+      if (at.frame) chain.unshift(boxIds.get(at.id) as string);
+      id = at.parent;
+    }
+    return chain;
   };
   for (const box of [...diagram.boxes]
     .filter((b) => b.frame)
@@ -221,25 +235,34 @@ export function diagramToNodes(source: Diagram, options: ConvertOptions): Conver
     const width = ceil(box.width ?? 160);
     const height = ceil(box.height ?? 120);
     grow(x, y, width, height);
-    const parent = frameOf(box.parent);
+    // Deeper than four levels: in the fourth level's parent, beside the rest.
+    const chain = containerChain(box);
+    const parent =
+      chain.length > MAX_CONTAINER_DEPTH
+        ? (chain[MAX_CONTAINER_DEPTH - 2] as string)
+        : frameOf(box.parent);
+    // The source's colour (its border, else its fill) when it is kept.
+    const source = [box.stroke, box.fill].find(
+      (value) => value !== undefined && /^#[\da-f]{6}$/i.test(value),
+    );
+    const own = options.colors === "source" && source !== undefined;
     out.push({
       id: boxIds.get(box.id) as string,
       node: {
-        type: "frame",
+        type: "container",
         x,
         y,
         width,
         height,
         ...(parent && { parent }),
         text: box.label,
-        style: {
-          ...base,
-          fillStyle: "solid",
-          fillColor: box.fill ?? "#f7f5f4",
-          strokeStyle: box.stroke ? "solid" : "none",
-          ...(box.stroke && { strokeColor: box.stroke }),
-          shadow: false,
-        },
+        container: parseContainer({
+          layout: "free",
+          border: "solid",
+          cornerLabel: true,
+          fill: true,
+          ...(own ? { color: source, ownColor: true } : { ownColor: false }),
+        }),
       },
     });
   }
