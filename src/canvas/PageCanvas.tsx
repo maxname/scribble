@@ -798,6 +798,7 @@ export function PageCanvas({
             editor={editorRef.current}
             edit={state.seqEdit}
             sequence={state.selection?.sequence ?? null}
+            projectId={projectId}
             textOpen={sequenceText}
             onOpenText={() => setSequenceText(true)}
           />

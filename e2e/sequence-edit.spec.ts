@@ -5,10 +5,14 @@
 // lifeline to another asks for its words and type (Enter writes it, Esc
 // drops it); words change in place by a double-click; a picked message's
 // ⋮⋮ grip moves it; «Шаг» spaces the diagram out; Mermaid pasted inside
-// replaces the scenario.
+// replaces the scenario. The panel as the design's 1.7 and 2.1–2.6: «Добавить»
+// as a column and «Текст», a message's own «Номер шага» and «В фрагмент alt /
+// loop», a linked participant without «Имя»; the words typed in place lie on
+// the sheet's white paper in the dark theme too (5.10).
 
 import type { Page } from "@playwright/test";
 import { layoutSequence, parseSequence } from "../src/canvas/sequence.ts";
+import { HEAD_NAME, messageLabelAnchor } from "../src/canvas/sequence-edit.ts";
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
 import { expect, type ProjectOptions, type TestProject, test } from "./support/fixtures.ts";
@@ -59,7 +63,7 @@ const NODES: StoredNode[] = [
 // each lifeline, the rows of the two messages.
 const [CLIENT, API] = laid.participants.map((head) => head.x) as [number, number];
 const HEAD_Y = AT.y + 48;
-const NAME_Y = AT.y + 59 + 8;
+const NAME_Y = AT.y + HEAD_NAME.top + HEAD_NAME.size * 0.6;
 const [PAY, OK] = laid.messages as [(typeof laid.messages)[0], (typeof laid.messages)[0]];
 // Below the last row, still on the lifelines.
 const PULL_Y = laid.lifelineBottom - 6;
@@ -276,7 +280,7 @@ test("a double-click changes a message's words and a participant's name in place
   createProject,
 }) => {
   const { project, canvas } = await openDiagram(page, createProject);
-  const label = await canvas.world({ x: (PAY.x1 + PAY.x2) / 2, y: PAY.y - 13 });
+  const label = await canvas.world(messageLabelAnchor(PAY));
   await page.mouse.dblclick(label.x, label.y);
   const field = page.getByRole("textbox", { name: "Подпись сообщения" });
   await expect(field).toBeFocused();
@@ -328,9 +332,11 @@ test("«Шаг» spaces the diagram out and changes its stored size", async ({
   const { project, canvas } = await openDiagram(page, createProject);
   await page.keyboard.press("Escape");
   await expect(canvas.crumbs).toHaveCount(0);
-  // The same settings outside: the full section title, the counts under it.
-  await expect(canvas.panel.getByText("2 участника · 2 сообщения")).toBeVisible();
+  // The same settings outside, with «Открыть как Mermaid» and a secondary
+  // «Редактировать · Enter» in the section (the design's 1.7).
   await expect(canvas.panel.getByText("Активации", { exact: true })).toBeVisible();
+  await expect(canvas.panel.getByRole("button", { name: "Открыть как Mermaid" })).toBeVisible();
+  await expect(canvas.panel.getByRole("button", { name: "Редактировать Enter" })).toBeVisible();
   await canvas.panel.getByRole("button", { name: "Шире", exact: true }).click();
   await expect
     .poll(async () => (await storedDiagram(api, project))?.sequence?.density, STORED)
@@ -367,4 +373,93 @@ test("Mermaid pasted inside replaces the scenario; text that does not read says 
 
   await paste("sequenceDiagram\n  Shop->>Bank: ok\n  что-то не то");
   await expect(page.getByText("Не удалось разобрать, строка 3")).toBeVisible();
+});
+
+test("the panel inside: «Добавить» as a column and «Текст»; a message's own step number and its fragment", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const { project, canvas } = await openDiagram(page, createProject);
+  const adds = ["Участник", "Сообщение", "Фрагмент alt / loop"].map((name) =>
+    canvas.panel.getByRole("button", { name, exact: true }),
+  );
+  const boxes = await Promise.all(adds.map((button) => button.boundingBox()));
+  expect(new Set(boxes.map((box) => box?.x)).size).toBe(1);
+  expect(boxes.map((box) => box?.y)).toEqual(
+    [...boxes.map((box) => box?.y)].sort((a, b) => (a ?? 0) - (b ?? 0)),
+  );
+  await expect(canvas.panel.getByText("Текст", { exact: true })).toBeVisible();
+  await expect(canvas.panel.getByRole("button", { name: "Открыть как Mermaid" })).toBeVisible();
+
+  // The call picked: its number, then left out of the numbers.
+  await press(canvas, { x: (PAY.x1 + PAY.x2) / 2, y: PAY.y - 4 });
+  await expect(heading(canvas, "Сообщение")).toBeVisible();
+  await expect(canvas.panel.getByText("1 · сквозная нумерация фрейма")).toBeVisible();
+  await canvas.panel.getByRole("switch", { name: /^Номер шага/ }).click();
+  await expect(canvas.panel.getByText("без номера")).toBeVisible();
+  await expect
+    .poll(async () => {
+      const items = (await storedDiagram(api, project))?.sequence?.items ?? [];
+      return (items[0] as { numbered?: boolean } | undefined)?.numbered;
+    }, STORED)
+    .toBe(false);
+
+  // «В фрагмент alt / loop»: a menu of the four.
+  await canvas.panel.getByRole("button", { name: "В фрагмент alt / loop" }).click();
+  await page.getByRole("menuitem", { name: /^Повтор/ }).click();
+  await expect
+    .poll(async () => {
+      const items = (await storedDiagram(api, project))?.sequence?.items ?? [];
+      return items.map((item) =>
+        item.type === "start" ? `start:${(item as { op?: string }).op}` : item.type,
+      );
+    }, STORED)
+    .toEqual(["start:loop", "message", "end", "message"]);
+});
+
+test("the «+» offers four kinds as tiles; a participant standing for a block has no «Имя»", async ({
+  page,
+  createProject,
+}) => {
+  const { canvas } = await openDiagram(page, createProject);
+  await press(canvas, { x: BETWEEN, y: HEAD_Y });
+  const picker = page.getByRole("dialog", { name: "Новый участник" });
+  await expect(picker).toBeVisible();
+  const tiles = await Promise.all(
+    ["Актор", "Сервис", "База", "Очередь"].map((name) =>
+      picker.getByRole("button", { name, exact: true }).boundingBox(),
+    ),
+  );
+  expect(new Set(tiles.map((box) => Math.round(box?.y ?? 0))).size).toBe(1);
+  await picker.getByRole("textbox", { name: "Найти блок или назвать участника" }).fill("Led");
+  await page.keyboard.press("Enter");
+  await expect(picker).toBeHidden();
+
+  // The new participant stands for «Ledger»: its kind, caption and colour;
+  // the block's card with the sheets showing it.
+  await expect(heading(canvas, "Участник")).toBeVisible();
+  await expect(canvas.panel.getByRole("textbox", { name: "Имя", exact: true })).toHaveCount(0);
+  await expect(canvas.panel.getByRole("button", { name: "Блок «Ledger»" })).toBeVisible();
+  await expect(canvas.panel.getByText("1 фрейм", { exact: true })).toBeVisible();
+  const colours = await Promise.all(
+    ["Оранжевый", "Синий", "Фиолетовый", "Зелёный", "Жёлтый", "Серый"].map((name) =>
+      canvas.panel.getByRole("button", { name, exact: true }).boundingBox(),
+    ),
+  );
+  expect(new Set(colours.map((box) => Math.round(box?.y ?? 0))).size).toBe(1);
+});
+
+test.describe("in the dark theme", () => {
+  test.use({ colorScheme: "dark" });
+
+  test("words typed in place lie on the sheet's white paper", async ({ page, createProject }) => {
+    const { canvas } = await openDiagram(page, createProject);
+    const label = await canvas.world(messageLabelAnchor(PAY));
+    await page.mouse.dblclick(label.x, label.y);
+    const field = page.getByRole("textbox", { name: "Подпись сообщения" });
+    await expect(field).toBeFocused();
+    await expect(field).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(field).toHaveCSS("color", "rgb(40, 33, 29)");
+  });
 });
