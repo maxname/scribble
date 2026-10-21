@@ -226,6 +226,24 @@ export function reparent(root: MindNode, id: string, target: string): MindNode {
   return addChild(removeNode(root, id), target, found.node);
 }
 
+// The colour each node wears, as the map draws it (folded parts too): its
+// own, else its branch's — the centre's children get theirs round the
+// circle —; the centre grey, and every node grey with «Цвет по веткам» off.
+export function mindColors(settings: MindmapSettings): Map<string, MindColor> {
+  const colors = new Map<string, MindColor>();
+  const neutral = settings.colorByBranch === false;
+  const go = (node: MindNode, color: MindColor, depth: number) => {
+    colors.set(node.id, neutral ? "grey" : color);
+    node.children.forEach((child, i) => {
+      const own =
+        child.color ?? (depth === 0 ? (MIND_COLORS[i % MIND_COLORS.length] as MindColor) : color);
+      go(child, own, depth + 1);
+    });
+  };
+  go(settings.root, "grey", 0);
+  return colors;
+}
+
 // --- layout ---
 
 export type MindLevel = "center" | "pill" | "line" | "small";
