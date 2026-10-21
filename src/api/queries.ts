@@ -1,9 +1,12 @@
 import { decodeProblem } from "@shared/image-size";
 import type { ProjectPageBlocks } from "@shared/page-blocks";
+import type { ProjectTemplate } from "@shared/page-diagrams";
+import type { RawNode } from "@shared/preview";
 import type { CreatePreset } from "@shared/schemas";
 import { type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useApi } from "./ApiProvider";
+import type { ApiClient } from "./client";
 import type {
   AssetRecord,
   Component,
@@ -24,6 +27,7 @@ export const keys = {
   members: (projectId: string) => ["projects", projectId, "members"] as const,
   components: (projectId: string) => ["projects", projectId, "components"] as const,
   blocks: (projectId: string) => ["projects", projectId, "blocks"] as const,
+  templates: (projectId: string) => ["projects", projectId, "templates"] as const,
   presets: (projectId: string) => ["projects", projectId, "presets"] as const,
   colors: (projectId: string) => ["projects", projectId, "colors"] as const,
   assets: (projectId: string) => ["projects", projectId, "assets"] as const,
@@ -116,6 +120,9 @@ export interface ExportSummary {
     frames?: {
       id: string;
       name: string;
+      // Its place (thumbnails stored before they had one: none).
+      x?: number;
+      y?: number;
       width?: number;
       height?: number;
       format?: string;
@@ -264,6 +271,34 @@ export function useProjectBlocks(projectId: string, live = true) {
     refetchInterval: live ? 30_000 : false,
     staleTime: 5_000,
   });
+}
+
+// Every page's diagrams as templates (shared/page-diagrams.ts), stored by
+// the server with each page: what «+ Вставить» offers as copies. The open
+// page's own come from its live document instead.
+export function useProjectTemplates(projectId: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.templates(projectId),
+    queryFn: () =>
+      api
+        .get<{ templates: ProjectTemplate[] }>(`/projects/${projectId}/templates`)
+        .then((r) => r.templates),
+    refetchOnWindowFocus: true,
+    staleTime: 10_000,
+  });
+}
+
+// One template's node as the server stored it (to be copied onto a page).
+export function fetchTemplateNode(
+  api: ApiClient,
+  projectId: string,
+  pageId: string,
+  id: string,
+): Promise<RawNode> {
+  return api
+    .get<{ node: RawNode }>(`/projects/${projectId}/templates/${pageId}/${encodeURIComponent(id)}`)
+    .then((r) => r.node);
 }
 
 export function useRenameComponent(projectId: string) {
