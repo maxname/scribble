@@ -46,7 +46,7 @@ test("a drawn container takes whole blocks; dissolving and undo keep their data"
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
   await palette.getByRole("textbox", { name: "Что вставить" }).fill("Контейнер");
-  await palette.getByRole("button", { name: /^Контейнер нарисуйте рамку/ }).click();
+  await palette.getByRole("button", { name: /^Контейнер для блоков/ }).click();
   await expect(palette).toBeHidden();
   // The panel's «Новый контейнер»: capture is a switch there, on by default.
   const capture = canvas.panel.getByRole("switch", { name: /^Захватить блоки/ });
@@ -118,7 +118,7 @@ test("capture can be switched off; «В контейнер» wraps the selection
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
   await palette.getByRole("textbox", { name: "Что вставить" }).fill("Контейнер");
-  await palette.getByRole("button", { name: /^Контейнер нарисуйте рамку/ }).click();
+  await palette.getByRole("button", { name: /^Контейнер для блоков/ }).click();
   const capture = canvas.panel.getByRole("switch", { name: /^Захватить блоки/ });
   await capture.click();
   await expect(capture).not.toBeChecked();

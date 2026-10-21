@@ -311,10 +311,16 @@ test.describe("screens", () => {
   test("1.9 export by frames", async ({ page, createProject, api }) => {
     const m = await openMockup(page, createProject, api, { camera: OVERVIEW, open: OVERVIEW_OPEN });
     await m.canvas.toolbar.getByRole("button", { name: "Экспорт", exact: true }).click();
-    await page.getByRole("menuitem", { name: /Проект целиком/ }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByText("Изображения PNG", { exact: true }).click();
     await shoot(page, "1.9");
+  });
+
+  test("pop-export the toolbar's export", async ({ page, createProject, api }) => {
+    const m = await openMockup(page, createProject, api, { camera: OVERVIEW, open: OVERVIEW_OPEN });
+    await m.canvas.toolbar.getByRole("button", { name: "Экспорт", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await shoot(page, "pop-export");
   });
 
   test("2.1 empty sequence", async ({ page, createProject, api }) => {
