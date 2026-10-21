@@ -556,6 +556,29 @@ describe("project import", () => {
     expect((await listColors(pool, result.projectId)).map((c) => c.color)).toEqual(["#e6eefb"]);
   });
 
+  it("keeps the file's order of icons in the library", async () => {
+    const owner = await newUser();
+    const names = Array.from({ length: 12 }, (_, i) => `icon-${String(i).padStart(2, "0")}.svg`);
+    const many = readProjectFile(
+      buildProjectFile({
+        name: "Icons",
+        pages: [{ name: "Схема", nodes: [] }],
+        assets: names.map((name, i) => ({ id: `i${i}`, name, mime: "image/svg+xml", data: svg })),
+        presets: [],
+        colors: [],
+      }),
+    );
+    const result = await importProject(
+      pool,
+      owner.id,
+      many,
+      "Icons",
+      () => {},
+      () => false,
+    );
+    expect((await listAssets(pool, result.projectId)).map((asset) => asset.name)).toEqual(names);
+  });
+
   // A version 1 file (before page schemas): its pages are schema 0, stored
   // converted, with their thumbnails at the current version.
   it("converts the pages of a version 1 file", async () => {

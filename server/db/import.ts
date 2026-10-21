@@ -94,8 +94,10 @@ export function importProject(
       const image = bytes ? checkImage(bytes) : null;
       if (bytes && image?.ok) {
         const inserted = await client.query<{ id: string }>(
-          `insert into assets (project_id, name, mime, data, size, created_by)
-           values ($1, $2, $3, $4, $5, $6) returning id`,
+          // clock_timestamp(): the library lists by creation, so the icons
+          // keep the file's order (now() is the same for the whole import).
+          `insert into assets (project_id, name, mime, data, size, created_by, created_at)
+           values ($1, $2, $3, $4, $5, $6, clock_timestamp()) returning id`,
           [projectId, asset.name, image.mime, Buffer.from(bytes), bytes.length, userId],
         );
         assetIds.set(asset.id, inserted.rows[0]?.id as string);
