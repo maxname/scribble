@@ -110,8 +110,9 @@ test("the first click picks the whole bundle, the second the nearest 5px metro l
   await canvas.showSidebar();
   const at = await canvas.world({ x: 290, y: 243 });
   await page.mouse.click(at.x, at.y);
-  for (const id of ["a", "b", "c"])
-    await expect(canvas.layer(`Связь ${id}`)).toHaveAttribute("aria-pressed", "true");
+  // The outline: the bundle's folder is what is selected.
+  await expect(canvas.layer("Пучок · Источник")).toHaveAttribute("aria-pressed", "true");
+  await expect(canvas.layer("Связь a")).toHaveAttribute("aria-pressed", "false");
   // Its chip names it (the canvas host reads it out).
   await expect(canvas.host).toHaveAttribute("aria-description", "Пучок · 3 связи · метро");
   await expect(canvas.panel.getByRole("button", { name: "Разобрать пучок" })).toBeVisible();
@@ -121,14 +122,14 @@ test("the first click picks the whole bundle, the second the nearest 5px metro l
   await expect(canvas.layer("Связь c")).toHaveAttribute("aria-pressed", "false");
   await expect(canvas.panel.getByText("1 из 3")).toBeVisible();
   await canvas.panel.getByRole("button", { name: "Выделить весь пучок" }).click();
-  await expect(canvas.layer("Связь c")).toHaveAttribute("aria-pressed", "true");
+  await expect(canvas.layer("Пучок · Источник")).toHaveAttribute("aria-pressed", "true");
   // Esc lets go of the bundle: the next click picks it whole again. (The
   // pointer leaves the panel's button first: Esc would close its tooltip.)
   await page.mouse.move(at.x, at.y);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("Escape");
   await page.mouse.click(at.x, at.y);
-  await expect(canvas.layer("Связь b")).toHaveAttribute("aria-pressed", "true");
+  await expect(canvas.layer("Пучок · Источник")).toHaveAttribute("aria-pressed", "true");
 });
 
 test("a link's end pulled off leaves the bundle and attaches where it is dropped, in one undo step", async ({

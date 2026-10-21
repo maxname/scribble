@@ -640,14 +640,14 @@ test.describe("screens", () => {
     await shoot(page, "5.8");
   });
 
-  // The ten links, by their rows in «Структура страницы» (only the Kafka
-  // frame is unfolded; the rows are unnamed «Линия»).
+  // The ten links, by their folder in «Структура страницы» («Связи 10»: all
+  // from Kafka; only the Kafka frame is unfolded): a click selects them all.
   async function selectKafkaLinks(m: Mockup) {
-    const rows = m.canvas.layers.getByRole("button", { name: "Линия", exact: true });
-    await expect(rows).toHaveCount(KAFKA_LINKS.length);
-    for (let i = 0; i < KAFKA_LINKS.length; i++) {
-      await rows.nth(i).click(i > 0 ? { modifiers: ["Shift"] } : undefined);
-    }
+    const folder = m.canvas.layers
+      .getByRole("listitem")
+      .filter({ has: m.page.getByRole("button", { name: "Связи", exact: true }) });
+    await expect(folder).toContainText(String(KAFKA_LINKS.length));
+    await folder.getByRole("button", { name: "Связи", exact: true }).click();
   }
 
   test("5.9 dark: gather links into a bundle", async ({ page, createProject, api }) => {
