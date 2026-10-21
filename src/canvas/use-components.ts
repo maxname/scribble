@@ -101,12 +101,15 @@ export function useSaveComponent(projectId: string) {
         await writeNewMaster(created.id, master, () => token.current);
         const listed = { ...created, master };
         const [component] = componentIndex([listed]).values();
-        // Listed at once (with its master: the server derives it a few
-        // seconds later), so the page keeps showing it while it is read again.
+        // Listed at once, its master laid over as pending: the server derives
+        // it a few seconds later, and only a master the server lists settles
+        // the write (listed here with one, it would settle at once and a read
+        // coming back before the server stored it would drop the master).
         remember(created.id, { master, patch: {} });
+        const unlisted: Component = { ...created, master: null };
         queryClient.setQueryData<Component[]>(keys.components(projectId), (list) => [
           ...(list ?? []),
-          listed,
+          unlisted,
         ]);
         if (!component || !instance(component)) throw new Error("Блок уже не на странице");
         await queryClient.invalidateQueries({ queryKey: keys.components(projectId), exact: true });
