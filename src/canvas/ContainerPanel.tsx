@@ -1,20 +1,74 @@
+// The container's panel (the design's 4.1, 4.3, 4.4): «Контейнер» (name,
+// layout, its place in the layout it is in), «Ряды», «Безопасность»,
+// «Цвет», «Граница», «Тримап»; and «Новый контейнер» while one is drawn.
+import { CONTAINER_COLORS, ZONE_NAMES } from "@shared/containers";
+import { IconArrowDown, IconArrowUp, IconSquarePlus } from "@tabler/icons-react";
 import { useEffect, useId, useState } from "react";
+import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { plural } from "@/lib/plural";
-import type { ContainerPatch, ContainerSettings } from "./container";
-import { ChoiceSelect, Section, SwitchRow } from "./StylePanel";
+import { cn } from "@/lib/utils";
+import {
+  type ContainerInfo,
+  type ContainerPatch,
+  type ContainerSettings,
+  containerCaption,
+  zoneChipLabel,
+} from "./container";
+import { ChoiceSelect, FieldRow, Section, Segmented, Stepper, SwitchRow } from "./StylePanel";
 
-export interface ContainerPanelProps {
+export interface ContainerPanelProps extends ContainerInfo {
+  // Its id and name.
+  id: string;
   name: string;
-  settings: ContainerSettings;
-  depth: number;
-  children: number;
-  crossings: number;
   onChange(patch: ContainerPatch): void;
   onRelease(): void;
-  onAddChild?(): void;
+  onAddChild(): void;
+  // A row (this container, or one of its rows) one place up or down.
+  onMoveRow(row: string, by: -1 | 1): void;
+  onSelect(id: string): void;
 }
+
+export interface NewContainerPanelProps {
+  capture: boolean;
+  settings: ContainerSettings;
+  // The one being drawn.
+  size: { width: number; height: number } | null;
+  onChange(patch: ContainerPatch & { capture?: boolean }): void;
+}
+
+const LAYOUT_ITEMS = [
+  { value: "free", label: "Свободно" },
+  { value: "rows", label: "Ряды" },
+  { value: "treemap", label: "Тримап" },
+] as const;
+
+const ZONE_ITEMS: { value: ContainerSettings["zone"]; label: string }[] = [
+  { value: "none", label: "Нет" },
+  { value: "internet", label: ZONE_NAMES.internet },
+  { value: "dmz", label: ZONE_NAMES.dmz },
+  { value: "internal", label: ZONE_NAMES.internal },
+];
+
+const BORDER_ITEMS = [
+  { value: "solid", label: "Сплошная" },
+  { value: "dashed", label: "Пунктир" },
+  { value: "none", label: "Нет" },
+] as const;
+
+const WEIGHT_ITEMS = [
+  { value: "blocks", label: "Блоки" },
+  { value: "edges", label: "Связи" },
+  { value: "manual", label: "Вручную" },
+] as const;
+
+const segments = <T extends string>(items: readonly { value: T; label: string }[]) =>
+  items.map((item) => ({ ...item, content: <span className="text-xs">{item.label}</span> }));
+
+// «Синий», or «Свой» for a colour not among the seven.
+const colorName = (color: string) =>
+  CONTAINER_COLORS.find((swatch) => swatch.value === color)?.name ?? "Свой";
+
 export function ContainerSections({
   panel,
   disabled,
@@ -26,17 +80,16 @@ export function ContainerSections({
   const id = useId();
   const [name, setName] = useState(panel.name);
   useEffect(() => setName(panel.name), [panel.name]);
+  const label = containerCaption(panel.name);
+  const zone = settings.zone === "none" ? null : ZONE_NAMES[settings.zone];
   return (
     <>
-      <Section title="Контейнер" aside={`${panel.children} внутри`}>
-        <label
-          htmlFor={`${id}-name`}
-          className="flex items-center gap-2 text-muted-foreground text-xs"
-        >
-          <span className="w-18 shrink-0">Название</span>
+      <Section title="Контейнер">
+        <FieldRow label="Название" htmlFor={`${id}-name`}>
           <Input
             id={`${id}-name`}
             aria-label="Название контейнера"
+            className="min-w-0 flex-1"
             value={name}
             maxLength={160}
             disabled={disabled}
@@ -47,174 +100,307 @@ export function ContainerSections({
               if (event.key === "Escape") setName(panel.name);
             }}
           />
-        </label>
-        <ChoiceSelect
-          showLabel
-          label="Раскладка"
-          value={settings.layout}
-          disabled={disabled}
-          items={[
-            { value: "free", label: "Свободно" },
-            { value: "rows", label: "Ряды" },
-            { value: "treemap", label: "Тримап" },
-          ]}
-          onChange={(layout) => onChange({ layout })}
-        />
-        {panel.onAddChild && (
-          <Button
-            variant="secondary"
-            className="h-auto min-h-8 whitespace-normal py-2 text-center"
-            disabled={disabled || panel.depth >= 4}
-            onClick={panel.onAddChild}
-          >
-            Добавить вложенный контейнер
-          </Button>
+        </FieldRow>
+        <LayoutField settings={settings} disabled={disabled} onChange={onChange} />
+        {panel.laidOut?.layout === "rows" && panel.laidOut.row !== -1 && (
+          <FieldRow label="Ряд">
+            <span className="min-w-0 flex-1 text-[13px]">
+              {panel.laidOut.row + 1} из {panel.laidOut.rows}
+            </span>
+            <RowButtons
+              disabled={disabled}
+              first={panel.laidOut.row === 0}
+              last={panel.laidOut.row === panel.laidOut.rows - 1}
+              onMove={(by) => panel.onMoveRow(panel.id, by)}
+            />
+          </FieldRow>
         )}
-        <p className="text-muted-foreground text-xs">Уровень {panel.depth} из 4</p>
+        {panel.laidOut?.layout === "treemap" && panel.laidOut.weight === "manual" && (
+          <FieldRow label="Ручной вес">
+            <Stepper
+              label="Ручной вес контейнера"
+              className="w-24"
+              value={settings.weight}
+              min={0}
+              max={1_000_000}
+              disabled={disabled}
+              onChange={(weight) => onChange({ weight })}
+            />
+          </FieldRow>
+        )}
+        <Button
+          variant="secondary"
+          className="w-full justify-start"
+          disabled={disabled || !panel.canNest}
+          onClick={panel.onAddChild}
+        >
+          <Icon icon={IconSquarePlus} data-icon="inline-start" />
+          Вложенный контейнер
+        </Button>
       </Section>
-      <Section title="Безопасность">
-        <ChoiceSelect
-          showLabel
-          label="Зона"
-          value={settings.zone}
-          disabled={disabled}
-          items={[
-            { value: "none", label: "Нет" },
-            { value: "dmz", label: "DMZ" },
-            { value: "internal", label: "Внутренний контур" },
-            { value: "internet", label: "Интернет" },
-          ]}
-          onChange={(zone) => onChange({ zone })}
-        />
+      {settings.layout === "rows" && panel.rows.length > 0 && (
+        <Section title="Ряды" aside={String(panel.rows.length)}>
+          <div className="flex flex-col gap-1">
+            {panel.rows.map((row, index) => (
+              <div
+                key={row.id}
+                className="flex h-8 items-center gap-1 rounded-md border bg-card pr-0.5 pl-2"
+              >
+                <button
+                  type="button"
+                  title={row.name}
+                  className="min-w-0 flex-1 truncate text-left text-[13px] outline-none focus-visible:underline"
+                  onClick={() => panel.onSelect(row.id)}
+                >
+                  {row.name}
+                </button>
+                <span className="flex-none font-mono text-[11px] text-muted-foreground">
+                  {row.count}
+                </span>
+                <RowButtons
+                  disabled={disabled}
+                  first={index === 0}
+                  last={index === panel.rows.length - 1}
+                  onMove={(by) => panel.onMoveRow(row.id, by)}
+                />
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+      <Section title="Безопасность" aside={zone ?? undefined}>
+        <ZoneField settings={settings} disabled={disabled} onChange={onChange} />
         <SwitchRow
           label="Шифрование на входе"
+          hint="связи через границу — TLS / mTLS"
           checked={settings.encryption.on}
           disabled={disabled}
           onChange={(on) => onChange({ encryption: { on } })}
         />
         {settings.encryption.on && (
           <>
-            <ChoiceSelect
-              showLabel
-              label="Протокол"
-              value={settings.encryption.protocol}
-              disabled={disabled}
-              items={[
-                { value: "TLS", label: "TLS" },
-                { value: "mTLS", label: "mTLS" },
-              ]}
-              onChange={(protocol) => onChange({ encryption: { protocol } })}
-            />
+            <FieldRow label="Протокол">
+              <Segmented
+                label="Протокол"
+                className="min-w-0 flex-1"
+                value={[settings.encryption.protocol]}
+                disabled={disabled}
+                onChange={([protocol]) =>
+                  (protocol === "TLS" || protocol === "mTLS") &&
+                  onChange({ encryption: { protocol } })
+                }
+                items={segments([
+                  { value: "TLS", label: "TLS" },
+                  { value: "mTLS", label: "mTLS" },
+                ])}
+              />
+            </FieldRow>
             <SwitchRow
               label="Замки на пересечениях"
+              hint="значок на каждой связи через границу"
               checked={settings.encryption.lockMarks}
               disabled={disabled}
               onChange={(lockMarks) => onChange({ encryption: { lockMarks } })}
             />
           </>
         )}
-        <p className="text-muted-foreground text-xs" aria-live="polite">
-          {settings.zone === "dmz" ? "DMZ · " : ""}
-          {panel.crossings}{" "}
-          {plural(panel.crossings, ["связь пересекает", "связи пересекают", "связей пересекают"])}{" "}
-          границу
-        </p>
+        {zone && (
+          <FieldRow label="Пересечения">
+            <span
+              className="min-w-0 flex-1 truncate text-[13px]"
+              title={zoneChipLabel(zone, panel.crossings)}
+            >
+              {zoneChipLabel(zone, panel.crossings)}
+            </span>
+          </FieldRow>
+        )}
       </Section>
-      <Section title="Оформление">
-        <label
-          htmlFor={`${id}-color`}
-          className="flex items-center justify-between gap-2 text-muted-foreground text-xs"
-        >
-          Цвет контейнера
-          <Input
-            id={`${id}-color`}
-            aria-label="Цвет контейнера"
-            type="color"
-            value={settings.color}
-            disabled={disabled}
-            className="w-16 p-1"
-            onChange={(event) => onChange({ color: event.target.value })}
-          />
-        </label>
-        <SwitchRow
-          label="Заливка"
-          checked={settings.fill}
-          disabled={disabled}
-          onChange={(fill) => onChange({ fill })}
-        />
-        <ChoiceSelect
+      <ColorSection settings={settings} disabled={disabled} onChange={onChange} />
+      <Section title="Граница">
+        <Segmented
+          label="Линия"
           showLabel
-          label="Граница"
-          value={settings.border}
+          value={[settings.border]}
           disabled={disabled}
-          items={[
-            { value: "solid", label: "Сплошная" },
-            { value: "dashed", label: "Пунктир" },
-            { value: "none", label: "Нет" },
-          ]}
-          onChange={(border) => onChange({ border })}
+          onChange={([border]) =>
+            (border === "solid" || border === "dashed" || border === "none") && onChange({ border })
+          }
+          items={segments(BORDER_ITEMS)}
         />
         <SwitchRow
           label="Метка в углу"
+          hint={`«${zone ?? label}» на печати и в PNG`}
           checked={settings.cornerLabel}
           disabled={disabled}
           onChange={(cornerLabel) => onChange({ cornerLabel })}
         />
       </Section>
-      <Section title="Тримап">
-        {settings.layout === "treemap" && (
+      {settings.layout === "treemap" && (
+        <Section title="Тримап">
+          <Segmented
+            label="Вес"
+            showLabel
+            value={[settings.treemapWeight]}
+            disabled={disabled}
+            onChange={([weight]) =>
+              (weight === "blocks" || weight === "edges" || weight === "manual") &&
+              onChange({ treemapWeight: weight })
+            }
+            items={segments(WEIGHT_ITEMS)}
+          />
           <SwitchRow
             label="Вес в подписи"
+            hint="число после имени: «Ingest · 6»"
             checked={settings.showWeight}
             disabled={disabled}
             onChange={(showWeight) => onChange({ showWeight })}
           />
-        )}
-        {settings.layout === "treemap" && (
-          <ChoiceSelect
-            showLabel
-            label="Площадь по"
-            value={settings.treemapWeight}
-            disabled={disabled}
-            items={[
-              { value: "blocks", label: "Числу блоков" },
-              { value: "edges", label: "Числу связей" },
-              { value: "manual", label: "Вручную" },
-            ]}
-            onChange={(treemapWeight) => onChange({ treemapWeight })}
-          />
-        )}
-        <label
-          htmlFor={`${id}-weight`}
-          className="flex items-center gap-2 text-muted-foreground text-xs"
-        >
-          <span className="w-18 shrink-0">Ручной вес</span>
-          <Input
-            id={`${id}-weight`}
-            aria-label="Ручной вес контейнера"
-            title="Используется, когда у родителя выбран вес «Вручную»"
-            type="number"
-            min={0}
-            max={1000000}
-            value={settings.weight}
-            disabled={disabled}
-            onChange={(event) => {
-              const weight = event.currentTarget.valueAsNumber;
-              if (Number.isFinite(weight)) onChange({ weight });
-            }}
-          />
-        </label>
-      </Section>
-      <Section title="Содержимое">
-        <Button
-          variant="secondary"
-          className="h-auto min-h-8 whitespace-normal py-2 text-center"
-          disabled={disabled}
-          onClick={panel.onRelease}
-        >
+        </Section>
+      )}
+      <div className="border-sidebar-border border-t p-3">
+        <Button variant="outline" className="w-full" disabled={disabled} onClick={panel.onRelease}>
           Убрать контейнер, оставить блоки
         </Button>
+      </div>
+    </>
+  );
+}
+
+// While the container tool is on: what the one drawn next gets.
+export function NewContainerSections({
+  panel,
+  disabled,
+}: {
+  panel: NewContainerPanelProps;
+  disabled: boolean;
+}) {
+  const { settings, onChange } = panel;
+  return (
+    <>
+      <Section
+        title="Новый контейнер"
+        aside={panel.size ? `${panel.size.width} × ${panel.size.height}` : undefined}
+      >
+        <LayoutField settings={settings} disabled={disabled} onChange={onChange} />
+        <ZoneField settings={settings} disabled={disabled} onChange={onChange} />
       </Section>
+      <ColorSection settings={settings} disabled={disabled} onChange={onChange} />
+      <Section title="Блоки внутри">
+        <SwitchRow
+          label="Захватить блоки"
+          hint="всё, что попадёт в рамку"
+          checked={panel.capture}
+          disabled={disabled}
+          onChange={(capture) => onChange({ capture })}
+        />
+      </Section>
+    </>
+  );
+}
+
+interface FieldProps {
+  settings: ContainerSettings;
+  disabled: boolean;
+  onChange(patch: ContainerPatch): void;
+}
+
+function LayoutField({ settings, disabled, onChange }: FieldProps) {
+  return (
+    <Segmented
+      label="Раскладка"
+      showLabel
+      value={[settings.layout]}
+      disabled={disabled}
+      onChange={([layout]) =>
+        (layout === "free" || layout === "rows" || layout === "treemap") && onChange({ layout })
+      }
+      items={segments(LAYOUT_ITEMS)}
+    />
+  );
+}
+
+function ZoneField({ settings, disabled, onChange }: FieldProps) {
+  return (
+    <ChoiceSelect
+      showLabel
+      label="Зона"
+      value={settings.zone}
+      disabled={disabled}
+      items={ZONE_ITEMS}
+      onChange={(zone) => onChange({ zone })}
+    />
+  );
+}
+
+// «Цвет»: the seven colours (a zone's until one is picked) and the fill.
+function ColorSection({ settings, disabled, onChange }: FieldProps) {
+  return (
+    <Section title="Цвет" aside={colorName(settings.color)}>
+      <div role="radiogroup" aria-label="Цвет контейнера" className="flex items-center gap-1.5">
+        {CONTAINER_COLORS.map((swatch) => {
+          const checked = swatch.value === settings.color;
+          return (
+            // biome-ignore lint/a11y/useSemanticElements: a swatch, not a native radio
+            <button
+              key={swatch.value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              aria-label={swatch.name}
+              title={swatch.name}
+              disabled={disabled}
+              onClick={() => onChange({ color: swatch.value })}
+              className={cn(
+                "size-6 flex-none rounded-full border border-foreground/15 outline-none ring-offset-2 ring-offset-sidebar transition-shadow focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45",
+                checked && "ring-2 ring-ring",
+              )}
+              style={{ background: swatch.value }}
+            />
+          );
+        })}
+      </div>
+      <SwitchRow
+        label="Заливка"
+        hint="полупрозрачная, блоки поверх"
+        checked={settings.fill}
+        disabled={disabled}
+        onChange={(fill) => onChange({ fill })}
+      />
+    </Section>
+  );
+}
+
+function RowButtons({
+  disabled,
+  first,
+  last,
+  onMove,
+}: {
+  disabled: boolean;
+  first: boolean;
+  last: boolean;
+  onMove(by: -1 | 1): void;
+}) {
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Выше"
+        disabled={disabled || first}
+        onClick={() => onMove(-1)}
+      >
+        <Icon icon={IconArrowUp} />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Ниже"
+        disabled={disabled || last}
+        onClick={() => onMove(1)}
+      >
+        <Icon icon={IconArrowDown} />
+      </Button>
     </>
   );
 }

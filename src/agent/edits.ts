@@ -1,7 +1,7 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
-import { parseContainer } from "@/canvas/container";
+import { containerLayoutPatches, parseContainer } from "@/canvas/container";
 import { linkParticipants } from "@/canvas/convert";
 import { diagramScale } from "@/canvas/diagram";
 import {
@@ -581,8 +581,20 @@ export function writeEdits(
       const reason = write(edit);
       if (reason) skipped.push({ index, reason });
     });
+    settleLayouts(doc);
   });
   return { touched: [...touched].filter((id) => !gone.has(id)), records, skipped };
+}
+
+// Containers laid out as rows or a treemap are written where their layout
+// puts them after the agent's edits, in the same transaction (the writer
+// makes the change, so it settles it: src/canvas/container.ts). Lines are
+// taken as stored: a bound line's ends follow its blocks on read anyway.
+function settleLayouts(doc: Y.Doc): void {
+  const nodes = readNodes(doc);
+  for (const [id, patch] of containerLayoutPatches(nodes, frameTree(nodes))) {
+    writeNodeFields(doc, id, patch);
+  }
 }
 
 // What a rollback could not undo: an element someone changed since the
@@ -713,6 +725,7 @@ export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): Rollb
       if (left.length === 0) result.reverted.push(record.index);
       else result.left.unshift({ index: record.index, changes: left });
     }
+    settleLayouts(doc);
   });
   return result;
 }

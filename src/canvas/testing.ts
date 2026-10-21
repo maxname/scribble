@@ -1,9 +1,11 @@
 // Fixtures for tests (not used by the app): random pages with what lines
-// meet on them — blocks of every form, frames, ports, zones, straight,
+// meet on them — blocks of every form, frames, ports, containers (zones
+// with encryption, some laid out as rows, blocks in them), straight,
 // right-angled and curved lines bound to sides, ports and nothing, hand
 // order, bends and placed runs — on the grid, so routes share tracks and
 // cross exactly.
 import type { StyledShape } from "./connectors";
+import { parseContainer } from "./container";
 import type { StyledNode } from "./doc";
 import { GRID, SIDES, type Side } from "./geometry";
 import type { ShapeKind } from "./shapes";
@@ -22,8 +24,12 @@ export function randomScene(
   for (let i = 0; i < shapes; i++) {
     const roll = next();
     const type =
-      roll < 0.05 ? "frame" : roll < 0.08 ? "zone" : pick(["rect", "ellipse", "triangle", "shape"]);
-    const big = type === "frame" || type === "zone";
+      roll < 0.05
+        ? "frame"
+        : roll < 0.15
+          ? "container"
+          : pick(["rect", "ellipse", "triangle", "shape"]);
+    const big = type === "frame" || type === "container";
     blocks.push({
       id: `s${i}`,
       type,
@@ -34,7 +40,13 @@ export function randomScene(
       style: { ...DEFAULT_STYLE, radius: pick([0, 0, 8]), strokeWidth: pick([1, 2, 3]) },
       text: "",
       ...(type === "shape" && { kind: pick(KINDS) }),
-      ...(type === "zone" && { zone: { kind: "dmz" } }),
+      ...(type === "container" && {
+        container: parseContainer({
+          zone: "dmz",
+          encryption: { on: true },
+          layout: pick(["free", "free", "rows"]),
+        }),
+      }),
       ...(next() < 0.15 && {
         ports: [
           { id: "p1", side: pick(SIDES), t: 0.25 },
@@ -43,6 +55,25 @@ export function randomScene(
       }),
     } as StyledShape);
   }
+  // Blocks whose centre lies in a container are in it (the first one); a
+  // container only in an earlier, bigger one (no cycles).
+  blocks.forEach((block, index) => {
+    if (block.type === "frame") return;
+    const cx = block.x + block.width / 2;
+    const cy = block.y + block.height / 2;
+    const holder = blocks.find(
+      (other, at) =>
+        other.type === "container" &&
+        other !== block &&
+        (block.type !== "container" ||
+          (at < index && other.width * other.height > block.width * block.height)) &&
+        cx > other.x &&
+        cx < other.x + other.width &&
+        cy > other.y &&
+        cy < other.y + other.height,
+    );
+    if (holder) block.parent = holder.id;
+  });
   const ends = () => {
     if (next() < 0.1) return null;
     const shape = pick(blocks);

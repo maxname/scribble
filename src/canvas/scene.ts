@@ -4,7 +4,6 @@
 // after every document change; it depends on the nodes alone.
 import { type BundleResult, bundleRoutes, bundleStrokeWidth } from "./bundle";
 import { resolveConnectors } from "./connectors";
-import { containerLayoutPatches } from "./container";
 import type { StyledNode } from "./doc";
 import { drawOrder, type FrameTree, frameTree } from "./frames";
 import { type Gap, LineCrossings } from "./jumps";
@@ -28,12 +27,8 @@ export function deriveScene(
   external: readonly StyledNode[] = [],
   components: ReadonlyMap<string, StyledNode> = new Map(),
 ): Scene {
-  const layout = containerLayoutPatches(read, frameTree(read));
-  const laidOut = read.map((node) => {
-    const patch = layout.get(node.id);
-    return patch ? ({ ...node, ...patch } as StyledNode) : node;
-  });
-  const routed = resolveConnectors(resolveRefs(laidOut, external, components));
+  // Containers' layouts are stored as laid out (container.ts): drawn as they are.
+  const routed = resolveConnectors(resolveRefs(read, external, components));
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
   const bundles = bundleRoutes(routed, tree);

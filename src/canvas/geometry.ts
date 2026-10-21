@@ -10,7 +10,6 @@ import type { TableSettings } from "./er";
 import type { ErSettings } from "./er-diagram";
 import type { Orientation, SheetFormat } from "./frames";
 import type { IconLook } from "./icon-look";
-import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
 import type { LegendSettings } from "./legend";
 import type { MindmapSettings } from "./mindmap";
 import type { SequenceSettings } from "./sequence";
@@ -19,7 +18,6 @@ import type { LineSheetLink, SheetLink } from "./sheet-links";
 import type { FrameStamp } from "./stamp";
 import type { StepsSettings } from "./steps";
 import type { StickerNote } from "./sticker";
-import type { ZoneSettings } from "./zone";
 
 export const GRID = 16;
 // Size of a shape created by a click (no drag).
@@ -48,9 +46,7 @@ export type ShapeType =
   | "sticker"
   | "steps"
   | "callout"
-  | "zone"
   | "container"
-  | "lanes"
   | "table"
   | "sequence"
   | "mindmap"
@@ -98,12 +94,9 @@ export interface ShapeNode extends Box {
   steps?: StepsSettings;
   // Callouts (type "callout"): kind, block, footnote… (callout.ts).
   callout?: CalloutSettings;
-  // Security zones (type "zone"): kind, locks (zone.ts); `text` is the name.
-  zone?: ZoneSettings;
-  // Visible structural grouping, independent of printable frames.
+  // Containers (type "container"): layout, zone, colour… (container.ts);
+  // `text` is the name.
   container?: ContainerSettings;
-  // Swimlanes (type "lanes"): the lanes and their sizes (lanes.ts).
-  lanes?: LanesSettings;
   // Tables of a data model (type "table"): name, schema, columns (er.ts).
   table?: TableSettings;
   // Sequence diagrams (type "sequence"): participants and the scenario
@@ -346,44 +339,6 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
         p.y > node.y + 36 &&
         p.y < node.y + node.height - band;
       return inside && !deep;
-    }
-    case "lanes": {
-      // Lanes are picked by their headers or their outer edge: inside, a
-      // press reaches the blocks or starts a marquee.
-      const band = tolerance + 4;
-      const near =
-        p.x >= node.x - band &&
-        p.x <= node.x + node.width + band &&
-        p.y >= node.y - band &&
-        p.y <= node.y + node.height + band;
-      if (!near) return false;
-      const header = node.lanes?.vertical
-        ? p.y <= node.y + LANE_HEADER_VERTICAL
-        : p.x <= node.x + LANE_HEADER;
-      const deep =
-        p.x > node.x + band &&
-        p.x < node.x + node.width - band &&
-        p.y > node.y + band &&
-        p.y < node.y + node.height - band;
-      return header || !deep;
-    }
-    case "zone": {
-      // A zone is picked by its boundary or its tag: inside, a press
-      // reaches the blocks or starts a marquee.
-      const band = tolerance + 6;
-      const inside =
-        p.x >= node.x - band &&
-        p.x <= node.x + node.width + band &&
-        p.y >= node.y - band &&
-        p.y <= node.y + node.height + band;
-      const deep =
-        p.x > node.x + band &&
-        p.x < node.x + node.width - band &&
-        p.y > node.y + band &&
-        p.y < node.y + node.height - band;
-      const tag =
-        p.y >= node.y - 11 && p.y <= node.y + 9 && p.x >= node.x + 12 && p.x <= node.x + 172;
-      return (inside && !deep) || tag;
     }
     case "ellipse": {
       const rx = node.width / 2 + tolerance;

@@ -25,12 +25,8 @@ export function nodeTypeName(node: StyledNode): string | null {
       return "Таблица";
     case "sticker":
       return "Стикер";
-    case "zone":
-      return "Зона";
     case "container":
       return "Контейнер";
-    case "lanes":
-      return "Дорожки";
     case "steps":
       return "Описание шагов";
     case "callout":

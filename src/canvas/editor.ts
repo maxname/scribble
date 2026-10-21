@@ -8,26 +8,36 @@ import {
   TextStyle,
 } from "pixi.js";
 import {
-  type BoundaryMark,
+  type ContainerGeometryPatch,
+  type ContainerInfo,
   type ContainerPatch,
+  type ContainerScene,
   type ContainerSettings,
-  canContain,
   capturedChildren,
   centerOf,
-  containerBoundaryMarks,
-  containerBounds,
-  containerCaptionWeights,
-  containerCrossingCount,
-  containerDepth,
-  containerGeometryPatches,
+  childContainerBox,
+  containerInfo,
+  containerLayoutPatches,
+  containerRows,
+  containerScene,
+  copyHolder,
   holderAt,
+  laidOutChild,
+  moveRowPatches,
+  nodeLookup,
   parseContainer,
   patchContainer,
+  resizeRow,
+  rowEdgeAt,
+  wrapPlan,
+  zoneChipLabel,
+  zoneName,
 } from "./container";
 // Pixi compiles its shader and uniform sync code with `new Function`, which the
 // page's CSP forbids (no 'unsafe-eval', docker/web-config.sh); this swaps in its
 // eval-free versions.
 import "pixi.js/unsafe-eval";
+import { CONTAINER_GAP, CONTAINER_HEADER, CONTAINER_PADDING, ZONE_NAMES } from "@shared/containers";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import {
@@ -257,17 +267,6 @@ import {
   mindTextPlace,
   TEXT_RENDERING,
 } from "./label-layout";
-import {
-  LANE_SIZE,
-  type LanesSettings,
-  laneBoxes,
-  laneEdgeAt,
-  laneMembers,
-  MAX_LANES,
-  moveLane,
-  parseLanes,
-  resizeLane,
-} from "./lanes";
 import { diagramRows, layerName } from "./layers";
 import {
   gatherLegend,
@@ -461,15 +460,6 @@ import {
   worldToScreen,
   zoomAt,
 } from "./viewport";
-import {
-  boundaryCrossings,
-  lockLabel,
-  parseZone,
-  ZONE_INFO,
-  ZONE_KINDS,
-  type ZoneKind,
-  type ZoneSettings,
-} from "./zone";
 
 export type Tool = "select" | ShapeType | "line";
 
@@ -527,22 +517,9 @@ export interface Selection {
   sheetLink: { value: LineSheetLink | SheetLink | null; sheets: SheetRef[] } | null;
   // The topmost selected callout: its settings and the block it is about.
   callout: { settings: CalloutSettings; target: { id: string; name: string } | null } | null;
-  // The topmost selected security zone: its settings, the blocks inside
-  // (by their centres) and how many lines cross its boundary.
-  container: {
-    settings: ContainerSettings;
-    depth: number;
-    children: number;
-    crossings: number;
-  } | null;
-  zone: {
-    settings: ZoneSettings;
-    inside: { id: string; name: string }[];
-    crossings: number;
-  } | null;
-  // The topmost selected swimlanes: their lanes, the one picked on the
-  // canvas and how many blocks each holds.
-  lanes: { settings: LanesSettings; selected: number | null; counts: number[] } | null;
+  // The topmost selected container: its settings, its rows, the layout it
+  // is in and how many lines cross its boundary (container.ts).
+  container: ContainerInfo | null;
   // The topmost selected table: its settings, its relations and the tables
   // its foreign keys may point at.
   table: {
@@ -620,6 +597,8 @@ export interface Selection {
   } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
+  // «В контейнер» applies: blocks or containers (a group's too) of one level.
+  canWrap: boolean;
   // A port of the selected block, picked on the canvas, and its lines.
   port: (BlockPort & { lines: string[] }) | null;
   // The topmost selected block's replicas and badges.
@@ -708,6 +687,13 @@ export interface EditorState {
   deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
   // The page's top-level frames in z-order (the page panel lists them).
   frames: PageFrame[];
+  // While the container tool is on: what the next one drawn gets (the
+  // panel's «Новый контейнер») and the size of the one being drawn.
+  newContainer?: {
+    capture: boolean;
+    settings: ContainerSettings;
+    size: { width: number; height: number } | null;
+  } | null;
   // The sequence being edited: what the page shows over it (its places:
   // `seqPlaces`, read after each frame). Absent or null: none.
   seqEdit?: SeqEditState | null;
@@ -874,6 +860,10 @@ const SEQ_TARGET_BAND = 12;
 // The dashed ghost of where dragged blocks started.
 const GHOST_COLOR = 0xa39a94;
 
+// Marks the editor's own transaction writing containers' layouts (it is not
+// settled again: `settleLayouts`).
+const SETTLING = "container-layout";
+
 // Stickers resize and diagrams scale from their corners only.
 const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
   node.type === "sticker" || isDiagramKind(node.type) ? CORNER_HANDLES : BOX_HANDLES;
@@ -960,16 +950,9 @@ type Interaction =
       current: Point;
       moved: boolean;
     }
-  // Pulling a lane's far edge: the lanes after it move with their blocks.
-  | {
-      kind: "lane";
-      pointerId: number;
-      id: string;
-      index: number;
-      original: StyledNode & ShapeNode;
-      // The blocks (with their content) of each lane, as they were.
-      members: { node: StyledNode; lane: number }[];
-    }
+  // Pulling a row's far edge (a «Ряды» container's): its height; the rows
+  // after it move with their content (`settleLayouts`).
+  | { kind: "row"; pointerId: number; rows: string; row: string }
   // Pressed a block's «+»: a click continues with a block beside it, a drag
   // draws a line from that side.
   | { kind: "plus"; pointerId: number; id: string; side: Side; start: Point }
@@ -1113,6 +1096,12 @@ export class CanvasEditor {
   // Where lines are broken for lines crossing over them (`lineGaps`), kept
   // up to date from one sync to the next by `crossings`.
   private gaps = new Map<string, readonly Gap[]>();
+  // Containers' pills, caption weights and crossings, per document change.
+  private containers: ContainerScene = {
+    marks: new Map(),
+    weights: new Map(),
+    crossings: new Map(),
+  };
   private readonly crossings = new LineCrossings();
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
@@ -1312,6 +1301,7 @@ export class CanvasEditor {
     this.stopObserving = observeNodes(this.doc, (transaction) => {
       this.reader.forget(transaction);
       this.sync();
+      if (this.settles(transaction)) this.settleLayouts();
     });
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
@@ -2502,8 +2492,7 @@ export class CanvasEditor {
     await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
     const ports = this.portDecor(nodes);
-    const locks = this.zoneLocks();
-    const containerWeights = containerCaptionWeights(this.nodes, this.tree);
+    const { marks: locks, weights: containerWeights } = this.containers;
     const layer = new Container();
     const views = new Map<string, NodeView>();
     for (const node of nodes) {
@@ -5751,69 +5740,275 @@ export class CanvasEditor {
     writeNodeFields(this.doc, node.id, localCopy(node));
   }
 
-  // --- swimlanes ---
+  // --- containers ---
 
-  private selectedLane: { nodeId: string; index: number } | null = null;
+  // What the next container drawn gets (the panel's «Новый контейнер»):
+  // «Захватить блоки» and its settings — this editor's, not the page's.
+  private newContainer: { capture: boolean; settings: ContainerSettings } = {
+    capture: true,
+    settings: parseContainer(null),
+  };
 
-  // The blocks in the lanes, by their centres: not lines, zones, stickers or
-  // other lanes, nor the frames holding the lanes.
-  private laneMembersOf(node: StyledNode & ShapeNode): Map<string, number> {
-    const around = new Set(ancestors(this.tree, node.id));
-    const blocks = this.nodes
-      .filter(
-        (other) =>
-          other.id !== node.id &&
-          other.type !== "line" &&
-          other.type !== "zone" &&
-          other.type !== "lanes" &&
-          other.type !== "sticker" &&
-          !around.has(other.id),
-      )
-      .map((other) => ({ id: other.id, box: nodeBounds(other) }));
-    return laneMembers(node, node.lanes ?? parseLanes(null), blocks);
+  // The panel's «Новый контейнер» changed: capture, or a setting.
+  setNewContainer(patch: ContainerPatch & { capture?: boolean }): void {
+    const { capture, ...settings } = patch;
+    this.newContainer = {
+      capture: capture ?? this.newContainer.capture,
+      settings: patchContainer(this.newContainer.settings, settings),
+    };
+    this.render();
+    this.emit();
   }
 
-  private laneCounts(node: StyledNode & ShapeNode): number[] {
-    const counts = (node.lanes ?? parseLanes(null)).items.map(() => 0);
-    const members = this.laneMembersOf(node);
-    // A block inside a frame in the lane counts once, with its frame.
-    for (const [id, lane] of members) {
-      if (!ancestors(this.tree, id).some((frame) => members.has(frame))) {
-        counts[lane] = (counts[lane] ?? 0) + 1;
+  // The selected container's settings or name changed (a new layout, zone
+  // or weight is laid out by `settleLayouts`).
+  setContainer(patch: ContainerPatch): void {
+    if (this.locked) return;
+    const node = this.selectedNodes().find((item) => item.type === "container");
+    if (node?.type !== "container") return;
+    this.history?.step(`container:${Object.keys(patch).join(",")}`);
+    this.doc.transact(() => {
+      updateNode(this.doc, node.id, {
+        container: patchContainer(parseContainer(node.container), patch),
+      });
+      if (patch.name !== undefined) {
+        updateNodeText(this.doc, node.id, patch.name.replace(/\s*\n\s*/g, " ").slice(0, 160));
       }
+    });
+  }
+
+  // «В контейнер» (⌘/Ctrl+Alt+G): the selected blocks — a group's too — in
+  // a new container round them, in the holder they share (inside their
+  // container when they are in one), right under the first of them; they
+  // leave their groups. False (with a notice) when they cannot go together.
+  wrapInContainer(): boolean {
+    if (this.locked) return false;
+    const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
+    if (!plan) return false;
+    if ("notice" in plan) {
+      this.options.onNotice?.(plan.notice);
+      return false;
     }
-    return counts;
+    const id = crypto.randomUUID();
+    const members = new Set(plan.members);
+    this.history?.step();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type: "container",
+          ...plan.box,
+          parent: plan.parent,
+          container: parseContainer(null),
+          text: "Контейнер",
+        },
+        id,
+      );
+      for (const member of plan.members) updateNode(this.doc, member, { parent: id, groups: [] });
+      const order = readNodes(this.doc).map((node) => node.id);
+      const first = order.findIndex((other) => members.has(other));
+      setOrder(this.doc, [
+        ...order.slice(0, first).filter((other) => other !== id),
+        id,
+        ...order.slice(first).filter((other) => other !== id),
+      ]);
+    });
+    this.selectedIds = [id];
+    this.context = [];
+    this.render();
+    this.emit();
+    return true;
   }
 
-  private selectedLanes(): (StyledNode & ShapeNode) | null {
-    const node = this.selectedNodes().find((candidate) => candidate.type === "lanes");
-    return node?.type === "lanes" && !this.locked ? node : null;
+  // «Вложенный контейнер»: a new container in the selected one — under its
+  // last row for «Ряды» (it grows by the row), else in its upper half (a
+  // treemap places it itself).
+  addChildContainer(): void {
+    if (this.locked) return;
+    const parent = this.selectedNodes().find((node) => node.type === "container");
+    if (parent?.type !== "container") return;
+    const place = childContainerBox(this.nodes, this.tree, parent);
+    if (!place) return;
+    const rows = parseContainer(parent.container).layout === "rows";
+    const id = crypto.randomUUID();
+    this.history?.step();
+    this.doc.transact(() => {
+      if (place.grow > 0) updateNode(this.doc, parent.id, { height: parent.height + place.grow });
+      addNode(
+        this.doc,
+        {
+          type: "container",
+          ...place.box,
+          parent: parent.id,
+          container: parseContainer(null),
+          text: rows
+            ? `Ряд ${containerRows(this.nodes, this.tree, parent.id).length + 1}`
+            : "Контейнер",
+        },
+        id,
+      );
+    });
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
   }
 
-  // Moves the blocks of each lane by its shift (along the lanes' axis).
-  private shiftLanes(node: StyledNode & ShapeNode, shifts: readonly number[]): void {
-    const vertical = !!node.lanes?.vertical;
-    const members = this.laneMembersOf(node);
-    for (const [id, lane] of members) {
-      // A frame's content moves with the frame.
-      if (ancestors(this.tree, id).some((frame) => members.has(frame))) continue;
-      const shift = shifts[lane] ?? 0;
-      if (shift === 0) continue;
-      for (const moved of this.withContent([id])) {
-        updateNode(
-          this.doc,
-          moved.id,
-          positionOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift), {
-            x: vertical,
-            y: !vertical,
-          }),
-        );
+  // «Убрать контейнер, оставить блоки»: what it holds goes to its holder,
+  // where it is.
+  releaseContainer(): void {
+    if (this.locked) return;
+    const node = this.selectedNodes().find((item) => item.type === "container");
+    if (node?.type !== "container") return;
+    const holder = this.tree.parent.get(node.id) ?? null;
+    const ids = (this.tree.children.get(node.id) ?? []).filter(
+      (id) => this.nodes.find((item) => item.id === id)?.type !== "line",
+    );
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const id of ids) updateNode(this.doc, id, { parent: holder });
+      deleteNode(this.doc, node.id);
+    });
+    this.selectedIds = ids;
+    this.render();
+    this.emit();
+  }
+
+  // A row of a «Ряды» container one place up (-1) or down (1), with its
+  // content; the rows it passes move the other way.
+  moveRow(row: string, by: -1 | 1): void {
+    const rows = this.tree.parent.get(row);
+    if (this.locked || !rows) return;
+    const patches = moveRowPatches(this.nodes, this.tree, rows, row, by);
+    if (!patches) return;
+    this.history?.step();
+    this.writeLayout(patches);
+  }
+
+  // Writes what a layout says (`settling`: as the editor's own settling).
+  private writeLayout(
+    patches: ReadonlyMap<string, ContainerGeometryPatch>,
+    settling = false,
+  ): void {
+    this.doc.transact((transaction) => {
+      if (settling) transaction.meta.set(SETTLING, true);
+      for (const [id, patch] of patches) updateNode(this.doc, id, patch);
+    });
+  }
+
+  // Laid-out containers («Ряды», «Тримап») are stored where their layout
+  // puts them (container.ts), written by the editor making the change:
+  // after each of its own transactions (observeNodes), in the same undo
+  // step, and when a drag ends — not during one, so a row being dragged is
+  // not pulled back under the pointer. Never after a change from elsewhere,
+  // the history's or its own settling: what a merge of concurrent edits
+  // leaves off its layout stays drawn as stored until the next edit on the
+  // page settles it, so two editors never write each other's fixes back
+  // and forth.
+  private settleLayouts(): void {
+    if (this.locked) return;
+    const patches = containerLayoutPatches(this.nodes, this.tree);
+    if (patches.size > 0) this.writeLayout(patches, true);
+  }
+
+  // Whether a transaction's container layouts are this editor's to settle.
+  private settles(transaction: Y.Transaction): boolean {
+    return (
+      transaction.local &&
+      !transaction.meta.has(SETTLING) &&
+      !(transaction.origin instanceof Y.UndoManager) &&
+      this.interaction.kind !== "move"
+    );
+  }
+
+  // The panel's «Новый контейнер» while the container tool is on.
+  private newContainerState(): EditorState["newContainer"] {
+    if (this.tool !== "container") return null;
+    const drawing = this.interaction.kind === "draw" ? this.draftNode(this.interaction) : null;
+    return {
+      ...this.newContainer,
+      size:
+        drawing && drawing.type !== "line"
+          ? { width: drawing.width, height: drawing.height }
+          : null,
+    };
+  }
+
+  // The selected container's panel: its settings, rows, place and counts.
+  private containerState(node: StyledNode & ShapeNode): ContainerInfo {
+    return containerInfo(
+      this.nodes,
+      this.tree,
+      node.id,
+      this.containers.crossings.get(node.id) ?? 0,
+    );
+  }
+
+  // A selected «Ряды» container's (or row's) row edge near `world`.
+  private rowEdge(world: Point): ReturnType<typeof rowEdgeAt> {
+    if (this.locked || this.selectedIds.length !== 1) return null;
+    return rowEdgeAt(
+      this.nodes,
+      this.tree,
+      this.selectedIds[0] as string,
+      world,
+      5 / this.camera.zoom,
+    );
+  }
+
+  // --- security zones ---
+
+  // «Добавить зону безопасности» / «Обвести зоной безопасности»: a container
+  // with the «Внутренний контур» zone — round the selected blocks (they go
+  // into it), or empty in the selected frame —, behind what is on its level.
+  addZone(): void {
+    if (this.locked) return;
+    const selected = this.selectedNodes();
+    const frame = selected.length === 1 && selected[0]?.type === "frame" ? selected[0] : null;
+    const zone = { zone: "internal" as const, border: "dashed" as const };
+    if (!frame) {
+      if (this.wrapInContainer()) {
+        const id = this.selectedIds[0] as string;
+        const node = readNodes(this.doc).find((other) => other.id === id);
+        if (node?.type !== "container") return;
+        this.doc.transact(() => {
+          updateNode(this.doc, id, {
+            container: patchContainer(parseContainer(node.container), zone),
+          });
+          updateNodeText(this.doc, id, ZONE_NAMES.internal);
+        });
       }
+      return;
     }
+    const id = crypto.randomUUID();
+    const start = snapPoint({ x: frame.x + 48, y: frame.y + 64 });
+    this.history?.step();
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type: "container",
+          ...start,
+          width: 480,
+          height: 320,
+          parent: frame.id,
+          container: patchContainer(parseContainer(null), zone),
+          text: ZONE_NAMES.internal,
+        },
+        id,
+      );
+      setOrder(this.doc, [
+        id,
+        ...readNodes(this.doc).flatMap((node) => (node.id === id ? [] : [node.id])),
+      ]);
+    });
+    this.selectedIds = [id];
+    this.render();
+    this.emit();
   }
 
-  // «Добавить дорожки»: three lanes across the selected frame (or on the
-  // page), behind everything on their level.
+  // «Добавить дорожки»: a «Ряды» container with three rows across the
+  // selected frame (or on the page), behind what is on its level; the
+  // frame's blocks lying in a row whole go into it.
   addLanes(): void {
     if (this.locked) return;
     const frame = this.selectedNodes().find((node) => node.type === "frame");
@@ -5821,7 +6016,8 @@ export class CanvasEditor {
       frame && frame.type === "frame"
         ? snapPoint({ x: frame.x + 32, y: frame.y + 64 })
         : snapPoint(screenToWorld(this.camera, { x: 80, y: 80 }));
-    const width = frame && frame.type === "frame" ? Math.max(320, frame.width - 64) : 960;
+    const width = snap(frame && frame.type === "frame" ? Math.max(320, frame.width - 64) : 960);
+    const lane = GRID * 8;
     const id = crypto.randomUUID();
     this.history?.step();
     this.doc.transact(() => {
@@ -5831,7 +6027,7 @@ export class CanvasEditor {
           type: "container",
           ...at,
           width,
-          height: LANE_SIZE * 3 + 72,
+          height: CONTAINER_HEADER + lane * 3 + CONTAINER_GAP * 2 + CONTAINER_PADDING,
           parent: frame?.id,
           container: parseContainer({ layout: "rows" }),
           text: "Дорожки",
@@ -5839,12 +6035,12 @@ export class CanvasEditor {
         id,
       );
       for (let n = 0; n < 3; n++) {
-        const child = crypto.randomUUID();
+        const row = crypto.randomUUID();
         const box = {
-          x: at.x + 16,
-          y: at.y + 40 + n * (LANE_SIZE + 8),
-          width: width - 32,
-          height: LANE_SIZE,
+          x: at.x + CONTAINER_PADDING,
+          y: at.y + CONTAINER_HEADER + n * (lane + CONTAINER_GAP),
+          width: width - CONTAINER_PADDING * 2,
+          height: lane,
         };
         addNode(
           this.doc,
@@ -5855,387 +6051,20 @@ export class CanvasEditor {
             container: parseContainer(null),
             text: `Дорожка ${n + 1}`,
           },
-          child,
+          row,
         );
-        for (const member of capturedChildren(this.nodes, this.tree, box, frame?.id ?? null))
-          updateNode(this.doc, member, { parent: child });
+        for (const member of capturedChildren(this.nodes, this.tree, box, frame?.id ?? null)) {
+          updateNode(this.doc, member, { parent: row });
+        }
       }
-    });
-    this.selectedIds = [id];
-    this.selectedLane = null;
-    this.render();
-    this.emit();
-  }
-
-  // The lanes' direction: rows or columns (the blocks stay where they are).
-  setLanesVertical(vertical: boolean): void {
-    const node = this.selectedLanes();
-    const settings = node?.lanes ?? parseLanes(null);
-    if (!node || !!settings.vertical === vertical) return;
-    const sizes = laneBoxes(node, settings).map((lane) =>
-      settings.vertical ? lane.box.width : lane.box.height,
-    );
-    const items = settings.items.map((lane, i) => ({ ...lane, size: sizes[i] as number }));
-    const length = sizes.reduce((sum, size) => sum + size, 0);
-    const across = settings.vertical ? node.height : node.width;
-    this.history?.step();
-    updateNode(this.doc, node.id, {
-      lanes: { items, ...(vertical && { vertical: true as const }) },
-      width: vertical ? length : across,
-      height: vertical ? across : length,
-    });
-  }
-
-  // A lane's title or owner changed.
-  setLane(index: number, patch: { title?: string; subtitle?: string }): void {
-    const node = this.selectedLanes();
-    const settings = node?.lanes ?? parseLanes(null);
-    const lane = settings.items[index];
-    if (!node || !lane) return;
-    const next = { ...lane };
-    if (patch.title !== undefined) next.title = patch.title.trim().slice(0, 80);
-    if (patch.subtitle !== undefined) {
-      const subtitle = patch.subtitle.trim().slice(0, 80);
-      if (subtitle) next.subtitle = subtitle;
-      else delete next.subtitle;
-    }
-    this.history?.step(`lane:${index}:${Object.keys(patch).join(",")}`);
-    updateNode(this.doc, node.id, {
-      lanes: { ...settings, items: settings.items.map((item, i) => (i === index ? next : item)) },
-    });
-  }
-
-  // «+ Добавить дорожку»: one more at the end, as tall as the last one.
-  addLane(): void {
-    const node = this.selectedLanes();
-    const settings = node?.lanes ?? parseLanes(null);
-    if (!node || settings.items.length >= MAX_LANES) return;
-    const boxes = laneBoxes(node, settings);
-    const sizes = boxes.map((lane) => (settings.vertical ? lane.box.width : lane.box.height));
-    const size = snap(sizes.at(-1) ?? LANE_SIZE);
-    const items = [
-      ...settings.items.map((lane, i) => ({ ...lane, size: sizes[i] as number })),
-      { id: crypto.randomUUID(), title: `Дорожка ${settings.items.length + 1}`, size },
-    ];
-    this.history?.step();
-    updateNode(this.doc, node.id, {
-      lanes: { ...settings, items },
-      ...(settings.vertical ? { width: node.width + size } : { height: node.height + size }),
-    });
-    this.selectedLane = { nodeId: node.id, index: items.length - 1 };
-    this.render();
-    this.emit();
-  }
-
-  // A lane removed: its blocks stay where they are, the lanes after it move
-  // up (left) with theirs. The last lane stays.
-  removeLane(index: number): void {
-    const node = this.selectedLanes();
-    const settings = node?.lanes ?? parseLanes(null);
-    if (!node || settings.items.length <= 1 || !settings.items[index]) return;
-    const boxes = laneBoxes(node, settings);
-    const sizes = boxes.map((lane) => (settings.vertical ? lane.box.width : lane.box.height));
-    const gone = sizes[index] as number;
-    this.history?.step();
-    this.doc.transact(() => {
-      this.shiftLanes(
-        node,
-        sizes.map((_, i) => (i > index ? -gone : 0)),
-      );
-      updateNode(this.doc, node.id, {
-        lanes: {
-          ...settings,
-          items: settings.items
-            .map((lane, i) => ({ ...lane, size: sizes[i] as number }))
-            .filter((_, i) => i !== index),
-        },
-        ...(settings.vertical ? { width: node.width - gone } : { height: node.height - gone }),
-      });
-    });
-    this.selectedLane = null;
-    this.render();
-    this.emit();
-  }
-
-  // A lane swapped with its neighbour, its blocks going along.
-  moveLaneBy(index: number, by: -1 | 1): void {
-    const node = this.selectedLanes();
-    const settings = node?.lanes ?? parseLanes(null);
-    if (!node) return;
-    const moved = moveLane(node, settings, index, by);
-    if (!moved) return;
-    this.history?.step();
-    this.doc.transact(() => {
-      this.shiftLanes(node, moved.shifts);
-      updateNode(this.doc, node.id, { lanes: moved.settings });
-    });
-    this.selectedLane = { nodeId: node.id, index: index + by };
-    this.render();
-    this.emit();
-  }
-
-  // The panel picks a lane (null: the lanes as a whole).
-  selectLane(index: number | null): void {
-    const node = this.selectedLanes();
-    if (!node) return;
-    this.selectedLane = index === null ? null : { nodeId: node.id, index };
-    this.render();
-    this.emit();
-  }
-
-  // A selected lanes' far lane edge under the pointer.
-  private laneEdgeAt(world: Point): { node: StyledNode & ShapeNode; index: number } | null {
-    const node = this.selectedLanes();
-    if (!node || this.selectedIds.length !== 1) return null;
-    const index = laneEdgeAt(node, node.lanes ?? parseLanes(null), world, 5 / this.camera.zoom);
-    return index === -1 ? null : { node, index };
-  }
-
-  // --- visible containers ---
-
-  private containerCapture = true;
-
-  setContainerCapture(capture: boolean): void {
-    this.containerCapture = capture;
-  }
-
-  setContainer(patch: ContainerPatch): void {
-    if (this.locked) return;
-    const node = this.selectedNodes().find((item) => item.type === "container");
-    if (node?.type !== "container") return;
-    this.history?.step(`container:${Object.keys(patch).join(",")}`);
-    this.doc.transact(() => {
-      // Leaving an automatic layout keeps the positions currently seen on screen.
-      if (patch.layout && patch.layout !== parseContainer(node.container).layout) {
-        for (const [id, geometry] of containerGeometryPatches(this.nodes, this.tree, [node.id]))
-          updateNode(this.doc, id, geometry);
-      }
-      updateNode(this.doc, node.id, {
-        container: patchContainer(parseContainer(node.container), patch),
-      });
-      if (patch.name !== undefined)
-        updateNodeText(this.doc, node.id, patch.name.replace(/\s*\n\s*/g, " ").slice(0, 160));
-    });
-  }
-
-  wrapInContainer(): boolean {
-    if (this.locked) return false;
-    const ids = outermost(this.tree, this.selectedIds);
-    const selected = this.nodes.filter(
-      (node) =>
-        ids.includes(node.id) &&
-        node.type !== "line" &&
-        node.type !== "sticker" &&
-        node.type !== "frame" &&
-        node.type !== "sequence" &&
-        node.type !== "mindmap" &&
-        node.type !== "datamodel",
-    );
-    if (!selected.length) return false;
-    const parents = new Set(selected.map((node) => this.tree.parent.get(node.id) ?? null));
-    if (parents.size > 1) {
-      this.options.onNotice?.("В контейнер можно собрать элементы одного уровня");
-      return false;
-    }
-    const parent = this.tree.parent.get(selected[0]?.id ?? "") ?? null;
-    const depth = parent ? containerDepth(this.nodes, this.tree, parent) : 0;
-    const nested = selected.filter((node) => node.type === "container");
-    const maxDepth = Math.max(
-      depth,
-      ...nested
-        .flatMap((node) => [node.id, ...descendants(this.tree, [node.id])])
-        .map((id) => containerDepth(this.nodes, this.tree, id)),
-    );
-    if (maxDepth >= 4) {
-      this.options.onNotice?.("Контейнеры можно вкладывать до четырёх уровней");
-      return false;
-    }
-    const box = containerBounds(selected);
-    if (!box) return false;
-    const id = crypto.randomUUID();
-    this.history?.step();
-    this.doc.transact(() => {
-      addNode(
-        this.doc,
-        { type: "container", ...box, parent, container: parseContainer(null), text: "Контейнер" },
+      setOrder(this.doc, [
         id,
-      );
-      for (const node of selected) updateNode(this.doc, node.id, { parent: id, groups: [] });
-    });
-    this.selectedIds = [id];
-    this.context = [];
-    this.render();
-    this.emit();
-    return true;
-  }
-
-  addChildContainer(): void {
-    if (this.locked) return;
-    const parent = this.selectedNodes().find((node) => node.type === "container");
-    if (parent?.type !== "container" || containerDepth(this.nodes, this.tree, parent.id) >= 4)
-      return;
-    this.history?.step();
-    const id = addNode(this.doc, {
-      type: "container",
-      x: parent.x + 16,
-      y: parent.y + 40,
-      width: Math.max(160, parent.width - 32),
-      height: Math.max(112, (parent.height - 64) / 2),
-      parent: parent.id,
-      container: parseContainer(null),
-      text: "Контейнер",
+        ...readNodes(this.doc).flatMap((node) => (node.id === id ? [] : [node.id])),
+      ]);
     });
     this.selectedIds = [id];
     this.render();
     this.emit();
-  }
-
-  releaseContainer(): void {
-    if (this.locked) return;
-    const node = this.selectedNodes().find((item) => item.type === "container");
-    if (node?.type !== "container") return;
-    const ids = (this.tree.children.get(node.id) ?? []).filter(
-      (id) => this.nodes.find((item) => item.id === id)?.type !== "line",
-    );
-    this.history?.step();
-    this.doc.transact(() => {
-      for (const [id, geometry] of containerGeometryPatches(this.nodes, this.tree, [node.id]))
-        updateNode(this.doc, id, geometry);
-      for (const id of ids) {
-        const child = this.nodes.find((item) => item.id === id);
-        if (child && child.type !== "line")
-          updateNode(this.doc, id, {
-            x: child.x,
-            y: child.y,
-            width: child.width,
-            height: child.height,
-            parent: this.tree.parent.get(node.id) ?? null,
-          });
-      }
-      deleteNode(this.doc, node.id);
-    });
-    this.selectedIds = ids;
-    this.render();
-    this.emit();
-  }
-
-  // --- security zones ---
-
-  // Where lines cross the boundaries of zones with locks on: a lock per
-  // crossing, labelled with the line's protocol.
-  private zoneLocks(): Map<string, BoundaryMark[]> {
-    const locks = containerBoundaryMarks(this.nodes);
-    const zones = this.nodes.filter(
-      (node): node is StyledNode & ShapeNode => node.type === "zone" && node.zone?.locks !== false,
-    );
-    if (zones.length === 0) return locks;
-    for (const node of this.nodes) {
-      if (node.type !== "line") continue;
-      const path = linePath(node);
-      const protocol = [node.startBinding, node.endBinding]
-        .map((binding) => {
-          if (!binding?.port) return undefined;
-          const shape = this.nodes.find((other) => other.id === binding.nodeId);
-          return shape?.type === "line"
-            ? undefined
-            : shape?.ports?.find((port) => port.id === binding.port)?.protocol;
-        })
-        .find(Boolean);
-      const label = lockLabel(node.text, protocol);
-      const points = zones.flatMap((zone) => boundaryCrossings(path, zone));
-      if (points.length > 0) {
-        locks.set(node.id, [
-          ...(locks.get(node.id) ?? []),
-          ...points.map((point) => ({ ...point, label })),
-        ]);
-      }
-    }
-    return locks;
-  }
-
-  private zoneInfo(zone: StyledNode & ShapeNode): Selection["zone"] {
-    const inside = this.nodes
-      .filter((node) => {
-        if (!this.plusBlock(node.id) || node.type === "line") return false;
-        const box = nodeBounds(node);
-        const cx = box.x + box.width / 2;
-        const cy = box.y + box.height / 2;
-        return cx > zone.x && cx < zone.x + zone.width && cy > zone.y && cy < zone.y + zone.height;
-      })
-      .map((node) => ({ id: node.id, name: node.text.trim().split("\n")[0] || "Без названия" }));
-    let crossings = 0;
-    for (const node of this.nodes) {
-      if (node.type !== "line") continue;
-      if (boundaryCrossings(linePath(node), zone).length > 0) crossings++;
-    }
-    return { settings: zone.zone ?? parseZone(null), inside, crossings };
-  }
-
-  // «Добавить зону безопасности»: round the selected blocks (32px out), or
-  // in the selected frame; behind everything on its level.
-  addZone(): void {
-    if (this.locked) return;
-    const selected = this.selectedNodes();
-    const frame = selected.length === 1 && selected[0]?.type === "frame" ? selected[0] : null;
-    let box: Box;
-    let parent: string | undefined;
-    if (frame) {
-      box = { x: frame.x + 48, y: frame.y + 64, width: 480, height: 320 };
-      parent = frame.id;
-    } else {
-      const blocks = selected.filter((node) => this.plusBlock(node.id));
-      if (blocks.length === 0) return;
-      const bounds = unionBounds(blocks.map(nodeBounds));
-      if (!bounds) return;
-      box = {
-        x: bounds.x - 32,
-        y: bounds.y - 48,
-        width: bounds.width + 64,
-        height: bounds.height + 80,
-      };
-      parent = this.tree.parent.get(blocks[0]?.id as string);
-    }
-    const id = crypto.randomUUID();
-    const start = snapPoint(box);
-    const end = snapPoint({ x: box.x + box.width, y: box.y + box.height });
-    this.history?.step();
-    addNode(
-      this.doc,
-      {
-        type: "zone",
-        ...start,
-        width: Math.max(GRID * 4, end.x - start.x),
-        height: Math.max(GRID * 4, end.y - start.y),
-        ...(parent && { parent }),
-        zone: { kind: "internal" },
-        text: ZONE_INFO.internal.name,
-      },
-      id,
-    );
-    setOrder(this.doc, [
-      id,
-      ...readNodes(this.doc).flatMap((node) => (node.id === id ? [] : [node.id])),
-    ]);
-    this.selectedIds = [id];
-    this.render();
-    this.emit();
-  }
-
-  // The selected zone's kind, locks or name changed. Its name follows the
-  // kind while it is a kind's name.
-  setZone(patch: { kind?: ZoneKind; locks?: boolean; name?: string }): void {
-    const node = this.selectedNodes().find((candidate) => candidate.type === "zone");
-    if (node?.type !== "zone" || this.locked) return;
-    const current = node.zone ?? parseZone(null);
-    const next: ZoneSettings = { kind: patch.kind ?? current.kind };
-    if ((patch.locks ?? current.locks !== false) === false) next.locks = false;
-    this.history?.step(`zone:${Object.keys(patch).join(",")}`);
-    updateNode(this.doc, node.id, { zone: next });
-    const named = ZONE_KINDS.some((kind) => ZONE_INFO[kind].name === node.text.trim());
-    const name =
-      patch.name ??
-      (patch.kind && (named || !node.text.trim()) ? ZONE_INFO[patch.kind].name : null);
-    if (name !== null) updateNodeText(this.doc, node.id, name.replace(/\s*\n\s*/g, " "));
   }
 
   // --- steps ---
@@ -6760,13 +6589,6 @@ export class CanvasEditor {
   // and go with their element).
   private withContent(ids: readonly string[], attached = false): StyledNode[] {
     const all = new Set([...ids, ...descendants(this.tree, ids)]);
-    // Swimlanes take their blocks along.
-    for (const id of [...all]) {
-      const node = this.nodes.find((candidate) => candidate.id === id);
-      if (node?.type !== "lanes") continue;
-      const members = [...this.laneMembersOf(node).keys()];
-      for (const member of [...members, ...descendants(this.tree, members)]) all.add(member);
-    }
     if (attached) {
       for (const node of this.nodes) {
         const to =
@@ -6983,6 +6805,10 @@ export class CanvasEditor {
     const flow = !basic && isFlowKind(kind) ? kind : null;
     const [width, height] = flow ? FLOW_INFO[flow].size : shapeInfo(kind).size;
     const { at, frame } = this.placeNew({ width, height }, block.drop);
+    // Dropped on a container (or a frame): into it.
+    const parent = block.drop
+      ? holderAt(this.nodes, this.tree, block.drop, this.agentLocks)
+      : (frame?.id ?? null);
     const iconStyle = this.options.iconStyle?.();
     this.finishEditing();
     this.history?.step();
@@ -6995,7 +6821,7 @@ export class CanvasEditor {
           ...at,
           width,
           height,
-          ...(frame && { parent: frame.id }),
+          ...(parent && { parent }),
           ...(icons.length > 0 && { icons: [...icons] }),
           ...(icons.length > 0 &&
             iconStyle &&
@@ -7007,7 +6833,7 @@ export class CanvasEditor {
         },
         id,
       );
-      if (frame) {
+      if (frame && parent === frame.id) {
         this.growFrame({ ...frame, id, ...at, parent: frame.id }, { width, height });
       }
     });
@@ -7123,7 +6949,7 @@ export class CanvasEditor {
     const corner = snapPoint(
       at ?? { x: view.x + (view.width - width) / 2, y: view.y + (view.height - height) / 2 },
     );
-    const holder = at ? frameAt(this.nodes, this.tree, at, this.agentLocks) : null;
+    const holder = at ? holderAt(this.nodes, this.tree, at, this.agentLocks) : null;
     const frame = holder ? this.nodes.find((node) => node.id === holder) : undefined;
     const box = frame && nodeBounds(frame);
     const inside =
@@ -7232,6 +7058,7 @@ export class CanvasEditor {
     this.tree = scene.tree;
     this.bundles = scene.bundles;
     this.gaps = scene.gaps;
+    this.containers = containerScene(this.nodes, this.tree);
     this.updateAgentLocks();
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
@@ -7290,6 +7117,7 @@ export class CanvasEditor {
       tool: this.tool,
       shapeKind: this.shapeKind,
       sheetHover: this.sheetHover,
+      newContainer: this.newContainerState(),
       bundleSuggestion: this.bundleSuggestionState(),
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
@@ -7373,18 +7201,7 @@ export class CanvasEditor {
               top.type === "steps"
                 ? stepRows(top.steps ?? {}, frameSteps(top, this.nodes, this.tree))
                 : null,
-            container:
-              top.type === "container"
-                ? {
-                    settings: parseContainer(top.container),
-                    depth: containerDepth(this.nodes, this.tree, top.id),
-                    children: (this.tree.children.get(top.id) ?? []).filter(
-                      (id) => this.nodes.find((node) => node.id === id)?.type !== "line",
-                    ).length,
-                    crossings: containerCrossingCount(this.nodes, top),
-                  }
-                : null,
-            zone: top.type === "zone" ? this.zoneInfo(top) : null,
+            container: top.type === "container" ? this.containerState(top) : null,
             table: top.type === "table" ? this.tableInfo(top) : null,
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
@@ -7398,16 +7215,9 @@ export class CanvasEditor {
                 : null,
             bundle: this.bundleInfo(),
             canLayoutTables: this.tablesFrame() !== null,
-            lanes:
-              top.type === "lanes"
-                ? {
-                    settings: top.lanes ?? parseLanes(null),
-                    selected: this.selectedLane?.nodeId === top.id ? this.selectedLane.index : null,
-                    counts: this.laneCounts(top),
-                  }
-                : null,
             canAddZone:
               top.type === "frame" || this.selectedNodes().every((node) => this.plusBlock(node.id)),
+            canWrap: wrapPlan(this.nodes, this.tree, this.selectedIds) !== null,
             attachedTo: top.type === "sticker" ? this.stickerTarget(top.id) : null,
             ref:
               top.type !== "line" && top.ref
@@ -7525,8 +7335,7 @@ export class CanvasEditor {
       const sheet = sheets.find((ref) => ref.frameId === link.frame);
       return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
     };
-    const locks = this.zoneLocks();
-    const containerWeights = containerCaptionWeights(this.nodes, this.tree);
+    const { marks: locks, weights: containerWeights } = this.containers;
     // Relations between tables, drawn by the table holding the key.
     const relations = new Map<string, Relation[]>();
     for (const relation of tableRelations(this.tablesOf())) {
@@ -7627,14 +7436,6 @@ export class CanvasEditor {
             names: this.seqNames(node),
             participants: node.type === "sequence" ? this.namedSequence(node).participants : [],
             selection: this.seqSelection(node),
-          },
-        }),
-        ...(node.type === "lanes" && {
-          lanes: {
-            selected:
-              this.selectedLane?.nodeId === node.id && this.selectedIds.includes(node.id)
-                ? this.selectedLane.index
-                : null,
           },
         }),
       });
@@ -7891,27 +7692,18 @@ export class CanvasEditor {
       })),
     ];
     const placementTree = frameTree(placementNodes);
+    const placementIds = nodeLookup(placementNodes);
     this.doc.transact(() => {
       for (const { id, node } of assigned) {
-        // A copy stays in its original holder when its centre still lands inside.
-        let placed = node;
-        if (node.type !== "line" && node.parent && !fresh.has(node.parent)) {
-          const frame = this.nodes.find((candidate) => candidate.id === node.parent);
-          const centre = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
-          const box =
-            frame && (frame.type === "frame" || frame.type === "container")
-              ? nodeBounds(frame)
-              : null;
-          const inside =
-            box &&
-            centre.x >= box.x &&
-            centre.x <= box.x + box.width &&
-            centre.y >= box.y &&
-            centre.y <= box.y + box.height;
-          if (!inside || !canContain(placementNodes, placementTree, node.parent, [id])) {
-            placed = { ...node, parent: null };
-          }
-        }
+        // A copy stays in its original's holder while its centre lands in
+        // it, else goes to the nearest holder round that one holding it.
+        const placed =
+          node.type !== "line" && node.parent && !fresh.has(node.parent)
+            ? {
+                ...node,
+                parent: copyHolder(placementIds, placementTree, node.parent, centerOf(node), id),
+              }
+            : node;
         ids.push(addNode(this.doc, placed, id));
       }
     });
@@ -7955,9 +7747,7 @@ export class CanvasEditor {
       !node ||
       this.locked ||
       node.type === "steps" ||
-      node.type === "zone" ||
       node.type === "container" ||
-      node.type === "lanes" ||
       node.type === "table" ||
       node.type === "sequence" ||
       node.type === "mindmap" ||
@@ -9192,7 +8982,7 @@ export class CanvasEditor {
           1,
           node.type === "frame" ? this.frameOutlineRadius : 5,
         );
-        if (single) {
+        if (single && !laidOutChild(this.nodes, this.tree, node)) {
           for (const handle of handlesOf(node)) {
             this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));
           }
@@ -9219,21 +9009,34 @@ export class CanvasEditor {
     // While a block's text is edited its hint sits there instead; a diagram
     // being edited has its tag.
     const editingBlock = this.editingId !== null && this.textarea instanceof HTMLDivElement;
-    this.renderSizeChip(
-      editingBlock || this.diagramEditing
-        ? null
-        : (many ??
-            (shapes.length === nodes.length && shapes.length > 0
-              ? unionBounds(shapes.map(nodeBounds))
-              : null)),
-      many ? MULTI_PAD : 1,
-      chipTitle({
-        nodes,
-        group: group ? groupName(this.nodes, group) : null,
-        units:
-          many && !group ? selectedUnits(this.nodes, this.selectedIds, this.context).length : 1,
-      }),
-    );
+    // A container being drawn has its size; a selected container with a
+    // zone says how many lines cross its boundary instead.
+    const drawing = this.interaction;
+    const draft =
+      drawing.kind === "draw" && drawing.tool === "container" ? this.draftNode(drawing) : null;
+    const [only] = nodes;
+    const zone =
+      single && only?.type === "container" ? zoneName(parseContainer(only.container)) : null;
+    if (draft) {
+      this.renderSizeChip(nodeBounds(draft), 1, "Контейнер");
+    } else {
+      this.renderSizeChip(
+        editingBlock || this.diagramEditing
+          ? null
+          : (many ??
+              (shapes.length === nodes.length && shapes.length > 0
+                ? unionBounds(shapes.map(nodeBounds))
+                : null)),
+        many ? MULTI_PAD : 1,
+        chipTitle({
+          nodes,
+          group: group ? groupName(this.nodes, group) : null,
+          units:
+            many && !group ? selectedUnits(this.nodes, this.selectedIds, this.context).length : 1,
+        }),
+        zone && only ? zoneChipLabel(zone, this.containers.crossings.get(only.id) ?? 0) : undefined,
+      );
+    }
     this.renderConnectTarget();
     this.renderBundleGrip();
     const interaction = this.interaction;
@@ -9302,8 +9105,6 @@ export class CanvasEditor {
         node.type === "sticker" ||
         node.type === "steps" ||
         node.type === "callout" ||
-        node.type === "zone" ||
-        node.type === "lanes" ||
         node.id === exclude
       ) {
         continue;
@@ -9545,13 +9346,14 @@ export class CanvasEditor {
   // «Тип · W × H» (world px) centred under the selected shapes; hidden for
   // lines. `title`: what is selected (selection-chip.ts). The canvas host
   // describes it too (the chip is drawn, not in the page).
-  private renderSizeChip(box: Box | null, pad: number, title: string | null): void {
+  // `text`: what the chip says instead of «Тип · W × H».
+  private renderSizeChip(box: Box | null, pad: number, title: string | null, text?: string): void {
     this.sizeChip.visible = box !== null;
     if (!box) {
       this.host.removeAttribute("aria-description");
       return;
     }
-    const label = sizeChipLabel(title, box);
+    const label = text ?? sizeChipLabel(title, box);
     if (this.sizeChipText.text !== label) {
       this.sizeChipText.text = label;
     }
@@ -9762,15 +9564,16 @@ export class CanvasEditor {
         square: this.shiftDown,
         grid: this.grid,
       });
+      // Dashed while it is drawn (its own border once it is).
       return {
         id: "draft",
         type: "container",
         ...box,
         width: Math.max(160, box.width),
         height: Math.max(112, box.height),
-        container: parseContainer(null),
+        container: { ...this.newContainer.settings, border: "dashed" },
         style: this.options.defaultStyle,
-        text: "Контейнер",
+        text: zoneName(this.newContainer.settings) ?? "Контейнер",
       };
     }
     if (draw.tool === "frame") {
@@ -9858,8 +9661,14 @@ export class CanvasEditor {
       return BOX_HANDLES.find((handle) => near(this.multiHandlePoint(many, handle))) ?? null;
     }
     const node = this.selectedNode();
-    // A diagram being edited is not scaled (its corners belong to its items).
-    if (!node || this.locked || node.id === this.diagramEditing) {
+    // A diagram being edited is not scaled (its corners belong to its items),
+    // a row or a tile is sized by its container's layout.
+    if (
+      !node ||
+      this.locked ||
+      node.id === this.diagramEditing ||
+      laidOutChild(this.nodes, this.tree, node)
+    ) {
       return null;
     }
     if (node.type === "line") {
@@ -9994,8 +9803,7 @@ export class CanvasEditor {
       return interaction.axis === "x" ? "col-resize" : "row-resize";
     if (interaction.kind === "resize" || interaction.kind === "diagramScale")
       return handleCursor(interaction.handle);
-    if (interaction.kind === "lane")
-      return interaction.original.lanes?.vertical ? "col-resize" : "row-resize";
+    if (interaction.kind === "row") return "row-resize";
     if (interaction.kind === "seqHead" || interaction.kind === "seqItem")
       return interaction.moved ? "grabbing" : "grab";
     if (screen && !this.locked && this.diagramEditing && interaction.kind === "idle") {
@@ -10003,8 +9811,7 @@ export class CanvasEditor {
       if (cursor) return cursor;
     }
     if (!screen || this.locked || this.diagramEditing) return "default";
-    const laneEdge = this.laneEdgeAt(screenToWorld(this.camera, screen));
-    if (laneEdge) return laneEdge.node.lanes?.vertical ? "col-resize" : "row-resize";
+    if (this.rowEdge(screenToWorld(this.camera, screen))) return "row-resize";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
     const run = this.runAt(screen);
@@ -10039,9 +9846,7 @@ export class CanvasEditor {
     this.app.canvas.setPointerCapture(event.pointerId);
     this.clearAgentMarks();
     this.selectedPort = null;
-    const laneEdge = this.tool === "select" && !this.spaceDown ? this.laneEdgeAt(world) : null;
-    const pickedLane = this.selectedLane;
-    this.selectedLane = null;
+    const rowEdge = this.tool === "select" && !this.spaceDown ? this.rowEdge(world) : null;
     // Inside the diagram being edited: an item or a head picks it, a press on
     // a lifeline pulls a new message, a map's node is picked and dragged to
     // another parent; a press outside its frame leaves it (and does nothing
@@ -10122,22 +9927,13 @@ export class CanvasEditor {
       window.open(this.linkAt(world) as string, "_blank", "noopener,noreferrer");
       this.app.canvas.releasePointerCapture(event.pointerId);
       return;
-    } else if (laneEdge && event.button === 0) {
-      // A selected lanes' lane edge: pull it.
-      const { node, index } = laneEdge;
-      const members = this.laneMembersOf(node);
-      this.selectedLane = { nodeId: node.id, index };
+    } else if (rowEdge && event.button === 0) {
+      // A selected «Ряды» container's (or row's) row edge: pull it.
       this.interaction = {
-        kind: "lane",
+        kind: "row",
         pointerId: event.pointerId,
-        id: node.id,
-        index,
-        original: node,
-        members: [...members].flatMap(([id, lane]) =>
-          ancestors(this.tree, id).some((frame) => members.has(frame))
-            ? []
-            : this.withContent([id]).map((moved) => ({ node: moved, lane })),
-        ),
+        rows: rowEdge.rows.id,
+        row: rowEdge.row.id,
       };
     } else if (!this.locked && this.tool === "select" && this.portAt(world)) {
       // A press on a block's port selects it (the panel shows «Порт»).
@@ -10302,23 +10098,6 @@ export class CanvasEditor {
         } else if (!this.selectedIds.includes(node.id)) {
           this.selectedIds = unit;
         }
-        // A press on a lane's header picks that lane.
-        if (
-          node.type === "lanes" &&
-          this.selectedIds.length === 1 &&
-          this.selectedIds[0] === node.id
-        ) {
-          const settings = node.lanes ?? parseLanes(null);
-          const lane = laneBoxes(node, settings).find(
-            (box) =>
-              world.x >= box.header.x &&
-              world.x <= box.header.x + box.header.width &&
-              world.y >= box.header.y &&
-              world.y <= box.header.y + box.header.height,
-          );
-          if (lane) this.selectedLane = { nodeId: node.id, index: lane.index };
-          else if (pickedLane?.nodeId === node.id) this.selectedLane = pickedLane;
-        }
         if (this.selectedIds.includes(node.id)) {
           this.interaction = {
             kind: "move",
@@ -10357,7 +10136,7 @@ export class CanvasEditor {
       kind === "scale" ||
       kind === "bend" ||
       kind === "label" ||
-      kind === "lane"
+      kind === "row"
     ) {
       this.history?.step(); // one drag = one undo step
     }
@@ -10444,6 +10223,8 @@ export class CanvasEditor {
           this.connectTarget = interaction.endBinding;
         }
         this.render();
+        // The panel's «Новый контейнер» shows the size being drawn.
+        if (interaction.tool === "container") this.emit();
         return;
       case "bundle": {
         if (this.locked) return;
@@ -10546,38 +10327,17 @@ export class CanvasEditor {
         this.render();
         return;
       }
-      case "lane": {
-        const { original, index } = interaction;
-        const settings = original.lanes ?? parseLanes(null);
-        const lane = laneBoxes(original, settings)[index];
-        if (!lane) return;
-        const edge = settings.vertical ? snap(world.x) : snap(world.y);
-        const size = edge - (settings.vertical ? lane.box.x : lane.box.y);
-        const resized = resizeLane(original, settings, index, size);
-        const vertical = !!settings.vertical;
-        // Only the sizes come from the start: titles may have changed meanwhile.
-        const current = this.nodes.find((node) => node.id === original.id);
-        const now = (current?.type === "lanes" && current.lanes) || settings;
-        const sizes = new Map(resized.settings.items.map((item) => [item.id, item.size]));
+      case "row": {
+        // The row's height follows its far edge (on the grid); its container
+        // grows or shrinks by as much, and the rows after it move with it.
+        const rows = this.nodes.find((node) => node.id === interaction.rows);
+        const row = this.nodes.find((node) => node.id === interaction.row);
+        if (rows?.type !== "container" || row?.type !== "container") return;
+        const size = resizeRow(rows, row, snap(world.y, this.grid));
+        if (size.row === row.height) return;
         this.doc.transact(() => {
-          updateNode(this.doc, original.id, {
-            lanes: {
-              ...now,
-              items: now.items.map((item) => ({ ...item, size: sizes.get(item.id) ?? item.size })),
-            },
-            ...(vertical ? { width: resized.length } : { height: resized.length }),
-          });
-          for (const { node, lane: at } of interaction.members) {
-            const shift = resized.shifts[at] ?? 0;
-            updateNode(
-              this.doc,
-              node.id,
-              positionOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift), {
-                x: vertical,
-                y: !vertical,
-              }),
-            );
-          }
+          updateNode(this.doc, row.id, { height: size.row });
+          updateNode(this.doc, rows.id, { height: size.rows });
         });
         return;
       }
@@ -10800,6 +10560,8 @@ export class CanvasEditor {
       interaction.current = screenToWorld(this.camera, this.localPoint(event));
       this.shiftDown = event.shiftKey;
       const { id: _draft, ...drafted } = this.draftNode(interaction);
+      // A container drawn dashed takes its own border once it is drawn.
+      if (drafted.type === "container") drafted.container = this.newContainer.settings;
       // A line attached to a port takes its protocol as its label.
       if (drafted.type === "line" && !drafted.text) {
         const protocol = [interaction.endBinding, interaction.startBinding]
@@ -10845,13 +10607,9 @@ export class CanvasEditor {
           }
         }
         const id = addNode(this.doc, node);
-        if (node.type === "container" && this.containerCapture) {
-          const captured = capturedChildren(this.nodes, this.tree, node, into);
-          // Adding one level must leave every existing descendant within depth four.
-          for (const child of captured) {
-            const family = [child, ...descendants(this.tree, [child])];
-            if (family.every((member) => containerDepth(this.nodes, this.tree, member) < 4))
-              updateNode(this.doc, child, { parent: id });
+        if (node.type === "container" && this.newContainer.capture) {
+          for (const child of capturedChildren(this.nodes, this.tree, node, into)) {
+            updateNode(this.doc, child, { parent: id });
           }
         }
         this.selectedIds = [id];
@@ -10872,6 +10630,8 @@ export class CanvasEditor {
     }
     this.connectTarget = null;
     this.cancelInteraction();
+    // A drag's layouts settle once it ends (not under the pointer).
+    if (interaction.kind === "move") this.settleLayouts();
     this.updateCursor(this.localPoint(event));
     this.render();
     this.emit();

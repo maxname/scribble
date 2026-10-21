@@ -416,9 +416,7 @@ export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape>
       node.type !== "line" &&
       node.type !== "sticker" &&
       node.type !== "steps" &&
-      node.type !== "callout" &&
-      node.type !== "zone" &&
-      node.type !== "lanes"
+      node.type !== "callout"
     ) {
       shapes.set(node.id, node);
     }
@@ -531,8 +529,9 @@ function boxesOf(shapes: ReadonlyMap<string, StyledShape>): ShapeBoxes {
   return boxes;
 }
 
-// Shapes an orthogonal route goes round: all of them near it except zones
-// that hold one of its ends (a line from inside a container just crosses its border).
+// Shapes an orthogonal route goes round: all of them near it except those
+// holding one of its ends (a line from inside a container just crosses its
+// border).
 // `within`: only those meeting that box (of all those near the line).
 function obstaclesFor(
   start: Point,

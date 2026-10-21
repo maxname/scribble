@@ -22,7 +22,6 @@ import {
 } from "./geometry";
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { parseIconLooks } from "./icon-look";
-import { parseLanes } from "./lanes";
 import { parseLegend } from "./legend";
 import { parseMindmap } from "./mindmap";
 import { MAX_BENDS } from "./polyline";
@@ -35,7 +34,6 @@ import { parseFrameStamp } from "./stamp";
 import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
-import { parseZone } from "./zone";
 
 // Page document layout (shared by everyone on the page):
 //   nodes: Y.Map<id, Y.Map<field, value>>  one Y.Map per shape, so concurrent
@@ -235,9 +233,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "sticker" ||
     type === "steps" ||
     type === "callout" ||
-    type === "zone" ||
     type === "container" ||
-    type === "lanes" ||
     type === "table" ||
     type === "sequence" ||
     type === "mindmap" ||
@@ -269,9 +265,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     if (
       type === "steps" ||
       type === "callout" ||
-      type === "zone" ||
       type === "container" ||
-      type === "lanes" ||
       type === "table" ||
       type === "sequence" ||
       type === "mindmap" ||
@@ -287,8 +281,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
         ...(type === "container" && { container: parseContainer(get("container")) }),
-        ...(type === "zone" && { zone: parseZone(get("zone")) }),
-        ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
         ...(type === "table" && { table: parseTable(get("table")) }),
         ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
         ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
