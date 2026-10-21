@@ -1,18 +1,24 @@
 import {
-  IconArrowDown,
-  IconArrowLeft,
-  IconArrowRight,
-  IconArrowUp,
+  IconArrowUpRight,
   IconCode,
+  IconPencil,
+  IconPlus,
   IconSelector,
+  IconSquareRoundedPlus,
   IconTrash,
+  IconUnlink,
 } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { plural } from "@/lib/plural";
-import { DiagramEditAction } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
 import type { ElsewherePage } from "./participant-links";
 import {
@@ -32,6 +38,7 @@ import {
   MESSAGE_INFO,
   MESSAGE_KINDS,
   type MessageKind,
+  messageNumber,
   PARTICIPANT_INFO,
   PARTICIPANT_KINDS,
   type Participant,
@@ -57,6 +64,7 @@ export interface SequencePanelProps {
     kind: ParticipantKind;
     form: string;
     frame: string | null;
+    icon?: string;
   }[];
   // The project's other pages and their blocks (the block index), and this
   // page's id: the «Блок» choice lists them after this page's.
@@ -75,6 +83,9 @@ export interface SequencePanelProps {
       formatted: boolean;
       // Another page's block.
       page?: { id: string; name: string };
+      icon?: string;
+      // How many sheets show it.
+      sheets: number;
     } | null;
     // Its block is no longer on the page (the link stays for an undo).
     lost?: boolean;
@@ -100,6 +111,7 @@ export interface SequencePanelProps {
       to?: string;
       op?: FragmentOp;
       over?: string;
+      numbered?: boolean;
     },
   ): void;
   onParticipant(
@@ -127,8 +139,7 @@ export interface SequencePanelProps {
   onMakeBlock?(participant: string): void;
 }
 
-const PARTICIPANTS = ["участник", "участника", "участников"] as const;
-const MESSAGES = ["сообщение", "сообщения", "сообщений"] as const;
+const FRAMES = ["фрейм", "фрейма", "фреймов"] as const;
 
 const TONE_NAMES: Record<SeqTone, string> = {
   orange: "Оранжевый",
@@ -166,10 +177,40 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-// The panel of a sequence diagram. As an object: its settings, «Открыть как
-// Mermaid», «Редактировать» and its links to blocks. In its edit mode with
-// nothing picked: the same settings and «Добавить»; with something picked:
-// that — a participant, a message, a fragment, a split, a note, a divider.
+// A full-width action of the panel: its icon, its words, a key on the right
+// (the design's secondary buttons).
+function Action({
+  icon,
+  children,
+  hint,
+  disabled,
+  onClick,
+}: {
+  icon: Parameters<typeof Icon>[0]["icon"];
+  children: ReactNode;
+  hint?: string;
+  disabled?: boolean;
+  onClick(): void;
+}) {
+  return (
+    <Button
+      variant="outline"
+      className="w-full justify-start text-[13px]"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon icon={icon} data-icon="inline-start" />
+      <span className="flex-1 truncate text-left">{children}</span>
+      {hint && <span className="font-mono text-[11px] text-muted-foreground">{hint}</span>}
+    </Button>
+  );
+}
+
+// The panel of a sequence diagram (the design's 1.7, 2.1–2.6). As an object:
+// its settings with «Открыть как Mermaid» and «Редактировать · Enter», then
+// its links to blocks. In its edit mode with nothing picked: the same
+// settings, «Добавить» and «Текст»; with something picked: that — a
+// participant, a message, a fragment, a split, a note, a divider.
 export function SequenceSections({
   panel,
   disabled,
@@ -179,54 +220,23 @@ export function SequenceSections({
 }) {
   const { settings, item, participant, editing } = panel;
   const picked = item !== null || participant !== null;
-  const messages = settings.items.filter((candidate) => candidate.type === "message").length;
   const people = settings.participants.length;
   const linked = panel.links.filter((link) => link.block !== null);
   const local = panel.links.filter((link) => link.block === null && !link.lost);
   const lost = panel.links.filter((link) => link.lost);
-  const choices = settings.participants.map((p) => ({ value: p.id, label: p.name }));
   const linkOf = (id: string) => panel.links.find((link) => link.participant === id);
-  const moves = (id: string, vertical = true, remove = "Удалить") => (
-    <div className="flex gap-1">
-      <Button
-        variant="outline"
-        size="icon"
-        aria-label={vertical ? "Выше" : "Левее"}
-        disabled={disabled}
-        onClick={() => panel.onMove(id, -1)}
-      >
-        <Icon icon={vertical ? IconArrowUp : IconArrowLeft} />
-      </Button>
-      <Button
-        variant="outline"
-        size="icon"
-        aria-label={vertical ? "Ниже" : "Правее"}
-        disabled={disabled}
-        onClick={() => panel.onMove(id, 1)}
-      >
-        <Icon icon={vertical ? IconArrowDown : IconArrowRight} />
-      </Button>
-      <Button
-        variant="outline"
-        className="flex-1"
-        disabled={disabled}
-        onClick={() => panel.onRemove(id)}
-      >
-        <Icon icon={IconTrash} data-icon="inline-start" />
-        {remove}
-      </Button>
-    </div>
+  const textButton = (
+    <Action icon={IconCode} onClick={() => panel.onText(!panel.textOpen)}>
+      {panel.textOpen ? "Скрыть текст" : DIAGRAM_INFO.sequence.text}
+    </Action>
   );
   return (
     <>
       {!picked && (
         <Section title={DIAGRAM_INFO.sequence.name}>
-          <span className="-mt-1 truncate text-[11px] text-muted-foreground">
-            {people} {plural(people, PARTICIPANTS)} · {messages} {plural(messages, MESSAGES)}
-          </span>
           <SwitchRow
             label="Номера шагов"
-            hint="сквозная нумерация сообщений"
+            hint="сквозная нумерация на фрейме"
             checked={settings.numbered !== false}
             disabled={disabled}
             onChange={panel.onNumbered}
@@ -257,93 +267,75 @@ export function SequenceSections({
             onChange={([density]) => density && panel.onDisplay({ density: density as SeqDensity })}
             items={DENSITY_ITEMS}
           />
-          <Button
-            variant={panel.textOpen ? "secondary" : "outline"}
-            className="mt-1 w-full"
-            onClick={() => panel.onText(!panel.textOpen)}
-          >
-            <Icon icon={IconCode} data-icon="inline-start" />
-            {panel.textOpen ? "Скрыть текст" : DIAGRAM_INFO.sequence.text}
-          </Button>
+          {!editing && (
+            <>
+              {textButton}
+              <Action icon={IconPencil} hint="Enter" disabled={disabled} onClick={panel.onEdit}>
+                Редактировать
+              </Action>
+            </>
+          )}
         </Section>
       )}
 
-      {!editing && <DiagramEditAction disabled={disabled} onEdit={panel.onEdit} />}
-
       {!editing && people > 0 && (
         <Section title="Связи с блоками" aside={`${linked.length} из ${people}`}>
-          {linked.map(
-            (link) =>
-              link.block && (
+          <div className="-mx-1 flex flex-col">
+            {linked.map((link) => {
+              const block = link.block;
+              if (!block) return null;
+              const place = linkPlace(link.name, block);
+              return (
                 <button
                   key={link.participant}
                   type="button"
-                  className="-mx-1 flex min-w-0 flex-col items-start rounded-md px-1 py-0.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
-                  onClick={() =>
-                    link.block && panel.onShowBlock(link.block.id, link.block.page?.id)
-                  }
+                  aria-label={`${link.name} — ${place}`}
+                  title={`${link.name} — ${place}`}
+                  className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1 text-left text-[13px] outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() => panel.onShowBlock(block.id, block.page?.id)}
                 >
-                  <span className="w-full truncate text-[13px]" title={link.name}>
-                    {link.name}
-                  </span>
-                  <span className="w-full truncate text-[11.5px] text-muted-foreground">
-                    {linkPlace(link.block)}
+                  <Icon icon={IconArrowUpRight} className="size-3.5 flex-none text-ring" />
+                  <span className="min-w-0 flex-1 truncate">{link.name}</span>
+                  <span className="max-w-[55%] flex-none truncate text-muted-foreground text-xs">
+                    {place}
                   </span>
                 </button>
-              ),
-          )}
-          {local.length > 0 && (
-            <div className="flex min-w-0 flex-col py-0.5">
-              <span
-                className="truncate text-[13px]"
-                title={local.map((link) => link.name).join(", ")}
-              >
-                {local.map((link) => link.name).join(", ")}
-              </span>
-              <span className="text-[11.5px] text-muted-foreground">
-                {local.length === 1 ? "локальный" : "локальные"}
-              </span>
-            </div>
-          )}
-          {lost.length > 0 && (
-            <div className="flex min-w-0 flex-col py-0.5">
-              <span
-                className="truncate text-[13px]"
-                title={lost.map((link) => link.name).join(", ")}
-              >
-                {lost.map((link) => link.name).join(", ")}
-              </span>
-              <span className="text-[11.5px] text-muted-foreground">Связь потеряна</span>
-            </div>
-          )}
+              );
+            })}
+            {local.length > 0 && (
+              <PlainLink
+                names={local.map((link) => link.name)}
+                place={local.length === 1 ? "локальный" : "локальные"}
+              />
+            )}
+            {lost.length > 0 && (
+              <PlainLink names={lost.map((link) => link.name)} place="связь потеряна" />
+            )}
+          </div>
         </Section>
       )}
 
       {editing && !picked && (
-        <Section title="Добавить">
-          <div className="grid grid-cols-2 gap-1">
-            <Button variant="outline" disabled={disabled} onClick={panel.onAddParticipant}>
+        <>
+          <Section title="Добавить">
+            <Action icon={IconPlus} disabled={disabled} onClick={panel.onAddParticipant}>
               Участник
-            </Button>
-            <Button variant="outline" disabled={disabled} onClick={panel.onAddMessage}>
+            </Action>
+            <Action icon={IconPlus} disabled={disabled} onClick={panel.onAddMessage}>
               Сообщение
-            </Button>
-            <Button variant="outline" disabled={disabled} onClick={() => panel.onWrap("alt")}>
-              Фрагмент
-            </Button>
-            <Button variant="outline" disabled={disabled} onClick={panel.onAddNote}>
+            </Action>
+            <FragmentMenu icon={IconPlus} disabled={disabled} onWrap={panel.onWrap}>
+              Фрагмент alt / loop
+            </FragmentMenu>
+            <Action icon={IconPlus} disabled={disabled} onClick={panel.onAddNote}>
               Заметка
-            </Button>
-            <Button
-              variant="outline"
-              className="col-span-2"
-              disabled={disabled}
-              onClick={panel.onAddDivider}
-            >
+            </Action>
+            <Action icon={IconPlus} disabled={disabled} onClick={panel.onAddDivider}>
               Разделитель
-            </Button>
-          </div>
-        </Section>
+            </Action>
+          </Section>
+          <Section title="Текст">{textButton}</Section>
+        </>
       )}
 
       {participant && (
@@ -353,76 +345,11 @@ export function SequenceSections({
           link={linkOf(participant.id)?.block ?? null}
           lost={linkOf(participant.id)?.lost ?? false}
           disabled={disabled}
-          moves={moves(participant.id, false)}
         />
       )}
 
       {item?.type === "message" && (
-        <>
-          <Section title="Сообщение">
-            <FieldLabel>Тип</FieldLabel>
-            <Segmented
-              label="Тип сообщения"
-              value={[item.kind]}
-              disabled={disabled}
-              onChange={([kind]) => kind && panel.onItem(item.id, { kind: kind as MessageKind })}
-              items={MESSAGE_ITEMS}
-            />
-            <TextField
-              key={`${item.id}-text`}
-              label="Подпись"
-              value={item.text}
-              mono
-              disabled={disabled}
-              onCommit={(text) => panel.onItem(item.id, { text })}
-            />
-            {moves(item.id)}
-          </Section>
-          <Section title="Участники">
-            <Row label="От">
-              <ChoiceSelect
-                label="От"
-                items={choices}
-                value={item.from}
-                disabled={disabled}
-                onChange={(from) => panel.onItem(item.id, { from })}
-              />
-            </Row>
-            <Row label="Кому">
-              <ChoiceSelect
-                label="Кому"
-                items={choices}
-                value={item.to}
-                disabled={disabled}
-                onChange={(to) => panel.onItem(item.id, { to })}
-              />
-            </Row>
-            {[...new Set([item.from, item.to])].map((id) => {
-              const link = linkOf(id);
-              return link?.block ? (
-                <BlockInfo
-                  key={id}
-                  name={link.name}
-                  block={link.block}
-                  onShow={() => link.block && panel.onShowBlock(link.block.id)}
-                />
-              ) : null;
-            })}
-          </Section>
-          <Section title="Фрагмент">
-            <FieldLabel>Обернуть в фрагмент</FieldLabel>
-            <div className="grid grid-cols-2 gap-1">
-              {FRAGMENT_OPS.map((op) => (
-                <FragmentButton
-                  key={op}
-                  op={op}
-                  disabled={disabled}
-                  onClick={() => panel.onWrap(op)}
-                />
-              ))}
-            </div>
-          </Section>
-        </>
+        <MessageSections panel={panel} item={item} disabled={disabled} />
       )}
 
       {item?.type === "start" && (
@@ -448,16 +375,13 @@ export function SequenceSections({
             onCommit={(text) => panel.onItem(item.id, { text })}
           />
           {FRAGMENT_INFO[item.op].split && (
-            <Button
-              variant="outline"
-              className="w-full"
-              disabled={disabled}
-              onClick={panel.onAddElse}
-            >
-              {FRAGMENT_INFO[item.op].split === "и" ? "+ Ещё ветка «и»" : "+ Иначе"}
-            </Button>
+            <Action icon={IconPlus} disabled={disabled} onClick={panel.onAddElse}>
+              {FRAGMENT_INFO[item.op].split === "и" ? "Ещё ветка «и»" : "Иначе"}
+            </Action>
           )}
-          {moves(item.id, true, "Снять фрагмент")}
+          <Action icon={IconTrash} disabled={disabled} onClick={() => panel.onRemove(item.id)}>
+            Снять фрагмент
+          </Action>
         </Section>
       )}
 
@@ -471,15 +395,9 @@ export function SequenceSections({
             disabled={disabled}
             onCommit={(text) => panel.onItem(item.id, { text })}
           />
-          <Button
-            variant="outline"
-            className="w-full"
-            disabled={disabled}
-            onClick={() => panel.onRemove(item.id)}
-          >
-            <Icon icon={IconTrash} data-icon="inline-start" />
+          <Action icon={IconTrash} disabled={disabled} onClick={() => panel.onRemove(item.id)}>
             Удалить ветку
-          </Button>
+          </Action>
         </Section>
       )}
 
@@ -495,13 +413,13 @@ export function SequenceSections({
           <Row label="Участник">
             <ChoiceSelect
               label="Над участником"
-              items={choices}
+              items={settings.participants.map((p) => ({ value: p.id, label: p.name }))}
               value={item.over}
               disabled={disabled}
+              renderIcon={(id) => <FigureOf panel={panel} id={id} />}
               onChange={(over) => panel.onItem(item.id, { over })}
             />
           </Row>
-          {moves(item.id)}
         </Section>
       )}
 
@@ -514,22 +432,176 @@ export function SequenceSections({
             disabled={disabled}
             onCommit={(text) => panel.onItem(item.id, { text })}
           />
-          {moves(item.id)}
         </Section>
       )}
     </>
   );
 }
 
-// A picked participant: its kind, name, caption and colour, then the block
-// it stands for (or a choice of one).
+// Participants without a block (or whose block is gone) on one line.
+function PlainLink({ names, place }: { names: string[]; place: string }) {
+  const list = names.join(", ");
+  return (
+    <div
+      className="flex h-7 min-w-0 items-center gap-2 px-1 text-[13px]"
+      title={`${list} — ${place}`}
+    >
+      <span className="size-3.5 flex-none" />
+      <span className="min-w-0 flex-1 truncate">{list}</span>
+      <span className="flex-none text-muted-foreground text-xs">{place}</span>
+    </div>
+  );
+}
+
+// A participant's figure by its id (the «От», «Кому» and note choices).
+function FigureOf({ panel, id }: { panel: SequencePanelProps; id: string }) {
+  const p = panel.settings.participants.find((candidate) => candidate.id === id);
+  return p ? <ParticipantFigure kind={p.kind} tone={p.tone} width={20} height={14} /> : null;
+}
+
+// A picked message (the design's 2.5): its type, words and own step number;
+// who sends it to whom, with the block one of them stands for; wrapping it
+// in a fragment.
+function MessageSections({
+  panel,
+  item,
+  disabled,
+}: {
+  panel: SequencePanelProps;
+  item: Extract<SeqItem, { type: "message" }>;
+  disabled: boolean;
+}) {
+  const { settings } = panel;
+  const choices = settings.participants.map((p) => ({ value: p.id, label: p.name }));
+  const number = messageNumber(settings, item.id);
+  const numbersOff = settings.numbered === false;
+  // One card: the end standing for a block elsewhere (the receiver first),
+  // else one standing for a block on this frame.
+  const ends = [...new Set([item.to, item.from])].flatMap((id) => {
+    const link = panel.links.find((candidate) => candidate.participant === id);
+    return link?.block ? [{ name: link.name, block: link.block }] : [];
+  });
+  const card = ends.find((end) => !end.block.here) ?? ends[0];
+  return (
+    <>
+      <Section title="Сообщение">
+        <FieldLabel>Тип</FieldLabel>
+        <Segmented
+          label="Тип сообщения"
+          value={[item.kind]}
+          disabled={disabled}
+          onChange={([kind]) => kind && panel.onItem(item.id, { kind: kind as MessageKind })}
+          items={MESSAGE_ITEMS}
+        />
+        <TextField
+          key={`${item.id}-text`}
+          label="Подпись"
+          value={item.text}
+          mono
+          disabled={disabled}
+          onCommit={(text) => panel.onItem(item.id, { text })}
+        />
+        <SwitchRow
+          label="Номер шага"
+          hint={
+            numbersOff
+              ? "номера шагов выключены"
+              : number !== null
+                ? `${number} · сквозная нумерация фрейма`
+                : "без номера"
+          }
+          checked={!numbersOff && item.numbered !== false}
+          disabled={disabled || numbersOff}
+          onChange={(numbered) => panel.onItem(item.id, { numbered })}
+        />
+      </Section>
+      <Section title="Участники">
+        <Row label="От">
+          <ChoiceSelect
+            label="От"
+            items={choices}
+            value={item.from}
+            disabled={disabled}
+            renderIcon={(id) => <FigureOf panel={panel} id={id} />}
+            onChange={(from) => panel.onItem(item.id, { from })}
+          />
+        </Row>
+        <Row label="Кому">
+          <ChoiceSelect
+            label="Кому"
+            items={choices}
+            value={item.to}
+            disabled={disabled}
+            renderIcon={(id) => <FigureOf panel={panel} id={id} />}
+            onChange={(to) => panel.onItem(item.id, { to })}
+          />
+        </Row>
+        {card && (
+          <button
+            type="button"
+            onClick={() => panel.onShowBlock(card.block.id, card.block.page?.id)}
+            className="flex min-w-0 items-start gap-2 rounded-lg border border-ring/25 bg-ring/7 px-2.5 py-2 text-left text-xs leading-snug outline-none hover:bg-ring/12 focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <Icon icon={IconArrowUpRight} className="mt-px size-3.5 flex-none text-ring" />
+            <span className="min-w-0">
+              «{card.name}» — блок <b className="font-semibold">{card.block.name}</b>{" "}
+              {blockWhere(card.block)}
+            </span>
+          </button>
+        )}
+      </Section>
+      <Section title="Фрагмент">
+        <FragmentMenu icon={IconSquareRoundedPlus} disabled={disabled} onWrap={panel.onWrap}>
+          В фрагмент alt / loop
+        </FragmentMenu>
+      </Section>
+    </>
+  );
+}
+
+// «В фрагмент alt / loop»: a menu of the four fragments («Ветвление · alt»…)
+// that wrap the picked item (or the diagram's last one).
+function FragmentMenu({
+  icon,
+  disabled,
+  onWrap,
+  children,
+}: {
+  icon: Parameters<typeof Icon>[0]["icon"];
+  disabled: boolean;
+  onWrap(op: FragmentOp): void;
+  children: ReactNode;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
+        render={<Button variant="outline" className="w-full justify-start text-[13px]" />}
+      >
+        <Icon icon={icon} data-icon="inline-start" />
+        <span className="flex-1 truncate text-left">{children}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-(--anchor-width)">
+        {FRAGMENT_OPS.map((op) => (
+          <DropdownMenuItem key={op} onClick={() => onWrap(op)}>
+            <span className="flex-1">{FRAGMENT_INFO[op].name}</span>
+            <span className="font-mono text-[11px] text-muted-foreground">{op}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+// A picked participant (the design's 2.6): its kind, name (a linked one
+// takes its block's), caption and colour, then the block it stands for (or a
+// choice of one).
 function ParticipantSections({
   panel,
   participant,
   link,
   lost,
   disabled,
-  moves,
 }: {
   panel: SequencePanelProps;
   participant: Participant;
@@ -538,7 +610,6 @@ function ParticipantSections({
   // stays, so undoing the deletion brings it back.
   lost: boolean;
   disabled: boolean;
-  moves: ReactNode;
 }) {
   const caption = PARTICIPANT_INFO[participant.kind].caption;
   return (
@@ -559,22 +630,14 @@ function ParticipantSections({
             onChange={(kind) => panel.onParticipant(participant.id, { kind })}
           />
         </Row>
-        <TextField
-          key={`${participant.id}-name`}
-          label="Имя"
-          value={participant.name}
-          disabled={disabled || (link?.formatted ?? false) || link?.page !== undefined}
-          onCommit={(name) => name.trim() && panel.onParticipant(participant.id, { name })}
-        />
-        {link?.formatted && (
-          <span className="truncate text-[11px] text-muted-foreground">
-            Имя из блока с форматированием — правится на схеме
-          </span>
-        )}
-        {link?.page && (
-          <span className="truncate text-[11px] text-muted-foreground" title={link.page.name}>
-            Имя из блока страницы «{link.page.name}»
-          </span>
+        {!link && (
+          <TextField
+            key={`${participant.id}-name`}
+            label="Имя"
+            value={participant.name}
+            disabled={disabled}
+            onCommit={(name) => name.trim() && panel.onParticipant(participant.id, { name })}
+          />
         )}
         <TextField
           key={`${participant.id}-caption`}
@@ -585,47 +648,66 @@ function ParticipantSections({
           disabled={disabled}
           onCommit={(value) => panel.onParticipant(participant.id, { caption: value })}
         />
-        <Row label="Цвет">
-          <div className="flex flex-wrap gap-1">
-            {SEQ_TONES.map((tone) => (
-              <button
-                key={tone}
-                type="button"
-                title={TONE_NAMES[tone]}
-                aria-label={TONE_NAMES[tone]}
-                aria-pressed={participant.tone === tone}
-                disabled={disabled}
-                onClick={() => panel.onParticipant(participant.id, { tone })}
-                className="size-6 flex-none rounded-full border-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
-                style={{
-                  background: SEQ_TONE_INFO[tone].fill,
-                  borderColor: SEQ_TONE_INFO[tone].border,
-                }}
-              />
-            ))}
-          </div>
-        </Row>
-        {moves}
+        <FieldLabel>Цвет</FieldLabel>
+        <div className="flex justify-between">
+          {SEQ_TONES.map((tone) => (
+            <button
+              key={tone}
+              type="button"
+              title={TONE_NAMES[tone]}
+              aria-label={TONE_NAMES[tone]}
+              aria-pressed={participant.tone === tone}
+              disabled={disabled}
+              onClick={() => panel.onParticipant(participant.id, { tone })}
+              className="size-6 flex-none rounded-md border outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:ring-[1.5px] aria-pressed:ring-ring aria-pressed:ring-offset-2 aria-pressed:ring-offset-sidebar"
+              style={{
+                background: SEQ_TONE_INFO[tone].fill,
+                borderColor: SEQ_TONE_INFO[tone].border,
+              }}
+            />
+          ))}
+        </div>
       </Section>
-      <Section title="Связь с блоком">
+      <Section
+        title="Связь с блоком"
+        aside={link ? `${link.sheets} ${plural(link.sheets, FRAMES)}` : undefined}
+      >
         {link ? (
           <>
-            <BlockInfo name={participant.name} block={link} />
-            <Button
-              variant="outline"
-              className="w-full"
+            <button
+              type="button"
+              aria-label={`Блок «${link.name}»`}
+              onClick={() => panel.onShowBlock(link.id, link.page?.id)}
+              className="flex min-w-0 items-center gap-2.5 rounded-lg border bg-card p-2.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <BlockBadge block={{ name: link.name, kind: participant.kind, icon: link.icon }} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-semibold text-[13px]" title={link.name}>
+                  {link.name}
+                </span>
+                <span className="truncate text-[11px] text-muted-foreground">
+                  {link.page
+                    ? `страница «${link.page.name}»`
+                    : link.here
+                      ? "этот фрейм"
+                      : (link.sheet ?? "на странице")}
+                </span>
+              </span>
+              <Icon icon={IconArrowUpRight} className="size-3.5 flex-none text-ring" />
+            </button>
+            <Action
+              icon={IconArrowUpRight}
               onClick={() => panel.onShowBlock(link.id, link.page?.id)}
             >
               Показать на схеме
-            </Button>
-            <Button
-              variant="outline"
-              className="w-full"
+            </Action>
+            <Action
+              icon={IconUnlink}
               disabled={disabled}
               onClick={() => panel.onParticipant(participant.id, { ref: null })}
             >
               Отвязать от блока
-            </Button>
+            </Action>
           </>
         ) : (
           <>
@@ -650,70 +732,37 @@ function ParticipantSections({
           </>
         )}
         {!link && panel.onMakeBlock && (
-          <Button
-            variant="secondary"
-            className="w-full"
+          <Action
+            icon={IconPlus}
             disabled={disabled}
             onClick={() => panel.onMakeBlock?.(participant.id)}
           >
             Добавить на схему
-          </Button>
+          </Action>
         )}
       </Section>
     </>
   );
 }
 
-// «Postgres» — блок / База данных · со схемы «Принципиальная схема».
-function BlockInfo({
-  name,
-  block,
-  onShow,
-}: {
-  name: string;
-  block: NonNullable<SequencePanelProps["links"][number]["block"]>;
-  onShow?(): void;
-}) {
-  const where = block.page
-    ? `со страницы «${block.page.name}»`
-    : block.here
-      ? "с этого фрейма"
-      : block.sheet
-        ? `со схемы «${block.sheet}»`
-        : "на странице";
-  const words = (
-    <>
-      <span className="w-full truncate text-[12.5px]" title={name}>
-        «{name}» — блок
-      </span>
-      <span
-        className="w-full truncate text-[11px] text-muted-foreground"
-        title={`${block.form} · ${where}`}
-      >
-        {[block.form, where].filter(Boolean).join(" · ")}
-      </span>
-    </>
-  );
-  const box = "-mx-1 flex min-w-0 flex-col items-start rounded-md bg-muted/60 px-2 py-1 text-left";
-  return onShow ? (
-    <button
-      type="button"
-      onClick={onShow}
-      className={`${box} outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50`}
-    >
-      {words}
-    </button>
-  ) : (
-    <div className={box}>{words}</div>
-  );
+// «со схемы «Принципиальная схема»» / «с этого фрейма» / «со страницы «X»».
+function blockWhere(block: NonNullable<SequencePanelProps["links"][number]["block"]>): string {
+  if (block.page) return `со страницы «${block.page.name}»`;
+  if (block.here) return "с этого фрейма";
+  return block.sheet ? `со схемы «${block.sheet}»` : "на странице";
 }
 
-// Where a participant's block is: «блок на этом фрейме», «Postgres ·
-// «PROD»», «Postgres · страница «Хранилища»».
-function linkPlace(block: NonNullable<SequencePanelProps["links"][number]["block"]>): string {
+// Where a participant's block is: «блок на этом фрейме», its name when the
+// participant is named otherwise («Postgres Pro»), else its sheet, «Postgres
+// · страница «Хранилища»» on another page.
+function linkPlace(
+  name: string,
+  block: NonNullable<SequencePanelProps["links"][number]["block"]>,
+): string {
   if (block.page) return `${block.name} · страница «${block.page.name}»`;
   if (block.here) return "блок на этом фрейме";
-  return block.sheet ? `${block.name} · «${block.sheet}»` : `${block.name} · на странице`;
+  if (block.name !== name) return block.name;
+  return block.sheet ? `«${block.sheet}»` : "на странице";
 }
 
 // «Блок»: the participant's choice of a block — a button with «Не связан» /
@@ -783,28 +832,5 @@ function BlockChoice({
         </div>
       </PopoverContent>
     </Popover>
-  );
-}
-
-// A fragment by its name («Ветвление»; its keyword in the tooltip).
-function FragmentButton({
-  op,
-  disabled,
-  onClick,
-}: {
-  op: FragmentOp;
-  disabled: boolean;
-  onClick(): void;
-}) {
-  return (
-    <Button
-      variant="outline"
-      className="min-w-0 px-2 text-xs"
-      title={`${FRAGMENT_INFO[op].name} · ${op}`}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {FRAGMENT_INFO[op].name}
-    </Button>
   );
 }

@@ -351,6 +351,7 @@ import { mixedStyleKeys } from "./panel-values";
 import {
   type BlockIndex,
   blockIndex,
+  blockSheets,
   crossLink,
   crossPage,
   type ElsewherePage,
@@ -442,7 +443,7 @@ import {
   headGaps,
   headSlot,
   type MessageDraft,
-  messageLabelAnchor,
+  messageWordsAnchor,
   type SeqEditState,
   type SeqPlaces,
   settleDraft,
@@ -591,6 +592,8 @@ export interface Selection {
       kind: ParticipantKind;
       form: string;
       frame: string | null;
+      // Its first icon (the lists show it as the block's tile).
+      icon?: string;
     }[];
     // The project's other pages and their blocks a participant may stand
     // for (the block index, participant-links.ts), and this page's id.
@@ -613,6 +616,10 @@ export interface Selection {
         formatted: boolean;
         // Another page's block (its name comes from the block index).
         page?: { id: string; name: string };
+        // Its first icon, and how many sheets show it (itself, references
+        // and diagrams standing for it: participant-links.ts `blockSheets`).
+        icon?: string;
+        sheets: number;
       } | null;
       // It stands for a block no longer on the page (deleted without
       // asking), or one the index of another page no longer lists: it shows
@@ -4090,6 +4097,7 @@ export class CanvasEditor {
                 kind: participantKindOf(block),
                 form: blockForm(block),
                 frame: frameName(this.tree.parent.get(block.id)),
+                ...(block.icons?.[0] && { icon: block.icons[0] }),
               },
             ]
           : [];
@@ -4111,6 +4119,8 @@ export class CanvasEditor {
               here: false,
               formatted: false,
               page: { id: found.page, name: found.pageName },
+              ...(found.icons[0] && { icon: found.icons[0] }),
+              sheets: 1,
             },
             lost: cross.lost,
           };
@@ -4129,6 +4139,8 @@ export class CanvasEditor {
             sheet: frameName(on),
             here: on === sheet,
             formatted: Boolean(source?.rich),
+            ...(source?.icons?.[0] && { icon: source.icons[0] }),
+            sheets: blockSheets(block.id, this.nodes, sheetOf),
           },
           lost: participant.ref !== undefined && !byId.has(participant.ref),
         };
@@ -4325,6 +4337,8 @@ export class CanvasEditor {
       to?: string;
       op?: FragmentOp;
       over?: string;
+      // A message's own step number on or off (sequence.ts `numbered`).
+      numbered?: boolean;
     },
   ): void {
     const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
@@ -4332,9 +4346,14 @@ export class CanvasEditor {
     const settings = node.sequence ?? parseSequence(null);
     const items = settings.items.map((item) => {
       if (item.id !== id) return item;
+      const { numbered, ...rest } = patch;
       const next = { ...item } as Record<string, unknown>;
-      for (const [key, value] of Object.entries(patch)) {
+      for (const [key, value] of Object.entries(rest)) {
         if (value !== undefined && key in next) next[key] = value;
+      }
+      if (item.type === "message" && numbered !== undefined) {
+        if (numbered) delete next.numbered;
+        else next.numbered = false;
       }
       return next as unknown as SeqItem;
     });
@@ -4604,7 +4623,7 @@ export class CanvasEditor {
     if (typing?.kind === "message") {
       const laid = layout.messages.find((message) => message.item.id === typing.id);
       if (laid) {
-        const anchor = messageLabelAnchor(laid);
+        const anchor = messageWordsAnchor(laid);
         const at = this.seqScreen(node, anchor);
         label = {
           x: at.x,
@@ -4646,7 +4665,8 @@ export class CanvasEditor {
     return {
       box: this.screenBox(nodeBounds(node)),
       empty,
-      insert: gap ? this.seqScreen(node, { x: gap.x, y: (gap.top + gap.bottom) / 2 }) : null,
+      // The popover hangs under the gap's line (the design's 2.2).
+      insert: gap ? this.seqScreen(node, { x: gap.x, y: gap.bottom }) : null,
       draft: arrow && draft ? this.seqScreen(node, { x: arrow.middle, y: draft.y }) : null,
       label,
       drag,
@@ -4900,7 +4920,8 @@ export class CanvasEditor {
         .moveTo(top.x, top.y)
         .lineTo(bottom.x, bottom.y)
         .stroke({ width: 2, color: ring, cap: "round" });
-      const middle = { x: top.x, y: (top.y + bottom.y) / 2 };
+      // The «+» on top of the line (the design's 2.2).
+      const middle = top;
       this.overlay.circle(middle.x, middle.y, 10).fill(ring);
       const arm = 4.5;
       this.overlay

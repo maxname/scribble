@@ -1,19 +1,14 @@
 // Drawing a sequence diagram (sequence.ts) into a node's decor: fragments
 // under everything, the lifelines, activations, messages with their numbers
 // and words, notes, dividers, and the participants' heads on top — the
-// library's figures in the participant's tone.
-import {
-  type Container,
-  type FillGradient,
-  Graphics,
-  Sprite,
-  Text,
-  TextStyle,
-  type Texture,
-} from "pixi.js";
+// library's figure of the participant's kind in its tone (a participant
+// standing for a block keeps its kind's figure, not the block's icon: the
+// design's 1.7). Sizes are the design's × 1.3 (sequence.ts `SEQ_FIGURE`).
+import { type Container, type FillGradient, Graphics, Text, TextStyle } from "pixi.js";
 import { type DiagramInk, PRINT_INK } from "./desk-diagrams";
 import type { Box, Point } from "./geometry";
 import {
+  ACTIVATION,
   FRAGMENT_INFO,
   type LaidMessage,
   PARTICIPANT_INFO,
@@ -21,7 +16,14 @@ import {
   SEQ_TONE_INFO,
   type SequenceLayout,
 } from "./sequence";
-import { emptyPlace, HEAD_NAME, MESSAGE_LABEL, messageLabelAnchor } from "./sequence-edit";
+import {
+  emptyPlace,
+  HEAD_CAPTION,
+  HEAD_NAME,
+  MESSAGE_LABEL,
+  MESSAGE_NUMBER,
+  messageLabelAnchor,
+} from "./sequence-edit";
 import { shapeDrawing, shapeTones } from "./shapes";
 import { FONT_STACKS, resolveColor } from "./style";
 
@@ -49,7 +51,6 @@ export function drawSequence(
   resolution: number,
   selection: SequenceSelection | null,
   gradient: Gradient,
-  image?: (id: string) => Texture | null,
   // Lying on the dark desk outside a sheet: what lies on the bare desk is
   // lifted to read there (desk-diagrams.ts).
   ink: DiagramInk = PRINT_INK,
@@ -78,7 +79,10 @@ export function drawSequence(
   const under = new Graphics();
   const lines = new Graphics();
   const over = new Graphics();
-  decor.addChild(under, lines, over);
+  // A head being dragged elsewhere leaves itself pale at its place.
+  const pale = new Graphics();
+  pale.alpha = 0.35;
+  decor.addChild(under, lines, over, pale);
   const words: Text[] = [];
 
   // An empty diagram not being edited: its first participant's place, muted
@@ -87,11 +91,11 @@ export function drawSequence(
     const place = emptyPlace(layout.origin, layout);
     dashedBox(under, place.head, ink.line(MUTED));
     const { x, top, bottom } = place.lifeline;
-    for (let y = top + 4; y < bottom; y += 9) {
-      under.moveTo(x, y).lineTo(x, Math.min(bottom, y + 5));
+    for (let y = top + 4; y < bottom; y += 10) {
+      under.moveTo(x, y).lineTo(x, Math.min(bottom, y + 6));
     }
-    under.stroke({ width: 1.2, color: ink.line(MUTED), alpha: 0.6 });
-    const name = label("Участник", 12, "500", ink.words(MUTED), "sans");
+    under.stroke({ width: 1.5, color: ink.line(MUTED), alpha: 0.6 });
+    const name = label("Участник", 15, "500", ink.words(MUTED), "sans");
     name.position.set(x - name.width / 2, place.head.y + (place.head.height - name.height) / 2);
     words.push(name);
   }
@@ -116,21 +120,21 @@ export function drawSequence(
           .stroke({ width: 1.2, color: border });
       }
       if (split.item.text) {
-        const splitText = label(split.item.text, 11, "500", condition);
-        splitText.position.set(box.x + 10, split.y + 5);
+        const splitText = label(split.item.text, 14, "500", condition);
+        splitText.position.set(box.x + 12, split.y + 6);
         words.push(splitText);
       }
     }
-    const tag = label(fragment.start.op.toUpperCase(), 10, "700", 0xffffff, "sans", {
-      letterSpacing: 0.6,
+    const tag = label(fragment.start.op.toUpperCase(), 13, "700", 0xffffff, "sans", {
+      letterSpacing: 0.8,
     });
-    const tagWidth = tag.width + 16;
-    over.roundRect(box.x + 8, box.y + 8, tagWidth, 20, 5).fill(color(info.tag));
-    tag.position.set(box.x + 16, box.y + 18 - tag.height / 2);
+    const tagWidth = tag.width + 20;
+    over.roundRect(box.x + 10, box.y + 8, tagWidth, 26, 6).fill(color(info.tag));
+    tag.position.set(box.x + 20, box.y + 21 - tag.height / 2);
     words.push(tag);
     if (fragment.start.text) {
-      const text = label(fragment.start.text, 11, "500", condition);
-      text.position.set(box.x + 8 + tagWidth + 7, box.y + 18 - text.height / 2);
+      const text = label(fragment.start.text, 14, "500", condition);
+      text.position.set(box.x + 10 + tagWidth + 9, box.y + 21 - text.height / 2);
       words.push(text);
     }
     if (selection?.item === fragment.start.id) {
@@ -144,24 +148,24 @@ export function drawSequence(
   // Lifelines: dotted, in the participant's tone.
   for (const head of layout.participants) {
     const tone = SEQ_TONE_INFO[head.participant.tone];
-    for (let y = layout.lifelineTop; y <= layout.lifelineBottom; y += 6) {
-      under.circle(head.x, y, 0.8).fill({ color: ink.line(color(tone.border)), alpha: 0.6 });
+    for (let y = layout.lifelineTop; y <= layout.lifelineBottom; y += 7) {
+      under.circle(head.x, y, 1).fill({ color: ink.line(color(tone.border)), alpha: 0.6 });
     }
   }
 
   // Activations: narrow bars with a light gradient and a highlight.
   for (const bar of layout.activations) {
     const tone = SEQ_TONE_INFO[bar.tone];
-    const height = Math.max(8, bar.y2 - bar.y1);
+    const height = Math.max(10, bar.y2 - bar.y1);
     lines
-      .roundRect(bar.x, bar.y1, 12, height, 3)
+      .roundRect(bar.x, bar.y1, ACTIVATION, height, 4)
       .fill(gradient("east", 0xffffff, color(tone.fill)))
-      .stroke({ width: 1.2, color: color(tone.border) });
-    if (height > 12) {
+      .stroke({ width: 1.5, color: color(tone.border) });
+    if (height > 14) {
       lines
-        .moveTo(bar.x + 3.2, bar.y1 + 5)
-        .lineTo(bar.x + 3.2, bar.y1 + height - 5)
-        .stroke({ width: 1.6, color: 0xffffff, alpha: 0.8, cap: "round" });
+        .moveTo(bar.x + 3.8, bar.y1 + 6)
+        .lineTo(bar.x + 3.8, bar.y1 + height - 6)
+        .stroke({ width: 2, color: 0xffffff, alpha: 0.8, cap: "round" });
     }
   }
 
@@ -171,35 +175,38 @@ export function drawSequence(
     const selected = selection?.item === message.item.id;
     const text = label(message.item.text || " ", MESSAGE_LABEL.size, "500", color("#28211d"));
     const number =
-      message.number !== null ? label(String(message.number), 9.5, "700", 0xffffff, "sans") : null;
-    const width = (number ? 23 : 0) + text.width + 6;
+      message.number !== null
+        ? label(String(message.number), MESSAGE_NUMBER.size, "700", 0xffffff, "sans")
+        : null;
+    const { radius, room } = MESSAGE_NUMBER;
+    const width = (number ? room : 0) + text.width + 8;
     const anchor = messageLabelAnchor(message);
     const left = anchor.align === "left" ? anchor.x : anchor.x - width / 2;
     const middle = anchor.y;
     const pill = MESSAGE_LABEL.height;
     over
       .roundRect(
-        left - (number ? 0 : 6),
+        left - (number ? 0 : 8),
         middle - pill / 2,
-        width + (number ? 0 : 6),
+        width + (number ? 0 : 8),
         pill,
         pill / 2,
       )
       .fill({ color: 0xffffff, alpha: 0.9 });
     if (number) {
       const tone = SEQ_TONE_INFO[message.tone];
-      over.circle(left + 8.5, middle, 10.5).fill(0xffffff);
-      over.circle(left + 8.5, middle, 8.5).fill(color(tone.number));
-      number.position.set(left + 8.5 - number.width / 2, middle - number.height / 2);
+      over.circle(left + radius, middle, radius + 2.5).fill(0xffffff);
+      over.circle(left + radius, middle, radius).fill(color(tone.number));
+      number.position.set(left + radius - number.width / 2, middle - number.height / 2);
       words.push(number);
     }
-    text.position.set(left + (number ? 23 : 0), middle - text.height / 2);
+    text.position.set(left + (number ? room : 0), middle - text.height / 2);
     words.push(text);
     if (selected) {
       const x1 = Math.min(message.x1, message.x2) - 6;
       const x2 = Math.max(message.x1, message.x2, left + width) + 6;
-      const top = middle - 13;
-      const bottom = message.self ? message.y + 24 : message.y + 7;
+      const top = middle - 16;
+      const bottom = message.self ? message.y + 29 : message.y + 8;
       over.roundRect(x1, top, x2 - x1, bottom - top, 6).stroke({ width: 1.5, color: VIOLET });
     }
   }
@@ -207,7 +214,7 @@ export function drawSequence(
   // Notes: a yellow sheet with a folded corner.
   for (const note of layout.notes) {
     const { box } = note;
-    const fold = 12;
+    const fold = 15;
     over
       .poly(
         flat([
@@ -228,12 +235,12 @@ export function drawSequence(
         ]),
       )
       .fill(color("#e9d58a"));
-    const text = label(note.item.text, 11.5, "400", color("#5c4500"), "sans", {
+    const text = label(note.item.text, 15, "400", color("#5c4500"), "sans", {
       wordWrap: true,
-      wordWrapWidth: box.width - 24,
-      lineHeight: 16,
+      wordWrapWidth: box.width - 30,
+      lineHeight: 20,
     });
-    text.position.set(box.x + 10, box.y + 8);
+    text.position.set(box.x + 13, box.y + 10);
     words.push(text);
     if (selection?.item === note.item.id) {
       over.roundRect(box.x - 3, box.y - 3, box.width + 6, box.height + 6, 5).stroke({
@@ -247,17 +254,17 @@ export function drawSequence(
   for (const divider of layout.dividers) {
     const left = (layout.participants[0]?.x ?? 0) - 70;
     const right = (layout.participants.at(-1)?.x ?? left + 140) + 70;
-    for (let x = left; x < right; x += 9) {
+    for (let x = left; x < right; x += 10) {
       under
         .moveTo(x, divider.y)
-        .lineTo(Math.min(x + 5, right), divider.y)
-        .stroke({ width: 1, color: ink.line(color("#c9c1bc")) });
+        .lineTo(Math.min(x + 6, right), divider.y)
+        .stroke({ width: 1.2, color: ink.line(color("#c9c1bc")) });
     }
     if (divider.item.text) {
-      const text = label(divider.item.text, 11, "500", color("#57504b"), "sans");
+      const text = label(divider.item.text, 14, "500", color("#57504b"), "sans");
       const cx = (left + right) / 2;
       over
-        .roundRect(cx - text.width / 2 - 8, divider.y - 10, text.width + 16, 20, 10)
+        .roundRect(cx - text.width / 2 - 10, divider.y - 13, text.width + 20, 26, 13)
         .fill(0xffffff)
         .stroke({
           width: 1,
@@ -272,43 +279,30 @@ export function drawSequence(
   for (const head of layout.participants) {
     const { participant } = head;
     const tone = SEQ_TONE_INFO[participant.tone];
-    if (selection?.moving === participant.id) {
-      // Dragged elsewhere: its place, dashed.
+    const moving = selection?.moving === participant.id;
+    if (moving) {
+      // Dragged elsewhere: its place, dashed, the head pale in it.
       const box = head.head;
       dashedBox(
         over,
-        { x: box.x + 10, y: box.y + 4, width: box.width - 20, height: box.height - 8 },
+        { x: box.x + 6, y: box.y + 2, width: box.width - 12, height: box.height - 4 },
         VIOLET,
       );
-      continue;
     }
     const figure: Box = {
       x: head.x - SEQ_FIGURE.width / 2,
-      y: head.head.y + 54 - SEQ_FIGURE.height,
+      y: head.head.y + HEAD_NAME.top - 6 - SEQ_FIGURE.height,
       width: SEQ_FIGURE.width,
       height: SEQ_FIGURE.height,
     };
-    const icon = participant.icons?.[0];
-    const texture = icon ? image?.(icon) : null;
-    if (texture) {
-      const sprite = new Sprite(texture);
-      const scale = Math.min(figure.width / texture.width, figure.height / texture.height);
-      sprite.scale.set(scale);
-      sprite.position.set(
-        figure.x + (figure.width - sprite.width) / 2,
-        figure.y + (figure.height - sprite.height) / 2,
-      );
-      decor.addChild(sprite);
-    } else {
-      drawFigure(
-        over,
-        PARTICIPANT_INFO[participant.kind].shape,
-        figure,
-        color(tone.fill),
-        color(tone.border),
-        gradient,
-      );
-    }
+    drawFigure(
+      moving ? pale : over,
+      PARTICIPANT_INFO[participant.kind].shape,
+      figure,
+      color(tone.fill),
+      color(tone.border),
+      gradient,
+    );
     const name = label(
       participant.name,
       HEAD_NAME.size,
@@ -317,14 +311,16 @@ export function drawSequence(
       "sans",
     );
     name.position.set(head.x - name.width / 2, head.head.y + HEAD_NAME.top);
+    if (moving) name.alpha = 0.35;
     words.push(name);
     const caption = participant.caption ?? PARTICIPANT_INFO[participant.kind].caption;
     if (caption) {
-      const sub = label(caption, 10, "500", ink.words(color("#706762")));
-      sub.position.set(head.x - sub.width / 2, head.head.y + 77);
+      const sub = label(caption, HEAD_CAPTION.size, "500", ink.words(color("#706762")));
+      sub.position.set(head.x - sub.width / 2, head.head.y + HEAD_CAPTION.top);
+      if (moving) sub.alpha = 0.35;
       words.push(sub);
     }
-    if (selection?.participant === participant.id) {
+    if (!moving && selection?.participant === participant.id) {
       const box = head.head;
       over.roundRect(box.x, box.y - 2, box.width, box.height + 2, 8).stroke({
         width: 1.5,
@@ -338,7 +334,7 @@ export function drawSequence(
 
 // A dashed rounded box.
 function dashedBox(g: Graphics, box: Box, color: number): void {
-  const r = 8;
+  const r = 10;
   const { x, y, width, height } = box;
   const segments: [Point, Point][] = [
     [
@@ -383,7 +379,7 @@ function drawMessage(g: Graphics, message: LaidMessage, ink: DiagramInk): void {
   const reply = message.item.kind === "reply";
   const head = ink.line(INK);
   const stroke = {
-    width: reply ? 1.4 : 1.5,
+    width: reply ? 1.7 : 1.9,
     color: ink.line(reply ? REPLY : INK),
     cap: "round" as const,
   };
@@ -394,12 +390,12 @@ function drawMessage(g: Graphics, message: LaidMessage, ink: DiagramInk): void {
     const x = message.x1;
     path = [
       { x, y },
-      { x: x + 26, y },
-      { x: x + 33, y: y + 3 },
-      { x: x + 36, y: y + 9 },
-      { x: x + 33, y: y + 15 },
-      { x: x + 26, y: y + 18 },
-      { x: x + 7, y: y + 18 },
+      { x: x + 32, y },
+      { x: x + 40, y: y + 4 },
+      { x: x + 44, y: y + 11 },
+      { x: x + 40, y: y + 18 },
+      { x: x + 32, y: y + 22 },
+      { x: x + 8, y: y + 22 },
     ];
   } else {
     path = [
@@ -412,8 +408,8 @@ function drawMessage(g: Graphics, message: LaidMessage, ink: DiagramInk): void {
       const a = path[i - 1] as Point;
       const b = path[i] as Point;
       const length = Math.hypot(b.x - a.x, b.y - a.y);
-      for (let t = 0; t < length; t += 9) {
-        const u = Math.min(length, t + 5);
+      for (let t = 0; t < length; t += 11) {
+        const u = Math.min(length, t + 6);
         g.moveTo(a.x + ((b.x - a.x) * t) / length, a.y + ((b.y - a.y) * t) / length).lineTo(
           a.x + ((b.x - a.x) * u) / length,
           a.y + ((b.y - a.y) * u) / length,
@@ -433,13 +429,13 @@ function drawMessage(g: Graphics, message: LaidMessage, ink: DiagramInk): void {
     y: end.y + Math.sin(angle) * along + Math.cos(angle) * across,
   });
   if (message.item.kind === "sync") {
-    g.poly(flat([at(0, 0), at(-9, -4.2), at(-7.3, 0), at(-9, 4.2)]))
+    g.poly(flat([at(0, 0), at(-11.5, -5.3), at(-9.3, 0), at(-11.5, 5.3)]))
       .fill(head)
       .stroke({ width: 1, color: head, join: "round" });
   } else {
-    g.poly(flat([at(-8.5, -4), at(0, 0), at(-8.5, 4)]), false).stroke({
+    g.poly(flat([at(-11, -5.2), at(0, 0), at(-11, 5.2)]), false).stroke({
       ...stroke,
-      width: 1.6,
+      width: 2,
       join: "round",
     });
   }
@@ -475,7 +471,7 @@ function drawFigure(
       }
       if (stroke === "none") continue;
       g.poly(points, path.closed).stroke({
-        width: 1.5 * (mark.width ?? 1),
+        width: 1.9 * (mark.width ?? 1),
         color: stroke === "white" ? 0xffffff : border,
         alpha: mark.alpha ?? 1,
         join: "round",

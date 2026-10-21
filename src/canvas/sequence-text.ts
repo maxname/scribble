@@ -199,6 +199,12 @@ export function parseMermaidSequence(
   };
   // Previous items by type, in order: reused ids keep selections and lines.
   const pools = new Map<string, string[]>();
+  // Messages left out of the numbers stay so (Mermaid has no word for it).
+  const unnumbered = new Set(
+    previous.items.flatMap((item) =>
+      item.type === "message" && item.numbered === false ? [item.id] : [],
+    ),
+  );
   for (const item of previous.items) {
     pools.set(item.type, [...(pools.get(item.type) ?? []), item.id]);
   }
@@ -319,6 +325,7 @@ export function parseMermaidSequence(
         to: ensure(message[3] as string, line),
         text: message[4] ?? "",
         kind,
+        ...(unnumbered.has(id) && { numbered: false as const }),
       });
       ids.set(line, id);
       return;

@@ -890,7 +890,6 @@ export class NodeView {
             decorResolution,
             sequenceExtras?.selection ?? null,
             this.gradient,
-            image,
             diagramInk(onDesk),
           );
         }

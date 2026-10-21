@@ -19,9 +19,13 @@ import {
 
 // A head's name as render-sequence.ts draws it: its size and its top below
 // the head's.
-export const HEAD_NAME = { size: 12.5, top: 59 };
+export const HEAD_NAME = { size: 16, top: 76 };
+// Its caption (mono) under the name.
+export const HEAD_CAPTION = { size: 13, top: 97 };
 // A message's words (mono) on their pill.
-export const MESSAGE_LABEL = { size: 11.5, height: 18 };
+export const MESSAGE_LABEL = { size: 15, height: 23 };
+// Its number: a disc before the words.
+export const MESSAGE_NUMBER = { radius: 11, size: 12, room: 29 };
 
 // Where a message's words go: centred over the arrow, or left-aligned right
 // of a call to itself; `y` is their middle.
@@ -31,14 +35,23 @@ export function messageLabelAnchor(message: LaidMessage): {
   align: "left" | "center";
 } {
   return message.self
-    ? { x: message.x1 + 46, y: message.y + 9, align: "left" }
-    : { x: (message.x1 + message.x2) / 2, y: message.y - 13, align: "center" };
+    ? { x: message.x1 + 54, y: message.y + 11, align: "left" }
+    : { x: (message.x1 + message.x2) / 2, y: message.y - 16, align: "center" };
+}
+
+// Where the words alone go (the field typing them leaves the number shown
+// before them): the anchor moved past the number.
+export function messageWordsAnchor(message: LaidMessage): ReturnType<typeof messageLabelAnchor> {
+  const anchor = messageLabelAnchor(message);
+  if (message.number === null) return anchor;
+  const room = MESSAGE_NUMBER.room;
+  return { ...anchor, x: anchor.x + (anchor.align === "left" ? room : room / 2) };
 }
 
 // --- an empty diagram ---
 
 // The first participant's place: a dashed head «Участник» and its lifeline.
-export const EMPTY_HEAD = { width: 110, height: 64 };
+export const EMPTY_HEAD = { width: 140, height: 84 };
 
 export function emptyPlace(
   origin: Point,
@@ -137,13 +150,13 @@ export function gripPlace(layout: SequenceLayout, id: string): Point | null {
   if (message) {
     return {
       x: Math.min(message.x1, message.x2) - 16,
-      y: message.self ? message.y + 9 : message.y - 8,
+      y: message.self ? message.y + 11 : message.y - 10,
     };
   }
   const note = layout.notes.find((laid) => laid.item.id === id);
   if (note) return { x: note.box.x - 12, y: note.box.y + note.box.height / 2 };
   const fragment = layout.fragments.find((laid) => laid.start.id === id);
-  if (fragment) return { x: fragment.box.x - 12, y: fragment.box.y + 18 };
+  if (fragment) return { x: fragment.box.x - 12, y: fragment.box.y + 21 };
   const divider = layout.dividers.find((laid) => laid.item.id === id);
   const first = layout.participants[0];
   if (divider && first) return { x: first.head.x - 12, y: divider.y };
@@ -172,7 +185,7 @@ export interface SeqEditState {
 
 // Where those overlays go (screen px, canvas coordinates), read after every
 // frame: the diagram's box; the empty diagram's first place, its lifeline and
-// the area for the card; the «+» of the open popover; the middle of the
+// the area for the card; the foot of the open popover's gap line; the middle of the
 // pulled message's arrow; the words typed in place (their anchor, middle and
 // alignment); the dragged head.
 export interface SeqPlaces {
