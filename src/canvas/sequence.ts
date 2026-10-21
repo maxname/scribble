@@ -76,10 +76,11 @@ export interface Participant {
   caption?: string;
   kind: ParticipantKind;
   tone: SeqTone;
-  // The block of the page it stands for: its name comes from it.
+  // The block of the page it stands for: its name and icon come from it,
+  // live. A block that is gone leaves the name and icon last kept here.
   ref?: string;
-  refPage?: string;
-  lostRef?: string;
+  // Its own icon, drawn instead of the kind's figure: the block's, kept when
+  // the participant was unlinked from it.
   icons?: string[];
 }
 
@@ -162,8 +163,6 @@ export function parseSequence(value: unknown): SequenceSettings {
       kind: pick(PARTICIPANT_KINDS, p.kind, "service"),
       tone: pick(SEQ_TONES, p.tone, "blue"),
       ...(ref && { ref }),
-      ...(text(p.refPage, 100) && { refPage: text(p.refPage, 100) }),
-      ...(text(p.lostRef, 100) && { lostRef: text(p.lostRef, 100) }),
       ...(Array.isArray(p.icons) && {
         icons: p.icons
           .filter((id): id is string => typeof id === "string" && id.length <= 100)

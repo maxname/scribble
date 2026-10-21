@@ -4,11 +4,11 @@
 // текст». The editor handles the keys; a click chooses too. It follows the
 // block on the canvas.
 import { cn } from "cn";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
 import { ItemBadge, KeyCap, Marked } from "./palette-ui";
-import { smartProjectOptions, smartSubtitle } from "./smart-block";
+import { smartOptions, smartSubtitle } from "./smart-block";
 
 // Below the block (and below its label when that is under the drawing).
 const GAP = 6;
@@ -24,7 +24,7 @@ export function SmartBlockList({
   text: string;
   active: number;
 }) {
-  const options = smartProjectOptions(text, editor.projectComponents());
+  const options = useMemo(() => smartOptions(text), [text]);
   const list = useRef<HTMLDivElement>(null);
 
   // Follows the block on screen without re-rendering (placed whenever the
@@ -87,11 +87,11 @@ export function SmartBlockList({
       </span>
       {options.map((option, i) => (
         <button
-          key={option.kind === "component" ? `component:${option.component.id}` : option.block.id}
+          key={option.block.id}
           type="button"
           role="option"
           aria-selected={i === active}
-          title={option.kind === "component" ? option.component.name : option.block.name}
+          title={option.block.name}
           // Keeps the caret in the block's text.
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => choose(i)}
@@ -100,28 +100,16 @@ export function SmartBlockList({
             i === active && "bg-accent",
           )}
         >
-          <ItemBadge
-            item={
-              option.kind === "component"
-                ? { kind: "component", component: option.component }
-                : { kind: "block", block: option.block }
-            }
-            projectId={projectId}
-          />
+          <ItemBadge item={{ kind: "block", block: option.block }} projectId={projectId} />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate font-medium text-[13px] leading-tight">
-              <Marked
-                text={option.kind === "component" ? option.component.name : option.block.name}
-                marks={option.marks}
-              />
+              <Marked text={option.block.name} marks={option.marks} />
             </span>
             <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
-              {option.kind === "component"
-                ? "компонент проекта · вставить ссылкой"
-                : smartSubtitle(option.block)}
+              {smartSubtitle(option.block)}
             </span>
           </span>
-          {i === active && <KeyCap>{option.kind === "component" ? "Enter" : "Tab"}</KeyCap>}
+          {i === active && <KeyCap>Tab</KeyCap>}
         </button>
       ))}
       <button

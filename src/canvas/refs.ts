@@ -6,6 +6,8 @@
 // only from the schema (the references become local copies) or everywhere.
 import type { StyledNode } from "./doc";
 import { ancestors, type FrameTree } from "./frames";
+import { layerName } from "./layers";
+import { parseSequence, removeParticipant, type SequenceSettings } from "./sequence";
 
 // A reference from untrusted data (null: none).
 export function parseRef(value: unknown): string | null {
@@ -21,20 +23,11 @@ export function canRefer(node: StyledNode): boolean {
 // What a reference takes from its block: the form, the words and the icons.
 // A reference to a missing block, to itself or to another reference keeps its
 // own (it was made local, or its block is gone).
-export function resolveRefs(
-  nodes: readonly StyledNode[],
-  external: readonly StyledNode[] = [],
-  components: ReadonlyMap<string, StyledNode> = new Map(),
-): StyledNode[] {
-  const byId = new Map([...external, ...nodes].map((node) => [node.id, node]));
+export function resolveRefs(nodes: readonly StyledNode[]): StyledNode[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   return nodes.map((node) => {
-    if (node.type === "line" || (!node.ref && !node.componentRef) || !canRefer(node)) return node;
-    let block = node.componentRef ? components.get(node.componentRef) : byId.get(node.ref ?? "");
-    // A participant or a block may refer to an instance on an unopened page.
-    // That instance's stored text can be stale: resolve its live master first.
-    if (block?.type !== "line" && block?.componentRef && !node.componentRef) {
-      block = resolveRefs([block], [], components)[0];
-    }
+    if (node.type === "line" || !node.ref || !canRefer(node)) return node;
+    const block = byId.get(node.ref);
     if (!block || block.id === node.id || block.type === "line" || !canRefer(block) || block.ref) {
       return node;
     }
@@ -52,14 +45,11 @@ export function resolveRefs(
 }
 
 // The fields a reference keeps when it is made local (its block deleted
-// «только со схемы» or unlinked): what it showed, without the link.
+// «только этот блок» or unlinked): what it showed, without the link.
 export function localCopy(block: StyledNode): Record<string, unknown> {
   if (block.type === "line") return { ref: null };
   return {
     ref: null,
-    refPage: null,
-    componentRef: null,
-    lostRef: null,
     type: block.type,
     kind: block.kind ?? null,
     text: block.text,
@@ -70,7 +60,6 @@ export function localCopy(block: StyledNode): Record<string, unknown> {
 }
 
 export interface Referrer {
-  page?: string;
   id: string;
   // The block (or sheet) it refers to.
   target: string;
@@ -136,6 +125,59 @@ export function referrersOf(
     }
   }
   return result;
+}
+
+// What deleting blocks does to what refers to them (`referrers`, from
+// `referrersOf` over `nodes` as shown): «local» («Удалить только этот блок»)
+// — a reference keeps what it shows as its own, a participant its name and
+// icon, both without the link; «everywhere» — references go (`deleted`), a
+// participant goes with its messages, a link to a sheet is dropped. A
+// diagram's participants change together: one write per node.
+export function detachReferrers(
+  nodes: readonly StyledNode[],
+  referrers: readonly Referrer[],
+  mode: "local" | "everywhere",
+): { writes: Map<string, Record<string, unknown>>; deleted: string[] } {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const writes = new Map<string, Record<string, unknown>>();
+  const sequences = new Map<string, SequenceSettings>();
+  const deleted: string[] = [];
+  for (const referrer of referrers) {
+    const target = byId.get(referrer.target);
+    if (referrer.kind === "participant") {
+      const diagram = byId.get(referrer.id);
+      const participantId = referrer.participant;
+      if (diagram?.type !== "sequence" || !participantId) continue;
+      const settings = sequences.get(diagram.id) ?? diagram.sequence ?? parseSequence(null);
+      sequences.set(
+        diagram.id,
+        mode === "everywhere"
+          ? removeParticipant(settings, participantId)
+          : {
+              ...settings,
+              participants: settings.participants.map((participant) => {
+                if (participant.id !== participantId) return participant;
+                const { ref: _ref, ...unlinked } = participant;
+                if (!target || target.type === "line") return unlinked;
+                // Its icon is the block's (none: the kind's figure).
+                const { icons: _icons, ...own } = unlinked;
+                return {
+                  ...own,
+                  name: layerName(target),
+                  ...(target.icons?.length && { icons: target.icons }),
+                };
+              }),
+            },
+      );
+    } else if (referrer.kind === "ref") {
+      if (mode === "everywhere") deleted.push(referrer.id);
+      else if (target) writes.set(referrer.id, localCopy(target));
+    } else if (mode === "everywhere") {
+      writes.set(referrer.id, { link: null });
+    }
+  }
+  for (const [id, sequence] of sequences) writes.set(id, { ...writes.get(id), sequence });
+  return { writes, deleted };
 }
 
 // «Оплата заказа · ссылка «Airflow»», «Лист 2 · переход на лист».

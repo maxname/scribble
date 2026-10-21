@@ -253,16 +253,8 @@ describe("recent inserts", () => {
   });
 });
 
-it("searches project components first and restores their recent keys", () => {
-  const components = [{ id: "component-id", name: "Kafka payments" }];
-  const result = searchPalette("Kafka", { assets: [], iconify: [], components }, "all");
-  expect(result[0]?.title).toBe("Компоненты проекта");
-  expect(result[0]?.rows[0]?.item.kind).toBe("component");
-  expect(itemFromKey("component:component-id", [], components)).toEqual({
-    kind: "component",
-    component: components[0],
-  });
-  expect(
-    tabSections("components", { assets: [], recent: [], agent: false, components })[0]?.items,
-  ).toHaveLength(1);
+it("has no project components yet: their tab is empty and their keys are not kept", () => {
+  expect(tabSections("components", { assets: [], recent: [], agent: false })).toEqual([]);
+  expect(itemFromKey("component:component-id", [])).toBeNull();
+  expect(pushRecent([], "component:component-id")).toEqual([]);
 });

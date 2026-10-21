@@ -312,11 +312,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && type !== "frame" && { step }),
       ...(sheetLink && type !== "frame" && { link: sheetLink }),
       ...(ref && ref !== id && type !== "frame" && { ref }),
-      ...(parseRef(get("refPage")) && { refPage: parseRef(get("refPage")) as string }),
-      ...(parseRef(get("componentRef")) && {
-        componentRef: parseRef(get("componentRef")) as string,
-      }),
-      ...(parseRef(get("lostRef")) && { lostRef: parseRef(get("lostRef")) as string }),
       ...(type === "frame" && get("agentCreated") === true && { agentCreated: true as const }),
       ...(bundle && { bundle }),
       ...(get("bundleSuggestionDismissed") === true && {

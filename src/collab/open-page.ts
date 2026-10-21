@@ -29,14 +29,6 @@ export function openPageDoc(
   token: () => string,
   signal?: AbortSignal,
 ): Promise<OpenPage> {
-  return openProjectDoc(`page:${id}`, token, signal);
-}
-
-export function openProjectDoc(
-  name: `page:${string}` | `component:${string}`,
-  token: () => string,
-  signal?: AbortSignal,
-): Promise<OpenPage> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const doc = new Y.Doc();
   let closed = false;
@@ -68,7 +60,7 @@ export function openProjectDoc(
     };
     const provider = new HocuspocusProvider({
       url: COLLAB_URL,
-      name,
+      name: `page:${id}`,
       document: doc,
       token,
       onSynced: () => {

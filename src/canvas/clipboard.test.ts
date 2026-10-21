@@ -189,30 +189,57 @@ it("remaps explicit bundle members when their source and edges are copied", () =
   expect(copies[1]?.node).toMatchObject({ startBinding: { nodeId: "copy-1" } });
 });
 
-it("retains a component master reference while assigning new canvas instance ids", () => {
-  const instance: StyledNode = { ...box, componentRef: "master-component" };
-  const decoded = readClipboard(serializeNodes([instance])).nodes;
-  expect(decoded[0]).toMatchObject({ componentRef: "master-component" });
-  const copies = assignCopyIds(placeCopies(decoded, viewport, 1), () => "new-instance");
-  expect(copies[0]).toMatchObject({
-    id: "new-instance",
-    node: { componentRef: "master-component" },
-  });
-});
-
 it("keeps a block's real source distinct from the clipboard's original node id", () => {
-  const reference = { ...box, id: "instance", ref: "source", refPage: "page-a" };
+  const reference = { ...box, id: "instance", ref: "source" };
   expect(readClipboard(serializeNodes([reference])).nodes[0]).toMatchObject({
     id: "instance",
     ref: "source",
-    refPage: "page-a",
   });
 });
 
-it("retargets copied references to sources copied along with them", () => {
-  const reference = { ...box, id: "reference", ref: "a", refPage: "page-a" };
-  let i = 0;
-  const copied = assignCopyIds(placeCopies([box, reference], viewport, 1), () => `new-${i++}`);
-  expect(copied[1]?.node).toMatchObject({ ref: "new-0" });
-  expect(copied[1]?.node.type !== "line" && copied[1]?.node.refPage).toBeUndefined();
+describe("references in copies", () => {
+  const reference: StyledNode = { ...box, id: "reference", ref: "a", text: "API" };
+  const sequence: StyledNode = {
+    ...box,
+    id: "seq",
+    type: "sequence",
+    sequence: {
+      participants: [
+        { id: "p1", name: "API", kind: "service", tone: "blue", ref: "a" },
+        { id: "p2", name: "Elsewhere", kind: "service", tone: "blue", ref: "gone" },
+      ],
+      items: [],
+    },
+  };
+
+  it("retargets copied references to sources copied along with them", () => {
+    let i = 0;
+    const copied = assignCopyIds(placeCopies([box, reference], viewport, 1), () => `new-${i++}`);
+    expect(copied[1]?.node).toMatchObject({ ref: "new-0" });
+  });
+
+  it("keeps references to blocks on the page and lets go of the rest", () => {
+    const onPage = new Set(["a"]);
+    const kept = assignCopyIds(
+      placeCopies([reference, sequence], viewport, 1),
+      () => "copy",
+      (id) => onPage.has(id),
+    );
+    expect(kept[0]?.node).toMatchObject({ ref: "a" });
+    const participants = (n: (typeof kept)[number] | undefined) =>
+      n?.node.type === "sequence" ? n.node.sequence?.participants : undefined;
+    expect(participants(kept[1])?.map((p) => p.ref)).toEqual(["a", undefined]);
+    // Pasted on another page: the copy keeps what it showed, without the link.
+    const elsewhere = assignCopyIds(
+      placeCopies([reference, sequence], viewport, 1),
+      () => "copy",
+      () => false,
+    );
+    expect(elsewhere[0]?.node).not.toHaveProperty("ref");
+    expect(elsewhere[0]?.node).toMatchObject({ text: "API" });
+    expect(participants(elsewhere[1])).toEqual([
+      { id: "p1", name: "API", kind: "service", tone: "blue" },
+      { id: "p2", name: "Elsewhere", kind: "service", tone: "blue" },
+    ]);
+  });
 });

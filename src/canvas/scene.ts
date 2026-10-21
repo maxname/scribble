@@ -25,15 +25,13 @@ export interface Scene {
 export function deriveScene(
   read: readonly StyledNode[],
   crossings: LineCrossings = new LineCrossings(),
-  external: readonly StyledNode[] = [],
-  components: ReadonlyMap<string, StyledNode> = new Map(),
 ): Scene {
   const layout = containerLayoutPatches(read, frameTree(read));
   const laidOut = read.map((node) => {
     const patch = layout.get(node.id);
     return patch ? ({ ...node, ...patch } as StyledNode) : node;
   });
-  const routed = resolveConnectors(resolveRefs(laidOut, external, components));
+  const routed = resolveConnectors(resolveRefs(laidOut));
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
   const bundles = bundleRoutes(routed, tree);

@@ -58,7 +58,6 @@ export interface SequencePanelProps {
       sheet: string | null;
       here: boolean;
       formatted: boolean;
-      component?: boolean;
     } | null;
   }[];
   // In its edit mode (else the diagram as an object).
@@ -506,6 +505,9 @@ function ParticipantSections({
   moves: ReactNode;
 }) {
   const caption = PARTICIPANT_INFO[participant.kind].caption;
+  // It stands for a block that is gone (deleted without asking, as the agent
+  // does): the link stays, so undoing the deletion brings it back.
+  const lost = participant.ref !== undefined && !link;
   return (
     <>
       <Section title="Участник">
@@ -528,14 +530,12 @@ function ParticipantSections({
           key={`${participant.id}-name`}
           label="Имя"
           value={participant.name}
-          disabled={disabled || !!link?.formatted || !!link?.component}
+          disabled={disabled || (link?.formatted ?? false)}
           onCommit={(name) => name.trim() && panel.onParticipant(participant.id, { name })}
         />
-        {(link?.component || link?.formatted) && (
-          <span className="text-[11px] text-muted-foreground">
-            {link.component
-              ? "Имя из компонента проекта"
-              : "Имя из блока с форматированием — правится на схеме"}
+        {link?.formatted && (
+          <span className="truncate text-[11px] text-muted-foreground">
+            Имя из блока с форматированием — правится на схеме
           </span>
         )}
         <TextField
@@ -570,11 +570,6 @@ function ParticipantSections({
         {moves}
       </Section>
       <Section title="Связь с блоком">
-        {participant.lostRef && (
-          <p role="status" className="rounded-md bg-warning/10 p-2 text-warning text-xs">
-            Исходный блок удалён. Сохранены последние имя и иконка; участник стал локальным.
-          </p>
-        )}
         {link ? (
           <>
             <BlockInfo name={participant.name} block={link} />
@@ -591,18 +586,25 @@ function ParticipantSections({
             </Button>
           </>
         ) : (
-          <Row label="Блок">
-            <ChoiceSelect
-              label="Блок со схемы"
-              items={[
-                { value: "none", label: "Не связан" },
-                ...panel.blocks.map((block) => ({ value: block.id, label: block.name })),
-              ]}
-              value={"none" as string}
-              disabled={disabled || panel.blocks.length === 0}
-              onChange={(ref) => ref !== "none" && panel.onParticipant(participant.id, { ref })}
-            />
-          </Row>
+          <>
+            <Row label="Блок">
+              <ChoiceSelect
+                label="Блок со схемы"
+                items={[
+                  { value: "none", label: lost ? "Связь потеряна" : "Не связан" },
+                  ...panel.blocks.map((block) => ({ value: block.id, label: block.name })),
+                ]}
+                value={"none" as string}
+                disabled={disabled || panel.blocks.length === 0}
+                onChange={(ref) => ref !== "none" && panel.onParticipant(participant.id, { ref })}
+              />
+            </Row>
+            {lost && (
+              <span className="truncate text-[11px] text-muted-foreground">
+                Блок удалён — имя и иконка сохранены
+              </span>
+            )}
+          </>
         )}
         {!link && panel.onMakeBlock && (
           <Button

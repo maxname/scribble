@@ -29,7 +29,7 @@ import {
 // eval-free versions.
 import "pixi.js/unsafe-eval";
 import type { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import {
   type EditRecord,
   type RollbackResult,
@@ -315,18 +315,15 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
-import {
-  blockReferenceSnapshots,
-  componentBlocks,
-  detachProjectReferences,
-  EMPTY_SOURCES,
-  type ProjectSources,
-  projectReferrers,
-  referenceSnapshots,
-  sourceBlocks,
-} from "./project-sources";
 import { extractCanvas } from "./readback";
-import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
+import {
+  canRefer,
+  detachReferrers,
+  localCopy,
+  type Referrer,
+  referrerLabel,
+  referrersOf,
+} from "./refs";
 import {
   baselineShift,
   type DrawOptions,
@@ -408,7 +405,7 @@ import {
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
-import { smartProjectKey, smartProjectOptions } from "./smart-block";
+import { smartKey, smartOptions } from "./smart-block";
 import {
   type FrameStamp,
   parseFrameStamp,
@@ -586,7 +583,6 @@ export interface Selection {
         // Its words are formatted: the participant's name is not changed
         // from the diagram.
         formatted: boolean;
-        component?: boolean;
       } | null;
     }[];
     text: string;
@@ -684,7 +680,7 @@ export interface EditorState {
     id: string;
     rich: boolean;
     sticker: StickerColor | null;
-    smart: { text: string; active: number; components: { id: string; name: string }[] } | null;
+    smart: { text: string; active: number } | null;
   } | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -704,7 +700,7 @@ export interface EditorState {
     color: string;
   } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
-  // waiting for «только со схемы» / «везде» / cancel.
+  // waiting for «только этот блок» / «везде» / cancel.
   deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
   // The page's top-level frames in z-order (the page panel lists them).
   frames: PageFrame[];
@@ -2174,20 +2170,9 @@ export class CanvasEditor {
     if (this.selectedIds.length === 0 || this.locked) {
       return;
     }
-    if (
-      this.projectPages.some((page) => !this.sources.pages.some((source) => source.id === page.id))
-    ) {
-      this.options.onNotice?.(
-        "Источники проекта ещё загружаются. Повторите удаление после загрузки ссылок.",
-      );
-      return;
-    }
     // A frame goes with everything in it.
     const deleted = new Set(this.withContent(this.selectedIds, true).map((node) => node.id));
-    const referrers = [
-      ...referrersOf(this.nodes, this.tree, deleted, this.pageId || null),
-      ...projectReferrers(this.sources, this.pageId, deleted),
-    ];
+    const referrers = referrersOf(this.nodes, this.tree, deleted, this.pageId || null);
     if (referrers.length > 0 && !mode) {
       this.deleteUsed = {
         names: outermost(this.tree, this.selectedIds).flatMap((id) => {
@@ -2201,28 +2186,14 @@ export class CanvasEditor {
     }
     this.deleteUsed = null;
     this.history?.step();
-    const targets = new Map(this.nodes.map((node) => [node.id, node]));
-    const external: Y.UndoManager[] = [];
-    const origin = Symbol("project-delete");
-    for (const page of this.sources.pages) {
-      const refs = referrers.filter((referrer) => referrer.page === page.id);
-      if (page.id === this.pageId || !refs.length) continue;
-      const manager = new Y.UndoManager([page.doc.getMap("nodes"), page.doc.getArray("order")], {
-        trackedOrigins: new Set([origin]),
-      });
-      page.doc.transact(
-        () => detachProjectReferences(page.doc, refs, targets, mode ?? "local"),
-        origin,
-      );
-      external.push(manager);
-    }
+    const detached = detachReferrers(this.nodes, referrers, mode ?? "local");
     this.doc.transact(() => {
-      detachProjectReferences(
-        this.doc,
-        referrers.filter((referrer) => !referrer.page),
-        targets,
-        mode ?? "local",
-      );
+      for (const [id, fields] of detached.writes) {
+        writeNodeFields(this.doc, id, fields);
+      }
+      for (const id of detached.deleted) {
+        deleted.add(id);
+      }
       // Lines attached to a deleted shape go with it.
       for (const line of linesBoundTo(this.nodes, deleted)) {
         deleted.add(line.id);
@@ -2231,7 +2202,6 @@ export class CanvasEditor {
         deleteNode(this.doc, id);
       }
     });
-    this.history?.attachExternal(external);
     this.selectedIds = [];
     this.render();
     this.emit();
@@ -3736,27 +3706,48 @@ export class CanvasEditor {
 
   private selectedSeq: { nodeId: string; item?: string; participant?: string } | null = null;
 
+  // The blocks of this page the participants of a diagram stand for (by
+  // participant), found in one pass over the page. A participant whose block
+  // is gone has none: it shows the name and icon it keeps, its link stays.
+  private seqLinked(node: StyledNode): Map<string, StyledNode & ShapeNode> {
+    const linked = new Map<string, StyledNode & ShapeNode>();
+    if (node.type !== "sequence") return linked;
+    const wanted = new Map<string, string[]>();
+    for (const participant of node.sequence?.participants ?? []) {
+      if (participant.ref) {
+        wanted.set(participant.ref, [...(wanted.get(participant.ref) ?? []), participant.id]);
+      }
+    }
+    if (wanted.size === 0) return linked;
+    for (const other of this.nodes) {
+      const block = wanted.has(other.id) ? this.asBlock(other) : null;
+      for (const participant of block ? (wanted.get(other.id) ?? []) : []) {
+        linked.set(participant, block as StyledNode & ShapeNode);
+      }
+    }
+    return linked;
+  }
+
   // Participants standing for blocks take the blocks' names.
   private seqNames(node: StyledNode): Record<string, string> {
     const names: Record<string, string> = {};
-    if (node.type !== "sequence") return names;
-    for (const participant of node.sequence?.participants ?? []) {
-      const block = participant.ref ? this.referenceBlock(participant.ref) : null;
-      if (block) names[participant.id] = layerName(block);
+    for (const [participant, block] of this.seqLinked(node)) {
+      names[participant] = layerName(block);
     }
     return names;
   }
 
+  // The diagram's scenario as shown: linked participants with their blocks'
+  // names and icons (read live, never written back).
   private namedSequence(node: StyledNode & ShapeNode): SequenceSettings {
     const settings = node.sequence ?? parseSequence(null);
-    const names = this.seqNames(node);
+    const linked = this.seqLinked(node);
     return {
       ...settings,
-      participants: settings.participants.map((p) =>
-        names[p.id]
-          ? { ...p, name: names[p.id] as string, icons: this.referenceBlock(p.ref)?.icons }
-          : p,
-      ),
+      participants: settings.participants.map((p) => {
+        const block = linked.get(p.id);
+        return block ? { ...p, name: layerName(block), icons: block.icons ?? [] } : p;
+      }),
     };
   }
 
@@ -3764,38 +3755,42 @@ export class CanvasEditor {
     return layoutSequence(this.namedSequence(node), node);
   }
 
+  // What the panel shows of a selected diagram: its scenario as shown, what
+  // is picked, the page's blocks a participant may stand for and each
+  // participant's block (one lookup per id).
   private sequenceInfo(node: StyledNode & ShapeNode): Selection["sequence"] {
     const settings = this.namedSequence(node);
     const picked = this.selectedSeq?.nodeId === node.id ? this.selectedSeq : null;
     const { text, lines } = toMermaid(settings);
-    const sheetOf = (id: string) => ancestors(this.tree, id).at(-1) ?? null;
+    const byId = new Map(this.nodes.map((other) => [other.id, other]));
+    const frameName = (id: string | undefined) =>
+      id === undefined ? null : byId.get(id)?.text.trim().split("\n")[0] || "Фрейм";
+    const sheetOf = (id: string) => ancestors(this.tree, id).at(-1);
     const sheet = sheetOf(node.id);
+    const linked = this.seqLinked(node);
     return {
       settings,
       item: settings.items.find((item) => item.id === picked?.item) ?? null,
       participant: settings.participants.find((p) => p.id === picked?.participant) ?? null,
-      blocks: [...this.nodes, ...this.externalBlocks.map((source) => source.node)].flatMap(
-        (other) => {
-          const block = this.referenceBlock(other.id);
-          return block
-            ? [
-                {
-                  id: block.id,
-                  name: layerName(block),
-                  kind: participantKindOf(block),
-                  form: blockForm(block),
-                  frame:
-                    this.externalBlocks.find((source) => source.node.id === block.id)?.frame ??
-                    this.holderName(block.id),
-                },
-              ]
-            : [];
-        },
-      ),
+      blocks: this.nodes.flatMap((other) => {
+        const block = this.asBlock(other);
+        return block
+          ? [
+              {
+                id: block.id,
+                name: layerName(block),
+                kind: participantKindOf(block),
+                form: blockForm(block),
+                frame: frameName(this.tree.parent.get(block.id)),
+              },
+            ]
+          : [];
+      }),
       links: settings.participants.map((participant) => {
-        const block = participant.ref ? this.referenceBlock(participant.ref) : null;
-        const source = block && ((block.ref && this.referenceBlock(block.ref)) || block);
-        const on = block ? sheetOf(block.id) : null;
+        const block = linked.get(participant.id) ?? null;
+        const referred = block?.ref ? byId.get(block.ref) : undefined;
+        const source = (referred && this.asBlock(referred)) || block;
+        const on = block ? sheetOf(block.id) : undefined;
         return {
           participant: participant.id,
           name: participant.name,
@@ -3803,13 +3798,9 @@ export class CanvasEditor {
             id: block.id,
             name: layerName(block),
             form: blockForm(block),
-            sheet:
-              this.externalBlocks.find((source) => source.node.id === block.id)?.frame ??
-              (on ? this.frameName(on) : null),
-            here:
-              !this.externalBlocks.some((source) => source.node.id === block.id) && on === sheet,
+            sheet: frameName(on),
+            here: on === sheet,
             formatted: Boolean(source?.rich),
-            component: Boolean(source?.componentRef),
           },
         };
       }),
@@ -4044,7 +4035,7 @@ export class CanvasEditor {
     // A participant standing for a block takes its name from it: the block's
     // words change (their first line; formatted words stay as they are).
     const linked = settings.participants.find((p) => p.id === id)?.ref;
-    const named = linked ? this.referenceBlock(linked) : null;
+    const named = linked ? this.plusBlock(linked) : null;
     if (patch.name !== undefined && named) {
       const source = this.seqNameBlock(named);
       const name = patch.name.trim();
@@ -4052,26 +4043,7 @@ export class CanvasEditor {
         const lines = source.text.split("\n");
         lines[0] = name;
         this.history?.step(`rename:${source.id}`);
-        const sourceDoc =
-          this.sources.pages.find((page) => page.doc.getMap("nodes").has(source.id))?.doc ??
-          this.doc;
-        if (sourceDoc === this.doc) updateNodeText(sourceDoc, source.id, lines.join("\n"));
-        else {
-          const origin = Symbol("project-rename");
-          const external = new Y.UndoManager(sourceDoc.getMap("nodes"), {
-            trackedOrigins: new Set([origin]),
-          });
-          sourceDoc.transact(() => updateNodeText(sourceDoc, source.id, lines.join("\n")), origin);
-          updateNode(this.doc, node.id, {
-            sequence: {
-              ...settings,
-              participants: settings.participants.map((participant) =>
-                participant.id === id ? { ...participant, name } : participant,
-              ),
-            },
-          });
-          this.history?.attachExternal([external]);
-        }
+        updateNodeText(this.doc, source.id, lines.join("\n"));
       }
       const { name: _name, ...rest } = patch;
       if (Object.keys(rest).length === 0) return;
@@ -4088,25 +4060,20 @@ export class CanvasEditor {
       if (patch.kind) next.kind = patch.kind;
       if (patch.tone) next.tone = patch.tone;
       if (patch.ref === null) {
-        // Unlinked: the block's name stays as its own.
-        const block = p.ref ? this.referenceBlock(p.ref) : null;
+        // Unlinked: the block's name and icon stay as its own.
+        const block = p.ref ? this.plusBlock(p.ref) : null;
         if (block) {
           next.name = layerName(block);
-          next.icons = block.icons;
+          if (block.icons?.length) next.icons = block.icons;
+          else delete next.icons;
         }
         delete next.ref;
-        delete next.refPage;
-        delete next.lostRef;
       } else if (patch.ref) {
-        const block = this.referenceBlock(patch.ref);
+        const block = this.plusBlock(patch.ref);
         next.ref = patch.ref;
         if (block) {
           next.name = layerName(block);
           next.kind = participantKindOf(block);
-          next.icons = block.icons;
-          next.refPage =
-            this.externalBlocks.find((source) => source.node.id === block.id)?.page ?? this.pageId;
-          delete next.lostRef;
         }
       }
       return next;
@@ -4708,7 +4675,7 @@ export class CanvasEditor {
     if (settings.participants.length >= MAX_PARTICIPANTS) {
       participant = undefined;
     } else if ("block" in choice) {
-      const block = this.referenceBlock(choice.block);
+      const block = this.plusBlock(choice.block);
       participant = block
         ? participantsFromBlocks([this.seqBlock(block)], settings.participants)[0]
         : undefined;
@@ -4757,7 +4724,7 @@ export class CanvasEditor {
     if (!node) return;
     const settings = node.sequence ?? parseSequence(null);
     const blocks = ids.flatMap((id) => {
-      const block = this.referenceBlock(id);
+      const block = this.plusBlock(id);
       return block ? [this.seqBlock(block)] : [];
     });
     const made = participantsFromBlocks(blocks, settings.participants);
@@ -4771,9 +4738,10 @@ export class CanvasEditor {
   makeParticipantBlock(participantId: string): void {
     const node = this.ensureSequence();
     if (!node || this.agentLocked(node.id)) return;
-    const settings = this.namedSequence(node);
+    // As stored (it stands for no block here, so it shows its own name).
+    const settings = node.sequence ?? parseSequence(null);
     const participant = settings.participants.find((item) => item.id === participantId);
-    if (!participant || (participant.ref && this.referenceBlock(participant.ref))) return;
+    if (!participant || (participant.ref && this.plusBlock(participant.ref))) return;
     const kind = PARTICIPANT_INFO[participant.kind].shape;
     const [width, height] = shapeInfo(kind).size;
     const parent =
@@ -4788,7 +4756,6 @@ export class CanvasEditor {
       frame?.type === "frame" ? sheetArea(frame) : null,
     );
     const id = crypto.randomUUID();
-    const { lostRef: _lost, ...local } = participant;
     this.history?.step();
     this.doc.transact(() => {
       addNode(
@@ -4810,7 +4777,7 @@ export class CanvasEditor {
         sequence: {
           ...settings,
           participants: settings.participants.map((item) =>
-            item.id === participantId ? { ...local, ref: id, refPage: this.pageId } : item,
+            item.id === participantId ? { ...participant, ref: id } : item,
           ),
         },
       });
@@ -4857,13 +4824,10 @@ export class CanvasEditor {
     } else {
       const participant = named.participants.find((p) => p.id === id);
       if (!participant) return;
-      const block = participant.ref ? this.referenceBlock(participant.ref) : null;
+      const block = participant.ref ? this.plusBlock(participant.ref) : null;
       if (block && !this.seqNameBlock(block)) {
-        const source = (block.ref && this.referenceBlock(block.ref)) || block;
         this.options.onNotice?.(
-          source.componentRef
-            ? `Имя «${participant.name}» берётся из компонента проекта`
-            : `Имя «${participant.name}» берётся из блока с форматированным текстом — измените его подпись на схеме`,
+          `Имя «${participant.name}» берётся из блока с форматированным текстом — измените его подпись на схеме`,
         );
         return;
       }
@@ -4901,8 +4865,8 @@ export class CanvasEditor {
   // the block itself, or the one it refers to; null when its words are
   // formatted.
   private seqNameBlock(block: StyledNode & ShapeNode): (StyledNode & ShapeNode) | null {
-    const source = (block.ref && this.referenceBlock(block.ref)) || block;
-    return source.rich || source.componentRef ? null : source;
+    const source = (block.ref && this.plusBlock(block.ref)) || block;
+    return source.rich ? null : source;
   }
 
   // Leaving the mode: a pulled message keeps what was typed, words typed in
@@ -6303,64 +6267,6 @@ export class CanvasEditor {
 
   // --- stamps ---
 
-  private updatingReferenceSnapshots = false;
-  private sources: ProjectSources = EMPTY_SOURCES;
-  private externalBlocks: ReturnType<typeof sourceBlocks> = [];
-  private componentSources = new Map<string, StyledNode>();
-
-  setProjectSources(sources: ProjectSources): void {
-    this.sources = sources;
-    this.externalBlocks = sourceBlocks(sources).filter((source) => source.page !== this.pageId);
-    this.componentSources = componentBlocks(sources);
-    if (this.ready) this.sync();
-  }
-
-  selectedNodesForComponent(): (StyledNode & ShapeNode) | null {
-    return this.selectedIds.length === 1 ? this.plusBlock(this.selectedIds[0]) : null;
-  }
-
-  projectComponents(): { id: string; name: string }[] {
-    return this.sources.components.map(({ id, name }) => ({ id, name }));
-  }
-
-  private referenceBlock(id: string | undefined): (StyledNode & ShapeNode) | null {
-    const local = this.plusBlock(id);
-    if (local) return local;
-    const remote = this.externalBlocks.find((source) => source.node.id === id)?.node;
-    return remote && remote.type !== "line" ? remote : null;
-  }
-
-  showReference(id: string): void {
-    const source = this.externalBlocks.find((source) => source.node.id === id);
-    if (source) this.options.onOpenSheet?.(source.page, id);
-    else {
-      this.selectIds([id]);
-      this.reveal([id]);
-    }
-  }
-
-  insertComponent(component: { id: string; name: string }, drop?: Point): string | null {
-    const source = this.componentSources.get(component.id);
-    const kind: ShapeId =
-      source && source.type !== "line"
-        ? (source.kind ??
-          (source.type === "rect" || source.type === "ellipse" || source.type === "triangle"
-            ? source.type
-            : "service"))
-        : "service";
-    const id = this.insertBlock({
-      kind,
-      name: component.name,
-      icons: source?.type !== "line" ? source?.icons : [],
-      drop,
-    });
-    if (id) {
-      writeNodeFields(this.doc, id, { componentRef: component.id });
-      if (source) updateNodeStyle(this.doc, id, source.style);
-    }
-    return id;
-  }
-
   private projectName = "";
   // The project's pages with their sheets (top-level frames, from their
   // thumbnails), and this page's id.
@@ -7198,36 +7104,11 @@ export class CanvasEditor {
 
   // --- document sync & rendering ---
 
+  // After every change of the page: the scene derived again from what the
+  // document holds. Read-only: what is shown (references' blocks,
+  // participants' names) is derived here, never written back.
   private readonly sync = (): void => {
-    if (!this.locked && !this.updatingReferenceSnapshots) {
-      const snapshots = referenceSnapshots(
-        this.reader.read(),
-        this.externalBlocks,
-        new Set([this.pageId, ...this.sources.pages.map((page) => page.id)]),
-        this.pageId,
-        this.componentSources,
-      );
-      const blocks = blockReferenceSnapshots(
-        this.reader.read(),
-        this.externalBlocks.map((source) => source.node),
-        this.componentSources,
-      );
-      if (snapshots.length || blocks.length) {
-        this.updatingReferenceSnapshots = true;
-        this.doc.transact(() => {
-          for (const block of blocks) writeNodeFields(this.doc, block.id, block.fields);
-          for (const patch of snapshots)
-            updateNode(this.doc, patch.id, { sequence: patch.sequence });
-        }, "reference-snapshot");
-        this.updatingReferenceSnapshots = false;
-      }
-    }
-    const scene = deriveScene(
-      this.reader.read(),
-      this.crossings,
-      this.externalBlocks.map((source) => source.node),
-      this.componentSources,
-    );
+    const scene = deriveScene(this.reader.read(), this.crossings);
     this.nodes = scene.nodes;
     this.tree = scene.tree;
     this.bundles = scene.bundles;
@@ -7433,11 +7314,7 @@ export class CanvasEditor {
             id: this.editingId,
             rich: this.textarea instanceof HTMLDivElement,
             sticker: this.editingSticker(),
-            smart: smart && {
-              text: smart.text,
-              active: smart.active,
-              components: this.projectComponents(),
-            },
+            smart: smart && { text: smart.text, active: smart.active },
           }
         : null,
       canUndo: !this.locked && (this.history?.canUndo ?? false),
@@ -7734,7 +7611,13 @@ export class CanvasEditor {
       return;
     }
     event.preventDefault();
-    const data = serializeNodes(nodes);
+    // Participants as shown (their blocks' names and icons): pasted where
+    // those blocks are not, they keep them.
+    const data = serializeNodes(
+      nodes.map((node) =>
+        node.type === "sequence" ? { ...node, sequence: this.namedSequence(node) } : node,
+      ),
+    );
     event.clipboardData.setData(CLIPBOARD_TYPE, data);
     event.clipboardData.setData("text/plain", clipboardText(nodes));
     this.lastPaste = data;
@@ -7879,7 +7762,14 @@ export class CanvasEditor {
       (id) => groupMembers(this.nodes, id).length > 0,
       () => crypto.randomUUID(),
     );
-    const assigned = assignCopyIds(copies.map((copy, i) => ({ ...copy, groups: chains[i] ?? [] })));
+    // References keep only blocks of this page (copied from another, they
+    // keep what they showed).
+    const onPage = new Set(this.nodes.map((node) => node.id));
+    const assigned = assignCopyIds(
+      copies.map((copy, i) => ({ ...copy, groups: chains[i] ?? [] })),
+      undefined,
+      (id) => onPage.has(id),
+    );
     const fresh = new Set(assigned.map(({ id }) => id));
     const placementNodes: StyledNode[] = [
       ...this.nodes,
@@ -8161,10 +8051,10 @@ export class CanvasEditor {
   }
 
   // The catalog blocks listed for the name typed (none: no list).
-  private smartList(): ReturnType<typeof smartProjectOptions> {
+  private smartList(): ReturnType<typeof smartOptions> {
     const smart = this.smart;
     return smart?.typed && !smart.done && smart.id === this.editingId
-      ? smartProjectOptions(smart.text, this.projectComponents())
+      ? smartOptions(smart.text)
       : [];
   }
 
@@ -8177,7 +8067,7 @@ export class CanvasEditor {
     if (event.shiftKey && event.key !== "Tab") return false;
     const options = this.smartList();
     if (options.length === 0 || (event.key === "Tab" && event.shiftKey)) return false;
-    const result = smartProjectKey(event.key, smart.active, options);
+    const result = smartKey(event.key, smart.active, options.length);
     if (!result) return false;
     event.preventDefault();
     if ("active" in result) {
@@ -8194,29 +8084,10 @@ export class CanvasEditor {
   // last row («просто текст») keeps it as it is. The list goes either way.
   chooseSmart(index: number): void {
     const smart = this.smart;
-    const option = this.smartList()[index];
+    const block = this.smartList()[index]?.block;
     if (!smart || smart.done) return;
     smart.done = true;
-    if (option?.kind === "block") this.applySmart(smart.id, option.block);
-    else if (option?.kind === "component") {
-      const source = this.componentSources.get(option.component.id);
-      this.finishEditing();
-      this.doc.transact(() => {
-        writeNodeFields(this.doc, smart.id, {
-          componentRef: option.component.id,
-          text: option.component.name,
-          rich: undefined,
-          ...(source &&
-            source.type !== "line" && {
-              type: source.type,
-              kind: source.kind,
-              icons: source.icons ?? [],
-              iconLooks: source.iconLooks ?? {},
-            }),
-        });
-        if (source) updateNodeStyle(this.doc, smart.id, source.style);
-      });
-    }
+    if (block) this.applySmart(smart.id, block);
     this.emit();
   }
 
@@ -8787,11 +8658,16 @@ export class CanvasEditor {
 
   private plusBlock(id: string | undefined): (StyledNode & ShapeNode) | null {
     const node = id ? this.nodes.find((candidate) => candidate.id === id) : undefined;
-    return node &&
-      (node.type === "rect" ||
-        node.type === "ellipse" ||
-        node.type === "triangle" ||
-        node.type === "shape") &&
+    return node ? this.asBlock(node) : null;
+  }
+
+  // The node as a block (a rect, ellipse, triangle or library shape) others'
+  // agents do not hold; null for anything else.
+  private asBlock(node: StyledNode): (StyledNode & ShapeNode) | null {
+    return (node.type === "rect" ||
+      node.type === "ellipse" ||
+      node.type === "triangle" ||
+      node.type === "shape") &&
       !this.agentLocked(node.id)
       ? node
       : null;

@@ -51,8 +51,8 @@ export function DeleteUsedDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Удалить {name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {ask.names.length === 1 ? "Используется" : "Используются"} в других местах проекта —{" "}
-            {ask.referrers.length} {plural(ask.referrers.length, ["ссылка", "ссылки", "ссылок"])}.
+            {ask.names.length === 1 ? "Используется" : "Используются"} в других местах этой страницы
+            — {ask.referrers.length} {plural(ask.referrers.length, ["ссылка", "ссылки", "ссылок"])}.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2 text-[13px]">

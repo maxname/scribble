@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { catalogBlock } from "./catalog";
-import {
-  SMART_OPTIONS,
-  smartKey,
-  smartOptions,
-  smartProjectKey,
-  smartProjectOptions,
-  smartSubtitle,
-} from "./smart-block";
+import { SMART_OPTIONS, smartKey, smartOptions, smartSubtitle } from "./smart-block";
 
 const names = (text: string) => smartOptions(text).map((option) => option.block.name);
 
@@ -54,36 +47,5 @@ describe("smartKey", () => {
 
   it("leaves every other key to the field (Enter, Esc, letters)", () => {
     for (const key of ["Enter", "Escape", "a", "ArrowLeft"]) expect(smartKey(key, 0, 2)).toBeNull();
-  });
-});
-
-describe("project-aware smart block", () => {
-  const components = [
-    { id: "orders", name: "Orders DB" },
-    { id: "postgres", name: "PostgreSQL" },
-  ];
-  it("offers matching components before the catalog without turning unknown text into a match", () => {
-    const options = smartProjectOptions("Postgres", components);
-    expect(options[0]).toMatchObject({ kind: "component", component: { id: "postgres" } });
-    expect(
-      options.some((option) => option.kind === "block" && option.block.name === "PostgreSQL"),
-    ).toBe(true);
-    expect(smartProjectOptions("absent", components)).toEqual([]);
-  });
-  it("uses Enter for an instance and Tab for a catalog form", () => {
-    const options = smartProjectOptions("Postgres", components);
-    expect(smartProjectKey("Enter", 0, options)).toEqual({ apply: 0 });
-    const catalog = options.findIndex((option) => option.kind === "block");
-    expect(smartProjectKey("Tab", 0, options)).toEqual({ apply: catalog });
-    expect(smartProjectKey("Enter", catalog, options)).toBeNull();
-    expect(smartProjectKey("Escape", 0, options)).toBeNull();
-    expect(smartProjectKey("Tab", options.length, options)).toEqual({ plain: true });
-  });
-  it("keeps a component-only name plain on Tab and rejects multiline names", () => {
-    const options = smartProjectOptions("Zephyr", [{ id: "z", name: "Zephyr" }]);
-    expect(options).toHaveLength(1);
-    expect(smartProjectKey("Tab", 0, options)).toEqual({ plain: true });
-    expect(smartProjectKey("Enter", 0, options)).toEqual({ apply: 0 });
-    expect(smartProjectOptions("Zephyr\nother", [{ id: "z", name: "Zephyr" }])).toEqual([]);
   });
 });

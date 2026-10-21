@@ -1,5 +1,4 @@
 import { IconLock } from "@tabler/icons-react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
@@ -16,9 +15,7 @@ import { useAgentBackground } from "@/agent/useAgentBackground";
 import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
-  keys,
   useAgentStatus,
-  useComponents,
   useMembers,
   usePage,
   usePresets,
@@ -26,11 +23,10 @@ import {
   useSetProjectCover,
   useUploadAssets,
 } from "@/api/queries";
-import type { Component, Project } from "@/api/types";
-import { addNode, readNodes } from "@/canvas/doc";
+import type { Project } from "@/api/types";
+import { readNodes } from "@/canvas/doc";
 import type { Box } from "@/canvas/geometry";
 import { COLLAB_URL } from "@/collab/config";
-import { openProjectDoc } from "@/collab/open-page";
 import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
@@ -80,7 +76,6 @@ import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
 import { useInsert } from "./use-insert";
-import { useProjectSources } from "./use-project-sources";
 
 // How far the agent's bubble moves up when the toolbar reaches its corner:
 // the bubble (bottom-4) then clears the toolbar (bottom-4, 42 px high).
@@ -121,21 +116,6 @@ export function PageCanvas({
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const project = useProject(projectId).data;
-  const components = useComponents(projectId).data;
-  const {
-    sources,
-    error: sourcesError,
-    retry: retrySources,
-  } = useProjectSources(project?.pages ?? [], components ?? [], { id: pageId, doc });
-  const sourcesRef = useRef(sources);
-  sourcesRef.current = sources;
-  useEffect(() => {
-    editorRef.current?.setProjectSources(sources);
-  }, [sources]);
-  useEffect(() => {
-    if (sourcesError)
-      toast.error(sourcesError, { action: { label: "Повторить", onClick: retrySources } });
-  }, [sourcesError, retrySources]);
   // The project's named styles: a legend lists the blocks that wear one.
   const presetData = usePresets(projectId).data;
   const presets = useMemo(
@@ -172,47 +152,6 @@ export function PageCanvas({
   }, [presets]);
   const setCover = useSetProjectCover(projectId);
   const api = useApi();
-  const queryClient = useQueryClient();
-  const auth = useAuth();
-  const savingComponent = useRef(false);
-  const saveComponent = async () => {
-    if (savingComponent.current || locked || !doc) return;
-    const selected = editorRef.current?.selectedNodesForComponent();
-    if (!selected) return;
-    savingComponent.current = true;
-    let component: Component | undefined;
-    let master: Awaited<ReturnType<typeof openProjectDoc>> | undefined;
-    try {
-      const name = selected.text.trim().split("\n")[0]?.slice(0, 120) || "Компонент";
-      component = await api.post<Component>(`/projects/${projectId}/components`, { name });
-      master = await openProjectDoc(
-        `component:${component.id}`,
-        () => auth.user?.access_token ?? "",
-      );
-      const {
-        id: _id,
-        parent: _parent,
-        ref: _ref,
-        refPage: _page,
-        lostRef: _lost,
-        componentRef: _component,
-        ...snapshot
-      } = selected;
-      addNode(master.doc, { ...snapshot, x: 0, y: 0 });
-      await master.flush();
-      await queryClient.invalidateQueries({ queryKey: keys.components(projectId), exact: true });
-      toast.success(`«${name}» добавлен в компоненты проекта`);
-    } catch (error) {
-      if (component)
-        await api
-          .delete(`/projects/${projectId}/components/${component.id}`)
-          .catch(() => undefined);
-      toastError(error, "Не удалось сохранить компонент");
-    } finally {
-      master?.close();
-      savingComponent.current = false;
-    }
-  };
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
   const agentWindow = useOutline((state) => state.agent.open);
@@ -336,7 +275,6 @@ export function PageCanvas({
       editorRef.current = editor;
       editor.setPresets(presetsRef.current);
       editor.setProjectInfo(projectInfoRef.current);
-      editor.setProjectSources(sourcesRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount().then(() => {
@@ -669,7 +607,7 @@ export function PageCanvas({
                   const editor = editorRef.current;
                   if (key && editor && !locked) {
                     event.preventDefault();
-                    const item = itemFromKey(key, inserting.assets, inserting.components);
+                    const item = itemFromKey(key, inserting.assets);
                     if (item) inserting.insert(item, editor.worldAt(event.clientX, event.clientY));
                     setPalette(null);
                     return;
@@ -875,7 +813,6 @@ export function PageCanvas({
               editor={editorRef.current}
               projectId={projectId}
               selection={state.selection}
-              onSaveComponent={() => void saveComponent()}
             />
           )}
         {!locked &&
@@ -1192,7 +1129,10 @@ export function PageCanvas({
                   onRemove: (id) => editorRef.current?.removeSeq(id),
                   onNumbered: (numbered) => editorRef.current?.setSeqNumbered(numbered),
                   onDisplay: (patch) => editorRef.current?.setSeqDisplay(patch),
-                  onShowBlock: (id) => editorRef.current?.showReference(id),
+                  onShowBlock: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
                   onMakeBlock: (id) => editorRef.current?.makeParticipantBlock(id),
                 }
               : undefined

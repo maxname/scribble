@@ -302,16 +302,6 @@ export function drawSequence(
         gradient,
       );
     }
-    if (participant.lostRef) {
-      // A broken-link mark survives loss of the source on another page.
-      const x = figure.x + figure.width + 7,
-        y = figure.y + 7;
-      over.circle(x, y, 8).fill(0xfff4d6).stroke({ width: 1, color: 0xb7791f });
-      const warning = label("!", 11, "700", 0x946200, "sans");
-      warning.anchor.set(0.5);
-      warning.position.set(x, y);
-      words.push(warning);
-    }
     const name = label(participant.name, HEAD_NAME.size, "600", color("#28211d"), "sans");
     name.position.set(head.x - name.width / 2, head.head.y + HEAD_NAME.top);
     words.push(name);

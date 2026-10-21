@@ -179,16 +179,23 @@ export function placeBeside(nodes: readonly StyledNode[], obstacles: readonly Bo
 
 // New ids for copies; a connector end attached to a shape copied along now
 // attaches to that shape's copy, an end attached to anything else is let go
-// (its coordinates already are where it was drawn).
+// (its coordinates already are where it was drawn). A reference (a block's,
+// a participant's) to a block copied along refers to its copy; to a block
+// `present` on the page, to it; to anything else (copied from another page)
+// it is let go: the block keeps what it showed, the participant its name.
 export function assignCopyIds(
   copies: readonly Copy[],
   newId: () => string = () => crypto.randomUUID(),
+  present: (id: string) => boolean = () => true,
 ): { id: string; node: NewNode }[] {
   const ids = new Map(copies.map((copy) => [copy.sourceId, newId()]));
   const remap = (binding: Binding | null | undefined) => {
     const id = binding && ids.get(binding.nodeId);
     return id && binding ? { ...binding, nodeId: id } : null;
   };
+  // A reference's new target (undefined: let go).
+  const target = (ref: string | undefined) =>
+    ref === undefined ? undefined : (ids.get(ref) ?? (present(ref) ? ref : undefined));
   // A sticker copied with its element is attached to the element's copy;
   // copied alone, it is attached to nothing.
   const attach = (note: StickerNote) => {
@@ -206,17 +213,16 @@ export function assignCopyIds(
           : // Inside a copied frame: in its copy. Otherwise the frame it was in
             // is kept (the editor checks it still holds the copy).
             {
-              ...node,
-              ...(node.ref && ids.has(node.ref) && { ref: ids.get(node.ref), refPage: undefined }),
+              ...withoutRef(node),
+              ...(target(node.ref) && { ref: target(node.ref) }),
               ...(node.type === "sequence" &&
                 node.sequence && {
                   sequence: {
                     ...node.sequence,
-                    participants: node.sequence.participants.map((participant) =>
-                      participant.ref && ids.has(participant.ref)
-                        ? { ...participant, ref: ids.get(participant.ref), refPage: undefined }
-                        : participant,
-                    ),
+                    participants: node.sequence.participants.map(({ ref, ...participant }) => {
+                      const to = target(ref);
+                      return to ? { ...participant, ref: to } : participant;
+                    }),
                   },
                 }),
               ...(node.bundle?.edgeIds && {
@@ -229,4 +235,10 @@ export function assignCopyIds(
               ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }),
             },
   }));
+}
+
+// A block's fields without its reference (put back by the caller when kept).
+function withoutRef<T extends { ref?: string }>(node: T): Omit<T, "ref"> {
+  const { ref: _ref, ...own } = node;
+  return own;
 }

@@ -16,7 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useAssets, useComponents } from "@/api/queries";
+import { useAssets } from "@/api/queries";
 import { Icon } from "@/components/icon";
 import { Spinner } from "@/components/ui/spinner";
 import { hasCyrillic, iconifyEnabled, searchIcons } from "./iconify";
@@ -78,7 +78,6 @@ export function InsertPalette({
   // The highlight moved by a key: its item is scrolled into view.
   const keyed = useRef(false);
   const assets = useAssets(projectId).data ?? [];
-  const components = useComponents(projectId).data ?? [];
 
   // Opened again on another section («/» while open on «Блоки»…).
   useEffect(() => {
@@ -113,7 +112,6 @@ export function InsertPalette({
             query,
             {
               assets,
-              components,
               iconify: (found?.icons ?? []).slice(0, GROUP_ROWS),
               sets: Object.fromEntries(
                 Object.entries(found?.sets ?? {}).map(([prefix, set]) => [prefix, set.name]),
@@ -122,19 +120,14 @@ export function InsertPalette({
             tab,
           )
         : [],
-    [searching, query, assets, components, found, tab],
+    [searching, query, assets, found, tab],
   );
   const rows = groups.flatMap((group) => group.rows);
-  const empty = searching && rows.length === 0;
+  const empty = searching && rows.length === 0 && tab !== "components";
   const actions = empty ? emptyActions(query, agent) : [];
   const sections = searching
     ? []
-    : tabSections(tab, {
-        recent: recentItems(recent, assets, components),
-        assets,
-        components,
-        agent,
-      });
+    : tabSections(tab, { recent: recentItems(recent, assets), assets, agent });
   const order: PaletteItem[] = searching
     ? (empty ? actions : rows).map((row) => row.item)
     : chooseOrder(sections);
@@ -167,7 +160,6 @@ export function InsertPalette({
   const itemProps = (item: PaletteItem) => {
     const i = index.get(item) ?? -1;
     const draggable =
-      item.kind === "component" ||
       item.kind === "block" ||
       item.kind === "diagram" ||
       item.kind === "icon" ||
@@ -284,7 +276,7 @@ export function InsertPalette({
             </div>
           </>
         )}
-        {tab === "components" && components.length === 0 && !searching && (
+        {tab === "components" && (
           <p className="py-2 text-muted-foreground">В проекте пока нет компонентов</p>
         )}
         {!searching &&

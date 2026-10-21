@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
-import { localCopy, referrerLabel, referrersOf, resolveRefs } from "./refs";
+import { detachReferrers, localCopy, referrerLabel, referrersOf, resolveRefs } from "./refs";
+import type { Participant, SequenceSettings } from "./sequence";
 import { DEFAULT_STYLE } from "./style";
 
 const block = (id: string, extra: Partial<StyledNode> = {}): StyledNode =>
@@ -90,46 +91,65 @@ describe("referrersOf", () => {
   });
 });
 
-describe("component references", () => {
-  it("resolves references to a component instance without opening its source page", () => {
-    const instance = block("instance", { componentRef: "component", text: "old cache" });
-    const alias = block("alias", { ref: "instance", text: "old alias" });
-    const master = block("master", { text: "Live name", icons: ["live-icon"] });
-    expect(resolveRefs([alias], [instance], new Map([["component", master]]))[0]).toMatchObject({
-      text: "Live name",
-      icons: ["live-icon"],
-      ref: "instance",
-    });
+describe("detachReferrers", () => {
+  const seq = (participants: Participant[]) =>
+    block("seq", {
+      type: "sequence",
+      kind: undefined,
+      width: 600,
+      height: 400,
+      sequence: {
+        participants,
+        items: [
+          { type: "message", id: "m1", from: "p1", to: "p2", text: "GET", kind: "sync" },
+          { type: "message", id: "m2", from: "p2", to: "p3", text: "SQL", kind: "sync" },
+        ],
+      },
+    } as Partial<StyledNode>);
+  const nodes = [
+    block("api", { kind: "service", text: "Orders API", icons: ["i1"] }),
+    block("db", { kind: "database", text: "Postgres" }),
+    block("copy", { ref: "api", text: "Orders API" } as Partial<StyledNode>),
+    seq([
+      { id: "p1", name: "Client", kind: "actor", tone: "blue" },
+      { id: "p2", name: "old name", kind: "service", tone: "green", ref: "api" },
+      { id: "p3", name: "DB", kind: "database", tone: "violet", ref: "db" },
+    ]),
+  ];
+  const tree = frameTree(nodes);
+  const referrers = referrersOf(nodes, tree, new Set(["api", "db"]), "p1");
+
+  it("«только этот блок»: references keep what they show, participants their name and icon", () => {
+    const { writes, deleted } = detachReferrers(nodes, referrers, "local");
+    expect(deleted).toEqual([]);
+    expect(writes.get("copy")).toMatchObject({ ref: null, text: "Orders API", kind: "service" });
+    // Both participants of the diagram in one write, the messages kept.
+    const sequence = writes.get("seq")?.sequence as SequenceSettings;
+    expect(sequence.participants).toEqual([
+      { id: "p1", name: "Client", kind: "actor", tone: "blue" },
+      { id: "p2", name: "Orders API", kind: "service", tone: "green", icons: ["i1"] },
+      { id: "p3", name: "Postgres", kind: "database", tone: "violet" },
+    ]);
+    expect(sequence.items).toHaveLength(2);
   });
-  it("resolves a project master by component id and updates its name and icon live", () => {
-    const instance = block("instance", { componentRef: "component", text: "cached", x: 320 });
-    const master = block("master", { kind: "database", text: "Orders", icons: ["asset"] });
-    const components = new Map([["component", master]]);
-    expect(resolveRefs([instance], [], components)[0]).toMatchObject({
-      componentRef: "component",
-      text: "Orders",
-      kind: "database",
-      icons: ["asset"],
-      x: 320,
-    });
-    components.set(
-      "component",
-      block("master", { kind: "service", text: "Payments", icons: ["new-asset"] }),
-    );
-    expect(resolveRefs([instance], [], components)[0]).toMatchObject({
-      text: "Payments",
-      kind: "service",
-      icons: ["new-asset"],
-    });
+
+  it("«везде»: references go, participants go with their messages", () => {
+    const { writes, deleted } = detachReferrers(nodes, referrers, "everywhere");
+    expect(deleted).toEqual(["copy"]);
+    const sequence = writes.get("seq")?.sequence as SequenceSettings;
+    expect(sequence.participants.map((p) => p.id)).toEqual(["p1"]);
+    expect(sequence.items).toEqual([]);
   });
-  it("keeps a missing component's snapshot and detaches into an independent copy", () => {
-    const instance = block("instance", { componentRef: "missing", text: "Cached name" });
-    expect(resolveRefs([instance])[0]).toBe(instance);
-    expect(localCopy(instance)).toMatchObject({
-      componentRef: null,
-      ref: null,
-      refPage: null,
-      text: "Cached name",
+
+  it("drops a link to a deleted sheet only «везде»", () => {
+    const sheets = [
+      block("pay", { type: "frame", kind: undefined, text: "Оплата" } as Partial<StyledNode>),
+      block("jump", { link: { page: "p1", frame: "pay" } } as Partial<StyledNode>),
+    ];
+    const found = referrersOf(sheets, frameTree(sheets), new Set(["pay"]), "p1");
+    expect(detachReferrers(sheets, found, "local").writes.size).toBe(0);
+    expect(detachReferrers(sheets, found, "everywhere").writes.get("jump")).toEqual({
+      link: null,
     });
   });
 });
