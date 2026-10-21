@@ -95,7 +95,9 @@ export function BundleGrip({ editor }: { editor: CanvasEditor }) {
       size="icon-sm"
       aria-label="Переместить ствол пучка"
       title="Переместить ствол пучка · тяните или двигайте стрелками"
-      className="absolute top-0 left-0 z-10 cursor-move touch-none border-primary text-primary shadow-control"
+      // Colours only: a transition on transform would slide it in from the
+      // corner when it appears and trail the canvas when it moves.
+      className="absolute top-0 left-0 z-10 cursor-move touch-none border-primary text-primary shadow-control transition-colors"
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();
