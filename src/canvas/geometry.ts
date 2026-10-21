@@ -110,6 +110,9 @@ export interface ShapeNode extends Box {
   link?: SheetLink;
   // Blocks: the block they stand for — its name, form and icons (refs.ts).
   ref?: string;
+  // Blocks: the project component they are an instance of — its form, words
+  // and icons, cached in their own fields (components.ts).
+  componentRef?: string;
   // Blocks: the settings of the bundle their links gather in (bundle.ts).
   bundle?: BundleSettings;
   // Blocks: ports on their edges (block-ports.ts).

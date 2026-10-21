@@ -3,11 +3,14 @@
 // routes, the drawing order and where lines cross. The editor derives it
 // after every document change; it depends on the nodes alone.
 import { type BundleResult, bundledLine, bundleRoutes } from "./bundle";
+import { type ComponentIndex, resolveComponents } from "./components";
 import { resolveConnectors } from "./connectors";
 import type { StyledNode } from "./doc";
 import { drawOrder, type FrameTree, frameTree } from "./frames";
 import { type Gap, LineCrossings } from "./jumps";
 import { resolveRefs } from "./refs";
+
+const NO_COMPONENTS: ComponentIndex = new Map();
 
 export interface Scene {
   // In drawing order (hit tests go backwards through it).
@@ -27,12 +30,15 @@ export interface Scene {
 // `read`: the nodes as stored, in z-order (readNodes). `crossings`: kept
 // from the last derivation (the editor's), so only lines whose paths changed
 // are tested for crossings again — the scene is the same as without.
+// `components`: the project's, which instances show (components.ts).
 export function deriveScene(
   read: readonly StyledNode[],
   crossings: LineCrossings = new LineCrossings(),
+  components: ComponentIndex = NO_COMPONENTS,
 ): Scene {
-  // Containers' layouts are stored as laid out (container.ts): drawn as they are.
-  const routed = resolveConnectors(resolveRefs(read));
+  // Containers' layouts are stored as laid out (container.ts): drawn as they
+  // are. Instances first: a reference to one shows what it shows.
+  const routed = resolveConnectors(resolveRefs(resolveComponents(read, components)));
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
   const bundles = bundleRoutes(routed, tree);

@@ -97,7 +97,17 @@ export interface PaletteAsset {
   name: string;
 }
 
+// A component of the project (components.ts): put in as an instance.
+export interface PaletteComponent {
+  id: string;
+  name: string;
+  // Its master's form and border colour, for its badge.
+  form: ShapeId;
+  tint: string;
+}
+
 export type PaletteItem =
+  | { kind: "component"; component: PaletteComponent }
   | { kind: "container" }
   // A catalog block: its form, style, name and icon.
   | { kind: "block"; block: CatalogBlock }
@@ -119,6 +129,8 @@ export type PaletteItem =
 
 export function itemKey(item: PaletteItem): string {
   switch (item.kind) {
+    case "component":
+      return `component:${item.component.id}`;
     case "container":
       return "container";
     case "block":
@@ -139,14 +151,22 @@ export function itemKey(item: PaletteItem): string {
 }
 
 // What a key stands for (a drag's payload, a recent insert); null when it
-// is gone (an icon deleted from the library) or unknown.
-export function itemFromKey(key: string, assets: readonly PaletteAsset[]): PaletteItem | null {
+// is gone (an icon deleted from the library, a component deleted) or unknown.
+export function itemFromKey(
+  key: string,
+  assets: readonly PaletteAsset[],
+  components: readonly PaletteComponent[] = [],
+): PaletteItem | null {
   const at = key.indexOf(":");
   const kind = at < 0 ? key : key.slice(0, at);
   const rest = at < 0 ? "" : key.slice(at + 1);
   switch (kind) {
     case "container":
       return { kind: "container" };
+    case "component": {
+      const component = components.find((entry) => entry.id === rest);
+      return component ? { kind: "component", component } : null;
+    }
     case "block": {
       const block = catalogBlock(rest);
       return block ? { kind: "block", block } : null;
@@ -246,6 +266,12 @@ type Marks = [number, number][];
 // kind word on the right.
 export function describeItem(item: PaletteItem): { title: string; subtitle: string; tag: string } {
   switch (item.kind) {
+    case "component":
+      return {
+        title: item.component.name,
+        subtitle: "компонент проекта · вставляется ссылкой",
+        tag: "компонент",
+      };
     case "container":
       return { title: "Контейнер", subtitle: "нарисуйте рамку вокруг блоков", tag: "контейнер" };
     case "block":
@@ -304,7 +330,7 @@ export interface PaletteRow {
 }
 
 export interface ResultGroup {
-  title: "Блоки" | "Иконки" | "Диаграммы";
+  title: "Компоненты проекта" | "Блоки" | "Иконки" | "Диаграммы";
   rows: PaletteRow[];
 }
 
@@ -332,6 +358,11 @@ function titleMarks(title: string, query: string): Marks | null {
   const word = words.find((w) => folded.startsWith(q, w.index ?? 0));
   const at = word ? (word.index ?? 0) : folded.indexOf(q);
   return at >= 0 ? [[at, at + q.length]] : null;
+}
+
+export function componentRow(component: PaletteComponent, marks: Marks = []): PaletteRow {
+  const item: PaletteItem = { kind: "component", component };
+  return { key: itemKey(item), item, ...describeItem(item), marks, tint: component.tint };
 }
 
 export function iconRow(asset: PaletteAsset, marks: Marks = []): PaletteRow {
@@ -379,6 +410,8 @@ export function diagramRow(id: PaletteDiagram, marks: Marks = []): PaletteRow {
 export const GROUP_ROWS = 6;
 
 export interface SearchSources {
+  // The project's components.
+  components?: readonly PaletteComponent[];
   // The project's library.
   assets: readonly PaletteAsset[];
   // Iconify's icons for the query ("prefix:name"), best first, and their
@@ -387,9 +420,10 @@ export interface SearchSources {
   sets?: Readonly<Record<string, string>>;
 }
 
-// What a query finds, grouped: catalog blocks, icons (the project's by name,
-// then Iconify's not saved to it yet), diagrams by name or alias. `tab`
-// narrows it to its own kind («Всё»: everything; «Компоненты»: nothing yet).
+// What a query finds, grouped (spec 1.2–1.5): the project's components by
+// name, catalog blocks, icons (the project's by name, then Iconify's not
+// saved to it yet), diagrams by name or alias. `tab` narrows it to its own
+// kind («Всё»: everything).
 export function searchPalette(
   query: string,
   sources: SearchSources,
@@ -398,6 +432,15 @@ export function searchPalette(
   const q = foldText(query);
   if (!q) return [];
   const groups: ResultGroup[] = [];
+  if (tab === "all" || tab === "components") {
+    const rows = (sources.components ?? [])
+      .flatMap((component) => {
+        const marks = titleMarks(component.name, q);
+        return marks ? [componentRow(component, marks)] : [];
+      })
+      .slice(0, GROUP_ROWS);
+    if (rows.length > 0) groups.push({ title: "Компоненты проекта", rows });
+  }
   if (tab === "all" || tab === "blocks") {
     const rows = searchCatalog(query, GROUP_ROWS).map(blockRow);
     if ("контейнер container".includes(q)) {
@@ -493,6 +536,7 @@ export interface PaletteSection {
 }
 
 export interface SectionSources {
+  components?: readonly PaletteComponent[];
   // Recent inserts, resolved (`recentItems`).
   recent: readonly PaletteItem[];
   assets: readonly PaletteAsset[];
@@ -559,6 +603,19 @@ export function tabSections(tab: PaletteTab, sources: SectionSources): PaletteSe
           ],
         },
       ];
+    case "components":
+      return sources.components?.length
+        ? [
+            {
+              id: "components",
+              title: "Компоненты проекта",
+              layout: "rows",
+              items: sources.components.map(
+                (component): PaletteItem => ({ kind: "component", component }),
+              ),
+            },
+          ]
+        : [];
     case "icons":
       return [
         {
@@ -592,9 +649,10 @@ export const RECENT_SHOWN = 4;
 export const RECENT_KEPT = 8;
 
 // What was inserted last, newest first, no repeats. Only what can be put in
-// again from its key: blocks, diagrams, icons.
+// again from its key: blocks, diagrams, icons, components.
 export function pushRecent(keys: readonly string[], key: string): string[] {
-  if (key !== "container" && !/^(block|diagram|icon|iconify):/.test(key)) return [...keys];
+  if (key !== "container" && !/^(block|diagram|icon|iconify|component):/.test(key))
+    return [...keys];
   return [key, ...keys.filter((other) => other !== key)].slice(0, RECENT_KEPT);
 }
 
@@ -607,9 +665,10 @@ export function parseRecent(raw: unknown): string[] {
 export function recentItems(
   keys: readonly string[],
   assets: readonly PaletteAsset[],
+  components: readonly PaletteComponent[] = [],
 ): PaletteItem[] {
   return keys
-    .map((key) => itemFromKey(key, assets))
+    .map((key) => itemFromKey(key, assets, components))
     .filter((item): item is PaletteItem => item !== null)
     .slice(0, RECENT_SHOWN);
 }

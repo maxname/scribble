@@ -46,6 +46,14 @@ describe("clipboard payload", () => {
     expect(readClipboard(data).newer).toBe(false);
   });
 
+  it("keeps a component instance an instance (with the master's fields it shows)", () => {
+    const instance = { ...box, type: "shape", kind: "database", componentRef: "c1" } as StyledNode;
+    const [read] = parseClipboard(serializeNodes([instance]));
+    expect(read).toMatchObject({ componentRef: "c1", kind: "database", text: "API" });
+    const [copy] = assignCopyIds(placeCopies(read ? [read] : [], viewport, 1), () => "new");
+    expect(copy?.node).toMatchObject({ componentRef: "c1" });
+  });
+
   it("ignores foreign or malformed data", () => {
     expect(parseClipboard("hello")).toEqual([]);
     expect(parseClipboard(JSON.stringify({ nodes: [] }))).toEqual([]);

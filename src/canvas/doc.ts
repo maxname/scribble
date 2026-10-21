@@ -1,3 +1,4 @@
+import { COMPONENT_TYPES } from "@shared/component-master";
 import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
@@ -249,6 +250,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const step = parseStep(get("step"));
     const sheetLink = parseSheetLink(get("link"));
     const ref = parseRef(get("ref"));
+    const componentRef = parseRef(get("componentRef"));
     const bundle = isBundleBlock(type as string) ? parseBundle(get("bundle")) : null;
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
@@ -302,6 +304,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && type !== "frame" && { step }),
       ...(sheetLink && type !== "frame" && { link: sheetLink }),
       ...(ref && ref !== id && type !== "frame" && { ref }),
+      ...(componentRef && COMPONENT_TYPES.has(type as string) && { componentRef }),
       ...(bundle && { bundle }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
