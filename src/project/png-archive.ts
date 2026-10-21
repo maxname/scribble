@@ -1,9 +1,5 @@
-import { readNodes } from "@/canvas/doc";
-import { openSourceSet } from "@/canvas/project-source-pool";
-import type { ProjectSources } from "@/canvas/project-sources";
-import type { StylePreset } from "@/canvas/style";
-import { DEFAULT_STYLE } from "@/canvas/style";
-import { openPageDoc, openProjectDoc } from "@/collab/open-page";
+import { DEFAULT_STYLE, type StylePreset } from "@/canvas/style";
+import { openPageDoc } from "@/collab/open-page";
 import type { ZipSink } from "@/lib/stored-zip";
 import {
   type ArchivePage,
@@ -14,11 +10,17 @@ import {
 
 export type { ArchivePage, ArchiveProgress };
 
+// The project as its stamps and links between sheets see it: its name and
+// every page's sheets, from the thumbnails (no other page is opened).
+export interface ArchiveProject {
+  name: string;
+  pages: { id: string; frames: { id: string; name: string }[] }[];
+}
+
 interface ArchiveOptions<T> {
   pages: readonly ArchivePage[];
-  sourcePages?: readonly ArchivePage[];
-  components?: readonly ArchivePage[];
-  projectName?: string;
+  project?: ArchiveProject;
+  // The project's named styles (a legend lists the blocks wearing one).
   presets?: readonly StylePreset[];
   // Stickers in the pictures too (else only the ones marked for print).
   stickers?: boolean;
@@ -46,12 +48,10 @@ interface ArchiveOptions<T> {
 // The project's pictures for documents and print (archive-pages.ts), drawn in
 // the browser by a hidden, read-only canvas editor per page, exactly like the
 // PNG export, and written to `sink` one by one.
-export async function buildPngArchive<T>({
+export function buildPngArchive<T>({
   pages,
-  sourcePages = pages,
-  components = [],
-  projectName = "",
-  presets = [],
+  project,
+  presets,
   stickers = false,
   scale,
   frames,
@@ -63,52 +63,31 @@ export async function buildPngArchive<T>({
   onSaving,
   signal,
 }: ArchiveOptions<T>): Promise<T> {
-  const opened = await openSourceSet(
-    sourcePages,
-    components,
-    (name, stop) => openProjectDoc(name, token, stop),
+  return archivePages({
+    pages,
+    frames,
+    sink,
+    limit,
+    onProgress,
+    onSaving,
     signal,
-  ).catch(async (error) => {
-    await sink.abort();
-    throw error;
+    open: (page, stop) =>
+      openHidden(page, { project, presets, stickers, scale, token, loadAsset }, stop),
   });
-  try {
-    return await archivePages({
-      pages,
-      frames,
-      sink,
-      limit,
-      onProgress,
-      onSaving,
-      signal,
-      open: (page, stop) =>
-        openHidden(
-          page,
-          { stickers, scale, token, loadAsset, sources: opened.sources, projectName, presets },
-          stop,
-        ),
-    });
-  } finally {
-    opened.close();
-  }
 }
 
 // The page's document in a read-only editor off screen (marked
 // `data-png-archive` while it is open); `signal` stops it while it opens.
 async function openHidden(
   page: ArchivePage,
-  options: Pick<ArchiveOptions<unknown>, "stickers" | "scale" | "token" | "loadAsset"> & {
-    sources: ProjectSources;
-    projectName: string;
-    presets: readonly StylePreset[];
-  },
+  options: Pick<
+    ArchiveOptions<unknown>,
+    "project" | "presets" | "stickers" | "scale" | "token" | "loadAsset"
+  >,
   signal?: AbortSignal,
 ): Promise<OpenedPage> {
   const { CanvasEditor } = await import("@/canvas/editor");
-  const shared = options.sources.pages.find((source) => source.id === page.id);
-  const { doc, close } = shared
-    ? { doc: shared.doc, close() {} }
-    : await openPageDoc(page.id, options.token, signal);
+  const { doc, close } = await openPageDoc(page.id, options.token, signal);
   const host = document.createElement("div");
   host.dataset.pngArchive = "";
   Object.assign(host.style, {
@@ -133,18 +112,8 @@ async function openHidden(
     close();
   };
   try {
-    editor.setProjectInfo({
-      name: options.projectName,
-      pageId: page.id,
-      pages: options.sources.pages.map((source) => ({
-        id: source.id,
-        frames: readNodes(source.doc)
-          .filter((node) => node.type === "frame" && !node.parent)
-          .map((node) => ({ id: node.id, name: node.text })),
-      })),
-    });
-    editor.setProjectSources(options.sources);
-    editor.setPresets(options.presets);
+    if (options.project) editor.setProjectInfo({ ...options.project, pageId: page.id });
+    if (options.presets) editor.setPresets(options.presets);
     await editor.mount();
     signal?.throwIfAborted();
   } catch (error) {

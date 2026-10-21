@@ -13,7 +13,7 @@ import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useExportSummary } from "@/api/queries";
-import type { Component, Project, StylePresetRecord } from "@/api/types";
+import type { Project, StylePresetRecord } from "@/api/types";
 import { useExportPrefs } from "@/canvas/export-prefs";
 import {
   EXPORT_MAX_SIDE,
@@ -196,16 +196,19 @@ export function ExportDialog({
     // The picker refused after all: the memory's limit applies.
     const tooBig = file ? null : archiveTooLargeText(archiveBytes, { toFile: false, scale });
     if (tooBig) throw new Error(tooBig);
-    const [components, presets] = await Promise.all([
-      api.get<Component[]>(`/projects/${project.id}/components`),
-      api.get<StylePresetRecord[]>(`/projects/${project.id}/presets`),
-    ]);
+    // For the stamps and legends: the project's sheets (from the thumbnails)
+    // and named styles. Pages are opened one at a time, only to be drawn.
+    const presets = await api.get<StylePresetRecord[]>(`/projects/${project.id}/presets`);
     signal.throwIfAborted();
     const options = {
       pages: chosen,
-      sourcePages: pages,
-      components,
-      projectName: project.name,
+      project: {
+        name: project.name,
+        pages: project.pages.map((page) => ({
+          id: page.id,
+          frames: (page.preview?.frames ?? []).map(({ id, name }) => ({ id, name })),
+        })),
+      },
       presets: presets.map((preset) => ({
         id: preset.id,
         name: preset.name,
