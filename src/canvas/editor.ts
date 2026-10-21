@@ -395,7 +395,7 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
-import { chipTitle, sizeChipLabel } from "./selection-chip";
+import { chipTitle, layoutChipLabel, sizeChipLabel } from "./selection-chip";
 import {
   type FragmentOp,
   insertIndex,
@@ -9296,7 +9296,9 @@ export class CanvasEditor {
           ? bundleChip(whole.members.length, whole.settings.mode)
           : zone && only
             ? zoneChipLabel(zone, this.containers.crossings.get(only.id) ?? 0)
-            : undefined,
+            : single && only
+              ? (layoutChipLabel(this.nodes, this.tree, only) ?? undefined)
+              : undefined,
       );
     }
     this.renderConnectTarget();

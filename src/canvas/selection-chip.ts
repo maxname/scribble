@@ -3,8 +3,10 @@
 // 1123», «3 элемента · 640 × 200», «Группа «Шлюз» · 320 × 96». Lines get no
 // chip.
 import { countLabel } from "./align";
+import { containable, parseContainer } from "./container";
 import { DIAGRAM_INFO } from "./diagram";
 import type { StyledNode } from "./doc";
+import { descendants, type FrameTree } from "./frames";
 import type { Box } from "./geometry";
 import { isShapeKind, shapeInfo } from "./shapes";
 
@@ -59,4 +61,27 @@ export function chipTitle(selection: {
 export function sizeChipLabel(title: string | null, box: Box): string {
   const size = `${Math.round(box.width)} × ${Math.round(box.height)}`;
   return title ? `${title} · ${size}` : size;
+}
+
+// A selected treemap container's chip: «Контейнер · тримап · 5 × 17» — its
+// child containers (the tiles) × the blocks anywhere inside it; null for any
+// other node, which shows its size.
+export function layoutChipLabel(
+  nodes: readonly StyledNode[],
+  tree: FrameTree,
+  node: StyledNode,
+): string | null {
+  if (node.type !== "container" || parseContainer(node.container).layout !== "treemap") {
+    return null;
+  }
+  const byId = new Map(nodes.map((item) => [item.id, item]));
+  const tiles = (tree.children.get(node.id) ?? []).filter(
+    (id) => byId.get(id)?.type === "container",
+  ).length;
+  let blocks = 0;
+  for (const id of descendants(tree, [node.id])) {
+    const inside = byId.get(id);
+    if (inside && inside.type !== "container" && containable(inside)) blocks += 1;
+  }
+  return `Контейнер · тримап · ${tiles} × ${blocks}`;
 }
