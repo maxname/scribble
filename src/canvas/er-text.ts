@@ -1,13 +1,14 @@
 // A data model as SQL (pure; the card «Модель данных · DDL» beside the
-// object): written from the model and read back into it keeping the tables'
-// and columns' ids, places and widths while the text changes, as the other
-// diagrams' texts do. What DDL cannot say — a relation without a foreign key
+// object): written from the model (shared/er-model.ts `toErDdl`) and read
+// back into it keeping the tables' and columns' ids, places and widths while
+// the text changes, as the other diagrams' texts do. What DDL cannot say — a relation without a foreign key
 // (a Mermaid one between whole tables, a column's to a table), many-to-many,
 // a cardinality its key does not give, a second relation from one column —
 // is written as a comment line and read back from it:
 //   -- Связь: dm.orders(customer_id) n:n customers(id) «places»
-import type { DataModelSource, DataTable } from "../diagram/data-model";
-import { parseDdl, sqlName, toDdl } from "../diagram/ddl";
+import type { DataModelParse } from "../diagram/data-model";
+import { parseDdl } from "../diagram/ddl";
+import { parseMermaidEr } from "../diagram/er-mermaid";
 import {
   type ErEnd,
   type ErRelation,
@@ -18,125 +19,10 @@ import {
 } from "./er-diagram";
 import type { TextError } from "./sequence-text";
 
-const RELATION_NOTE = "-- Связь:";
-
-// Whether DDL says a relation by itself: the foreign key of its «from»
-// column, to its «to» column, many-to-one (one-to-one: the column is UNIQUE)
-// unless the column is the whole primary key — read back, that one is
-// one-to-one — and the first relation from that column.
-function expressed(settings: ErSettings): Set<string> {
-  const said = new Set<string>();
-  const keys = new Set<string>();
-  for (const relation of settings.relations) {
-    const { from, to } = relation;
-    if (!from.column || !to.column) continue;
-    const table = settings.tables.find((t) => t.id === from.table);
-    const column = table?.table.columns.find((c) => c.id === from.column);
-    const key = `${from.table}/${from.column}`;
-    if (
-      !table ||
-      !column?.fk ||
-      column.fk.table !== to.table ||
-      column.fk.column !== to.column ||
-      relation.cardinality === "n:n" ||
-      keys.has(key)
-    ) {
-      continue;
-    }
-    const wholeKey = column.pk && table.table.columns.filter((c) => c.pk).length === 1;
-    if (relation.cardinality === "n:1" && wholeKey) continue;
-    keys.add(key);
-    said.add(relation.id);
-  }
-  return said;
-}
-
-// The model's tables as a DataModelSource (their foreign keys; a column whose
-// key's relation is one-to-one is UNIQUE), no relations of their own.
-function erTables(settings: ErSettings, said: ReadonlySet<string>): DataModelSource {
-  const unique = new Set(
-    settings.relations
-      .filter((r) => said.has(r.id) && r.cardinality === "1:1")
-      .map((r) => `${r.from.table}/${r.from.column}`),
-  );
-  const byId = new Map(settings.tables.map((t) => [t.id, t]));
-  return {
-    tables: settings.tables.map(
-      ({ id, table }): DataTable => ({
-        name: table.name,
-        ...(table.schema && { schema: table.schema }),
-        columns: table.columns.map((column) => {
-          const target = column.fk && byId.get(column.fk.table);
-          const to = target?.table.columns.find((c) => c.id === column.fk?.column);
-          return {
-            name: column.name,
-            type: column.type,
-            ...(column.pk && { pk: true as const }),
-            ...(unique.has(`${id}/${column.id}`) && { unique: true as const }),
-            ...(target &&
-              to && {
-                fk: {
-                  table: target.table.name,
-                  ...(target.table.schema && { schema: target.table.schema }),
-                  column: to.name,
-                },
-              }),
-          };
-        }),
-      }),
-    ),
-    relations: [],
-  };
-}
-
-// A relation's end in a comment: `schema.table(column)`.
-function endText(settings: ErSettings, end: ErEnd): string | null {
-  const table = settings.tables.find((t) => t.id === end.table);
-  if (!table) return null;
-  const column = table.table.columns.find((c) => c.id === end.column);
-  const name = `${table.table.schema ? `${sqlName(table.table.schema)}.` : ""}${sqlName(table.table.name)}`;
-  return column ? `${name}(${sqlName(column.name)})` : name;
-}
-
 // The model as SQL, and the line of every table, column and relation
-// comment (1-based) for the card's caret.
-export function toErDdl(settings: ErSettings): { text: string; lines: Record<string, number> } {
-  const said = expressed(settings);
-  const notes = settings.relations.flatMap((relation) => {
-    if (said.has(relation.id)) return [];
-    const from = endText(settings, relation.from);
-    const to = endText(settings, relation.to);
-    if (!from || !to) return [];
-    const label = relation.label ? ` «${relation.label.replace(/[«»\n]/g, "")}»` : "";
-    return [
-      { id: relation.id, line: `${RELATION_NOTE} ${from} ${relation.cardinality} ${to}${label}` },
-    ];
-  });
-  const ddl = settings.tables.length > 0 ? toDdl(erTables(settings, said)) : "";
-  const text =
-    notes.length > 0
-      ? `${ddl}${ddl ? "\n" : ""}${notes.map((note) => note.line).join("\n")}\n`
-      : ddl;
-  const rows = text.split("\n");
-  const lines: Record<string, number> = {};
-  for (const { id, table } of settings.tables) {
-    const name = `${table.schema ? `${sqlName(table.schema)}.` : ""}${sqlName(table.name)}`;
-    const start = rows.indexOf(`CREATE TABLE ${name} (`);
-    if (start < 0) continue;
-    lines[id] = start + 1;
-    for (const column of table.columns) {
-      const offset = rows
-        .slice(start + 1)
-        .findIndex((row) => row.startsWith(`    ${sqlName(column.name)} `));
-      if (offset >= 0) lines[column.id] = start + offset + 2;
-    }
-  }
-  for (const note of notes) {
-    const at = rows.indexOf(note.line);
-    if (at >= 0) lines[note.id] = at + 1;
-  }
-  return { text, lines };
-}
+// comment for the card's caret (shared with the server, which gives the
+// agent the same text: shared/er-model.ts).
+export { toErDdl } from "@shared/er-model";
 
 // A name in a comment: a quoted SQL name or a bare one.
 const NAME = String.raw`"(?:[^"]|"")*"|[^\s.()"«»]+`;
@@ -188,16 +74,40 @@ export function parseErDdl(
   text: string,
   previous: ErSettings,
   newId: () => string = () => crypto.randomUUID(),
-): { settings: ErSettings; errors: TextError[]; notice: string | null } {
+): ErTextResult {
+  return readErText(text, parseDdl, "Не найдены определения таблиц CREATE TABLE.", previous, newId);
+}
+
+// A Mermaid erDiagram read into the model the same way (the agent rewrites
+// a model with one: src/agent/edits.ts): tables and columns keep their ids,
+// places and widths by name, relations theirs by their ends; Mermaid says
+// the relations without keys itself.
+export function parseErMermaid(
+  text: string,
+  previous: ErSettings,
+  newId: () => string = () => crypto.randomUUID(),
+): ErTextResult {
+  return readErText(text, parseMermaidEr, "Не найдены таблицы erDiagram.", previous, newId);
+}
+
+export interface ErTextResult {
+  settings: ErSettings;
+  errors: TextError[];
+  notice: string | null;
+}
+
+function readErText(
+  text: string,
+  parse: (text: string) => DataModelParse,
+  empty: string,
+  previous: ErSettings,
+  newId: () => string,
+): ErTextResult {
   if (!text.trim()) return { settings: previous, errors: [], notice: null };
-  const parsed = parseDdl(text);
+  const parsed = parse(text);
   if (parsed.errors.length) return { settings: previous, errors: parsed.errors, notice: null };
   if (!parsed.model.tables.length)
-    return {
-      settings: previous,
-      errors: [{ line: 1, message: "Не найдены определения таблиц CREATE TABLE." }],
-      notice: null,
-    };
+    return { settings: previous, errors: [{ line: 1, message: empty }], notice: null };
   const next = erFromModel(parsed.model, newId);
   const ids = new Map<string, string>();
   const key = (table: { name: string; schema?: string }) =>
