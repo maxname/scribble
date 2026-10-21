@@ -535,6 +535,10 @@ export function StylePanel({
     target === "rect" || target === "ellipse" || target === "triangle" || target === "shape";
   // Several units: only their actions, fill and border (and line settings).
   const many = !!(layout || onGroup);
+  const bundleOnly =
+    bundle?.kind === "bundle" ||
+    bundle?.kind === "link" ||
+    (bundle?.kind === "lines" && !bundle.reason);
   const hasRouting = isLine || target === "any";
   const strokeItems = isLine ? STROKE_ITEMS.filter((item) => item.value !== "none") : STROKE_ITEMS;
   const current = [...BUILT_IN_PRESETS, ...projectPresets].find((preset) =>
@@ -713,7 +717,11 @@ export function StylePanel({
         {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
         {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
         {er && <ErSections panel={er} disabled={disabled} />}
-        {!sticker &&
+        {/* A bundle, one of its links, lines to gather: their sections only
+            (the design's 5.9, 6.2–6.5 — no grouping, no line's own). */}
+        {bundleOnly && bundle && <BundleSections panel={bundle} disabled={disabled} />}
+        {!bundleOnly &&
+          !sticker &&
           !port &&
           !stepsList &&
           !callout &&
