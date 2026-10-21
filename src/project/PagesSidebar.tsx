@@ -122,8 +122,9 @@ export function PagesSidebar({
   const iconsSection = useSection("icons");
   return (
     <ScrollArea className="h-full">
-      <div className="flex flex-col p-2">
-        <Collapsible {...pagesSection}>
+      {/* The design's rhythm: 4px between a section's header and its rows. */}
+      <div className="flex flex-col gap-1 p-2">
+        <Collapsible {...pagesSection} className="flex flex-col gap-1">
           <div className="flex items-center">
             <SectionTrigger>Страницы</SectionTrigger>
             {canEdit && (
@@ -180,7 +181,7 @@ export function PagesSidebar({
         </Collapsible>
 
         <SectionDivider />
-        <Collapsible {...layersSection}>
+        <Collapsible {...layersSection} className="flex flex-col gap-1">
           <SectionTrigger>Структура страницы</SectionTrigger>
           <CollapsibleContent>
             <LayersList projectId={projectId} />
@@ -190,7 +191,7 @@ export function PagesSidebar({
         <ComponentsSection projectId={projectId} canEdit={canEdit} />
         <SectionDivider />
 
-        <Collapsible {...iconsSection} id={PROJECT_ICONS_ID}>
+        <Collapsible {...iconsSection} id={PROJECT_ICONS_ID} className="flex flex-col gap-1">
           <SectionTrigger count={assets.data?.length}>Иконки проекта</SectionTrigger>
           <CollapsibleContent>
             <IconLibrarySection projectId={projectId} canEdit={canEdit} />
@@ -372,9 +373,10 @@ function ComponentsSection({ projectId, canEdit }: { projectId: string; canEdit:
   const remove = useDeleteComponent(projectId);
   const [renaming, setRenaming] = useState<Component | null>(null);
   const [deleting, setDeleting] = useState<Component | null>(null);
-  const section = useSection("components");
+  // Folded at first (the design's «Компоненты 0»).
+  const section = useSection("components", false);
   return (
-    <Collapsible {...section}>
+    <Collapsible {...section} className="flex flex-col gap-1">
       <SectionTrigger count={components.data?.length}>Компоненты</SectionTrigger>
       <CollapsibleContent>
         {components.isPending ? (
@@ -478,7 +480,7 @@ function ComponentsSection({ projectId, canEdit }: { projectId: string; canEdit:
 // optional count sits on the right.
 function SectionTrigger({ children, count }: { children: string; count?: number }) {
   return (
-    <CollapsibleTrigger className="group/section flex h-7 w-full min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
+    <CollapsibleTrigger className="group/section flex h-7 w-full min-w-0 grow items-center gap-1 rounded-md px-1 text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
       <Icon
         icon={IconChevronRight}
         className="size-3 transition-transform group-aria-expanded/section:rotate-90"

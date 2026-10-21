@@ -141,9 +141,10 @@ const NONE: readonly string[] = [];
 export const useOpenLayers = (pageId: string | null) =>
   useOutline((state) => (pageId ? (state.open[pageId] ?? NONE) : NONE));
 
-// Props for a sidebar section's Collapsible: unfolded until folded.
-export function useSection(name: string) {
-  const open = useOutline((state) => state.sections[name] ?? true);
+// Props for a sidebar section's Collapsible: `unfolded` (as the design has
+// it) until the user folds or unfolds it.
+export function useSection(name: string, unfolded = true) {
+  const open = useOutline((state) => state.sections[name] ?? unfolded);
   const setSection = useOutline((state) => state.setSection);
   return { open, onOpenChange: (next: boolean) => setSection(name, next) };
 }
