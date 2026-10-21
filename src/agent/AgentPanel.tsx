@@ -329,9 +329,12 @@ export function AgentPanel({
   const selectedName = soleSelected ? chipName(soleSelected, nodes) : null;
   // While it works: the frames it changes.
   const working = messages.at(-1)?.streaming ? (messages.at(-1)?.text ?? "") : "";
+  // Measured again when an edit arrives, not on every streamed word.
+  const workEdits = working ? JSON.stringify(partialEdits(working)) : "";
   const workPlace = useMemo(
-    () => (working ? agentWork([...nodes.values()], partialEdits(working)).place : ""),
-    [working, nodes],
+    () =>
+      workEdits ? agentWork([...nodes.values()], JSON.parse(workEdits) as AgentEdit[]).place : "",
+    [workEdits, nodes],
   );
   const me = useMe();
   const background = useAgentBackground();

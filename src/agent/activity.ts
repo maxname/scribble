@@ -69,6 +69,10 @@ export function agentWork(
   edits: readonly AgentEdit[],
   ids: Readonly<Record<string, string>> = {},
 ): AgentWork {
+  // Nothing written yet (an answer still in its words): no page copy.
+  if (edits.length === 0) {
+    return { label: "правит схему", place: "", area: [], box: null, cursor: null };
+  }
   // Use the same geometry as the saved edit: diagram dimensions come from
   // their content and a new result frame may move clear of existing sheets.
   const effectiveIds = { ...ids };

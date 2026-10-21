@@ -10,7 +10,7 @@ import { AgentCommand } from "@/agent/AgentCommand";
 import { AgentPanel } from "@/agent/AgentPanel";
 import { agentWork, partialEdits } from "@/agent/activity";
 import { canRollBack, pendingAsk, registerApplier, useAgent } from "@/agent/agent-store";
-import { writeEdits } from "@/agent/edits";
+import { type AgentEdit, writeEdits } from "@/agent/edits";
 import { CHANGES, plural } from "@/agent/Proposal";
 import { useAgentBackground } from "@/agent/useAgentBackground";
 import { parseWork, stepStates } from "@/agent/work";
@@ -426,15 +426,22 @@ export function PageCanvas({
       ? lastAnswer.text
       : null;
   const askedEdits = canEdit && !readOnly ? asking?.message.proposal?.edits : undefined;
+  // The edits so far by their content: the page is read and the work
+  // measured again when an edit arrives, not on every streamed word.
+  const editsJson =
+    drafting !== null || asking
+      ? JSON.stringify(drafting !== null ? partialEdits(drafting) : (askedEdits ?? []))
+      : null;
+  const proposalIds = drafting !== null ? lastAnswer?.proposal?.ids : asking?.message.proposal?.ids;
+  const idsJson = proposalIds ? JSON.stringify(proposalIds) : null;
   const work = useMemo(() => {
-    if (!doc || (drafting === null && !asking)) return null;
-    const edits = drafting !== null ? partialEdits(drafting) : (askedEdits ?? []);
+    if (!doc || editsJson === null) return null;
     return agentWork(
       readNodes(doc),
-      edits,
-      drafting !== null ? lastAnswer?.proposal?.ids : asking?.message.proposal?.ids,
+      JSON.parse(editsJson) as AgentEdit[],
+      idsJson ? (JSON.parse(idsJson) as Record<string, string>) : undefined,
     );
-  }, [doc, drafting, asking, askedEdits, lastAnswer?.proposal?.ids]);
+  }, [doc, editsJson, idsJson]);
   useEffect(() => {
     activeEditor?.setAgent(work);
   }, [activeEditor, work]);
