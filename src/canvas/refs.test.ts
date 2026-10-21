@@ -119,6 +119,18 @@ describe("detachReferrers", () => {
   const tree = frameTree(nodes);
   const referrers = referrersOf(nodes, tree, new Set(["api", "db"]), "p1");
 
+  it("leaves out participants standing for another page's block of that id", () => {
+    const elsewhere = [
+      ...nodes.slice(0, 2),
+      seq([
+        { id: "p2", name: "API", kind: "service", tone: "green", ref: "api", refPage: "p2" },
+        { id: "p3", name: "DB", kind: "database", tone: "violet", ref: "db", refPage: "p1" },
+      ]),
+    ];
+    const found = referrersOf(elsewhere, frameTree(elsewhere), new Set(["api", "db"]), "p1");
+    expect(found.map((ref) => ref.participant)).toEqual(["p3"]);
+  });
+
   it("«только этот блок»: references keep what they show, participants their name and icon", () => {
     const { writes, deleted } = detachReferrers(nodes, referrers, "local");
     expect(deleted).toEqual([]);

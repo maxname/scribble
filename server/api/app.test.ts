@@ -341,6 +341,33 @@ describe("style presets", () => {
   });
 });
 
+describe("page block index", () => {
+  const pages = [
+    {
+      id: PAGE,
+      name: "Схема",
+      blocks: [{ id: "db", name: "Postgres", form: "database", frame: "PROD" }],
+    },
+  ];
+
+  it("lists every page's blocks for every member", async () => {
+    const listProjectBlocks = vi.fn(async () => pages);
+    const { request } = setup(stubStore({ listProjectBlocks }), "viewer");
+    const response = await request("GET", `/api/projects/${PID}/blocks`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ pages });
+    expect(listProjectBlocks).toHaveBeenCalledWith(PID);
+  });
+
+  it("hides the project from non-members and unknown ids", async () => {
+    const outsider = setup(stubStore(), null);
+    const hidden = await outsider.request("GET", `/api/projects/${PID}/blocks`);
+    expect(hidden.status).toBe(404);
+    const { request } = setup(stubStore(), "owner");
+    expect((await request("GET", "/api/projects/not-a-uuid/blocks")).status).toBe(404);
+  });
+});
+
 describe("image library (assets)", () => {
   const PNG = pngHeader(64, 64, 100);
   const upload = (app: ReturnType<typeof setup>["app"], body: BodyInit, query = "?name=db.png") =>

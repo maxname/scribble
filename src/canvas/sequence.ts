@@ -76,9 +76,13 @@ export interface Participant {
   caption?: string;
   kind: ParticipantKind;
   tone: SeqTone;
-  // The block of the page it stands for: its name and icon come from it,
-  // live. A block that is gone leaves the name and icon last kept here.
+  // The block it stands for: its name and icon come from it, live. A block
+  // that is gone leaves the name and icon last kept here.
   ref?: string;
+  // The page of that block when it is another page's (participant-links.ts:
+  // read from the project's block index, never from that page's document).
+  // Absent: this page.
+  refPage?: string;
   // Its own icon, drawn instead of the kind's figure: the block's, kept when
   // the participant was unlinked from it.
   icons?: string[];
@@ -156,6 +160,7 @@ export function parseSequence(value: unknown): SequenceSettings {
     ids.add(id);
     const caption = text(p.caption, 60);
     const ref = text(p.ref, 100);
+    const refPage = ref ? text(p.refPage, 100) : "";
     participants.push({
       id,
       name: text(p.name, 80) || id,
@@ -163,6 +168,7 @@ export function parseSequence(value: unknown): SequenceSettings {
       kind: pick(PARTICIPANT_KINDS, p.kind, "service"),
       tone: pick(SEQ_TONES, p.tone, "blue"),
       ...(ref && { ref }),
+      ...(refPage && { refPage }),
       ...(Array.isArray(p.icons) && {
         icons: p.icons
           .filter((id): id is string => typeof id === "string" && id.length <= 100)

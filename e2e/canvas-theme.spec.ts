@@ -7,6 +7,8 @@
 
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
+import { layoutSequence, parseSequence } from "../src/canvas/sequence.ts";
+import { HEAD_NAME } from "../src/canvas/sequence-edit.ts";
 import { openPage } from "./support/canvas.ts";
 import { expect, test } from "./support/fixtures.ts";
 
@@ -202,4 +204,66 @@ test("the desk goes dark, a sheet stays light, a block on the desk reads; the pa
   await page.getByRole("button", { name: "Сменить тему" }).click();
   await page.getByRole("menuitemradio", { name: "Светлая" }).click();
   await expect.poll(async () => luminance(await canvas.pixel(desk))).toBeGreaterThan(0.5);
+});
+
+// A sequence diagram lying on the page outside any sheet (stage 12): its
+// participants' names and its arrows lie on the bare desk, so in the dark
+// theme they are lifted to read there (src/canvas/desk-diagrams.ts).
+const DIAGRAM_AT = { x: 32, y: 48 };
+const DIAGRAM = {
+  participants: [
+    { id: "client", name: "Клиент", kind: "actor", tone: "orange" },
+    { id: "api", name: "Order API", kind: "service", tone: "blue" },
+  ],
+  items: [{ type: "message", id: "pay", from: "client", to: "api", text: "pay()", kind: "sync" }],
+};
+
+test("a sequence diagram on the dark desk outside a sheet reads", async ({
+  page,
+  createProject,
+}) => {
+  const laid = layoutSequence(parseSequence(DIAGRAM), DIAGRAM_AT);
+  const project = await createProject({
+    pages: [
+      {
+        name: "Сценарий",
+        nodes: [
+          {
+            id: "diagram",
+            type: "sequence",
+            ...DIAGRAM_AT,
+            width: laid.width,
+            height: laid.height,
+            sequence: DIAGRAM,
+            text: "Последовательность",
+          },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Сменить тему" }).click();
+  await page.getByRole("menuitemradio", { name: "Тёмная" }).click();
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  const away = await canvas.at({ x: 0.92, y: 0.85 });
+  await page.mouse.move(away.x, away.y);
+
+  // Bare desk left of the diagram; the client's name under its figure; the
+  // call's arrow just right of the client's lifeline (clear of its words).
+  const desk = await canvas.world({ x: DIAGRAM_AT.x - 24, y: DIAGRAM_AT.y + 40 });
+  await expect.poll(async () => luminance(await canvas.pixel(desk))).toBeLessThan(0.05);
+  const background = await canvas.pixel(desk);
+  const [client] = laid.participants;
+  const [call] = laid.messages;
+  if (!client || !call) throw new Error("layout");
+  const name = await canvas.world({ x: client.x - 24, y: client.head.y + HEAD_NAME.top });
+  const arrow = await canvas.world({ x: call.x1 + 20, y: call.y - 4 });
+  // In print ink both would be about 1.1:1 on the dark desk.
+  await expect
+    .poll(async () => contrastIn(page, { ...name, width: 48, height: 16 }, background))
+    .toBeGreaterThanOrEqual(4.5);
+  expect(
+    await contrastIn(page, { ...arrow, width: 16, height: 8 }, background),
+  ).toBeGreaterThanOrEqual(3);
 });

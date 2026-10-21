@@ -101,7 +101,9 @@ export function referrersOf(
     }
     if (node.type === "sequence") {
       for (const participant of node.sequence?.participants ?? []) {
-        if (participant.ref && targets.has(participant.ref)) {
+        // One standing for another page's block refers to nothing here.
+        const elsewhere = participant.refPage && pageId !== null && participant.refPage !== pageId;
+        if (participant.ref && targets.has(participant.ref) && !elsewhere) {
           result.push({
             id: node.id,
             target: participant.ref,

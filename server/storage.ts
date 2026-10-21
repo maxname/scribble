@@ -1,11 +1,18 @@
 import type { Pool } from "pg";
+import type { StoredPageBlocks } from "../shared/page-blocks.ts";
 import type { PagePreview } from "../shared/preview.ts";
 import { parseDocumentName } from "./documents.ts";
 
 export interface DocumentStore {
   fetch(name: string): Promise<Uint8Array | null>;
-  // `preview`: a page's thumbnail, saved with it (pages only).
-  store(name: string, state: Uint8Array, preview?: PagePreview | null): Promise<void>;
+  // `preview`: a page's thumbnail, saved with it (pages only); `blocks`:
+  // its referable blocks (shared/page-blocks.ts), likewise.
+  store(
+    name: string,
+    state: Uint8Array,
+    preview?: PagePreview | null,
+    blocks?: StoredPageBlocks,
+  ): Promise<void>;
 }
 
 // One row per Yjs document; `data` holds the full encoded document state.
@@ -26,7 +33,7 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
     // Persists only documents whose page/component still exists: Hocuspocus
     // stores debounced, so a write can arrive after the page was deleted and
     // must not resurrect its row.
-    async store(name, state, preview) {
+    async store(name, state, preview, blocks) {
       const ref = parseDocumentName(name);
       if (!ref || ref.kind === "project") {
         return;
@@ -43,6 +50,12 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
         await pool.query("update pages set preview = $2::jsonb where id = $1", [
           ref.id,
           JSON.stringify(preview),
+        ]);
+      }
+      if (ref.kind === "page" && blocks !== undefined) {
+        await pool.query("update pages set blocks = $2::jsonb where id = $1", [
+          ref.id,
+          JSON.stringify(blocks),
         ]);
       }
     },

@@ -14,7 +14,8 @@
 // (borders 3:1, words 4.5:1). Translucent colours keep their alpha.
 // Stickers, callouts, step lists and diagram objects keep their print look:
 // they carry their own paper (stickers, callouts, tables) or their own
-// colours (sequence diagrams and mind maps).
+// colours (sequence diagrams and mind maps — whose lines and words lying on
+// the bare desk are lifted to read on it: desk-diagrams.ts).
 import { curveOf, keepCurve } from "./curve";
 import type { StyledNode } from "./doc";
 import { ancestors, type FrameTree } from "./frames";
@@ -225,24 +226,32 @@ export function deskNode(node: StyledNode): StyledNode {
 // lines with no frame among their holders; a container is no sheet: what is
 // in one on the desk is on the desk too) —, `sheets` — the frames with no
 // frame among their holders (the sheets lying on the desk).
+// `diagrams` — the sequence diagrams and mind maps lying on the desk outside
+// any sheet: they keep their own colours, but their lines and words that lie
+// on the bare desk are lifted to read on it (desk-diagrams.ts).
 export interface DeskLayout {
   desk: ReadonlySet<string>;
   sheets: ReadonlySet<string>;
+  diagrams: ReadonlySet<string>;
 }
 
 // The light desk changes nothing.
-export const NO_DESK: DeskLayout = { desk: new Set(), sheets: new Set() };
+export const NO_DESK: DeskLayout = { desk: new Set(), sheets: new Set(), diagrams: new Set() };
+
+const DESK_DIAGRAMS: ReadonlySet<StyledNode["type"]> = new Set(["sequence", "mindmap"]);
 
 export function deskLayout(nodes: readonly StyledNode[], tree: FrameTree): DeskLayout {
   const frames = new Set(nodes.filter((node) => node.type === "frame").map((node) => node.id));
   const desk = new Set<string>();
   const sheets = new Set<string>();
+  const diagrams = new Set<string>();
   for (const node of nodes) {
     if (ancestors(tree, node.id).some((id) => frames.has(id))) continue;
     if (node.type === "frame") sheets.add(node.id);
     else if (DESK_TYPES.has(node.type)) desk.add(node.id);
+    else if (DESK_DIAGRAMS.has(node.type)) diagrams.add(node.id);
   }
-  return { desk, sheets };
+  return { desk, sheets, diagrams };
 }
 
 // A sheet on the dark desk: a frame outside any other frame without a fill

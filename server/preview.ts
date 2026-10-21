@@ -1,4 +1,5 @@
 import type * as Y from "yjs";
+import { type StoredPageBlocks, storedPageBlocks } from "../shared/page-blocks.ts";
 import { buildPagePreview, type PagePreview } from "../shared/preview.ts";
 import { documentNodes, migratedNodes } from "./page-doc.ts";
 
@@ -10,4 +11,15 @@ export function documentPreview(doc: Y.Doc): PagePreview {
 // The thumbnail of a stored page document, read converted (migratedNodes).
 export function statePreview(state: Uint8Array): PagePreview {
   return buildPagePreview(migratedNodes(state));
+}
+
+// The referable blocks of an open page document (shared/page-blocks.ts),
+// stored with it like its thumbnail.
+export function documentBlocks(doc: Y.Doc): StoredPageBlocks {
+  return storedPageBlocks(documentNodes(doc));
+}
+
+// The referable blocks of a stored page document, read converted.
+export function stateBlocks(state: Uint8Array): StoredPageBlocks {
+  return storedPageBlocks(migratedNodes(state));
 }

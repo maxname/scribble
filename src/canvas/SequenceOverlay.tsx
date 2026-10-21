@@ -6,7 +6,6 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -18,6 +17,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, Selection } from "./editor";
 import { TEXT_RENDERING } from "./label-layout";
+import { linkKey, participantKey, pickerGroups } from "./participant-links";
 import { ShapeMarks } from "./ShapeGlyph";
 import {
   MESSAGE_INFO,
@@ -36,7 +36,65 @@ import { shapeDrawing } from "./shapes";
 import { FONT_STACKS } from "./style";
 
 type SequenceInfo = NonNullable<Selection["sequence"]>;
-type PageBlock = SequenceInfo["blocks"][number];
+
+// A block a participant may stand for in the lists: this page's (`page`
+// null) or another page's (from the block index).
+export interface PickerBlock {
+  key: string;
+  id: string;
+  page: string | null;
+  name: string;
+  kind: ParticipantKind;
+  form: string;
+  frame: string | null;
+}
+
+export interface PickerGroups {
+  here: PickerBlock[];
+  pages: { id: string; name: string; blocks: PickerBlock[] }[];
+}
+
+// What the lists show for a diagram: this page's blocks, then the other
+// pages' (participant-links.ts `pickerGroups`), all matching `query`; blocks
+// a participant stands for already are left out unless `all`.
+export function pickerBlocks(
+  sequence: {
+    settings: SequenceInfo["settings"];
+    blocks: readonly SequenceInfo["blocks"][number][];
+    elsewhere: SequenceInfo["elsewhere"];
+    pageId: string | null;
+  } | null,
+  query: string,
+  all = false,
+): PickerGroups {
+  if (!sequence) return { here: [], pages: [] };
+  const taken = all
+    ? new Set<string>()
+    : new Set(
+        sequence.settings.participants.flatMap((p) => participantKey(p, sequence.pageId) ?? []),
+      );
+  const index = { loaded: true, pages: sequence.elsewhere, get: () => null };
+  const groups = pickerGroups(sequence.blocks, index, query, taken);
+  return {
+    here: groups.here.map((block) => ({ ...block, key: linkKey(null, block.id), page: null })),
+    pages: groups.pages.map((page) => ({
+      id: page.id,
+      name: page.name,
+      blocks: page.blocks.map((block) => ({
+        key: linkKey(page.id, block.id),
+        id: block.id,
+        page: page.id,
+        name: block.name,
+        kind: block.kind,
+        form: block.form,
+        frame: block.frame,
+      })),
+    })),
+  };
+}
+
+const countOf = (groups: PickerGroups) =>
+  groups.here.length + groups.pages.reduce((sum, page) => sum + page.blocks.length, 0);
 
 // The kinds a new participant is picked from in the «+» popover.
 const NEW_KINDS: readonly ParticipantKind[] = ["actor", "service", "database", "queue"];
@@ -69,21 +127,21 @@ export function SequenceOverlay({
   // «или вставить текст Mermaid»: opens that text.
   onOpenText(): void;
 }) {
-  // Blocks a participant does not stand for yet.
-  const free = useMemo(() => {
-    const linked = new Set(sequence?.settings.participants.flatMap((p) => p.ref ?? []) ?? []);
-    return (sequence?.blocks ?? []).filter((block) => !linked.has(block.id));
-  }, [sequence]);
   return (
     <>
       {edit.empty && !edit.insert && (
-        <EmptySequence editor={editor} blocks={free} card={!textOpen} onOpenText={onOpenText} />
+        <EmptySequence
+          editor={editor}
+          sequence={sequence}
+          card={!textOpen}
+          onOpenText={onOpenText}
+        />
       )}
       {edit.insert && (
         <ParticipantPicker
           key={edit.insert.index}
           editor={editor}
-          blocks={free}
+          sequence={sequence}
           count={sequence?.settings.participants.length ?? 0}
         />
       )}
@@ -136,12 +194,12 @@ const keepFocus = (event: MouseEvent<HTMLElement>) => {
 // со схемы», or Mermaid text (`card`: shown; not while that text is open).
 function EmptySequence({
   editor,
-  blocks,
+  sequence,
   card: showCard,
   onOpenText,
 }: {
   editor: CanvasEditor;
-  blocks: readonly PageBlock[];
+  sequence: SequenceInfo | null;
   card: boolean;
   onOpenText(): void;
 }) {
@@ -214,7 +272,7 @@ function EmptySequence({
                 P
               </Kbd>
             </Button>
-            <BlocksPicker editor={editor} blocks={blocks} />
+            <BlocksPicker editor={editor} sequence={sequence} />
           </div>
           <button
             type="button"
@@ -229,16 +287,48 @@ function EmptySequence({
   );
 }
 
-// «Взять блоки со схемы»: the page's blocks, searched and ticked, then
-// «Добавить» — participants standing for them, left to right.
-function BlocksPicker({ editor, blocks }: { editor: CanvasEditor; blocks: readonly PageBlock[] }) {
+// «Взять блоки со схемы»: this page's blocks, then the other pages', searched
+// and ticked, then «Добавить» — participants standing for them, this page's
+// left to right, then the others in the order ticked.
+function BlocksPicker({
+  editor,
+  sequence,
+}: {
+  editor: CanvasEditor;
+  sequence: SequenceInfo | null;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState<readonly string[]>([]);
-  const found = matching(blocks, query);
+  const [picked, setPicked] = useState<readonly PickerBlock[]>([]);
+  const found = pickerBlocks(sequence, query);
+  const none = countOf(pickerBlocks(sequence, "")) === 0;
   const add = () => {
-    editor.addSeqBlocks(picked);
+    editor.addSeqBlocks(
+      picked.flatMap((block) => (block.page ? [] : [block.id])),
+      picked.flatMap((block) => (block.page ? [{ page: block.page, id: block.id }] : [])),
+    );
     setOpen(false);
+  };
+  const row = (block: PickerBlock) => {
+    const id = `seq-block-${block.key}`;
+    return (
+      <li key={block.key} className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-muted">
+        <Checkbox
+          id={id}
+          aria-label={block.name}
+          checked={picked.some((other) => other.key === block.key)}
+          onCheckedChange={(on) =>
+            setPicked((list) =>
+              on ? [...list, block] : list.filter((other) => other.key !== block.key),
+            )
+          }
+        />
+        <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+          <BlockBadge block={block} />
+          <BlockWords block={block} />
+        </label>
+      </li>
+    );
   };
   return (
     <Popover
@@ -255,8 +345,8 @@ function BlocksPicker({ editor, blocks }: { editor: CanvasEditor; blocks: readon
         render={
           <Button
             variant="outline"
-            disabled={blocks.length === 0}
-            title={blocks.length === 0 ? "На странице нет блоков" : undefined}
+            disabled={none}
+            title={none ? "В проекте нет блоков" : undefined}
           >
             Взять блоки со схемы
           </Button>
@@ -265,7 +355,7 @@ function BlocksPicker({ editor, blocks }: { editor: CanvasEditor; blocks: readon
       <PopoverContent align="start" className="w-80 gap-2 p-2">
         <SearchField
           label="Найти блок"
-          placeholder="Блок на схеме"
+          placeholder="Блок или страница"
           value={query}
           onChange={setQuery}
           onKeyDown={(event) => {
@@ -275,38 +365,9 @@ function BlocksPicker({ editor, blocks }: { editor: CanvasEditor; blocks: readon
             }
           }}
         />
-        <ul
-          aria-label="Блоки со схемы"
-          className="-mx-1 m-0 flex max-h-64 list-none flex-col overflow-y-auto p-0"
-        >
-          {found.map((block) => (
-            <li
-              key={block.id}
-              className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-muted"
-            >
-              <Checkbox
-                id={`seq-block-${block.id}`}
-                aria-label={block.name}
-                checked={picked.includes(block.id)}
-                onCheckedChange={(on) =>
-                  setPicked((ids) =>
-                    on ? [...ids, block.id] : ids.filter((id) => id !== block.id),
-                  )
-                }
-              />
-              <label
-                htmlFor={`seq-block-${block.id}`}
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
-              >
-                <BlockBadge block={block} />
-                <BlockWords block={block} />
-              </label>
-            </li>
-          ))}
-          {found.length === 0 && (
-            <li className="px-1.5 py-2 text-muted-foreground text-xs">Ничего не нашлось</li>
-          )}
-        </ul>
+        <div className="-mx-1 flex max-h-72 flex-col overflow-y-auto">
+          <GroupedBlocks groups={found} label="Блоки со схемы" row={row} />
+        </div>
         <Button className="w-full" disabled={picked.length === 0} onClick={add}>
           Добавить{picked.length > 0 ? ` · ${picked.length}` : ""}
         </Button>
@@ -315,23 +376,95 @@ function BlocksPicker({ editor, blocks }: { editor: CanvasEditor; blocks: readon
   );
 }
 
+// The lists' groups: this page's blocks («Эта страница» when other pages
+// list some too), then «Другие страницы», each page under its name; «Ничего
+// не нашлось» when empty. `row` draws a block as an <li>.
+export function GroupedBlocks({
+  groups,
+  label,
+  row,
+}: {
+  groups: PickerGroups;
+  label: string;
+  row(block: PickerBlock): ReactNode;
+}) {
+  const list = (name: string, blocks: readonly PickerBlock[]) => (
+    <ul aria-label={name} className="m-0 flex list-none flex-col p-0">
+      {blocks.map(row)}
+    </ul>
+  );
+  if (countOf(groups) === 0) {
+    return <p className="m-0 px-2.5 py-2 text-muted-foreground text-xs">Ничего не нашлось</p>;
+  }
+  return (
+    <>
+      {groups.here.length > 0 &&
+        (groups.pages.length > 0 ? (
+          <section className="flex flex-col pb-1">
+            <ListTitle>Эта страница</ListTitle>
+            {list(label, groups.here)}
+          </section>
+        ) : (
+          list(label, groups.here)
+        ))}
+      {groups.pages.length > 0 && (
+        <section aria-label="Другие страницы" className="flex flex-col">
+          <ListTitle>Другие страницы</ListTitle>
+          {groups.pages.map((page) => (
+            <section key={page.id} className="flex flex-col pb-1">
+              <span
+                className="truncate px-1.5 pt-1 font-medium text-[12px] text-foreground"
+                title={page.name}
+              >
+                {page.name}
+              </span>
+              {list(`Блоки страницы «${page.name}»`, page.blocks)}
+            </section>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
 // --- a new participant between heads (2.2) ---
 
-// The «+» popover (260 px): the page's blocks matching what is typed, then a
-// new participant of that name by kind. ↑↓ choose, Enter takes it, Esc or a
-// click elsewhere closes.
+// Blocks the «+» popover lists at most: this page's first, then the other
+// pages' (trimmed in that order).
+const PICKER_ROWS = 8;
+
+// The groups cut to `limit` blocks, this page's first.
+function firstBlocks(groups: PickerGroups, limit: number): PickerGroups {
+  let left = limit;
+  const take = (blocks: readonly PickerBlock[]) => {
+    const kept = blocks.slice(0, Math.max(0, left));
+    left -= kept.length;
+    return kept;
+  };
+  const here = take(groups.here);
+  const pages = groups.pages.flatMap((page) => {
+    const blocks = take(page.blocks);
+    return blocks.length > 0 ? [{ ...page, blocks }] : [];
+  });
+  return { here, pages };
+}
+
+// The «+» popover (260 px): the blocks matching what is typed — this page's,
+// then «Другие страницы» by page —, then a new participant of that name by
+// kind. ↑↓ choose, Enter takes it, Esc or a click elsewhere closes.
 function ParticipantPicker({
   editor,
-  blocks,
+  sequence,
   count,
 }: {
   editor: CanvasEditor;
-  blocks: readonly PageBlock[];
+  sequence: SequenceInfo | null;
   count: number;
 }) {
   const [query, setQuery] = useState("");
   const panel = useRef<HTMLDivElement>(null);
-  const found = query.trim() ? matching(blocks, query).slice(0, 6) : blocks.slice(0, 6);
+  const groups = firstBlocks(pickerBlocks(sequence, query), PICKER_ROWS);
+  const found = [...groups.here, ...groups.pages.flatMap((page) => page.blocks)];
   // Rows: the blocks found, then the kinds of a new one; a typed name that
   // fits a block picks it first, else a new service.
   const rows = [...found.map((block) => ({ block })), ...NEW_KINDS.map((kind) => ({ kind }))];
@@ -357,10 +490,29 @@ function ParticipantPicker({
   const choose = (row: (typeof rows)[number] | undefined) => {
     if (!row) return;
     editor.insertSeqParticipant(
-      "block" in row ? { block: row.block.id } : { name: query, kind: row.kind },
+      "block" in row
+        ? { block: row.block.id, ...(row.block.page && { page: row.block.page }) }
+        : { name: query, kind: row.kind },
     );
   };
   const name = query.trim();
+  const row = (block: PickerBlock) => {
+    const i = found.indexOf(block);
+    return (
+      <li key={block.key} className="flex">
+        <button
+          type="button"
+          aria-pressed={i === active}
+          onMouseEnter={() => setActive(i)}
+          onClick={() => choose(rows[i])}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none aria-pressed:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <BlockBadge block={block} />
+          <BlockWords block={block} />
+        </button>
+      </li>
+    );
+  };
   return (
     <div
       ref={panel}
@@ -397,21 +549,9 @@ function ParticipantPicker({
       />
       {found.length > 0 && (
         <div className="flex flex-col">
-          <ListTitle>Блоки со схемы</ListTitle>
-          <div className="-mx-1 flex flex-col">
-            {found.map((block, i) => (
-              <button
-                key={block.id}
-                type="button"
-                aria-pressed={i === active}
-                onMouseEnter={() => setActive(i)}
-                onClick={() => choose(rows[i])}
-                className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none aria-pressed:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
-              >
-                <BlockBadge block={block} />
-                <BlockWords block={block} />
-              </button>
-            ))}
+          {groups.pages.length === 0 && <ListTitle>Блоки со схемы</ListTitle>}
+          <div className="-mx-1 flex max-h-64 flex-col overflow-y-auto">
+            <GroupedBlocks groups={groups} label="Блоки со схемы" row={row} />
           </div>
         </div>
       )}
@@ -705,18 +845,8 @@ export function ParticipantFigure({
   );
 }
 
-// The blocks whose name or form has the words typed.
-function matching(blocks: readonly PageBlock[], query: string): PageBlock[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [...blocks];
-  return blocks.filter((block) => {
-    const text = `${block.name} ${block.form}`.toLowerCase();
-    return words.every((word) => text.includes(word));
-  });
-}
-
 // Its initials on a tint of its kind's tone.
-function BlockBadge({ block }: { block: PageBlock }) {
+export function BlockBadge({ block }: { block: Pick<PickerBlock, "name" | "kind"> }) {
   const tone = SEQ_TONE_INFO[KIND_TONE[block.kind]];
   return (
     <span
@@ -733,7 +863,7 @@ function BlockBadge({ block }: { block: PageBlock }) {
 }
 
 // Its name, and «сервис · «Frame»» under it.
-function BlockWords({ block }: { block: PageBlock }) {
+export function BlockWords({ block }: { block: Pick<PickerBlock, "name" | "kind" | "frame"> }) {
   const where = block.frame ? `«${block.frame}»` : "на странице";
   return (
     <span className="flex min-w-0 flex-1 flex-col">
@@ -756,7 +886,7 @@ function initials(name: string): string {
   return letters.toUpperCase() || "·";
 }
 
-function ListTitle({ children }: { children: ReactNode }) {
+export function ListTitle({ children }: { children: ReactNode }) {
   return (
     <span className="flex min-w-0 px-0.5 pb-1 font-medium text-[11px] text-muted-foreground">
       {children}
@@ -764,7 +894,7 @@ function ListTitle({ children }: { children: ReactNode }) {
   );
 }
 
-function SearchField({
+export function SearchField({
   label,
   placeholder,
   value,

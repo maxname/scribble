@@ -3,6 +3,7 @@
 // nodes by level (the dark centre, pills, words on a line), their marks, and
 // what is picked.
 import { type Container, type FillGradient, Graphics, Text, TextStyle } from "pixi.js";
+import { type DiagramInk, PRINT_INK } from "./desk-diagrams";
 import type { Point } from "./geometry";
 import { MIND_TEXT, mindMarksX, mindTextPlace } from "./label-layout";
 import { type LaidMindNode, MIND_COLOR_INFO, type MindEdge, type MindmapLayout } from "./mindmap";
@@ -28,13 +29,18 @@ export function drawMindmap(
   resolution: number,
   extras: MindDecor,
   gradient: Gradient,
+  // Lying on the dark desk outside a sheet: branches and the words on a
+  // line are lifted to read there (desk-diagrams.ts).
+  ink: DiagramInk = PRINT_INK,
 ): void {
   const branches = new Graphics();
   const shapes = new Graphics();
   const marks = new Graphics();
   decor.addChild(branches, shapes);
   const words: Text[] = [];
-  for (const edge of layout.edges) drawEdge(branches, edge, layout.roundedBranches !== false);
+  for (const edge of layout.edges) {
+    drawEdge(branches, edge, layout.roundedBranches !== false, ink);
+  }
   const label = (value: string, size: number, weight: string, fill: number) => {
     const t = new Text({
       text: value,
@@ -71,7 +77,10 @@ export function drawMindmap(
         .stroke({ width: 1.5, color: color(tone.line) });
     }
     const font = MIND_TEXT[level];
-    const text = label(node.text || " ", font.size, font.weight, color(font.color));
+    // Words on a line lie on the desk; a pill's and the centre's on their own.
+    const onLine = level === "line" || level === "small";
+    const fill = onLine ? ink.words(color(font.color)) : color(font.color);
+    const text = label(node.text || " ", font.size, font.weight, fill);
     // The words and the marks after them, centred in a pill or the centre,
     // from the left on a line (label-layout.ts: the field typing them goes
     // there too).
@@ -84,12 +93,16 @@ export function drawMindmap(
       shapes
         .moveTo(box.x, box.y + box.height)
         .lineTo(box.x + Math.max(box.width, content + 10), box.y + box.height)
-        .stroke({ width: level === "small" ? 1.3 : 2, color: color(tone.line), cap: "round" });
+        .stroke({
+          width: level === "small" ? 1.3 : 2,
+          color: ink.line(color(tone.line)),
+          cap: "round",
+        });
     }
     text.position.set(place.x, place.y);
     text.visible = !editing;
     if (marksWidth > 0) {
-      markRow({ g: marks, label }, laid, marksX, place.y + text.height / 2, extras.links);
+      markRow({ g: marks, label, ink }, laid, marksX, place.y + text.height / 2, extras.links);
     }
     if (laid.ownLayout) {
       // Its own structure: a small branching glyph at the corner.
@@ -132,7 +145,7 @@ export function mindMarksWidth(laid: LaidMindNode, links: MindDecor["links"]): n
 // The marks after a node's words (done, priority, progress, note, link,
 // folded count) drawn at (x, y-middle) — or only measured when `draw` is null.
 function markRow(
-  draw: { g: Graphics; label: Label } | null,
+  draw: { g: Graphics; label: Label; ink: DiagramInk } | null,
   laid: LaidMindNode,
   x: number,
   y: number,
@@ -188,14 +201,15 @@ function markRow(
   if (node.note) {
     if (draw) {
       const { g } = draw;
-      g.roundRect(at, y - 6.5, 11, 13, 2).stroke({ width: 1.2, color: color("#8a817c") });
+      const tone = draw.ink.line(color("#8a817c"));
+      g.roundRect(at, y - 6.5, 11, 13, 2).stroke({ width: 1.2, color: tone });
       g.moveTo(at + 2.5, y - 2.5)
         .lineTo(at + 8.5, y - 2.5)
         .moveTo(at + 2.5, y + 0.5)
         .lineTo(at + 8.5, y + 0.5)
         .moveTo(at + 2.5, y + 3.5)
         .lineTo(at + 6.5, y + 3.5)
-        .stroke({ width: 1, color: color("#8a817c") });
+        .stroke({ width: 1, color: tone });
     }
     step(11);
   }
@@ -239,8 +253,8 @@ function bezier(a: Point, b: Point, steps = 16): Point[] {
   return points;
 }
 
-function drawEdge(g: Graphics, edge: MindEdge, rounded: boolean): void {
-  const tone = color(MIND_COLOR_INFO[edge.color].line);
+function drawEdge(g: Graphics, edge: MindEdge, rounded: boolean, ink: DiagramInk): void {
+  const tone = ink.line(color(MIND_COLOR_INFO[edge.color].line));
   switch (edge.kind) {
     case "taper": {
       const [wa, wb] = edge.widths;

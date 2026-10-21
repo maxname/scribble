@@ -20,6 +20,7 @@ import {
   usePage,
   usePresets,
   useProject,
+  useProjectBlocks,
   useSetProjectCover,
   useUploadAssets,
 } from "@/api/queries";
@@ -148,6 +149,14 @@ export function PageCanvas({
   useEffect(() => {
     editorRef.current?.setProjectInfo(projectInfo);
   }, [projectInfo]);
+  // The project's block index (the server's, per page): participants
+  // standing for blocks of other pages show those blocks' names and icons.
+  const projectBlocks = useProjectBlocks(projectId).data;
+  const projectBlocksRef = useRef(projectBlocks);
+  projectBlocksRef.current = projectBlocks;
+  useEffect(() => {
+    editorRef.current?.setProjectBlocks(projectBlocks);
+  }, [projectBlocks]);
   const presetsRef = useRef(presets);
   presetsRef.current = presets;
   useEffect(() => {
@@ -281,6 +290,7 @@ export function PageCanvas({
       editorRef.current = editor;
       editor.setPresets(presetsRef.current);
       editor.setProjectInfo(projectInfoRef.current);
+      editor.setProjectBlocks(projectBlocksRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
       void editor.mount().then(() => {
@@ -305,9 +315,12 @@ export function PageCanvas({
   }, [awareness, cursorUser]);
 
   // Opened from a project card on a frame (?frame=<id>): once the page is in,
-  // fit that frame to the view and drop the parameter.
+  // fit that frame to the view and drop the parameter. Opened from a
+  // participant standing for one of its blocks («Показать на схеме» on
+  // another page, ?block=<id>): select that block and bring it into view.
   const [searchParams, setSearchParams] = useSearchParams();
-  const focusFrame = searchParams.get("frame");
+  const focusBlock = searchParams.get("block");
+  const focusFrame = searchParams.get("frame") ?? focusBlock;
   useEffect(() => {
     if (!focusFrame || status !== "synced") {
       return;
@@ -324,17 +337,23 @@ export function PageCanvas({
         return;
       }
       window.clearInterval(timer);
-      editor.focus([focusFrame]);
+      if (focusFrame === focusBlock) {
+        editor.selectIds([focusFrame]);
+        editor.reveal([focusFrame]);
+      } else {
+        editor.focus([focusFrame]);
+      }
       setSearchParams(
         (params) => {
           params.delete("frame");
+          params.delete("block");
           return params;
         },
         { replace: true },
       );
     }, 50);
     return () => window.clearInterval(timer);
-  }, [focusFrame, status, setSearchParams]);
+  }, [focusFrame, focusBlock, status, setSearchParams]);
 
   // The agent writes its edits into this page as they come (editors); edits
   // that waited for it (it was left meanwhile) come in when it registers.
@@ -1201,7 +1220,12 @@ export function PageCanvas({
                   onRemove: (id) => editorRef.current?.removeSeq(id),
                   onNumbered: (numbered) => editorRef.current?.setSeqNumbered(numbered),
                   onDisplay: (patch) => editorRef.current?.setSeqDisplay(patch),
-                  onShowBlock: (id) => {
+                  onShowBlock: (id, page) => {
+                    // Another page's block: that page opens with it selected.
+                    if (page && page !== pageId) {
+                      navigateRef.current(`/projects/${projectId}/pages/${page}?block=${id}`);
+                      return;
+                    }
                     editorRef.current?.selectIds([id]);
                     editorRef.current?.reveal([id]);
                   },

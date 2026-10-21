@@ -4,15 +4,26 @@ import {
   IconArrowRight,
   IconArrowUp,
   IconCode,
+  IconSelector,
   IconTrash,
 } from "@tabler/icons-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { plural } from "@/lib/plural";
 import { DiagramEditAction } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
-import { ParticipantFigure } from "./SequenceOverlay";
+import type { ElsewherePage } from "./participant-links";
+import {
+  BlockBadge,
+  BlockWords,
+  GroupedBlocks,
+  ParticipantFigure,
+  type PickerBlock,
+  pickerBlocks,
+  SearchField,
+} from "./SequenceOverlay";
 import { ChoiceSelect, FieldLabel, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
 import {
   FRAGMENT_INFO,
@@ -47,6 +58,10 @@ export interface SequencePanelProps {
     form: string;
     frame: string | null;
   }[];
+  // The project's other pages and their blocks (the block index), and this
+  // page's id: the «Блок» choice lists them after this page's.
+  elsewhere: readonly ElsewherePage[];
+  pageId: string | null;
   // Each participant with the block it stands for (null: its own).
   links: readonly {
     participant: string;
@@ -58,6 +73,8 @@ export interface SequencePanelProps {
       sheet: string | null;
       here: boolean;
       formatted: boolean;
+      // Another page's block.
+      page?: { id: string; name: string };
     } | null;
     // Its block is no longer on the page (the link stays for an undo).
     lost?: boolean;
@@ -93,6 +110,7 @@ export interface SequencePanelProps {
       kind?: ParticipantKind;
       tone?: SeqTone;
       ref?: string | null;
+      refPage?: string;
     },
   ): void;
   onMove(id: string, by: -1 | 1): void;
@@ -104,7 +122,8 @@ export interface SequencePanelProps {
     replies?: "dashed" | "solid";
     density?: SeqDensity;
   }): void;
-  onShowBlock(id: string): void;
+  // `page`: another page's block (that page opens with it selected).
+  onShowBlock(id: string, page?: string): void;
   onMakeBlock?(participant: string): void;
 }
 
@@ -163,7 +182,8 @@ export function SequenceSections({
   const messages = settings.items.filter((candidate) => candidate.type === "message").length;
   const people = settings.participants.length;
   const linked = panel.links.filter((link) => link.block !== null);
-  const local = panel.links.filter((link) => link.block === null);
+  const local = panel.links.filter((link) => link.block === null && !link.lost);
+  const lost = panel.links.filter((link) => link.lost);
   const choices = settings.participants.map((p) => ({ value: p.id, label: p.name }));
   const linkOf = (id: string) => panel.links.find((link) => link.participant === id);
   const moves = (id: string, vertical = true, remove = "Удалить") => (
@@ -259,17 +279,15 @@ export function SequenceSections({
                   key={link.participant}
                   type="button"
                   className="-mx-1 flex min-w-0 flex-col items-start rounded-md px-1 py-0.5 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
-                  onClick={() => link.block && panel.onShowBlock(link.block.id)}
+                  onClick={() =>
+                    link.block && panel.onShowBlock(link.block.id, link.block.page?.id)
+                  }
                 >
                   <span className="w-full truncate text-[13px]" title={link.name}>
                     {link.name}
                   </span>
                   <span className="w-full truncate text-[11.5px] text-muted-foreground">
-                    {link.block.here
-                      ? "блок на этом фрейме"
-                      : link.block.sheet
-                        ? `${link.block.name} · «${link.block.sheet}»`
-                        : `${link.block.name} · на странице`}
+                    {linkPlace(link.block)}
                   </span>
                 </button>
               ),
@@ -285,6 +303,17 @@ export function SequenceSections({
               <span className="text-[11.5px] text-muted-foreground">
                 {local.length === 1 ? "локальный" : "локальные"}
               </span>
+            </div>
+          )}
+          {lost.length > 0 && (
+            <div className="flex min-w-0 flex-col py-0.5">
+              <span
+                className="truncate text-[13px]"
+                title={lost.map((link) => link.name).join(", ")}
+              >
+                {lost.map((link) => link.name).join(", ")}
+              </span>
+              <span className="text-[11.5px] text-muted-foreground">Связь потеряна</span>
             </div>
           )}
         </Section>
@@ -534,12 +563,17 @@ function ParticipantSections({
           key={`${participant.id}-name`}
           label="Имя"
           value={participant.name}
-          disabled={disabled || (link?.formatted ?? false)}
+          disabled={disabled || (link?.formatted ?? false) || link?.page !== undefined}
           onCommit={(name) => name.trim() && panel.onParticipant(participant.id, { name })}
         />
         {link?.formatted && (
           <span className="truncate text-[11px] text-muted-foreground">
             Имя из блока с форматированием — правится на схеме
+          </span>
+        )}
+        {link?.page && (
+          <span className="truncate text-[11px] text-muted-foreground" title={link.page.name}>
+            Имя из блока страницы «{link.page.name}»
           </span>
         )}
         <TextField
@@ -577,7 +611,11 @@ function ParticipantSections({
         {link ? (
           <>
             <BlockInfo name={participant.name} block={link} />
-            <Button variant="outline" className="w-full" onClick={() => panel.onShowBlock(link.id)}>
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() => panel.onShowBlock(link.id, link.page?.id)}
+            >
               Показать на схеме
             </Button>
             <Button
@@ -592,15 +630,16 @@ function ParticipantSections({
         ) : (
           <>
             <Row label="Блок">
-              <ChoiceSelect
-                label="Блок со схемы"
-                items={[
-                  { value: "none", label: lost ? "Связь потеряна" : "Не связан" },
-                  ...panel.blocks.map((block) => ({ value: block.id, label: block.name })),
-                ]}
-                value={"none" as string}
-                disabled={disabled || panel.blocks.length === 0}
-                onChange={(ref) => ref !== "none" && panel.onParticipant(participant.id, { ref })}
+              <BlockChoice
+                panel={panel}
+                lost={lost}
+                disabled={disabled}
+                onChoose={(block) =>
+                  panel.onParticipant(participant.id, {
+                    ref: block.id,
+                    ...(block.page && { refPage: block.page }),
+                  })
+                }
               />
             </Row>
             {lost && (
@@ -635,11 +674,13 @@ function BlockInfo({
   block: NonNullable<SequencePanelProps["links"][number]["block"]>;
   onShow?(): void;
 }) {
-  const where = block.here
-    ? "с этого фрейма"
-    : block.sheet
-      ? `со схемы «${block.sheet}»`
-      : "на странице";
+  const where = block.page
+    ? `со страницы «${block.page.name}»`
+    : block.here
+      ? "с этого фрейма"
+      : block.sheet
+        ? `со схемы «${block.sheet}»`
+        : "на странице";
   const words = (
     <>
       <span className="w-full truncate text-[12.5px]" title={name}>
@@ -664,6 +705,84 @@ function BlockInfo({
     </button>
   ) : (
     <div className={box}>{words}</div>
+  );
+}
+
+// Where a participant's block is: «блок на этом фрейме», «Postgres ·
+// «PROD»», «Postgres · страница «Хранилища»».
+function linkPlace(block: NonNullable<SequencePanelProps["links"][number]["block"]>): string {
+  if (block.page) return `${block.name} · страница «${block.page.name}»`;
+  if (block.here) return "блок на этом фрейме";
+  return block.sheet ? `${block.name} · «${block.sheet}»` : `${block.name} · на странице`;
+}
+
+// «Блок»: the participant's choice of a block — a button with «Не связан» /
+// «Связь потеряна» opening a searched list of this page's blocks, then the
+// other pages' by page (SequenceOverlay `GroupedBlocks`); a click links it.
+function BlockChoice({
+  panel,
+  lost,
+  disabled,
+  onChoose,
+}: {
+  panel: SequencePanelProps;
+  lost: boolean;
+  disabled: boolean;
+  onChoose(block: PickerBlock): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const groups = pickerBlocks(panel, query);
+  const none = panel.blocks.length + panel.elsewhere.length === 0;
+  const row = (block: PickerBlock) => (
+    <li key={block.key} className="flex">
+      <button
+        type="button"
+        onClick={() => {
+          setOpen(false);
+          onChoose(block);
+        }}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <BlockBadge block={block} />
+        <BlockWords block={block} />
+      </button>
+    </li>
+  );
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) setQuery("");
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            variant="outline"
+            aria-label="Блок со схемы"
+            className="w-full min-w-0 justify-between px-2.5 font-normal"
+            disabled={disabled || none}
+          >
+            <span className="truncate">{lost ? "Связь потеряна" : "Не связан"}</span>
+            <Icon icon={IconSelector} className="text-muted-foreground" />
+          </Button>
+        }
+      />
+      <PopoverContent align="end" className="w-72 gap-2 p-2">
+        <SearchField
+          label="Найти блок"
+          placeholder="Блок или страница"
+          value={query}
+          autoFocus
+          onChange={setQuery}
+        />
+        <div className="-mx-1 flex max-h-72 flex-col overflow-y-auto">
+          <GroupedBlocks groups={groups} label="Блоки со схемы" row={row} />
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

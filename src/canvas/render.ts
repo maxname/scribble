@@ -35,6 +35,7 @@ import type { Trunk } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
 import { curveOf } from "./curve";
+import { diagramInk } from "./desk-diagrams";
 import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
 import { type ErPick, type ErSettings, erDrawnColumn, layoutEr, parseEr } from "./er-diagram";
@@ -457,6 +458,9 @@ export interface DrawOptions {
   bundle?: { trunks: readonly Trunk[]; color: number; width: number; radius: number };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
+  // Sequence diagrams and mind maps lying on the dark desk outside a sheet:
+  // their lines and words on the bare desk are lifted (desk-diagrams.ts).
+  onDesk?: boolean;
   // Data models: what is picked in the one being edited.
   er?: ErPick | null;
   // height handle).
@@ -737,6 +741,7 @@ export class NodeView {
     const locks = options.locks ?? null;
     const sequenceExtras = options.sequence ?? null;
     const mindExtras = options.mindmap ?? null;
+    const onDesk = options.onDesk === true;
     const bundleExtras = options.bundle ?? null;
     const sequenceIcons =
       node.type === "sequence"
@@ -766,6 +771,7 @@ export class NodeView {
       options.er,
       options.containerWeight,
       bundleExtras,
+      onDesk,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
@@ -820,6 +826,7 @@ export class NodeView {
             decorResolution,
             mindExtras ?? { selection: null, editing: null, links: {} },
             this.gradient,
+            diagramInk(onDesk),
           );
         }
         if (node.type === "sequence") {
@@ -840,6 +847,7 @@ export class NodeView {
             sequenceExtras?.selection ?? null,
             this.gradient,
             image,
+            diagramInk(onDesk),
           );
         }
       });
