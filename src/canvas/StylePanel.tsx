@@ -92,6 +92,7 @@ import { type ComponentPanel, ComponentSection } from "./ComponentSection";
 import {
   type ContainerPanelProps,
   ContainerSections,
+  containerIcon,
   type NewContainerPanelProps,
   NewContainerSections,
 } from "./ContainerPanel";
@@ -654,7 +655,9 @@ export function StylePanel({
                       ? IconGroup
                       : title && !sequence && !mindmap && !er
                         ? IconSelectionMany
-                        : TARGET_ICONS[target]
+                        : container
+                          ? containerIcon(container.settings)
+                          : TARGET_ICONS[target]
                   }
                   className="size-4"
                 />
