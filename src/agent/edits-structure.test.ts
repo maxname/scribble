@@ -423,6 +423,27 @@ describe("bundles", () => {
     expect(rollbackEdits(doc, records).conflicts).toEqual([]);
     expect(readNodes(doc)).toEqual(before);
   });
+
+  it("keeps a bundle's view someone changed since, and gathers again when applied again", () => {
+    const doc = hub();
+    const edits: AgentEdit[] = [{ op: "bundle", block: H, mode: "metro" }];
+    const { records } = writeEdits(doc, edits, {});
+    // Someone switches it to a bus meanwhile.
+    writeNodeFields(doc, H, { bundle: { ...NEW_BUNDLE, mode: "bus" } });
+    const result = rollbackEdits(doc, records);
+    expect(result.conflicts).toMatchObject([{ id: H, reason: "changed" }]);
+    // The links are out of it; the block keeps what they set.
+    expect(["l1", "l2", "l3"].map((id) => bundleOf(doc, id))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(stored(doc, H)?.bundle).toMatchObject({ mode: "bus" });
+    // «Применить снова»: gathered again, its settings kept, the mode given.
+    expect(writeEdits(doc, edits, {}).skipped).toEqual([]);
+    expect(["l1", "l2", "l3"].map((id) => bundleOf(doc, id))).toEqual([H, H, H]);
+    expect(stored(doc, H)?.bundle).toMatchObject({ mode: "metro" });
+  });
 });
 
 describe("frames growing with what is put in them", () => {

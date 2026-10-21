@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resultFrameId } from "../../src/agent/result-frame.ts";
 import { dataModelText, describePage, MAX_MODEL_LINES, shortIds } from "./page-text.ts";
 
 describe("describePage", () => {
@@ -60,6 +61,14 @@ describe("shortIds", () => {
       "21872b79",
       "n1",
     ]);
+  });
+
+  it("cuts a diagram's id and its result frame's alike: they differ from the start", () => {
+    const diagram = "7f3c2a10-5b6d-4e8f-9a01-23456789abcd";
+    const frame = resultFrameId(diagram);
+    const short = shortIds([diagram, frame]);
+    expect(short.get(diagram)).toBe("7f3c2a10");
+    expect(short.get(frame)).toBe(frame.slice(0, 8));
   });
 });
 
