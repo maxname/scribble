@@ -1,9 +1,16 @@
-import { IconArrowDown, IconArrowUp, IconListTree, IconTrash } from "@tabler/icons-react";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconArrowUpRight,
+  IconListTree,
+  IconTrash,
+} from "@tabler/icons-react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { DiagramEditAction } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
+import { branchBlocksBlocked } from "./mind-blocks";
 import {
   countNodes,
   MIND_COLOR_INFO,
@@ -15,11 +22,12 @@ import {
   type MindmapSettings,
   type MindNode,
 } from "./mindmap";
-import { ChoiceSelect, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
+import { ChoiceSelect, FieldRow, Section, Segmented, SwitchRow, TextField } from "./StylePanel";
 
 export interface MindmapPanelProps {
   settings: MindmapSettings;
-  picked: { node: MindNode; depth: number; parentLayout: MindLayout } | null;
+  // The picked node and the colour it wears (its branch's, as drawn).
+  picked: { node: MindNode; depth: number; parentLayout: MindLayout; color: MindColor } | null;
   sheets: readonly { frameId: string; label: string }[];
   // In its edit mode (else the map as an object).
   editing: boolean;
@@ -49,6 +57,8 @@ export interface MindmapPanelProps {
   onMove(by: -1 | 1): void;
   onOutdent(): void;
   onRemove(): void;
+  // «Ветку → блоки на схеме»: the picked branch as blocks beside the map.
+  onToBlocks(): void;
 }
 
 const LAYOUT_ITEMS = MIND_LAYOUTS.map((layout) => ({
@@ -88,6 +98,7 @@ export function MindmapSections({
           />
           <SwitchRow
             label="Цвет по веткам"
+            hint="у каждой ветки свой оттенок"
             checked={settings.colorByBranch !== false}
             disabled={disabled || !panel.onSettings}
             onChange={(colorByBranch) => panel.onSettings?.({ colorByBranch })}
@@ -140,53 +151,53 @@ export function MindmapSections({
             disabled={disabled}
             onCommit={(text) => panel.onNode(node.id, { text })}
           />
-          {!isRoot && (
-            <>
-              <div className="flex items-center gap-2">
-                <span className="w-18 shrink-0 text-muted-foreground text-xs">Цвет</span>
-                <div className="flex flex-1 flex-wrap gap-1">
-                  {MIND_COLORS.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      aria-label={MIND_COLOR_INFO[color].name}
-                      aria-pressed={node.color === color}
-                      disabled={disabled}
-                      onClick={() =>
-                        panel.onNode(node.id, { color: node.color === color ? null : color })
-                      }
-                      className="size-6 rounded-full border-2 outline-none aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
-                      style={{
-                        background: MIND_COLOR_INFO[color].fill,
-                        borderColor: MIND_COLOR_INFO[color].line,
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <ChoiceSelect
-                label="Структура ветки"
-                showLabel
-                items={
-                  [
-                    // Short, so it fits the field whole (the branch it
-                    // follows shows its structure on the canvas).
-                    { value: "inherit", label: "Как у ветки" },
-                    ...LAYOUT_ITEMS.filter(
-                      (item) => item.value !== "mindmap" && item.value !== "ishikawa",
-                    ),
-                  ] as { value: string; label: string }[]
-                }
-                value={node.layout ?? ("inherit" as string)}
-                disabled={disabled}
-                onChange={(value) =>
-                  panel.onNode(node.id, {
-                    layout: value === "inherit" ? null : (value as MindLayout),
-                  })
-                }
-              />
-            </>
-          )}
+        </Section>
+      )}
+
+      {node && picked && !isRoot && (
+        <Section title="Ветка" aside={colorName(picked.color)}>
+          <FieldRow label="Цвет">
+            <div className="flex flex-1 flex-wrap gap-1">
+              {MIND_COLORS.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  aria-label={MIND_COLOR_INFO[color].name}
+                  aria-pressed={node.color === color}
+                  disabled={disabled}
+                  onClick={() =>
+                    panel.onNode(node.id, { color: node.color === color ? null : color })
+                  }
+                  className="size-6 rounded-full border-2 outline-none aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1"
+                  style={{
+                    background: MIND_COLOR_INFO[color].fill,
+                    borderColor: MIND_COLOR_INFO[color].line,
+                  }}
+                />
+              ))}
+            </div>
+          </FieldRow>
+          <ChoiceSelect
+            label="Структура"
+            showLabel
+            items={
+              [
+                // Short, so it fits the field whole (the branch it
+                // follows shows its structure on the canvas).
+                { value: "inherit", label: "Как у ветки" },
+                ...LAYOUT_ITEMS.filter(
+                  (item) => item.value !== "mindmap" && item.value !== "ishikawa",
+                ),
+              ] as { value: string; label: string }[]
+            }
+            value={node.layout ?? ("inherit" as string)}
+            disabled={disabled}
+            onChange={(value) =>
+              panel.onNode(node.id, {
+                layout: value === "inherit" ? null : (value as MindLayout),
+              })
+            }
+          />
         </Section>
       )}
 
@@ -220,7 +231,7 @@ export function MindmapSections({
             items={["none", "1", "2", "3"].map((value) => ({
               value,
               label: value === "none" ? "Без приоритета" : `Приоритет ${value}`,
-              content: <span className="text-xs">{value === "none" ? "—" : `!${value}`}</span>,
+              content: <span className="text-xs">{value === "none" ? "—" : value}</span>,
             }))}
           />
           <SwitchRow
@@ -250,7 +261,8 @@ export function MindmapSections({
           />
           {node.children.length > 0 && (
             <SwitchRow
-              label={`Свернуть · внутри ${countNodes(node)}`}
+              label="Свернуть ветку"
+              hint={`внутри ${countNodes(node)} ${plural(countNodes(node), NODES)}`}
               checked={!!node.collapsed}
               disabled={disabled}
               onChange={(collapsed) => panel.onNode(node.id, { collapsed })}
@@ -267,7 +279,7 @@ export function MindmapSections({
             disabled={disabled}
             onClick={panel.onAddChild}
           >
-            Добавить дочерний{" "}
+            Дочерний узел{" "}
             <span className="ml-auto font-mono text-muted-foreground text-xs">Tab</span>
           </Button>
           {!isRoot && (
@@ -310,6 +322,52 @@ export function MindmapSections({
             </div>
           )}
         </Section>
+      )}
+
+      {(editing || node) && (
+        <Section title="Действия">
+          <BranchToBlocks
+            label={isRoot ? "Всю карту → блоки на схеме" : "Ветку → блоки на схеме"}
+            blocked={branchBlocksBlocked(!!node, !disabled)}
+            onClick={panel.onToBlocks}
+          />
+        </Section>
+      )}
+    </>
+  );
+}
+
+// «Синяя» (the section «Ветка»'s aside).
+function colorName(color: MindColor): string {
+  const name = MIND_COLOR_INFO[color].name;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+// «Ветку → блоки на схеме», and on the line under it why it is off.
+function BranchToBlocks({
+  label,
+  blocked,
+  onClick,
+}: {
+  label: string;
+  blocked: string | null;
+  onClick(): void;
+}) {
+  return (
+    <>
+      <Button
+        variant="outline"
+        className="w-full justify-start"
+        disabled={!!blocked}
+        onClick={onClick}
+      >
+        <Icon icon={IconArrowUpRight} data-icon="inline-start" />
+        {label}
+      </Button>
+      {blocked && (
+        <span title={blocked} className="truncate text-[11px] text-muted-foreground">
+          {blocked}
+        </span>
       )}
     </>
   );
