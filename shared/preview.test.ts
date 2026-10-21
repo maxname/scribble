@@ -171,7 +171,7 @@ describe("buildPagePreview", () => {
   it("is versioned with the page schema", () => {
     expect(buildPagePreview([]).version).toBe(PREVIEW_VERSION);
     expect(PREVIEW_VERSION).toBeGreaterThanOrEqual(PAGE_SCHEMA);
-    // Format 2: containers and data models show.
-    expect(PREVIEW_VERSION).toBe(PAGE_SCHEMA + 2);
+    // Format 3: frames carry their place.
+    expect(PREVIEW_VERSION).toBe(PAGE_SCHEMA + 3);
   });
 });

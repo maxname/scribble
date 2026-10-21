@@ -233,3 +233,14 @@ export async function archivePages<T>({
     signal?.removeEventListener("abort", drop);
   }
 }
+
+// Frames in reading order — top to bottom, then left to right, as the page
+// panel and the sheets' numbers go (canvas/stamp.ts `sheetNumber`); those
+// without a place (thumbnails stored before they had one) after them, in the
+// order given.
+export function readingOrder<T extends { x?: number; y?: number }>(frames: readonly T[]): T[] {
+  const placed = frames.filter((frame) => frame.x !== undefined && frame.y !== undefined);
+  const rest = frames.filter((frame) => frame.x === undefined || frame.y === undefined);
+  placed.sort((a, b) => (a.y ?? 0) - (b.y ?? 0) || (a.x ?? 0) - (b.x ?? 0));
+  return [...placed, ...rest];
+}

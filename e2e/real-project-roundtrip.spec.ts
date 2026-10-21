@@ -240,7 +240,7 @@ test("a retained real project copy exports every frame as a PNG archive", async 
   await dialog.getByRole("button", { name: "1×", exact: true }).click();
   const [download] = await Promise.all([
     page.waitForEvent("download", { timeout: 120_000 }),
-    dialog.getByRole("button", { name: "Экспортировать", exact: true }).click(),
+    dialog.getByRole("button", { name: "Скачать ZIP", exact: true }).click(),
   ]);
   await download.saveAs(testInfo.outputPath("real-project-frames.zip"));
   const files = Object.entries(unzipSync(new Uint8Array(await readFile(await download.path()))));
