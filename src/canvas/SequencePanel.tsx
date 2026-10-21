@@ -401,7 +401,7 @@ export function SequenceSections({
               label="Вид фрагмента"
               items={FRAGMENT_OPS.map((op) => ({
                 value: op,
-                label: `${FRAGMENT_INFO[op].name} · ${op}`,
+                label: FRAGMENT_INFO[op].name,
               }))}
               value={item.op}
               disabled={disabled}
@@ -548,7 +548,7 @@ function ParticipantSections({
           onCommit={(value) => panel.onParticipant(participant.id, { caption: value })}
         />
         <Row label="Цвет">
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {SEQ_TONES.map((tone) => (
               <button
                 key={tone}

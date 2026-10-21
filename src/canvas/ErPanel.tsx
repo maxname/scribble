@@ -29,44 +29,51 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
   const column = table?.table.columns.find((c) => c.id === picked?.column);
   return (
     <>
-      <Section
-        title="Модель данных"
-        aside={`${settings.tables.length} ${plural(settings.tables.length, ["таблица", "таблицы", "таблиц"])}`}
-      >
-        <span className="-mt-1 text-[11px] text-muted-foreground">
-          {settings.relations.length}{" "}
-          {plural(settings.relations.length, ["связь", "связи", "связей"])}
-        </span>
-        <ChoiceSelect
-          label="Нотация"
-          showLabel
-          value={settings.notation}
-          items={[
-            { value: "crow", label: "Crow’s foot" },
-            { value: "uml", label: "UML" },
-          ]}
-          disabled={disabled}
-          onChange={(notation) => panel.onChange({ notation })}
-        />
-        <SwitchRow
-          label="Показывать типы"
-          checked={settings.showTypes}
-          disabled={disabled}
-          onChange={(showTypes) => panel.onChange({ showTypes })}
-        />
-        <SwitchRow
-          label="Только ключи"
-          checked={settings.keysOnly}
-          disabled={disabled}
-          onChange={(keysOnly) => panel.onChange({ keysOnly })}
-        />
-        {panel.onLayout && (
-          <Button variant="outline" className="w-full" disabled={disabled} onClick={panel.onLayout}>
-            Разложить по связям
-          </Button>
-        )}
-      </Section>
-      {panel.onText && (
+      {!table && (
+        <Section
+          title="Модель данных"
+          aside={`${settings.tables.length} ${plural(settings.tables.length, ["таблица", "таблицы", "таблиц"])}`}
+        >
+          <span className="-mt-1 text-[11px] text-muted-foreground">
+            {settings.relations.length}{" "}
+            {plural(settings.relations.length, ["связь", "связи", "связей"])}
+          </span>
+          <ChoiceSelect
+            label="Нотация"
+            showLabel
+            value={settings.notation}
+            items={[
+              { value: "crow", label: "Crow’s foot" },
+              { value: "uml", label: "UML" },
+            ]}
+            disabled={disabled}
+            onChange={(notation) => panel.onChange({ notation })}
+          />
+          <SwitchRow
+            label="Показывать типы"
+            checked={settings.showTypes}
+            disabled={disabled}
+            onChange={(showTypes) => panel.onChange({ showTypes })}
+          />
+          <SwitchRow
+            label="Только ключи"
+            checked={settings.keysOnly}
+            disabled={disabled}
+            onChange={(keysOnly) => panel.onChange({ keysOnly })}
+          />
+          {panel.onLayout && (
+            <Button
+              variant="outline"
+              className="w-full"
+              disabled={disabled}
+              onClick={panel.onLayout}
+            >
+              Разложить по связям
+            </Button>
+          )}
+        </Section>
+      )}
+      {!table && panel.onText && (
         <Section title="Текст">
           <Button
             variant={panel.textOpen ? "secondary" : "outline"}
@@ -79,21 +86,25 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
         </Section>
       )}
       {!panel.editing && <DiagramEditAction disabled={disabled} onEdit={panel.onEdit} />}
-      {panel.editing && (
+      {panel.editing && !table && (
         <Section title="Таблицы">
           {settings.tables.map((t) => (
             <button
               key={t.id}
               type="button"
               className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted data-[selected=true]:bg-primary-soft"
-              data-selected={t.id === table?.id}
               onClick={() => panel.onSelect(t.id)}
             >
-              <span className="truncate">
+              <span
+                className="min-w-0 flex-1 truncate"
+                title={[t.table.schema, t.table.name].filter(Boolean).join(".")}
+              >
                 {t.table.schema ? `${t.table.schema}.` : ""}
                 {t.table.name}
               </span>
-              <span className="text-xs text-muted-foreground">{t.table.columns.length}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {t.table.columns.length}
+              </span>
             </button>
           ))}
           <Button
@@ -107,7 +118,7 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           </Button>
         </Section>
       )}
-      {table && (
+      {table && !column && (
         <Section title="Таблица">
           <TextField
             label="Имя"
@@ -144,14 +155,17 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
               key={c.id}
               type="button"
               className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-muted data-[selected=true]:bg-primary-soft"
-              data-selected={c.id === column?.id}
               onClick={() => panel.onSelect(table.id, c.id)}
             >
-              <span className="w-8 text-[10px] text-muted-foreground">
+              <span className="w-8 shrink-0 text-[10px] text-muted-foreground">
                 {c.pk ? "PK" : c.fk ? "FK" : ""}
               </span>
-              <span className="min-w-0 flex-1 truncate">{c.name}</span>
-              <span className="text-xs text-muted-foreground">{c.type}</span>
+              <span className="min-w-0 flex-1 truncate" title={c.name}>
+                {c.name}
+              </span>
+              <span className="max-w-1/2 min-w-0 break-all text-xs text-muted-foreground">
+                {c.type}
+              </span>
             </button>
           ))}
         </Section>

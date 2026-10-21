@@ -1,0 +1,114 @@
+// Acceptance at the edges of the canvas: the smart-block choices must stay
+// reachable by pointer as well as by keyboard in either theme.
+import { openPage } from "./support/canvas.ts";
+import { expect, test } from "./support/fixtures.ts";
+
+for (const theme of ["light", "dark"] as const) {
+  test.describe(`${theme} insertion overlays`, { tag: "@layout" }, () => {
+    test.use({ colorScheme: theme });
+    test("smart block choices remain inside the canvas near its bottom edge", async ({
+      page,
+      createProject,
+      api,
+    }, info) => {
+      if (info.project.name === "chromium") {
+        await page.setViewportSize({ width: 1280, height: 900 });
+      }
+      await page.route(
+        (url) => url.hostname.includes("iconify"),
+        (route) => route.fulfill({ json: { icons: [], total: 0, collections: {} } }),
+      );
+      const project = await createProject();
+      const canvas = await openPage(page, project.id, project.pageId);
+      await canvas.drawRect({ x: 0.1, y: 0.74 }, { x: 0.3, y: 0.85 });
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Postgr");
+      const list = page.getByRole("listbox", { name: "Тип блока по имени" });
+      await expect(list).toBeVisible();
+      const host = await canvas.host.boundingBox();
+      const bounds = await list.boundingBox();
+      expect(host).not.toBeNull();
+      expect(bounds).not.toBeNull();
+      if (!host || !bounds) return;
+      await page.screenshot({ path: info.outputPath(`smart-block-${theme}.png`) });
+      expect(bounds.y).toBeGreaterThanOrEqual(host.y);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(host.y + host.height);
+      expect(bounds.x).toBeGreaterThanOrEqual(host.x);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(host.x + host.width);
+      const formatting = await page
+        .getByRole("toolbar", { name: "Форматирование текста" })
+        .boundingBox();
+      expect(formatting).not.toBeNull();
+      if (formatting) {
+        expect(
+          bounds.y + bounds.height <= formatting.y || bounds.y >= formatting.y + formatting.height,
+        ).toBe(true);
+      }
+      const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
+      await plain.click();
+      await expect(list).toBeHidden();
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(
+          async () => {
+            const nodes = await api.storedNodes(project.id, project.pageId);
+            return nodes.find((node) => node.text === "Postgr")?.type;
+          },
+          { timeout: 15_000 },
+        )
+        .toBe("rect");
+    });
+
+    test("an unmatched long name stays readable in the insertion palette", async ({
+      page,
+      createProject,
+    }, info) => {
+      if (info.project.name === "chromium") {
+        await page.setViewportSize({ width: 1280, height: 900 });
+      }
+      const project = await createProject();
+      const canvas = await openPage(page, project.id, project.pageId);
+      const palette = await canvas.openPalette();
+      const name = "ОченьДлинноеНазваниеНовогоСервиса".repeat(4);
+      await palette.getByRole("textbox", { name: "Что вставить" }).fill(name);
+      const message = palette.getByText(`Ничего не нашлось по «${name}»`, { exact: true });
+      await expect(message).toBeVisible();
+      expect(
+        await message.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+      ).toBe(true);
+      const block = palette.getByRole("button", { name: new RegExp(`^Блок «${name}»`) });
+      await expect(block).toHaveAttribute("title", `Блок «${name}»`);
+      await page.mouse.move(8, 8);
+      await page.screenshot({ path: info.outputPath(`empty-search-${theme}.png`) });
+      await page.keyboard.press("Enter");
+      await expect(palette).toBeHidden();
+      await expect(page.getByRole("textbox", { name: "Текст блока" })).toHaveText(name);
+    });
+
+    test("keyboard selection scrolls smart block options in a short window", async ({
+      page,
+      createProject,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 360 });
+      const project = await createProject();
+      const canvas = await openPage(page, project.id, project.pageId);
+      await canvas.drawRect({ x: 0.1, y: 0.5 }, { x: 0.3, y: 0.74 });
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Postgr");
+      const list = page.getByRole("listbox", { name: "Тип блока по имени" });
+      await expect(list).toBeVisible();
+      await page.keyboard.press("ArrowDown");
+      const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
+      await expect(plain).toHaveAttribute("aria-selected", "true");
+      expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      const bounds = await list.boundingBox();
+      const selected = await plain.boundingBox();
+      expect((selected?.y ?? 0) + (selected?.height ?? 0)).toBeLessThanOrEqual(
+        (bounds?.y ?? 0) + (bounds?.height ?? 0) + 1,
+      );
+      await page.keyboard.press("Tab");
+      await expect(list).toBeHidden();
+      await expect(page.getByRole("textbox", { name: "Текст блока" })).toHaveText("Postgr");
+    });
+  });
+}

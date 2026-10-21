@@ -7,6 +7,7 @@ import { DIAGRAM_INFO, type DiagramKind } from "./diagram";
 import type { DiagramPeer } from "./diagram-presence";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
+import { constrainOverlay } from "./overlay-placement";
 
 // A diagram kind's icon (stroked in the current colour).
 export function DiagramIcon({ kind, size = 14 }: { kind: DiagramKind; size?: number }) {
@@ -36,9 +37,13 @@ export function DiagramEditButton({ editor }: { editor: CanvasEditor }) {
     const place = () => {
       const box = editor.selectionScreenBox();
       const bar = barRef.current;
-      if (!box || !bar) return;
-      const x = box.x + box.width / 2 - bar.offsetWidth / 2;
-      const y = Math.max(8, box.y - bar.offsetHeight - 12);
+      const host = bar?.offsetParent;
+      if (!box || !bar || !(host instanceof HTMLElement)) return;
+      const { x, y } = constrainOverlay(
+        { x: box.x + box.width / 2 - bar.offsetWidth / 2, y: box.y - bar.offsetHeight - 12 },
+        { width: bar.offsetWidth, height: bar.offsetHeight },
+        { width: host.clientWidth, height: host.clientHeight },
+      );
       bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
       bar.style.visibility = editor.busy ? "hidden" : "visible";
     };

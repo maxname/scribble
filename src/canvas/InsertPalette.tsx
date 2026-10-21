@@ -260,7 +260,9 @@ export function InsertPalette({
         {empty && (
           <>
             <div className="flex flex-col gap-1">
-              <span className="font-medium text-sm">Ничего не нашлось по «{query.trim()}»</span>
+              <span className="break-words font-medium text-sm">
+                Ничего не нашлось по «{query.trim()}»
+              </span>
               {iconifyPending && (
                 <span className="flex items-center gap-1.5 text-muted-foreground text-xs">
                   <Spinner className="size-3" />
@@ -405,6 +407,7 @@ function ResultRow({
   return (
     <button
       type="button"
+      title={row.title}
       {...props}
       className={cn(
         "flex h-10 flex-none items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
@@ -534,6 +537,7 @@ function Section({
               <button
                 key={itemKey(item)}
                 type="button"
+                title={words.title}
                 {...itemProps(item)}
                 className={cn(
                   "flex h-10 items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",

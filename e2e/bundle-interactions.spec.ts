@@ -227,3 +227,62 @@ test("read-only viewers cannot move a bundle trunk", async ({ api, createProject
   await canvas.dragWorld({ x: 324, y: 224 }, { x: 388, y: 272 });
   expect(await api.storedNodes(project.id, project.pageId)).toEqual(before);
 });
+
+test("a visible source still offers bundling when an earlier candidate is offscreen", async ({
+  page,
+  api,
+  createProject,
+}, testInfo) => {
+  const crossing = (id: string, name: string, x: number): StoredNode[] => [
+    { id, type: "rect", text: name, x, y: 200, width: 100, height: 96 },
+    ...[64, 224, 384].map((y, i) => ({
+      id: `${id}-target${i}`,
+      type: "rect",
+      text: "Цель",
+      x: x + 500,
+      y,
+      width: 96,
+      height: 64,
+    })),
+    ...[0, 1, 2].map((i) => ({
+      id: `${id}-line${i}`,
+      type: "line",
+      x1: x + 100,
+      y1: 248,
+      x2: x + 500,
+      y2: 96 + i * 160,
+      startBinding: { nodeId: id, side: "right" },
+      endBinding: { nodeId: `${id}-target${i}`, side: "left" },
+      style: { routing: "curved" },
+      points:
+        i < 2
+          ? [
+              { x: x + 150, y: i === 0 ? 400 : 100 },
+              { x: x + 350, y: i === 0 ? 100 : 400 },
+            ]
+          : [],
+    })),
+  ];
+  const project = await createProject({
+    pages: [
+      {
+        name: "Подсказки",
+        nodes: [...crossing("hidden", "Скрытый", -1800), ...crossing("visible", "Видимый", 100)],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const suggestion = page.getByRole("status").filter({ hasText: "Видимый" });
+  await expect(suggestion).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("visible-bundle-suggestion.png") });
+  await suggestion.getByRole("button", { name: "Больше не предлагать для этого блока" }).click();
+  await expect(suggestion).toBeHidden();
+  await expect
+    .poll(
+      async () =>
+        (await api.storedNodes(project.id, project.pageId)).find((node) => node.id === "visible")
+          ?.bundleSuggestionDismissed,
+    )
+    .toBe(true);
+  await canvas.waitReady();
+});

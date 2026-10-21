@@ -36,17 +36,41 @@ export function SmartBlockList({
       const field = editor.richEditingElement();
       const host = element?.offsetParent;
       if (!element || !box || !(host instanceof HTMLElement)) return;
+      let top = box.y;
       let bottom = box.y + box.height;
       if (field) {
         const rect = field.getBoundingClientRect();
-        bottom = Math.max(bottom, rect.bottom - host.getBoundingClientRect().top);
+        const origin = host.getBoundingClientRect().top;
+        top = Math.min(top, rect.top - origin);
+        bottom = Math.max(bottom, rect.bottom - origin);
       }
+      const toolbar = host.querySelector<HTMLElement>("[data-text-toolbar]");
+      if (toolbar) {
+        top = Math.min(top, toolbar.getBoundingClientRect().top - host.getBoundingClientRect().top);
+      }
+      element.style.maxWidth = `${Math.max(0, host.clientWidth - 16)}px`;
+      const below = host.clientHeight - bottom - GAP - 8;
+      const above = top - GAP - 8;
+      const fitsBelow = element.scrollHeight <= below;
+      const placeBelow = fitsBelow || below >= above;
+      element.style.maxHeight = `${Math.max(40, placeBelow ? below : above)}px`;
       const left = Math.max(8, Math.min(box.x, host.clientWidth - element.offsetWidth - 8));
-      element.style.transform = `translate(${Math.round(left)}px, ${Math.round(bottom + GAP)}px)`;
+      const y = placeBelow ? bottom + GAP : top - GAP - element.offsetHeight;
+      element.style.transform = `translate(${Math.round(left)}px, ${Math.round(Math.max(8, Math.min(y, host.clientHeight - element.offsetHeight - 8)))}px)`;
     };
     place();
+    const element = list.current;
+    const selected = element?.querySelectorAll<HTMLElement>('[role="option"]')[active];
+    if (element && selected) {
+      const top = selected.offsetTop;
+      const bottom = top + selected.offsetHeight;
+      if (top < element.scrollTop) element.scrollTop = top;
+      else if (bottom > element.scrollTop + element.clientHeight) {
+        element.scrollTop = bottom - element.clientHeight;
+      }
+    }
     return editor.onFrame(place);
-  }, [editor]);
+  });
 
   if (options.length === 0) return null;
   const choose = (index: number) => editor.chooseSmart(index);
@@ -56,7 +80,7 @@ export function SmartBlockList({
       ref={list}
       role="listbox"
       aria-label="Тип блока по имени"
-      className="absolute top-0 left-0 z-20 flex w-75 flex-col rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-float"
+      className="absolute top-0 left-0 z-20 flex w-75 flex-col overflow-y-auto rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-float"
     >
       <span className="px-1.5 pt-0.5 pb-1 font-semibold text-[11px] text-muted-foreground">
         Тип блока по имени
@@ -67,11 +91,12 @@ export function SmartBlockList({
           type="button"
           role="option"
           aria-selected={i === active}
+          title={option.kind === "component" ? option.component.name : option.block.name}
           // Keeps the caret in the block's text.
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => choose(i)}
           className={cn(
-            "flex h-10 items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
+            "flex h-10 flex-none items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
             i === active && "bg-accent",
           )}
         >
@@ -103,10 +128,11 @@ export function SmartBlockList({
         type="button"
         role="option"
         aria-selected={active === plain}
+        title={`«${text.trim()}» — просто текст`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => choose(plain)}
         className={cn(
-          "flex h-10 flex-col justify-center rounded-[7px] px-2 text-left outline-none",
+          "flex h-10 flex-none flex-col justify-center rounded-[7px] px-2 text-left outline-none",
           active === plain && "bg-accent",
         )}
       >

@@ -3031,21 +3031,34 @@ export class CanvasEditor {
 
   private bundleSuggestionState(): EditorState["bundleSuggestion"] {
     if (this.locked || this.diagramEditing || this.editingId) return null;
-    const source = this.nodes.find((node) => shouldSuggestBundle(this.nodes, node));
-    if (!source || source.type === "line") return null;
-    const point = worldToScreen(this.camera, {
-      x: source.x + source.width + 12,
-      y: source.y + source.height / 2,
-    });
     const rect = this.host.getBoundingClientRect();
-    if (point.x < 0 || point.y < 0 || point.x > rect.width || point.y > rect.height) return null;
-    return {
-      sourceId: source.id,
-      name: layerName(source),
-      count: bundleEdges(this.nodes, source.id).length,
-      x: Math.max(12, Math.min(point.x, rect.width - 300)),
-      y: Math.max(12, Math.min(point.y, rect.height - 70)),
-    };
+    for (const node of this.nodes) {
+      if (node.type === "line") continue;
+      const point = worldToScreen(this.camera, {
+        x: node.x + node.width + 12,
+        y: node.y + node.height / 2,
+      });
+      if (
+        point.x < 0 ||
+        point.y < 0 ||
+        point.x > rect.width ||
+        point.y > rect.height ||
+        !visibleAt(this.nodes, this.tree, node.id, {
+          x: node.x + node.width / 2,
+          y: node.y + node.height / 2,
+        }) ||
+        !shouldSuggestBundle(this.nodes, node)
+      )
+        continue;
+      return {
+        sourceId: node.id,
+        name: layerName(node),
+        count: bundleEdges(this.nodes, node.id).length,
+        x: Math.max(12, Math.min(point.x, rect.width - 300)),
+        y: Math.max(12, Math.min(point.y, rect.height - 70)),
+      };
+    }
+    return null;
   }
 
   private bundleAt(world: Point, sourceId?: string): string | null {
@@ -4288,7 +4301,12 @@ export class CanvasEditor {
       if (laid) {
         const anchor = messageLabelAnchor(laid);
         const at = this.seqScreen(node, anchor);
-        label = { x: at.x, y: at.y, align: anchor.align };
+        label = {
+          x: at.x,
+          y: at.y,
+          align: anchor.align,
+          zoom: this.camera.zoom * diagramScale(node),
+        };
       }
     } else if (typing?.kind === "participant") {
       const head = layout.participants.find((laid) => laid.participant.id === typing.id);
@@ -4298,7 +4316,12 @@ export class CanvasEditor {
           x: head.x,
           y: head.head.y + HEAD_NAME.top + HEAD_NAME.size * 0.65,
         });
-        label = { x: at.x, y: at.y, align: "center" };
+        label = {
+          x: at.x,
+          y: at.y,
+          align: "center",
+          zoom: this.camera.zoom * diagramScale(node),
+        };
       }
     }
     let drag: Box | null = null;

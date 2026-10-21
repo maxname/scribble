@@ -180,7 +180,7 @@ export interface SeqPlaces {
   empty: { head: Box; lifeline: { x: number; top: number; bottom: number }; card: Box } | null;
   insert: Point | null;
   draft: Point | null;
-  label: { x: number; y: number; align: "left" | "center" } | null;
+  label: { x: number; y: number; align: "left" | "center"; zoom: number } | null;
   drag: Box | null;
 }
 

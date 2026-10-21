@@ -1448,9 +1448,9 @@ export class NodeView {
   private drawContainerTag(node: StyledNode, resolution: number, weight?: number): void {
     if (node.type !== "container") return;
     const settings = parseContainer(node.container);
+    if (!settings.cornerLabel) return;
     const color = resolveColor(settings.color, false);
-    const zone =
-      settings.cornerLabel && settings.zone !== "none" ? ZONE_INFO[settings.zone].name : "";
+    const zone = settings.zone !== "none" ? ZONE_INFO[settings.zone].name : "";
     const text = new Text({
       text: containerCaption(node.text, weight),
       style: new TextStyle({

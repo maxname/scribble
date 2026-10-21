@@ -30,6 +30,7 @@ import type { AlignOp } from "./align";
 import { type ConvertKind, convertBlocked, isConvertBlockType, unitsLabel } from "./convert";
 import type { CanvasEditor, Selection } from "./editor";
 import { AssetImage, IconPicker, useUploadPicker } from "./IconLibrary";
+import { constrainOverlay } from "./overlay-placement";
 import { ShapeFormField } from "./ShapeFormField";
 import { matchesPreset, PresetGrid } from "./StylePanel";
 import { BUILT_IN_PRESETS, resolveColor, toCss } from "./style";
@@ -52,8 +53,14 @@ function useOverSelection(editor: CanvasEditor) {
     const place = () => {
       const box = editor.selectionScreenBox();
       const bar = barRef.current;
-      if (box && bar) {
-        bar.style.transform = `translate(${Math.round(box.x)}px, ${Math.round(Math.max(8, box.y - bar.offsetHeight - 10))}px)`;
+      const host = bar?.offsetParent;
+      if (box && bar && host instanceof HTMLElement) {
+        const { x, y } = constrainOverlay(
+          { x: box.x, y: box.y - bar.offsetHeight - 10 },
+          { width: bar.offsetWidth, height: bar.offsetHeight },
+          { width: host.clientWidth, height: host.clientHeight },
+        );
+        bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
         bar.style.visibility = editor.busy ? "hidden" : "visible";
       }
     };

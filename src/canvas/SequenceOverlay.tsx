@@ -585,8 +585,11 @@ function LabelField({
   const place = (label: SeqPlaces["label"]) => {
     const el = ref.current;
     if (!label || !el) return;
-    const left = label.align === "left" ? label.x - 4 : label.x - el.offsetWidth / 2;
-    el.style.transform = `translate(${px(left)}, ${px(label.y - el.offsetHeight / 2)})`;
+    const left =
+      label.align === "left"
+        ? label.x - 4 * label.zoom
+        : label.x - (el.offsetWidth * label.zoom) / 2;
+    el.style.transform = `translate(${px(left)}, ${px(label.y - (el.offsetHeight * label.zoom) / 2)}) scale(${label.zoom})`;
   };
   usePlaces(editor, ({ label }) => place(label));
   const finish = (value: string | null) => {
@@ -615,7 +618,7 @@ function LabelField({
         }
       }}
       className={cn(
-        "absolute top-0 left-0 z-20 h-6 rounded-md border border-ring bg-background px-1.5 text-foreground outline-none ring-3 ring-ring/18",
+        "absolute top-0 left-0 z-20 h-6 origin-top-left rounded-md border border-ring bg-background px-1.5 text-foreground outline-none ring-3 ring-ring/18",
         mono ? "font-mono font-medium" : "text-center font-semibold",
       )}
       style={{ width, fontSize: size, textRendering: TEXT_RENDERING }}

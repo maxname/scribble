@@ -224,6 +224,29 @@ describe("automatic container layouts", () => {
     const added = [...nodes, box("c", "container", "root")];
     expect(containerLayoutPatches(added, frameTree(added)).get("b")).not.toEqual(first.get("b"));
   });
+  it("keeps the design's 6/5/3/2/1 treemap weights proportional above the caption minimum", () => {
+    const weights = [6, 5, 3, 2, 1];
+    const nodes = [
+      box("root", "container", undefined, {
+        width: 620,
+        height: 420,
+        container: parseContainer({ layout: "treemap", treemapWeight: "manual" }),
+      }),
+      ...weights.map((weight, i) =>
+        box(`child${i}`, "container", "root", { container: parseContainer({ weight }) }),
+      ),
+    ];
+    const patches = containerLayoutPatches(nodes, frameTree(nodes));
+    const areas = weights.map((_, i) => {
+      const tile = patches.get(`child${i}`);
+      return (tile?.width ?? 0) * (tile?.height ?? 0);
+    });
+    const total = areas.reduce((a, b) => a + b, 0);
+    areas.forEach((area, i) => {
+      expect(Math.abs(area / total - (weights[i] ?? 0) / 17)).toBeLessThan(0.02);
+    });
+    for (let i = 1; i < areas.length; i++) expect(areas[i - 1]).toBeGreaterThan(areas[i] ?? 0);
+  });
   it("derives the same layout on remote open without mutating stored nodes", () => {
     const nodes = family("rows");
     const before = structuredClone(nodes);

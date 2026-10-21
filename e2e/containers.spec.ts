@@ -359,3 +359,53 @@ test("a duplicated block keeps its container while its centre remains inside", a
     )
     .toEqual(["root", "root"]);
 });
+
+test("corner label switch hides an ordinary container caption and persists", async ({
+  page,
+  createProject,
+}, testInfo) => {
+  const project = await createProject({
+    pages: [{ name: "Метка", nodes: [container("c", "Платформа данных")] }],
+  });
+  let canvas = await openPage(page, project.id, project.pageId);
+  const ink = async () => {
+    const point = await canvas.world({ x: 12, y: 8 });
+    const shot = await page.screenshot({ clip: { ...point, width: 250, height: 28 } });
+    return page.evaluate(async (base64) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+      ctx.drawImage(image, 0, 0);
+      const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+      let ink = 0;
+      for (let i = 0; i < pixels.length; i += 4)
+        if (
+          (pixels[i] ?? 255) < 130 &&
+          (pixels[i + 1] ?? 255) < 130 &&
+          (pixels[i + 2] ?? 255) < 130
+        )
+          ink++;
+      return ink;
+    }, shot.toString("base64"));
+  };
+  await expect.poll(ink).toBeGreaterThan(20);
+  await canvas.showSidebar();
+  await canvas.layer("Платформа данных").click();
+  await canvas.panel.getByRole("switch", { name: "Метка в углу", exact: true }).click();
+  await expect.poll(ink).toBe(0);
+  canvas = await openPage(page, project.id, project.pageId);
+  await expect.poll(ink).toBe(0);
+  await canvas.showSidebar();
+  await canvas.layer("Платформа данных").click();
+  await expect(
+    canvas.panel.getByRole("switch", { name: "Метка в углу", exact: true }),
+  ).not.toBeChecked();
+  await page.screenshot({
+    path: testInfo.outputPath("container-corner-label-hidden.png"),
+    animations: "disabled",
+  });
+});

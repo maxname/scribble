@@ -319,7 +319,7 @@ export function containerLayoutPatches(
       box.height = minAreaHeight;
       write(node.id, { height: box.height + CONTAINER_HEADER + CONTAINER_PADDING });
     }
-    const rects =
+    let rects =
       settings.layout === "rows"
         ? rowsLayout(
             box,
@@ -340,14 +340,37 @@ export function containerLayoutPatches(
             })),
             {
               gap,
-              minSize: {
-                width: minWidth,
-                height: Math.ceil(
-                  Math.max(minWidth * (box.height + gap), minHeight * (box.width + gap)) / minWidth,
-                ),
-              },
+              minSize: { width: minWidth, height: minHeight },
             },
           );
+    // Reserve caption area only when a tile actually needs it. Using the
+    // parent's entire height as every tile's minimum made ordinary weighted
+    // treemaps split into equal areas. Very small/empty groups still get a
+    // short readable caption rather than a narrow sliver.
+    if (settings.layout === "treemap") {
+      let minimumHeight = minHeight;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const shortage = Math.max(
+          ...rects.map((rect) =>
+            Math.max(
+              80 / Math.max(1, rect.width),
+              32 / Math.max(1, rect.height),
+              (minWidth * minHeight) / Math.max(1, rect.width * rect.height),
+            ),
+          ),
+        );
+        if (shortage <= 1) break;
+        minimumHeight = Math.ceil((minimumHeight + gap) * shortage) - gap;
+        rects = treemapLayout(
+          box,
+          children.map((child) => ({
+            id: child.id,
+            weight: containerWeight(nodes, tree, child.id, settings.treemapWeight),
+          })),
+          { gap, minSize: { width: minWidth, height: minimumHeight } },
+        );
+      }
+    }
     for (const rect of rects) {
       const child = current.get(rect.id);
       if (!child || child.type === "line") continue;
