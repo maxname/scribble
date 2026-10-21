@@ -1175,6 +1175,7 @@ export function PageCanvas({
                   onMove: (by) => editorRef.current?.moveMind(by),
                   onOutdent: () => editorRef.current?.outdentMind(),
                   onRemove: () => editorRef.current?.removeMind(),
+                  onToBlocks: () => editorRef.current?.mindBranchToBlocks(),
                 }
               : undefined
           }

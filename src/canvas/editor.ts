@@ -296,6 +296,7 @@ import {
   legendRows,
   repeatedLegend,
 } from "./legend";
+import { branchToBlocks } from "./mind-blocks";
 import {
   addChild,
   addSibling,
@@ -306,6 +307,7 @@ import {
   type MindmapLayout,
   type MindmapSettings,
   type MindNode,
+  mindColors,
   mindHit,
   mindNeighbour,
   moveNode,
@@ -582,7 +584,13 @@ export interface Selection {
   // parent and depth), the sheets a node may link to and the outline.
   mindmap: {
     settings: MindmapSettings;
-    picked: { node: MindNode; depth: number; parentLayout: MindLayout } | null;
+    // The picked node, with the colour it wears (its branch's, as drawn).
+    picked: {
+      node: MindNode;
+      depth: number;
+      parentLayout: MindLayout;
+      color: MindColor;
+    } | null;
     sheets: { frameId: string; label: string }[];
     text: string;
     lines: Record<string, number>;
@@ -3460,7 +3468,14 @@ export class CanvasEditor {
     const { text, lines } = toOutline(settings);
     return {
       settings,
-      picked: found ? { node: found.node, depth: found.depth, parentLayout } : null,
+      picked: found
+        ? {
+            node: found.node,
+            depth: found.depth,
+            parentLayout,
+            color: mindColors(settings).get(found.node.id) ?? "grey",
+          }
+        : null,
       sheets: this.sheets().map((sheet) => ({ frameId: sheet.frameId, label: sheetLabel(sheet) })),
       text,
       lines: Object.fromEntries(lines),
@@ -3600,6 +3615,42 @@ export class CanvasEditor {
     if (!picked) return;
     const root = (picked.node.mindmap ?? parseMindmap(null)).root;
     this.writeMindmap(picked.node, outdent(root, picked.item));
+  }
+
+  // «Ветку → блоки на схеме» (mind-blocks.ts): the picked branch as blocks
+  // and lines (in the default line style) on the map's frame right of (else
+  // below) the map — the frame grows to hold them —; the map stays as it
+  // is. The blocks are selected (the map's edit mode ends); one undo step.
+  mindBranchToBlocks(): void {
+    const picked = this.pickedMind();
+    if (!picked || this.agentLocked(picked.node.id)) return;
+    const made = branchToBlocks(picked.node.mindmap ?? parseMindmap(null), picked.item, {
+      line: this.options.defaultStyle,
+    });
+    if (!made) return;
+    const level = this.tree.parent.get(picked.node.id) ?? null;
+    const found = level ? this.nodes.find((node) => node.id === level) : undefined;
+    const frame = found?.type === "frame" ? found : null;
+    const size = { width: made.width, height: made.height };
+    const at = snapPoint(
+      besideSpot(size, nodeBounds(picked.node), this.levelBoxes(level), frame && sheetArea(frame)),
+    );
+    const placed = offsetNodes(made.items, at.x, at.y);
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const { id, node } of placed) {
+        addNode(this.doc, node.type !== "line" && frame ? { ...node, parent: frame.id } : node, id);
+      }
+      // Measured as one box from where they start (`growFrame` takes its
+      // frame from `parent`).
+      if (frame) this.growFrame({ ...frame, id: "", ...at, parent: frame.id }, size);
+    });
+    this.exitDiagram();
+    this.context = [];
+    this.selectedIds = [...made.blocks.values()];
+    this.reveal(this.selectedIds);
+    this.render();
+    this.emit();
   }
 
   // A node's words, colour, structure, marks or folding changed.

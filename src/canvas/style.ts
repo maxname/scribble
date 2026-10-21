@@ -241,6 +241,28 @@ export const BUILT_IN_PRESETS: readonly StylePreset[] = [
   })),
 ];
 
+// The built-in solid preset whose fill is closest to a #rrggbb colour (the
+// diagram import's «Цвета: палитра», a mind map's branches made blocks).
+export function nearestPreset(color: string): Partial<NodeStyle> {
+  const rgb = (hex: string) => {
+    const n = Number.parseInt(hex.slice(1, 7), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const;
+  };
+  const target = rgb(color);
+  let best = BUILT_IN_PRESETS[0]?.style ?? {};
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const preset of BUILT_IN_PRESETS) {
+    if (preset.style.fillStyle !== "solid" || !preset.style.fillColor?.startsWith("#")) continue;
+    const c = rgb(preset.style.fillColor);
+    const d = (c[0] - target[0]) ** 2 + (c[1] - target[1]) ** 2 + (c[2] - target[2]) ** 2;
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = preset.style;
+    }
+  }
+  return best;
+}
+
 // #rrggbb, or #rrggbbaa with transparency.
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
 

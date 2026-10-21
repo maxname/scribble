@@ -127,7 +127,7 @@ for (const theme of ["light", "dark"] as const) {
           );
         } else if (diagram.name === "Карта мыслей") {
           for (const label of ["Цвет по веткам", "Скруглённые ветки"]) {
-            const toggle = canvas.panel.getByRole("switch", { name: label, exact: true });
+            const toggle = canvas.panel.getByRole("switch", { name: new RegExp(`^${label}`) });
             await expect(toggle).toBeChecked();
             await toggle.click();
             await expect(toggle).not.toBeChecked();

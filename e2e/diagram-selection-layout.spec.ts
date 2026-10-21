@@ -242,7 +242,7 @@ test(
     await canvas.layer("План").click();
     await canvas.panel.getByRole("button", { name: /^Редактировать/ }).click();
     await canvas.layer("Деталь").click();
-    const structure = canvas.panel.getByRole("combobox", { name: "Структура ветки", exact: true });
+    const structure = canvas.panel.getByRole("combobox", { name: "Структура", exact: true });
     await structure.click();
     await page.getByRole("option", { name: "Логическая схема", exact: true }).click();
     const label = structure.locator('span[title="Логическая схема"]');
