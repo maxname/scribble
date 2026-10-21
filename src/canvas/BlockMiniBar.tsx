@@ -489,7 +489,7 @@ export function LinesMiniBar({
             onValueChange={(value) => onRouting(value as Routing)}
           >
             {LINE_ROUTES.map((item) => (
-              <DropdownMenuRadioItem key={item.value} value={item.value}>
+              <DropdownMenuRadioItem key={item.value} value={item.value} closeOnClick>
                 {item.label}
               </DropdownMenuRadioItem>
             ))}
