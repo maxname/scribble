@@ -365,9 +365,11 @@ import {
   canRefer,
   detachReferrers,
   localCopy,
+  participantMessages,
   type Referrer,
   referrerLabel,
   referrersOf,
+  referrerWhat,
 } from "./refs";
 import {
   baselineShift,
@@ -735,7 +737,20 @@ export interface EditorState {
   } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только этот блок» / «везде» / cancel.
-  deleteUsed: { names: string[]; referrers: { id: string; label: string }[]; refs: number } | null;
+  // Each referrer: its sheet, what it is («участник «Airflow»») and, for a
+  // participant, how many messages go with it.
+  deleteUsed: {
+    names: string[];
+    referrers: {
+      id: string;
+      kind: Referrer["kind"];
+      frame: string | null;
+      what: string;
+      label: string;
+      messages: number;
+    }[];
+    refs: number;
+  } | null;
   // The page's top-level frames in z-order (the page panel lists them).
   frames: PageFrame[];
   // While the container tool is on: what the next one drawn gets (the
@@ -5803,6 +5818,14 @@ export class CanvasEditor {
     this.emit();
   }
 
+  // ↗ on a referrer in «Удалить …?»: nothing is deleted; it is selected and
+  // brought into view instead.
+  showReferrer(id: string): void {
+    this.deleteUsed = null;
+    this.selectIds([id]);
+    this.reveal([id]);
+  }
+
   // «Дублировать как ссылку»: beside each selected block, a block that
   // shows its name, form and icons (and follows them).
   duplicateAsRef(): void {
@@ -7352,13 +7375,17 @@ export class CanvasEditor {
       agentFrames: this.marks.labelled(this.byId),
       deleteUsed: this.deleteUsed && {
         names: this.deleteUsed.names,
-        referrers: this.deleteUsed.referrers.map((referrer) => ({
-          id: referrer.id,
-          label: referrerLabel(
-            referrer,
-            this.nodes.find((node) => node.id === referrer.id)?.type === "line",
-          ),
-        })),
+        referrers: this.deleteUsed.referrers.map((referrer) => {
+          const line = this.byId.get(referrer.id)?.type === "line";
+          return {
+            id: referrer.id,
+            kind: referrer.kind,
+            frame: referrer.frame,
+            what: referrerWhat(referrer, line),
+            label: referrerLabel(referrer, line),
+            messages: participantMessages(this.nodes, referrer),
+          };
+        }),
         refs: this.deleteUsed.referrers.filter((referrer) => referrer.kind !== "sheet").length,
       },
       selection: top

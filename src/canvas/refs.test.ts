@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
-import { detachReferrers, localCopy, referrerLabel, referrersOf, resolveRefs } from "./refs";
+import {
+  deleteChoices,
+  detachReferrers,
+  localCopy,
+  participantMessages,
+  referrerLabel,
+  referrersOf,
+  resolveRefs,
+} from "./refs";
 import type { Participant, SequenceSettings } from "./sequence";
 import { DEFAULT_STYLE } from "./style";
 
@@ -91,6 +99,34 @@ describe("referrersOf", () => {
   });
 });
 
+describe("deleteChoices", () => {
+  it("words both ways for what refers to the block (3.5)", () => {
+    expect(
+      deleteChoices([
+        { kind: "participant", messages: 3 },
+        { kind: "ref", messages: 0 },
+      ]),
+    ).toEqual({
+      local: "Участник и ссылка останутся, но станут локальными — без связи с блоком.",
+      everywhere:
+        "Участник пропадёт из диаграммы вместе с его сообщениями (3). Ссылка пропадёт вместе с блоком.",
+    });
+    expect(deleteChoices([{ kind: "ref", messages: 0 }]).local).toBe(
+      "Ссылка останется, но станет локальной — без связи с блоком.",
+    );
+    expect(
+      deleteChoices([
+        { kind: "participant", messages: 1 },
+        { kind: "participant", messages: 2 },
+      ]).everywhere,
+    ).toBe("Участники пропадут из диаграмм вместе с их сообщениями (3).");
+    expect(deleteChoices([{ kind: "sheet", messages: 0 }])).toEqual({
+      local: "Переходы останутся и покажут, что лист удалён.",
+      everywhere: "Переходы на этот лист пропадут.",
+    });
+  });
+});
+
 describe("detachReferrers", () => {
   const seq = (participants: Participant[]) =>
     block("seq", {
@@ -118,6 +154,12 @@ describe("detachReferrers", () => {
   ];
   const tree = frameTree(nodes);
   const referrers = referrersOf(nodes, tree, new Set(["api", "db"]), "p1");
+
+  it("counts a participant's messages", () => {
+    const counts = referrers.map((referrer) => participantMessages(nodes, referrer));
+    // copy (a reference), p2 (two messages), p3 (one).
+    expect(counts).toEqual([0, 2, 1]);
+  });
 
   it("leaves out participants standing for another page's block of that id", () => {
     const elsewhere = [

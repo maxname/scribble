@@ -833,6 +833,7 @@ export function PageCanvas({
             ask={state.deleteUsed}
             onDelete={(mode) => editorRef.current?.deleteSelection(mode)}
             onCancel={() => editorRef.current?.cancelDelete()}
+            onShow={(id) => editorRef.current?.showReferrer(id)}
           />
         )}
 
