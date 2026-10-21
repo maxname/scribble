@@ -1,5 +1,6 @@
 import {
   IconArrowsSplit2,
+  IconContainer,
   IconCopy,
   IconLayoutRows,
   IconLink,
@@ -134,6 +135,7 @@ export function CanvasMenu({
   selection,
   onGroup,
   onUngroup,
+  onWrap,
   onDuplicate,
   onArrange,
   onDelete,
@@ -145,6 +147,7 @@ export function CanvasMenu({
   selection: Selection | null;
   onGroup(): void;
   onUngroup(): void;
+  onWrap(): void;
   onDuplicate(): void;
   onArrange(op: ArrangeOp): void;
   onDelete(): void;
@@ -167,6 +170,10 @@ export function CanvasMenu({
         Разгруппировать
         <ContextMenuShortcut>⇧⌘G</ContextMenuShortcut>
       </ContextMenuItem>
+      <ContextMenuItem disabled={!selection?.canWrap} onClick={onWrap}>
+        <Icon icon={IconContainer} />В контейнер
+        <ContextMenuShortcut>⌥⌘G</ContextMenuShortcut>
+      </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem disabled={none} onClick={onDuplicate}>
         <Icon icon={IconCopy} />
@@ -187,10 +194,7 @@ export function CanvasMenu({
         На задний план
         <ContextMenuShortcut>⌥⌘[</ContextMenuShortcut>
       </ContextMenuItem>
-      <ContextMenuItem
-        disabled={!selection?.canAddZone || selection.types.includes("zone")}
-        onClick={onAddZone}
-      >
+      <ContextMenuItem disabled={!selection?.canAddZone} onClick={onAddZone}>
         <Icon icon={IconShield} />
         Обвести зоной безопасности
       </ContextMenuItem>

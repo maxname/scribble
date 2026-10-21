@@ -30,20 +30,14 @@ export function nodesInBox<T extends CanvasNode>(nodes: readonly T[], box: Box):
 }
 
 // Nodes any part of which lies in the marquee (with ⌥/Alt held): a line by
-// its path, anything else by its box. Containers — frames, zones, lanes —
-// still only when they lie in it whole, so a marquee drawn inside one does
+// its path, anything else by its box. Frames and containers still only when
+// they lie in it whole, so a marquee drawn inside one does
 // not grab it.
 export function nodesTouchingBox<T extends CanvasNode>(nodes: readonly T[], box: Box): T[] {
   const whole = new Set(nodesInBox(nodes, box));
   return nodes.filter((node) => {
     if (whole.has(node)) return true;
-    if (
-      node.type === "frame" ||
-      node.type === "container" ||
-      node.type === "zone" ||
-      node.type === "lanes"
-    )
-      return false;
+    if (node.type === "frame" || node.type === "container") return false;
     if (node.type === "line") {
       const path = linePath(node);
       return path.some((a, i) => {

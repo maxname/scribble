@@ -50,6 +50,7 @@ import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { canvasPrefsOf, useCanvasPrefs } from "./canvas-prefs";
+import { containerHeading } from "./container";
 import { DeleteUsedDialog } from "./DeleteUsedDialog";
 import { DiagramCrumbs, DiagramEditButton } from "./DiagramOverlay";
 import { DIAGRAM_INFO } from "./diagram";
@@ -173,7 +174,6 @@ export function PageCanvas({
   const userIdRef = useRef<string | undefined>(undefined);
   userIdRef.current = useAuth().user?.profile.sub;
   // The «+ Вставить» palette: the section it is open on (null: closed).
-  const [containerCapture, setContainerCapture] = useState(true);
   const [palette, setPalette] = useState<PaletteTab | null>(null);
   // «Экспорт» → «Проект целиком…», and the diagram import («Из текста»).
   const [projectExport, setProjectExport] = useState(false);
@@ -642,6 +642,7 @@ export function PageCanvas({
             selection={state.selection}
             onGroup={() => editorRef.current?.groupSelection()}
             onUngroup={() => editorRef.current?.ungroupSelection()}
+            onWrap={() => editorRef.current?.wrapInContainer()}
             onDuplicate={() => editorRef.current?.duplicateSelection()}
             onArrange={(op) => editorRef.current?.arrangeSelection(op)}
             onDelete={() => editorRef.current?.deleteSelection()}
@@ -757,19 +758,6 @@ export function PageCanvas({
           state.selection?.er &&
           editorRef.current &&
           !locked && <ErOverlay editor={editorRef.current} er={state.selection.er} />}
-        {state.tool === "container" && !locked && (
-          <label className="absolute top-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-xl border bg-popover px-3 py-2 text-sm shadow-float">
-            <input
-              type="checkbox"
-              checked={containerCapture}
-              onChange={(event) => {
-                setContainerCapture(event.target.checked);
-                editorRef.current?.setContainerCapture(event.target.checked);
-              }}
-            />
-            Захватить блоки
-          </label>
-        )}
         {state.bundleHints.length > 0 && !locked && editorRef.current && (
           <BundleHint editor={editorRef.current} hints={state.bundleHints} />
         )}
@@ -993,13 +981,27 @@ export function PageCanvas({
               : undefined
           }
           container={
-            state.selection?.container
+            state.selection?.container && state.selection.ids.length === 1
               ? {
                   ...state.selection.container,
+                  id: state.selection.ids[0] as string,
                   name: state.selection.text,
                   onChange: (patch) => editorRef.current?.setContainer(patch),
                   onRelease: () => editorRef.current?.releaseContainer(),
                   onAddChild: () => editorRef.current?.addChildContainer(),
+                  onMoveRow: (row, by) => editorRef.current?.moveRow(row, by),
+                  onSelect: (id) => {
+                    editorRef.current?.selectIds([id]);
+                    editorRef.current?.reveal([id]);
+                  },
+                }
+              : undefined
+          }
+          newContainer={
+            !state.selection && state.newContainer
+              ? {
+                  ...state.newContainer,
+                  onChange: (patch) => editorRef.current?.setNewContainer(patch),
                 }
               : undefined
           }
@@ -1088,15 +1090,15 @@ export function PageCanvas({
                 ? selectionCaption(state.selection.kinds)
                 : state.selection?.note
                   ? stickerCaption(state.selection.note, me?.id ?? null)
-                  : state.selection?.lanes
-                    ? state.selection.lanes.settings.items
-                        .map((lane, i) => lane.title || `Дорожка ${i + 1}`)
-                        .join(" · ")
-                    : state.editing?.smart
-                      ? "Новый блок · тип по имени"
-                      : state.selection
-                        ? state.selection.text
-                        : "Стиль для новых фигур"
+                  : state.selection?.container
+                    ? containerHeading(state.selection.text, state.selection.container.settings)
+                    : !state.selection && state.newContainer
+                      ? "Новый · тяните рамку"
+                      : state.editing?.smart
+                        ? "Новый блок · тип по имени"
+                        : state.selection
+                          ? state.selection.text
+                          : "Стиль для новых фигур"
           }
           meta={
             state.selection?.meta
@@ -1198,32 +1200,6 @@ export function PageCanvas({
                 }
               : undefined
           }
-          lanes={
-            state.selection?.lanes && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.lanes,
-                  onVertical: (vertical) => editorRef.current?.setLanesVertical(vertical),
-                  onSelect: (index) => editorRef.current?.selectLane(index),
-                  onChange: (index, patch) => editorRef.current?.setLane(index, patch),
-                  onMove: (index, by) => editorRef.current?.moveLaneBy(index, by),
-                  onRemove: (index) => editorRef.current?.removeLane(index),
-                  onAdd: () => editorRef.current?.addLane(),
-                }
-              : undefined
-          }
-          zone={
-            state.selection?.zone && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.zone,
-                  name: state.selection.text,
-                  onChange: (patch) => editorRef.current?.setZone(patch),
-                  onShow: (ids) => {
-                    editorRef.current?.selectIds(ids);
-                    editorRef.current?.reveal(ids);
-                  },
-                }
-              : undefined
-          }
           callout={
             state.selection?.callout && state.selection.ids.length === 1
               ? {
@@ -1286,6 +1262,11 @@ export function PageCanvas({
           onGroup={
             state.selection && state.selection.units > 1
               ? () => editorRef.current?.groupSelection()
+              : undefined
+          }
+          onWrap={
+            state.selection?.canWrap && (state.selection.units > 1 || state.selection.group)
+              ? () => editorRef.current?.wrapInContainer()
               : undefined
           }
           group={

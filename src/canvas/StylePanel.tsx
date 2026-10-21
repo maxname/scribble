@@ -11,6 +11,7 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconCircle,
+  IconContainer,
   IconFrame,
   IconLayoutAlignBottom,
   IconLayoutAlignCenter,
@@ -75,7 +76,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { plural } from "@/lib/plural";
 import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
 import { type BundlePanelProps, BundleSections } from "./BundlePanel";
@@ -88,7 +88,12 @@ import {
 } from "./block-meta";
 import type { BlockPort } from "./block-ports";
 import { ColorPicker } from "./ColorPicker";
-import { type ContainerPanelProps, ContainerSections } from "./ContainerPanel";
+import {
+  type ContainerPanelProps,
+  ContainerSections,
+  type NewContainerPanelProps,
+  NewContainerSections,
+} from "./ContainerPanel";
 import {
   CALLOUT_INFO,
   CALLOUT_KINDS,
@@ -99,7 +104,6 @@ import {
 import { type ErPanelProps, ErSections } from "./ErPanel";
 import { SheetDecorSection, type SheetPanel, SheetSizeSection } from "./FramePanel";
 import type { CanvasNode, Side } from "./geometry";
-import type { LanesSettings } from "./lanes";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { type MindmapPanelProps, MindmapSections } from "./MindmapPanel";
 import { type SequencePanelProps, SequenceSections } from "./SequencePanel";
@@ -138,7 +142,6 @@ import {
   type VerticalAlign,
 } from "./style";
 import { iconCell } from "./text";
-import { ZONE_INFO, ZONE_KINDS, type ZoneKind, type ZoneSettings } from "./zone";
 
 // What the panel edits: the selected node's type, or "any" for the defaults
 // of new nodes when nothing is selected.
@@ -259,9 +262,7 @@ const TITLES: Record<StyleTarget, string> = {
   sticker: "Стикер",
   steps: "Описание шагов",
   callout: "Выноска",
-  zone: "Зона безопасности",
   container: "Контейнер",
-  lanes: "Дорожки",
   sequence: "Последовательность",
   mindmap: "Карта мыслей",
   datamodel: "Модель данных",
@@ -278,9 +279,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   sticker: IconNote,
   steps: IconListNumbers,
   callout: IconMessage2,
-  zone: IconShield,
-  container: IconSquare,
-  lanes: IconLayoutRows,
+  container: IconContainer,
   sequence: IconArrowsLeftRight,
   mindmap: IconBinaryTree2,
   datamodel: IconTableColumn,
@@ -381,29 +380,6 @@ export interface RefPanel {
   onUnlink(): void;
 }
 
-// Swimlanes (lanes.ts).
-export interface LanesPanel {
-  settings: LanesSettings;
-  selected: number | null;
-  counts: readonly number[];
-  onVertical(vertical: boolean): void;
-  onSelect(index: number | null): void;
-  onChange(index: number, patch: { title?: string; subtitle?: string }): void;
-  onMove(index: number, by: -1 | 1): void;
-  onRemove(index: number): void;
-  onAdd(): void;
-}
-
-// A security zone (zone.ts).
-export interface ZonePanel {
-  settings: ZoneSettings;
-  name: string;
-  inside: readonly { id: string; name: string }[];
-  crossings: number;
-  onChange(patch: { kind?: ZoneKind; locks?: boolean; name?: string }): void;
-  onShow(ids: string[]): void;
-}
-
 // A line's or block's link to another sheet (sheet-links.ts).
 export interface SheetLinkPanel {
   value: { page: string; frame: string; end?: "start" | "end" } | null;
@@ -418,11 +394,10 @@ export interface StylePanelProps {
   sheetLink?: SheetLinkPanel;
   // A callout is selected: its sections instead of the style ones.
   callout?: CalloutPanel;
-  // A security zone is selected: its section instead of the style ones.
-  zone?: ZonePanel;
+  // A container is selected: its sections instead of the style ones.
   container?: ContainerPanelProps;
-  // Swimlanes are selected: their section instead of the style ones.
-  lanes?: LanesPanel;
+  // The container tool is on: what the next one drawn gets.
+  newContainer?: NewContainerPanelProps;
   // A sequence diagram is selected: its sections instead of the style ones.
   sequence?: SequencePanelProps;
   // A mind map is selected: its sections instead of the style ones.
@@ -498,6 +473,8 @@ export interface StylePanelProps {
   } | null;
   // Several units selected: group them (⌘G).
   onGroup?(): void;
+  // Several units or a group: «В контейнер» (⌥⌘G), the main action.
+  onWrap?(): void;
   // A single block: its form (rectangle, ellipse, triangle or a library shape).
   form?: { value: ShapeId; onChange(id: ShapeId): void };
   // The selection is one group: its name (editable) and ungrouping. The
@@ -524,6 +501,7 @@ export function StylePanel({
   frame,
   layout,
   onGroup,
+  onWrap,
   group,
   paragraph,
   form,
@@ -535,9 +513,8 @@ export function StylePanel({
   stepField,
   stepsList,
   callout,
-  zone,
   container,
-  lanes,
+  newContainer,
   sequence,
   mindmap,
   er,
@@ -728,8 +705,7 @@ export function StylePanel({
         {stepsList && <StepsSection list={stepsList} disabled={disabled} />}
         {callout && <CalloutSection callout={callout} disabled={disabled} />}
         {container && <ContainerSections panel={container} disabled={disabled} />}
-        {zone && <ZoneSection zone={zone} disabled={disabled} />}
-        {lanes && <LanesSection lanes={lanes} disabled={disabled} />}
+        {newContainer && <NewContainerSections panel={newContainer} disabled={disabled} />}
         {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
         {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
         {er && <ErSections panel={er} disabled={disabled} />}
@@ -737,9 +713,8 @@ export function StylePanel({
           !port &&
           !stepsList &&
           !callout &&
-          !zone &&
           !container &&
-          !lanes &&
+          !newContainer &&
           !sequence &&
           !mindmap &&
           !er && (
@@ -760,12 +735,19 @@ export function StylePanel({
                   disabled={disabled}
                   onRename={group.onRename}
                   onUngroup={group.onUngroup}
+                  onWrap={onWrap}
                 />
               )}
-              {!group && (layout || onGroup) && (
+              {!group && (layout || onGroup || onWrap) && (
                 <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
+                  {onWrap && <WrapButton disabled={disabled} onWrap={onWrap} />}
                   {onGroup && (
-                    <Button className="w-full justify-start" disabled={disabled} onClick={onGroup}>
+                    <Button
+                      variant={onWrap ? "outline" : "default"}
+                      className="w-full justify-start"
+                      disabled={disabled}
+                      onClick={onGroup}
+                    >
                       <Icon icon={IconGroup} data-icon="inline-start" />
                       <span className="flex-1 text-left">Сгруппировать</span>
                       <span className="font-mono text-[11px] opacity-75">⌘G</span>
@@ -1325,16 +1307,29 @@ export function StylePanel({
 
 // The selected group: its name (saved on Enter or leaving the field) and
 // ungrouping.
+// «В контейнер ⌥⌘G»: the selection's main action (R14).
+function WrapButton({ disabled, onWrap }: { disabled: boolean; onWrap(): void }) {
+  return (
+    <Button className="w-full justify-start" disabled={disabled} onClick={onWrap}>
+      <Icon icon={IconContainer} data-icon="inline-start" />
+      <span className="flex-1 text-left">В контейнер</span>
+      <span className="font-mono text-[11px] opacity-75">⌥⌘G</span>
+    </Button>
+  );
+}
+
 function GroupFooter({
   name,
   disabled,
   onRename,
   onUngroup,
+  onWrap,
 }: {
   name: string;
   disabled: boolean;
   onRename(name: string): void;
   onUngroup(): void;
+  onWrap?(): void;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(name);
@@ -1367,6 +1362,7 @@ function GroupFooter({
           }}
         />
       </FieldRow>
+      {onWrap && <WrapButton disabled={disabled} onWrap={onWrap} />}
       <Button
         variant="outline"
         className="w-full justify-start"
@@ -1844,226 +1840,6 @@ function RefSection({ field, disabled }: { field: RefPanel; disabled: boolean })
           </TooltipTrigger>
           <TooltipContent>Отвязать: оставить имя и иконки своими</TooltipContent>
         </Tooltip>
-      </div>
-    </Section>
-  );
-}
-
-function LanesSection({ lanes, disabled }: { lanes: LanesPanel; disabled: boolean }) {
-  const { settings, selected } = lanes;
-  const current = selected !== null ? settings.items[selected] : undefined;
-  return (
-    <>
-      <Section title="Дорожки" aside={`${settings.items.length}`}>
-        <FieldRow label="Направление">
-          <Segmented
-            label="Направление дорожек"
-            className="min-w-0 flex-1"
-            value={[settings.vertical ? "columns" : "rows"]}
-            disabled={disabled}
-            onChange={([next]) => next && lanes.onVertical(next === "columns")}
-            items={[
-              {
-                value: "rows",
-                label: "Горизонтальные",
-                content: <span className="text-xs">Строки</span>,
-              },
-              {
-                value: "columns",
-                label: "Вертикальные",
-                content: <span className="text-xs">Столбцы</span>,
-              },
-            ]}
-          />
-        </FieldRow>
-        <div className="flex flex-col gap-1">
-          {settings.items.map((lane, index) => (
-            <div
-              key={lane.id}
-              data-selected={index === selected || undefined}
-              className="group flex h-8 items-center gap-1 rounded-md border bg-card pr-0.5 pl-2 data-selected:border-ring data-selected:ring-2 data-selected:ring-ring/20"
-            >
-              <button
-                type="button"
-                title={lane.title || undefined}
-                className="min-w-0 flex-1 truncate text-left text-[13px]"
-                onClick={() => lanes.onSelect(index === selected ? null : index)}
-              >
-                {lane.title || `Дорожка ${index + 1}`}
-              </button>
-              <span className="font-mono text-[11px] text-muted-foreground">
-                {lanes.counts[index] ?? 0}
-              </span>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Выше"
-                disabled={disabled || index === 0}
-                onClick={() => lanes.onMove(index, -1)}
-              >
-                <Icon icon={IconArrowUp} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Ниже"
-                disabled={disabled || index === settings.items.length - 1}
-                onClick={() => lanes.onMove(index, 1)}
-              >
-                <Icon icon={IconArrowDown} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Удалить дорожку"
-                disabled={disabled || settings.items.length <= 1}
-                onClick={() => lanes.onRemove(index)}
-              >
-                <Icon icon={IconX} />
-              </Button>
-            </div>
-          ))}
-          <Button
-            variant="outline"
-            className="w-full border-dashed"
-            disabled={disabled}
-            onClick={lanes.onAdd}
-          >
-            <Icon icon={IconPlus} data-icon="inline-start" />
-            Добавить дорожку
-          </Button>
-        </div>
-      </Section>
-      {current && selected !== null && (
-        <Section title="Дорожка" aside={`${selected + 1} из ${settings.items.length}`}>
-          <LaneFields
-            key={current.id}
-            title={current.title}
-            subtitle={current.subtitle ?? ""}
-            disabled={disabled}
-            onChange={(patch) => lanes.onChange(selected, patch)}
-          />
-        </Section>
-      )}
-    </>
-  );
-}
-
-function LaneFields({
-  title,
-  subtitle,
-  disabled,
-  onChange,
-}: {
-  title: string;
-  subtitle: string;
-  disabled: boolean;
-  onChange(patch: { title?: string; subtitle?: string }): void;
-}) {
-  const [draft, setDraft] = useState({ title, subtitle });
-  useEffect(() => setDraft({ title, subtitle }), [title, subtitle]);
-  const field = (key: "title" | "subtitle", label: string, placeholder: string) => (
-    <FieldRow label={label}>
-      <Input
-        aria-label={label}
-        className="min-w-0 flex-1"
-        value={draft[key]}
-        placeholder={placeholder}
-        disabled={disabled}
-        onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-        onBlur={() =>
-          draft[key] !== (key === "title" ? title : subtitle) && onChange({ [key]: draft[key] })
-        }
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-        }}
-      />
-    </FieldRow>
-  );
-  return (
-    <>
-      {field("title", "Название", "Например, ETL")}
-      {field("subtitle", "Владелец", "Необязательно")}
-    </>
-  );
-}
-
-function ZoneSection({ zone, disabled }: { zone: ZonePanel; disabled: boolean }) {
-  const { settings, onChange } = zone;
-  const [name, setName] = useState(zone.name);
-  useEffect(() => setName(zone.name), [zone.name]);
-  return (
-    <Section title="Зона безопасности">
-      {/* One a row: «Внутренний контур» does not fit a third of the panel. */}
-      <div className="flex flex-col gap-1">
-        {ZONE_KINDS.map((kind) => (
-          <button
-            key={kind}
-            type="button"
-            aria-pressed={settings.kind === kind}
-            disabled={disabled}
-            onClick={() => onChange({ kind })}
-            className="flex h-7 items-center rounded-md border border-dashed px-2 text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:border-solid aria-pressed:ring-2 aria-pressed:ring-ring/30"
-            style={{
-              background: ZONE_INFO[kind].fill,
-              borderColor: ZONE_INFO[kind].border,
-              color: ZONE_INFO[kind].text,
-            }}
-          >
-            {ZONE_INFO[kind].name}
-          </button>
-        ))}
-      </div>
-      <FieldRow label="Название">
-        <Input
-          aria-label="Название зоны"
-          className="min-w-0 flex-1"
-          value={name}
-          disabled={disabled}
-          onChange={(event) => setName(event.target.value)}
-          onBlur={() => name !== zone.name && onChange({ name })}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
-        />
-      </FieldRow>
-      <SwitchRow
-        label="Замки на пересечениях"
-        checked={settings.locks !== false}
-        disabled={disabled}
-        onChange={(locks) => onChange({ locks })}
-      />
-      <FieldRow label="Пересекают">
-        <span className="text-[13px] tabular-nums">
-          {zone.crossings} {plural(zone.crossings, ["связь", "связи", "связей"])}
-        </span>
-      </FieldRow>
-      <div className="flex flex-col gap-1">
-        <span className="text-muted-foreground text-xs">
-          Что внутри{zone.inside.length > 0 && ` · ${zone.inside.length}`}
-        </span>
-        {zone.inside.length === 0 ? (
-          <span className="text-[12px] text-muted-foreground">Пусто</span>
-        ) : (
-          <div className="flex flex-wrap gap-1">
-            {zone.inside.slice(0, 12).map((block) => (
-              <button
-                key={block.id}
-                type="button"
-                title={block.name}
-                className="max-w-full truncate rounded-md border bg-card px-1.5 py-0.5 text-[12px] hover:bg-muted"
-                onClick={() => zone.onShow([block.id])}
-              >
-                {block.name}
-              </button>
-            ))}
-            {zone.inside.length > 12 && (
-              <span className="px-1 text-[12px] text-muted-foreground">
-                ещё {zone.inside.length - 12}
-              </span>
-            )}
-          </div>
-        )}
       </div>
     </Section>
   );

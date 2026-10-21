@@ -21,6 +21,7 @@
 // clocks. What the merge can still produce — an id twice in the z-order when
 // both replicas add the same node — the readers tolerate (the first wins).
 import * as Y from "yjs";
+import { legacyIntoContainers } from "./containers.ts";
 import { tablesIntoDataModels } from "./datamodel.ts";
 import { bundlesOntoLines } from "./page-bundles.ts";
 import { referencesToLocal } from "./page-references.ts";
@@ -115,6 +116,10 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     to: 6,
     name: "bundles' links carry their bundle",
     run: bundlesOntoLines,
+  },  {
+    to: 7,
+    name: "nested frames, zones and lanes become containers",
+    run: legacyIntoContainers,
   },
 ];
 

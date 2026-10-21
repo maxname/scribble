@@ -58,7 +58,7 @@ describe("marquee selection", () => {
 
   it("takes containers only when whole inside, as without ⌥", () => {
     const frame: ShapeNode = { ...rect("frame", 0, 0, 400, 300), type: "frame" };
-    const zone: ShapeNode = { ...rect("zone", 0, 0, 200, 200), type: "zone" };
+    const zone: ShapeNode = { ...rect("zone", 0, 0, 200, 200), type: "container" };
     const inner = rect("inner", 100, 100);
     const box = { x: 90, y: 90, width: 60, height: 60 };
     expect(nodesTouchingBox([frame, zone, inner], box).map((n) => n.id)).toEqual(["inner"]);

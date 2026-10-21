@@ -24,8 +24,7 @@ describe("selection chip", () => {
     expect(nodeTypeName(node({ type: "shape", kind: "process" }))).toBe("Процесс");
     expect(nodeTypeName(node({ type: "frame" }))).toBe("Фрейм");
     expect(nodeTypeName(node({ type: "sticker" }))).toBe("Стикер");
-    expect(nodeTypeName(node({ type: "zone" }))).toBe("Зона");
-    expect(nodeTypeName(node({ type: "lanes" }))).toBe("Дорожки");
+    expect(nodeTypeName(node({ type: "container" }))).toBe("Контейнер");
     expect(nodeTypeName(node({ type: "sequence" }))).toBe("Последовательность");
     expect(nodeTypeName(node({ type: "mindmap" }))).toBe("Карта мыслей");
   });

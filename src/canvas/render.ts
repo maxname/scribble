@@ -1,4 +1,4 @@
-import { type BoundaryMark, containerCaption, parseContainer } from "./container";
+import { type BoundaryMark, containerCaption, parseContainer, zoneName } from "./container";
 import type { Participant } from "./sequence";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/400-italic.css";
@@ -43,12 +43,12 @@ import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./ge
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
 import { lineLabelPatch, TEXT_RENDERING } from "./label-layout";
-import { LANE_COLORS, laneBoxes, parseLanes } from "./lanes";
 import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
 import { layoutMindmap, parseMindmap } from "./mindmap";
 import {
   arrowHead,
+  CONTAINER_RADIUS,
   cutPath,
   dashPattern,
   dashSegments,
@@ -65,7 +65,6 @@ import {
   offsetPolyline,
   PATTERN_SPACING,
   roundedPolyline,
-  ZONE_RADIUS,
 } from "./outline";
 import { RefCache } from "./ref-cache";
 import { ErDrawing } from "./render-er";
@@ -108,7 +107,6 @@ import {
   toCss,
   type VerticalAlign,
 } from "./style";
-import { parsePath } from "./svg-path";
 import {
   blockOrigin,
   iconBoxes,
@@ -118,7 +116,6 @@ import {
   pointAlongPath,
   underlineSegments,
 } from "./text";
-import { parseZone, ZONE_INFO } from "./zone";
 
 // Font faces a label may use. Canvas text does not trigger font loading, so
 // the editor loads these explicitly and redraws once they are ready.
@@ -462,10 +459,9 @@ export interface DrawOptions {
   mindmap?: MindDecor;
   // Data models: what is picked in the one being edited.
   er?: ErPick | null;
-  // Swimlanes: the lane picked on the canvas (a violet frame and its
   // height handle).
-  lanes?: { selected: number | null };
-  // Lines: locks where they cross a security zone's boundary.
+  // Lines: protocol pills (and locks) where they cross an encrypted
+  // container's boundary.
   locks?: readonly BoundaryMark[];
 }
 
@@ -739,7 +735,6 @@ export class NodeView {
     const footnotes = options.footnotes ?? null;
     const sheetLink = options.sheetLink ?? null;
     const locks = options.locks ?? null;
-    const selectedLane = options.lanes?.selected ?? null;
     const sequenceExtras = options.sequence ?? null;
     const mindExtras = options.mindmap ?? null;
     const bundleExtras = options.bundle ?? null;
@@ -765,7 +760,6 @@ export class NodeView {
       footnotes,
       sheetLink,
       locks,
-      selectedLane,
       sequenceExtras,
       sequenceIcons,
       mindExtras,
@@ -787,9 +781,7 @@ export class NodeView {
       this.drawCalloutDecor(node, textResolution, callout);
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
-      this.drawZoneTag(node, textResolution);
       this.drawContainerTag(node, textResolution, options.containerWeight);
-      this.drawLaneHeaders(node, textResolution, selectedLane);
       if (bundleExtras) this.drawTrunks(bundleExtras);
       // A diagram is laid out in its own units from its corner and drawn
       // scaled about it (diagram.ts), its words rasterized for that scale.
@@ -938,7 +930,7 @@ export class NodeView {
     this.labelRect = null;
     this.labelPatch = null;
     // A frame's text is its name, drawn above it by the editor (screen size);
-    // a zone's is on its tag (drawZoneTag).
+    // a container's is in its corner (drawContainerTag).
     // A line's label being edited keeps its patch (sized to the words typed
     // so far): the field over it is clear (editor.ts).
     const editingLine = hidden && node.type === "line";
@@ -946,9 +938,7 @@ export class NodeView {
       (node.text.trim() === "" && !editingLine) ||
       (hidden && !editingLine) ||
       node.type === "frame" ||
-      node.type === "zone" ||
       node.type === "container" ||
-      node.type === "lanes" ||
       node.type === "sequence" ||
       node.type === "mindmap" ||
       node.type === "datamodel"
@@ -1131,14 +1121,6 @@ export class NodeView {
     }
     if (node.type === "container") {
       this.drawContainer(node);
-      return;
-    }
-    if (node.type === "zone") {
-      this.drawZone(node);
-      return;
-    }
-    if (node.type === "lanes") {
-      this.drawLanes(node);
       return;
     }
     if (
@@ -1442,7 +1424,7 @@ export class NodeView {
     this.stroke.alpha = 1;
     const settings = parseContainer(node.container);
     const color = resolveColor(settings.color, false);
-    const outline = nodeOutline(node, 8);
+    const outline = nodeOutline(node, CONTAINER_RADIUS);
     if (settings.fill) this.fill.poly(flat(outline.points)).fill({ color, alpha: 0.07 });
     if (settings.border === "dashed") {
       for (const dash of dashSegments(outline, [6, 4])) this.stroke.poly(flat(dash), false);
@@ -1455,7 +1437,7 @@ export class NodeView {
     const settings = parseContainer(node.container);
     if (!settings.cornerLabel) return;
     const color = resolveColor(settings.color, false);
-    const zone = settings.zone !== "none" ? ZONE_INFO[settings.zone].name : "";
+    const zone = zoneName(settings) ?? "";
     const text = new Text({
       text: containerCaption(node.text, weight),
       style: new TextStyle({
@@ -1491,25 +1473,6 @@ export class NodeView {
     }
   }
 
-  // A security zone: its kind's tint inside a dashed boundary.
-  private drawZone(node: StyledNode & ShapeNode): void {
-    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
-      graphics.clear();
-    }
-    this.shadow.visible = false;
-    this.pattern.mask = null;
-    this.patternMask.visible = false;
-    this.fill.alpha = 1;
-    this.stroke.alpha = 1;
-    const info = ZONE_INFO[(node.zone ?? parseZone(null)).kind];
-    const outline = nodeOutline(node, ZONE_RADIUS);
-    this.fill.poly(flat(outline.points)).fill(resolveColor(info.fill, false));
-    for (const dash of dashSegments(outline, [5, 4])) {
-      this.stroke.poly(flat(dash), false);
-    }
-    this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
-  }
-
   // A bus has a uniform stroke, without junction dots or link counters; a
   // head at the block where its links have one there.
   private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
@@ -1528,129 +1491,6 @@ export class NodeView {
       if (head?.shape) drawHead(g, head.shape, width, color);
     }
     this.decor.addChild(g);
-  }
-
-  // Swimlanes: alternating rows (columns) with a tinted header, hairlines.
-  private drawLanes(node: StyledNode & ShapeNode): void {
-    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
-      graphics.clear();
-    }
-    this.shadow.visible = false;
-    this.pattern.mask = null;
-    this.patternMask.visible = false;
-    this.fill.alpha = 1;
-    this.stroke.alpha = 1;
-    const settings = node.lanes ?? parseLanes(null);
-    const border = resolveColor(LANE_COLORS.border, false);
-    for (const lane of laneBoxes(node, settings)) {
-      const { box, header } = lane;
-      this.fill
-        .rect(box.x, box.y, box.width, box.height)
-        .fill(resolveColor(lane.index % 2 === 0 ? LANE_COLORS.odd : LANE_COLORS.even, false));
-      this.fill
-        .rect(header.x, header.y, header.width, header.height)
-        .fill(resolveColor(LANE_COLORS.header, false));
-      this.stroke.rect(box.x, box.y, box.width, box.height);
-      if (settings.vertical) {
-        this.stroke
-          .moveTo(header.x, header.y + header.height)
-          .lineTo(header.x + header.width, header.y + header.height);
-      } else {
-        this.stroke
-          .moveTo(header.x + header.width, header.y)
-          .lineTo(header.x + header.width, header.y + header.height);
-      }
-    }
-    this.stroke.stroke({ width: 1, color: border, alignment: 0.5 });
-  }
-
-  // The lanes' titles and owners in their headers; the picked lane's frame
-  // and its height handle.
-  private drawLaneHeaders(node: StyledNode, resolution: number, selected: number | null): void {
-    if (node.type !== "lanes") return;
-    const settings = node.lanes ?? parseLanes(null);
-    for (const lane of laneBoxes(node, settings)) {
-      const { header } = lane;
-      const width = Math.max(1, header.width - 24);
-      const title = new Text({
-        text: lane.lane.title || `Дорожка ${lane.index + 1}`,
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.sans,
-          fontSize: 13,
-          fontWeight: "600",
-          fill: resolveColor(LANE_COLORS.title, false),
-          wordWrap: true,
-          wordWrapWidth: width,
-          breakWords: true,
-        }),
-      });
-      title.resolution = resolution;
-      title.position.set(header.x + 12, header.y + (settings.vertical ? 8 : 12));
-      this.decor.addChild(title);
-      if (lane.lane.subtitle) {
-        const subtitle = new Text({
-          text: lane.lane.subtitle,
-          style: new TextStyle({
-            fontFamily: FONT_STACKS.sans,
-            fontSize: 11,
-            fill: resolveColor(LANE_COLORS.subtitle, false),
-            wordWrap: true,
-            wordWrapWidth: width,
-            breakWords: true,
-          }),
-        });
-        subtitle.resolution = resolution;
-        subtitle.position.set(header.x + 12, title.y + title.height + 2);
-        this.decor.addChild(subtitle);
-      }
-      if (lane.index === selected) {
-        const { box } = lane;
-        const ring = PORT_SELECTED;
-        const g = new Graphics()
-          .rect(box.x, box.y, box.width, box.height)
-          .stroke({ width: 2, color: ring, alignment: 0.5 });
-        if (settings.vertical) {
-          g.roundRect(box.x + box.width - 2, box.y + box.height / 2 - 14, 4, 28, 2).fill(ring);
-        } else {
-          g.roundRect(box.x + header.width / 2 - 14, box.y + box.height - 2, 28, 4, 2).fill(ring);
-        }
-        this.decor.addChild(g);
-      }
-    }
-  }
-
-  // A zone's tag over its top-left edge: its icon and name.
-  private drawZoneTag(node: StyledNode, resolution: number): void {
-    if (node.type !== "zone") return;
-    const info = ZONE_INFO[(node.zone ?? parseZone(null)).kind];
-    const color = resolveColor(info.text, false);
-    const text = new Text({
-      text: node.text.trim().split("\n")[0] || info.name,
-      style: new TextStyle({
-        fontFamily: FONT_STACKS.sans,
-        fontSize: 11,
-        fontWeight: "600",
-        fill: color,
-      }),
-    });
-    text.resolution = resolution;
-    const x = node.x + 12;
-    const y = node.y - 11;
-    const width = text.width + 16 + 17;
-    const g = new Graphics()
-      .roundRect(x, y, width, 20, 5)
-      .fill(0xffffff)
-      .stroke({ width: 1, color: resolveColor(info.border, false), alignment: 1 });
-    const scale = 12 / 24;
-    for (const path of parsePath(info.icon)) {
-      g.poly(
-        path.points.flatMap((p) => [x + 8 + p.x * scale, y + 4 + p.y * scale]),
-        path.closed,
-      );
-    }
-    g.stroke({ width: 1.1, color, join: "round", cap: "round" });
-    text.position.set(x + 25, y + (20 - text.height) / 2);
-    this.decor.addChild(g, text);
   }
 
   // Locks where a line crosses a zone's boundary: a white pill with a

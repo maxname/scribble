@@ -1,19 +1,25 @@
-// Unified containers: actual palette/drawing, grouping, persisted settings and undo.
+// Containers: drawn with «Захватить блоки», «В контейнер» (nested when the
+// blocks are in one), the panel's settings persisted, layouts stored as laid
+// out (a block in a row moves by exactly the drag), rows pulled by their far
+// edge and reordered, encrypted boundaries with pills and the zone's chip,
+// thumbnails, and older zones and lanes converted on import.
 import type { StoredNode } from "./support/api.ts";
 import { openPage } from "./support/canvas.ts";
 import { expect, test } from "./support/fixtures.ts";
 
-const BLOCK = { id: "block", type: "rect", text: "Сервис", x: 80, y: 100, width: 96, height: 64 };
-const settings = (layout = "free") => ({
-  layout,
+const BLOCK = { id: "block", type: "rect", text: "Сервис", x: 80, y: 96, width: 96, height: 64 };
+const settings = (patch: Record<string, unknown> = {}) => ({
+  layout: "free",
   treemapWeight: "blocks",
   weight: 1,
   zone: "none",
   encryption: { on: false, protocol: "TLS", lockMarks: true },
   border: "solid",
   cornerLabel: true,
-  color: "#8b8494",
+  color: "#7fa0da",
+  ownColor: false,
   fill: true,
+  ...patch,
 });
 const container = (id: string, text: string, parent?: string): StoredNode => ({
   id,
@@ -27,7 +33,7 @@ const container = (id: string, text: string, parent?: string): StoredNode => ({
   container: settings(),
 });
 
-test("drawn container captures whole blocks; dissolve and undo preserve their data", async ({
+test("a drawn container takes whole blocks; dissolving and undo keep their data", async ({
   page,
   api,
   createProject,
@@ -42,10 +48,22 @@ test("drawn container captures whole blocks; dissolve and undo preserve their da
   await palette.getByRole("textbox", { name: "Что вставить" }).fill("Контейнер");
   await palette.getByRole("button", { name: /^Контейнер нарисуйте рамку/ }).click();
   await expect(palette).toBeHidden();
+  // The panel's «Новый контейнер»: capture is a switch there, on by default.
+  const capture = canvas.panel.getByRole("switch", { name: "Захватить блоки", exact: true });
+  await expect(capture).toBeChecked();
   await expect(
-    page.getByRole("checkbox", { name: /^Захватить (блоки|содержимое)$/ }),
-  ).toBeChecked();
-  await canvas.dragWorld({ x: 40, y: 48 }, { x: 352, y: 272 });
+    canvas.panel.getByRole("radiogroup", { name: "Цвет контейнера" }).getByRole("radio", {
+      name: "Синий",
+    }),
+  ).toHaveAttribute("aria-checked", "true");
+  // While it is drawn: dashed, with its size on the chip.
+  const start = await canvas.world({ x: 48, y: 48 });
+  const end = await canvas.world({ x: 352, y: 272 });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 8 });
+  await expect(canvas.host).toHaveAttribute("aria-description", /^Контейнер · \d+ × \d+$/);
+  await page.mouse.up();
   await expect(canvas.panel.getByRole("textbox", { name: "Название контейнера" })).toHaveValue(
     "Контейнер",
   );
@@ -55,12 +73,12 @@ test("drawn container captures whole blocks; dissolve and undo preserve their da
       const nodes = await getNodes();
       const c = nodes.find((node) => node.type === "container");
       return {
-        container: !!c,
+        border: (c?.container as { border?: string } | undefined)?.border,
         parent: nodes.find((node) => node.id === "block")?.parent === c?.id,
         outside: nodes.find((node) => node.id === "outside")?.parent ?? null,
       };
     })
-    .toEqual({ container: true, parent: true, outside: null });
+    .toEqual({ border: "solid", parent: true, outside: null });
   await canvas.panel.getByRole("button", { name: "Убрать контейнер, оставить блоки" }).click();
   await expect
     .poll(async () => {
@@ -72,7 +90,7 @@ test("drawn container captures whole blocks; dissolve and undo preserve their da
     })
     .toMatchObject({
       containers: 0,
-      block: { text: "Сервис", x: 80, y: 100, width: 96, height: 64, parent: null },
+      block: { text: "Сервис", x: 80, y: 96, width: 96, height: 64, parent: null },
     });
   await page.keyboard.press("ControlOrMeta+z");
   await expect
@@ -84,53 +102,82 @@ test("drawn container captures whole blocks; dissolve and undo preserve their da
     .toBe(true);
 });
 
-test("capture can be disabled and Ctrl Alt G wraps only the selected blocks", async ({
+test("capture can be switched off; «В контейнер» wraps the selection, nested in its container", async ({
   page,
   api,
   createProject,
 }) => {
-  const project = await createProject({ pages: [{ name: "Контейнеры", nodes: [BLOCK] }] });
+  const project = await createProject({
+    pages: [
+      {
+        name: "Контейнеры",
+        nodes: [BLOCK, { ...BLOCK, id: "second", text: "Очередь", x: 224 }],
+      },
+    ],
+  });
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
   await palette.getByRole("textbox", { name: "Что вставить" }).fill("Контейнер");
   await palette.getByRole("button", { name: /^Контейнер нарисуйте рамку/ }).click();
-  await page.getByRole("checkbox", { name: /^Захватить (блоки|содержимое)$/ }).uncheck();
-  await canvas.dragWorld({ x: 40, y: 48 }, { x: 352, y: 272 });
+  const capture = canvas.panel.getByRole("switch", { name: "Захватить блоки", exact: true });
+  await capture.click();
+  await expect(capture).not.toBeChecked();
+  await canvas.dragWorld({ x: 32, y: 32 }, { x: 400, y: 256 });
+  const nodes = () => api.storedNodes(project.id, project.pageId);
   await expect
     .poll(async () => {
-      const nodes = await api.storedNodes(project.id, project.pageId);
+      const all = await nodes();
       return {
-        containers: nodes.filter((node) => node.type === "container").length,
-        parent: nodes.find((node) => node.id === "block")?.parent ?? null,
+        containers: all.filter((node) => node.type === "container").length,
+        parent: all.find((node) => node.id === "block")?.parent ?? null,
       };
     })
     .toEqual({ containers: 1, parent: null });
+  // ⌘⌥G on the two blocks: one new container round them.
   await canvas.showSidebar();
   await canvas.layer("Сервис").click();
+  await canvas.layer("Очередь").click({ modifiers: ["Shift"] });
+  await expect(canvas.panel.getByRole("button", { name: /^В контейнер/ })).toBeVisible();
   await page.keyboard.press("ControlOrMeta+Alt+g");
-  await expect(canvas.panel.getByRole("textbox", { name: "Название контейнера" })).toBeVisible();
+  const name = canvas.panel.getByRole("textbox", { name: "Название контейнера" });
+  await expect(name).toHaveValue("Контейнер");
+  await name.fill("Внешний");
+  await name.press("Enter");
+  let outer = "";
   await expect
     .poll(async () => {
-      const nodes = await api.storedNodes(project.id, project.pageId);
+      const all = await nodes();
+      const parent = all.find((node) => node.id === "block")?.parent;
+      outer = typeof parent === "string" ? parent : "";
       return {
-        containers: nodes.filter((node) => node.type === "container").length,
-        parent: !!nodes.find((node) => node.id === "block")?.parent,
+        containers: all.filter((node) => node.type === "container").length,
+        same: !!parent && all.find((node) => node.id === "second")?.parent === parent,
       };
     })
-    .toEqual({ containers: 2, parent: true });
+    .toEqual({ containers: 2, same: true });
+  // The blocks are in a container now: «В контейнер» from the panel puts
+  // one block into a container inside that one.
+  await canvas.unfoldLayer("Внешний");
+  await canvas.layer("Сервис").click();
+  await canvas.layer("Очередь").click({ modifiers: ["Shift"] });
+  await canvas.panel.getByRole("button", { name: /^В контейнер/ }).click();
+  await expect
+    .poll(async () => {
+      const all = await nodes();
+      const inner = all.find((node) => node.id === "block")?.parent;
+      return {
+        containers: all.filter((node) => node.type === "container").length,
+        nested: all.find((node) => node.id === inner)?.parent === outer,
+      };
+    })
+    .toEqual({ containers: 3, nested: true });
   await page.keyboard.press("ControlOrMeta+z");
   await expect
-    .poll(async () => {
-      const nodes = await api.storedNodes(project.id, project.pageId);
-      return {
-        containers: nodes.filter((node) => node.type === "container").length,
-        parent: nodes.find((node) => node.id === "block")?.parent ?? null,
-      };
-    })
-    .toEqual({ containers: 1, parent: null });
+    .poll(async () => (await nodes()).find((node) => node.id === "block")?.parent)
+    .toBe(outer);
 });
 
-test("rows, treemap weights and security settings survive reopening; nesting stops at four", async ({
+test("rows, treemap weights, zone, colour and border survive reopening; nesting stops at four", async ({
   page,
   api,
   createProject,
@@ -151,57 +198,80 @@ test("rows, treemap weights and security settings survive reopening; nesting sto
   let canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
   await canvas.layer("Система").click();
-  const choose = async (label: string, value: string) => {
-    await canvas.panel.getByRole("combobox", { name: label, exact: true }).click();
-    await page.getByRole("option", { name: value, exact: true }).click();
-  };
-  await choose("Раскладка", "Ряды");
-  await choose("Раскладка", "Тримап");
-  await choose("Площадь по", "Вручную");
+  const segment = (group: string, value: string) =>
+    canvas.panel
+      .getByRole("group", { name: group, exact: true })
+      .getByRole("button", { name: value, exact: true });
+  await segment("Раскладка", "Ряды").click();
+  await segment("Раскладка", "Тримап").click();
+  await segment("Вес", "Вручную").click();
   await canvas.panel.getByRole("switch", { name: "Вес в подписи", exact: true }).click();
-  await choose("Зона", "DMZ");
+  await canvas.panel.getByRole("combobox", { name: "Зона", exact: true }).click();
+  await page.getByRole("option", { name: "DMZ", exact: true }).click();
   await canvas.panel.getByRole("switch", { name: "Шифрование на входе", exact: true }).click();
-  await choose("Протокол", "mTLS");
+  await segment("Протокол", "mTLS").click();
   await canvas.panel.getByRole("switch", { name: "Замки на пересечениях", exact: true }).click();
+  await segment("Линия", "Пунктир").click();
   const getRoot = async () =>
     (await api.storedNodes(project.id, project.pageId)).find((node) => node.id === "root");
+  // A zone colours the container until a colour is picked.
   await expect.poll(getRoot).toMatchObject({
     container: {
       layout: "treemap",
       treemapWeight: "manual",
       showWeight: true,
       zone: "dmz",
+      color: "#de8a84",
+      ownColor: false,
+      border: "dashed",
       encryption: { on: true, protocol: "mTLS", lockMarks: false },
     },
   });
+  await canvas.panel
+    .getByRole("radiogroup", { name: "Цвет контейнера" })
+    .getByRole("radio", { name: "Зелёный" })
+    .click();
+  await expect
+    .poll(getRoot)
+    .toMatchObject({ container: { color: "#6fb08c", ownColor: true, zone: "dmz" } });
+  // The treemap laid its children out in the document.
+  await expect
+    .poll(async () => {
+      const nodes = await api.storedNodes(project.id, project.pageId);
+      return nodes.find((node) => node.id === "a")?.x;
+    })
+    .toBe(16);
+  // A child's own weight, set in its panel while its parent goes «Вручную».
+  await canvas.unfoldLayer("Система");
+  await canvas.layer("API").click();
+  const weight = canvas.panel.getByRole("textbox", { name: "Ручной вес контейнера" });
+  await weight.fill("5");
+  await weight.press("Enter");
+  await expect
+    .poll(async () =>
+      (await api.storedNodes(project.id, project.pageId)).find((node) => node.id === "a"),
+    )
+    .toMatchObject({ container: { weight: 5 } });
   canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
   await canvas.layer("Система").click();
-  await expect(canvas.panel.getByRole("combobox", { name: "Раскладка", exact: true })).toHaveText(
-    /Тримап/,
-  );
-  await expect(canvas.panel.getByRole("combobox", { name: "Протокол", exact: true })).toHaveText(
-    /mTLS/,
-  );
+  await expect(segment("Раскладка", "Тримап")).toHaveAttribute("aria-pressed", "true");
+  await expect(segment("Протокол", "mTLS")).toHaveAttribute("aria-pressed", "true");
   await expect(
     canvas.panel.getByRole("switch", { name: "Вес в подписи", exact: true }),
   ).toBeChecked();
   await page.screenshot({ path: testInfo.outputPath("container-settings.png") });
-  await canvas.panel
-    .getByRole("button", { name: "Добавить вложенный контейнер", exact: true })
-    .click();
-  await expect(canvas.panel.getByText("Уровень 2 из 4")).toBeVisible();
-  await canvas.panel
-    .getByRole("button", { name: "Добавить вложенный контейнер", exact: true })
-    .click();
-  await expect(canvas.panel.getByText("Уровень 3 из 4")).toBeVisible();
-  await canvas.panel
-    .getByRole("button", { name: "Добавить вложенный контейнер", exact: true })
-    .click();
-  await expect(canvas.panel.getByText("Уровень 4 из 4")).toBeVisible();
-  await expect(
-    canvas.panel.getByRole("button", { name: "Добавить вложенный контейнер", exact: true }),
-  ).toBeDisabled();
+  const nest = canvas.panel.getByRole("button", { name: "Вложенный контейнер", exact: true });
+  // On one line in the panel.
+  const box = await nest.boundingBox();
+  expect(box?.height).toBeLessThanOrEqual(36);
+  for (let level = 2; level <= 4; level++) {
+    await nest.click();
+    await expect(canvas.panel.getByRole("textbox", { name: "Название контейнера" })).toHaveValue(
+      "Контейнер",
+    );
+  }
+  await expect(nest).toBeDisabled();
 });
 
 test("a block exits at its centre and a moved container carries its children", async ({
@@ -223,119 +293,219 @@ test("a block exits at its centre and a moved container carries its children", a
   const canvas = await openPage(page, project.id, project.pageId);
   const block = async () =>
     (await api.storedNodes(project.id, project.pageId)).find((node) => node.id === "block");
-  await canvas.dragWorld({ x: 128, y: 132 }, { x: 352, y: 132 });
+  await canvas.dragWorld({ x: 128, y: 128 }, { x: 352, y: 128 });
   await expect.poll(block).toMatchObject({ x: 304, parent: null });
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(block).toMatchObject({ x: 80, parent: "root" });
   await canvas.dragWorld({ x: 150, y: 18 }, { x: 198, y: 50 });
-  await expect.poll(block).toMatchObject({ x: 128, y: 132, parent: "root" });
+  await expect.poll(block).toMatchObject({ x: 128, y: 128, parent: "root" });
   await page.keyboard.press("ControlOrMeta+z");
-  await expect.poll(block).toMatchObject({ x: 80, y: 100, parent: "root" });
+  await expect.poll(block).toMatchObject({ x: 80, y: 96, parent: "root" });
 });
 
-test("leaving rows keeps the grown container, nested block and unbound line positions", async ({
+test("rows are stored as laid out: a pulled row moves the next with their blocks, a dragged block lands where dropped", async ({
   page,
   api,
+  createProject,
+}) => {
+  // Three rows of 128 under the header, 8 apart; a block in the third.
+  const row = (n: number): StoredNode => ({
+    ...container(`row${n}`, `Ряд ${n}`, "rows"),
+    x: 16,
+    y: 40 + (n - 1) * 136,
+    width: 608,
+    height: 128,
+  });
+  const project = await createProject({
+    pages: [
+      {
+        name: "Ряды",
+        nodes: [
+          {
+            ...container("rows", "Ряды"),
+            width: 640,
+            height: 456,
+            container: settings({ layout: "rows" }),
+          },
+          row(1),
+          row(2),
+          row(3),
+          { ...BLOCK, x: 192, y: 344, parent: "row3" },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const nodes = () => api.storedNodes(project.id, project.pageId);
+  const find = async (id: string) => (await nodes()).find((node) => node.id === id);
+  await canvas.showSidebar();
+  await canvas.layer("Ряды").click();
+  // Row 1's far edge pulled down to y 272: it is 232 tall, the rest 104 lower.
+  await canvas.dragWorld({ x: 300, y: 168 }, { x: 300, y: 272 });
+  await expect
+    .poll(async () => ({
+      row1: (await find("row1"))?.height,
+      row3: (await find("row3"))?.y,
+      block: (await find("block"))?.y,
+      rows: (await find("rows"))?.height,
+    }))
+    .toEqual({ row1: 232, row3: 416, block: 448, rows: 560 });
+  // The block dragged 16px right: stored exactly there, still in its row.
+  await canvas.dragWorld({ x: 240, y: 480 }, { x: 256, y: 480 });
+  await expect.poll(() => find("block")).toMatchObject({ x: 208, y: 448, parent: "row3" });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => find("block")).toMatchObject({ x: 192, y: 448 });
+  // ↓ on row 1 in the panel: it goes under row 2, its content along.
+  await canvas.layer("Ряды").click();
+  const list = canvas.panel.getByRole("button", { name: "Ряд 1", exact: true }).locator("..");
+  await list.getByRole("button", { name: "Ниже", exact: true }).click();
+  await expect
+    .poll(async () => ({
+      row2: (await find("row2"))?.y,
+      row1: (await find("row1"))?.y,
+    }))
+    .toEqual({ row2: 40, row1: 176 });
+});
+
+test("an encrypted zone puts protocol pills on crossing lines and counts them on its chip", async ({
+  page,
   createProject,
 }) => {
   const project = await createProject({
     pages: [
       {
-        name: "Раскладка",
+        name: "Зоны",
         nodes: [
-          { ...container("root", "Система"), width: 120, height: 100 },
-          { ...container("a", "Группа A", "root"), x: 30, y: 50, width: 200, height: 200 },
-          { ...container("b", "Группа B", "root"), x: 260, y: 50, width: 200, height: 200 },
-          { ...BLOCK, x: 60, y: 90, width: 80, height: 40, parent: "a" },
           {
-            id: "inner",
+            ...container("dmz", "DMZ"),
+            width: 320,
+            height: 240,
+            container: settings({
+              zone: "dmz",
+              border: "dashed",
+              encryption: { on: true, protocol: "TLS", lockMarks: true },
+            }),
+          },
+          { ...BLOCK, id: "nginx", text: "Nginx", x: 96, y: 96, parent: "dmz" },
+          { ...BLOCK, id: "api", text: "API", x: 512, y: 96 },
+          {
+            id: "link",
             type: "line",
-            x1: 50,
-            y1: 150,
-            x2: 150,
-            y2: 150,
-            points: [
-              { x: 50, y: 150 },
-              { x: 100, y: 160 },
-              { x: 150, y: 150 },
-            ],
+            x1: 144,
+            y1: 128,
+            x2: 560,
+            y2: 128,
+            startBinding: { nodeId: "nginx", side: "right" },
+            endBinding: { nodeId: "api", side: "left" },
+            routing: "straight",
           },
         ],
       },
     ],
   });
   const canvas = await openPage(page, project.id, project.pageId);
-  await canvas.showSidebar();
-  await canvas.layer("Система").click();
-  const choose = async (value: string) => {
-    await canvas.panel.getByRole("combobox", { name: "Раскладка", exact: true }).click();
-    await page.getByRole("option", { name: value, exact: true }).click();
+  // Where the line crosses the boundary (y 128), under the protocol: the
+  // pill's white body — the canvas there is not pure white.
+  const pill = await canvas.world({ x: 320, y: 135 });
+  const white = async () => {
+    const [r, g, b] = await canvas.pixel(pill);
+    return r >= 250 && g >= 250 && b >= 250;
   };
-  await choose("Ряды");
-  await choose("Свободно");
-  await expect
-    .poll(async () => {
-      const nodes = await api.storedNodes(project.id, project.pageId);
-      return {
-        root: nodes.find((n) => n.id === "root"),
-        block: nodes.find((n) => n.id === "block"),
-        line: nodes.find((n) => n.id === "inner"),
-      };
-    })
-    .toMatchObject({
-      root: { width: 160, height: 176, container: { layout: "free" } },
-      block: { x: 46, y: 80 },
-      line: { x1: 36, y1: 140, x2: 136, y2: 140 },
-    });
-  await page.reload();
-  await canvas.waitReady();
-  await expect
-    .poll(async () =>
-      (await api.storedNodes(project.id, project.pageId)).find((n) => n.id === "inner"),
-    )
-    .toMatchObject({ x1: 36, y1: 140 });
+  await expect.poll(white).toBe(true);
+  await canvas.showSidebar();
+  await canvas.layer("DMZ").click();
+  await expect(canvas.host).toHaveAttribute("aria-description", "DMZ · 1 связь пересекает");
+  await expect(canvas.panel.getByText("DMZ · 1 связь пересекает", { exact: true })).toBeVisible();
+  await canvas.panel.getByRole("switch", { name: "Шифрование на входе", exact: true }).click();
+  // Nothing selected (its outline would cover the boundary): no pill.
+  const empty = await canvas.world({ x: 720, y: 520 });
+  await page.mouse.click(empty.x, empty.y);
+  await expect(canvas.panel.getByRole("textbox", { name: "Название контейнера" })).toBeHidden();
+  await expect.poll(white).toBe(false);
 });
 
-test("dissolving rows keeps nested descendants and undo restores the parent", async ({
-  page,
+test("a sheet's thumbnail shows the containers on it and what they hold", async ({
   api,
   createProject,
 }) => {
   const project = await createProject({
     pages: [
       {
-        name: "Раскладка",
+        name: "Миниатюра",
         nodes: [
-          { ...container("root", "Система"), width: 800, height: 600, container: settings("rows") },
-          { ...container("a", "Группа A", "root"), x: 30, y: 50, width: 200, height: 200 },
-          { ...container("b", "Группа B", "root"), x: 260, y: 50, width: 200, height: 200 },
-          { ...BLOCK, x: 60, y: 90, width: 80, height: 40, parent: "a" },
+          { id: "sheet", type: "frame", text: "Лист", x: 0, y: 0, width: 800, height: 600 },
+          { ...container("c", "Контур", "sheet"), x: 64, y: 64, width: 400, height: 300 },
+          { ...BLOCK, x: 128, y: 160, parent: "c" },
         ],
       },
     ],
   });
+  await expect
+    .poll(async () => (await api.getProject(project.id)).pages[0]?.preview?.frames?.[0]?.shapes)
+    .toHaveLength(2);
+});
+
+test("older zones and lanes come in as containers", async ({ page, api, createProject }) => {
+  // A page as stored before containers (page schema 0): converted on import.
+  const project = await createProject({
+    pages: [
+      {
+        name: "Старое",
+        nodes: [
+          { id: "sheet", type: "frame", text: "Лист", x: 0, y: 0, width: 1200, height: 900 },
+          {
+            id: "zone",
+            type: "zone",
+            text: "",
+            x: 64,
+            y: 64,
+            width: 320,
+            height: 240,
+            parent: "sheet",
+            zone: { kind: "dmz" },
+          },
+          { ...BLOCK, id: "in-zone", x: 128, y: 128, parent: "sheet" },
+          {
+            id: "lanes",
+            type: "lanes",
+            text: "",
+            x: 64,
+            y: 400,
+            width: 960,
+            height: 256,
+            parent: "sheet",
+            lanes: {
+              items: [
+                { id: "a", title: "Клиент", size: 128 },
+                { id: "b", title: "Оплата", subtitle: "команда", size: 128 },
+              ],
+            },
+          },
+          { ...BLOCK, id: "in-lane", x: 400, y: 560, parent: "sheet" },
+        ],
+      },
+    ],
+  });
+  const nodes = await api.storedNodes(project.id, project.pageId);
+  const zone = nodes.find((node) => node.id === "zone");
+  expect(zone).toMatchObject({
+    type: "container",
+    text: "DMZ",
+    container: { zone: "dmz", encryption: { on: true }, border: "dashed" },
+  });
+  expect(nodes.find((node) => node.id === "in-zone")?.parent).toBe("zone");
+  expect(nodes.find((node) => node.id === "lanes")).toMatchObject({
+    type: "container",
+    container: { layout: "rows" },
+  });
+  const lane = nodes.find((node) => node.text === "Оплата · команда");
+  expect(lane).toMatchObject({ type: "container", parent: "lanes" });
+  expect(nodes.find((node) => node.id === "in-lane")?.parent).toBe(lane?.id);
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
-  await canvas.layer("Система").click();
-  await canvas.panel.getByRole("button", { name: "Убрать контейнер, оставить блоки" }).click();
-  await expect
-    .poll(async () => {
-      const nodes = await api.storedNodes(project.id, project.pageId);
-      return {
-        root: nodes.some((n) => n.id === "root"),
-        child: nodes.find((n) => n.id === "a"),
-        block: nodes.find((n) => n.id === "block"),
-      };
-    })
-    .toMatchObject({
-      root: false,
-      child: { x: 16, y: 40, parent: null },
-      block: { x: 46, y: 80, parent: "a" },
-    });
-  await page.keyboard.press("ControlOrMeta+z");
-  await expect
-    .poll(async () => (await api.storedNodes(project.id, project.pageId)).find((n) => n.id === "a"))
-    .toMatchObject({ parent: "root", x: 30, y: 50 });
+  await canvas.unfoldLayer("Лист");
+  await expect(canvas.layer("DMZ")).toBeVisible();
+  await expect(canvas.layer("Дорожки")).toBeVisible();
 });
 
 test("a duplicated block keeps its container while its centre remains inside", async ({
@@ -360,7 +530,7 @@ test("a duplicated block keeps its container while its centre remains inside", a
     .toEqual(["root", "root"]);
 });
 
-test("corner label switch hides an ordinary container caption and persists", async ({
+test("the corner label switch hides a container's caption and persists", async ({
   page,
   createProject,
 }, testInfo) => {

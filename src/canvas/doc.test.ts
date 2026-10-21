@@ -441,7 +441,14 @@ describe("canvas document", () => {
   it("takes only the box of shapes and the ends and bends of lines", () => {
     const doc = new Y.Doc();
     const box = { x: 0, y: 0, width: 160, height: 96 };
-    for (const type of ["sequence", "mindmap", "datamodel", "sticker", "lanes", "steps"] as const) {
+    for (const type of [
+      "sequence",
+      "mindmap",
+      "datamodel",
+      "sticker",
+      "container",
+      "steps",
+    ] as const) {
       addNode(doc, { type, ...box, parent: "f" }, type);
     }
     addNode(
@@ -484,7 +491,7 @@ describe("canvas document", () => {
       mindmap: boxKeys,
       datamodel: boxKeys,
       sticker: boxKeys,
-      lanes: boxKeys,
+      container: boxKeys,
       steps: boxKeys,
       block: boxKeys,
       bent: ["points", "x1", "x2", "y1", "y2"],

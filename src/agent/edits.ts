@@ -1,7 +1,7 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
-import { parseContainer } from "@/canvas/container";
+import { containerLayoutPatches, parseContainer } from "@/canvas/container";
 import { linkParticipants } from "@/canvas/convert";
 import { diagramScale } from "@/canvas/diagram";
 import {
@@ -581,8 +581,35 @@ export function writeEdits(
       const reason = write(edit);
       if (reason) skipped.push({ index, reason });
     });
+    // What the layouts moved of the edits' own elements is how the edits
+    // left them (a rollback compares with that).
+    const settled = settleLayouts(doc);
+    for (const record of records) {
+      for (const change of record.changes) {
+        const patch = settled.get(change.id);
+        if (!patch) continue;
+        if (change.kind === "add") change.fields = fieldsOf(map, change.id) ?? change.fields;
+        if (change.kind !== "set") continue;
+        for (const [key, value] of Object.entries(patch)) {
+          const field = change.fields[key];
+          if (field) field.after = value;
+        }
+      }
+    }
   });
   return { touched: [...touched].filter((id) => !gone.has(id)), records, skipped };
+}
+
+// Containers laid out as rows or a treemap are written where their layout
+// puts them after the agent's edits, in the same transaction (the writer
+// makes the change, so it settles it: src/canvas/container.ts); what was
+// written, by node. Lines are taken as stored: a bound line's ends follow
+// its blocks on read anyway.
+function settleLayouts(doc: Y.Doc): ReadonlyMap<string, Fields> {
+  const nodes = readNodes(doc);
+  const patches = containerLayoutPatches(nodes, frameTree(nodes));
+  for (const [id, patch] of patches) writeNodeFields(doc, id, patch);
+  return patches;
 }
 
 // What a rollback could not undo: an element someone changed since the
@@ -713,6 +740,7 @@ export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): Rollb
       if (left.length === 0) result.reverted.push(record.index);
       else result.left.unshift({ index: record.index, changes: left });
     }
+    settleLayouts(doc);
   });
   return result;
 }

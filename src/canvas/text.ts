@@ -27,9 +27,7 @@ export function textBox(node: ShapeNode): Box {
       return node;
     case "rect":
     case "frame":
-    case "zone":
     case "container":
-    case "lanes":
       box = node;
       break;
     case "ellipse": {

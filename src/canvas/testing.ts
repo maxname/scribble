@@ -1,9 +1,11 @@
 // Fixtures for tests (not used by the app): random pages with what lines
-// meet on them — blocks of every form, frames, ports, zones, straight,
+// meet on them — blocks of every form, frames, ports, containers (zones
+// with encryption, some laid out as rows, blocks in them), straight,
 // right-angled and curved lines bound to sides, ports and nothing, hand
 // order, bends and placed runs, data models (lines bound to the object),
 // bundles — on the grid, so routes share tracks and cross exactly.
 import type { StyledShape } from "./connectors";
+import { parseContainer } from "./container";
 import type { StyledNode } from "./doc";
 import { addErTable, starterEr } from "./er-diagram";
 import { GRID, SIDES, type Side } from "./geometry";
@@ -25,12 +27,12 @@ export function randomScene(
     const type =
       roll < 0.05
         ? "frame"
-        : roll < 0.08
-          ? "zone"
-          : roll < 0.16
+        : roll < 0.12
+          ? "container"
+          : roll < 0.18
             ? "datamodel"
             : pick(["rect", "ellipse", "triangle", "shape"]);
-    const big = type === "frame" || type === "zone" || type === "datamodel";
+    const big = type === "frame" || type === "container" || type === "datamodel";
     let serial = 0;
     const newId = () => `s${i}:er:${++serial}`;
     blocks.push({
@@ -43,7 +45,13 @@ export function randomScene(
       style: { ...DEFAULT_STYLE, radius: pick([0, 0, 8]), strokeWidth: pick([1, 2, 3]) },
       text: "",
       ...(type === "shape" && { kind: pick(KINDS) }),
-      ...(type === "zone" && { zone: { kind: "dmz" } }),
+      ...(type === "container" && {
+        container: parseContainer({
+          zone: "dmz",
+          encryption: { on: true },
+          layout: pick(["free", "free", "rows"]),
+        }),
+      }),
       ...(type === "datamodel" && { er: addErTable(starterEr(newId), newId)?.settings }),
       ...(next() < 0.15 && {
         ports: [
@@ -53,6 +61,25 @@ export function randomScene(
       }),
     } as StyledShape);
   }
+  // Blocks whose centre lies in a container are in it (the first one); a
+  // container only in an earlier, bigger one (no cycles).
+  blocks.forEach((block, index) => {
+    if (block.type === "frame") return;
+    const cx = block.x + block.width / 2;
+    const cy = block.y + block.height / 2;
+    const holder = blocks.find(
+      (other, at) =>
+        other.type === "container" &&
+        other !== block &&
+        (block.type !== "container" ||
+          (at < index && other.width * other.height > block.width * block.height)) &&
+        cx > other.x &&
+        cx < other.x + other.width &&
+        cy > other.y &&
+        cy < other.y + other.height,
+    );
+    if (holder) block.parent = holder.id;
+  });
   const ends = () => {
     if (next() < 0.1) return null;
     const shape = pick(blocks);
@@ -100,7 +127,13 @@ export function randomScene(
   // them — and a few lines naming a block that is not at their end.
   const gathering = new Set(
     blocks
-      .filter((block) => block.type !== "frame" && block.type !== "zone" && next() < 0.3)
+      .filter(
+        (block) =>
+          block.type !== "frame" &&
+          block.type !== "container" &&
+          block.type !== "datamodel" &&
+          next() < 0.3,
+      )
       .map((block) => {
         block.bundle = {
           mode: pick(["bus", "metro"] as const),

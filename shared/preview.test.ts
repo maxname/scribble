@@ -81,6 +81,54 @@ describe("buildPagePreview", () => {
     expect(preview.shapes.length).toBe(5);
   });
 
+  // Containers hold blocks inside a sheet: what is in them (at any depth) is
+  // the sheet's content, and they show as boxes in their colour.
+  it("shows containers, what is in them and data models on their frame", () => {
+    const container = (extra: Record<string, unknown>) => ({
+      type: "container",
+      container: { layout: "free", zone: "none", border: "solid", fill: true },
+      ...extra,
+    });
+    const preview = buildPagePreview([
+      { id: "f", type: "frame", x: 0, y: 0, width: 100, height: 100, text: "Схема" },
+      container({ id: "c", x: 10, y: 10, width: 80, height: 80, parent: "f" }),
+      container({
+        id: "dmz",
+        x: 20,
+        y: 20,
+        width: 60,
+        height: 60,
+        parent: "c",
+        container: { zone: "dmz", border: "dashed", fill: false },
+      }),
+      { id: "a", type: "rect", x: 30, y: 30, width: 10, height: 10, parent: "dmz" },
+      {
+        id: "own",
+        ...container({ x: 0, y: 0, width: 10, height: 10, parent: "f" }),
+        container: { color: "#6fb08c", ownColor: true, border: "none", fill: true },
+      },
+      { id: "er", type: "datamodel", x: 50, y: 0, width: 50, height: 20, parent: "f" },
+      // A container on the page belongs to no frame.
+      container({ id: "loose", x: 500, y: 500, width: 10, height: 10 }),
+      { id: "b", type: "rect", x: 501, y: 501, width: 5, height: 5, parent: "loose" },
+    ]);
+    expect(preview.frames).toHaveLength(1);
+    expect(
+      preview.frames?.[0]?.shapes.map(({ k, x, y, fill, stroke }) => ({ k, x, y, fill, stroke })),
+    ).toEqual([
+      // Blue by default, its tint over the paper.
+      { k: "r", x: 0.1, y: 0.1, fill: "#f5f7fc", stroke: "#7fa0da" },
+      // A zone's colour, no fill.
+      { k: "r", x: 0.2, y: 0.2, fill: null, stroke: "#de8a84" },
+      { k: "r", x: 0.3, y: 0.3, fill: null, stroke: "#28211d" },
+      // Its own colour, no border.
+      { k: "r", x: 0, y: 0, fill: "#f3f9f6", stroke: null },
+      { k: "r", x: 0.5, y: 0, fill: "#ffffff", stroke: "#ddd8d5" },
+    ]);
+    // The whole page shows them all.
+    expect(preview.shapes).toHaveLength(8);
+  });
+
   it("keeps a frame's sheet format and orientation (for the export's rows)", () => {
     const sheet = { type: "frame", x: 0, y: 0, width: 1587, height: 1123 };
     const preview = buildPagePreview([
@@ -123,5 +171,7 @@ describe("buildPagePreview", () => {
   it("is versioned with the page schema", () => {
     expect(buildPagePreview([]).version).toBe(PREVIEW_VERSION);
     expect(PREVIEW_VERSION).toBeGreaterThanOrEqual(PAGE_SCHEMA);
+    // Format 2: containers and data models show.
+    expect(PREVIEW_VERSION).toBe(PAGE_SCHEMA + 2);
   });
 });
