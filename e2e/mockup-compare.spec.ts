@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { Page } from "@playwright/test";
-import { AgentWindow } from "./support/agent.ts";
+import { AgentWindow, agentAnswer } from "./support/agent.ts";
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
 import { expect, type TestProject, test } from "./support/fixtures.ts";
@@ -290,21 +290,47 @@ test.describe("screens", () => {
     await m.canvas.layer(FRAMES.payment.name).click();
     const window = new AgentWindow(page);
     await window.open();
+    // The answer draws the payment scenario on a new frame (participants
+    // named like the schema's blocks become references to them).
     (agent as unknown as { reply(text: string): void }).reply(
-      "Создал фрейм «Оплата заказа» справа от схемы и положил на него диаграмму-последовательность.\n\n" +
-        "- 5 участников, 3 из них — ссылки на блоки схемы: @[pay-orde] @[pay-bill] @[dev-post]\n" +
-        "- 9 сообщений и фрагмент alt по скорингу\n- Нумерация и подписи в моноширинном\n\n" +
-        "Не нашёл антифрод на схеме — сделал локального участника **Antifraud**. Добавить блок на схему?\n" +
-        ">> Добавить на схему\n>> Открыть текст",
+      agentAnswer({
+        title: "Последовательность оплаты",
+        plan: ["Нарисую последовательность оплаты"],
+        blocks: [
+          [
+            {
+              op: "add",
+              key: "q",
+              type: "sequence",
+              text: "Оплата заказа",
+              x: 0,
+              y: 2208,
+              width: 16,
+              height: 16,
+              mermaid:
+                "sequenceDiagram\n  autonumber\n  actor C as Клиент\n  participant OA as Order API\n" +
+                "  participant AF as Antifraud\n  participant B as Billing\n  participant PG as Postgres Pro\n" +
+                "  C->>OA: POST /orders/{id}/pay\n  OA->>AF: check(order)\n  AF-->>OA: score\n" +
+                "  alt score < 0.7\n  OA->>B: charge(amount)\n  B->>PG: INSERT payment\n  PG-->>B: id\n" +
+                "  B-->>OA: paid\n  else иначе\n  OA-->>C: 402 · отказ\n  end\n  OA-->>C: 200 · статус",
+            },
+          ],
+        ],
+        words:
+          "Создал фрейм «Оплата заказа» справа от схемы и положил на него диаграмму-последовательность.\n\n" +
+          "- 5 участников, 3 из них — ссылки на блоки схемы\n" +
+          "- 9 сообщений и фрагмент alt по скорингу\n- Нумерация и подписи в моноширинном\n\n" +
+          ">> Открыть текст",
+      }),
     );
     await window.ask(
       "Нарисуй последовательность оплаты заказа по этой схеме: клиент, Order API, антифрод, биллинг и база",
     );
-    await expect(window.text(/Создал фрейм/)).toBeVisible();
+    await expect(window.text(/Готово · 1 правка/)).toBeVisible();
     await shoot(
       page,
       "1.8",
-      "Приближение: ответ агента подставлен тестом (без правок — фрейм и диаграмма уже есть в проекте); выделен существующий фрейм «Оплата заказа».",
+      "Приближение: ответ агента подставлен тестом (настоящая правка: последовательность на новом фрейме); локальный участник — Antifraud.",
     );
   });
 

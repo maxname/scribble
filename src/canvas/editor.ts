@@ -41,7 +41,7 @@ import { CONTAINER_GAP, CONTAINER_HEADER, CONTAINER_PADDING, ZONE_NAMES } from "
 import type { ProjectPageBlocks } from "@shared/page-blocks";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { AgentMarks } from "@/agent/agent-marks";
+import { AGENT_FRAME_LABEL, AGENT_FRAME_PAD, AgentMarks, agentFrameTag } from "@/agent/agent-marks";
 import {
   type EditRecord,
   type RollbackResult,
@@ -822,7 +822,7 @@ const KEPT_VIEWS = 1500;
 const VIEW_TTL = 30_000; // ms
 const EVICT_BATCH = 100;
 // The agent's edits on the canvas, outlined until the next action.
-const AGENT_MARK_COLOR = 0x059669;
+const AGENT_MARK_COLOR = 0x2f8f5b;
 
 // Writes the agent's edits into the page; returns what they touched and how
 // to undo each (src/agent/edits.ts).
@@ -1085,8 +1085,11 @@ export class CanvasEditor {
   // they are (screen) for hit tests.
   private readonly frameLabels = new Container();
   private readonly frameLabelTexts = new Map<string, Text>();
-  // Behind the name of the frame nodes are being dropped into.
+  // Behind the name of the frame nodes are being dropped into (and the
+  // agent's new frames' tags).
   private readonly frameLabelChip = new Graphics();
+  // «✦ Новый фрейм · агент» over the agent's new frames (agent-marks.ts).
+  private readonly agentTagTexts = new Map<string, Text>();
   // Smart guides' chips (names, gap sizes) while dragging.
   private readonly guideChips = new Container();
   // «Клик — такой же блок рядом · тяните — связь» by a hovered «+».
@@ -8483,6 +8486,7 @@ export class CanvasEditor {
     const moving = this.interaction;
     const dropTarget = moving.kind === "move" ? moving.target : null;
     this.frameLabelChip.clear();
+    for (const tag of this.agentTagTexts.values()) tag.visible = false;
     const rects = new Map<string, Box>();
     for (const frame of frames) {
       let text = this.frameLabelTexts.get(frame.id);
@@ -8502,17 +8506,22 @@ export class CanvasEditor {
       // No wider than the frame on screen, so neighbours' names never overlap.
       const width = frame.width * this.camera.zoom;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
-      // The sheet's format at the right, where the name leaves room for it.
-      const caption = this.placeSheetCaption(frame, corner, width);
+      // The sheet's format at the right, where the name leaves room for it
+      // (or the agent's tag, while its new frame is outlined).
+      const tag = this.placeAgentTag(frame, corner, width);
+      const caption = tag?.width || this.placeSheetCaption(frame, corner, width);
+      const sheetCaption = this.sheetCaptions.get(frame.id);
+      if (tag && sheetCaption) sheetCaption.visible = false;
       const name = this.fitFrameLabel(
-        this.marks.frameLabel(frame),
+        frame.text.trim().split("\n")[0] || "Фрейм",
         caption ? width - caption - SHEET_CAPTION_GAP : width,
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const place = frameLabelPlace(corner, width, text.height);
-      text.position.set(place.x, place.y);
+      // Beside the agent's tag, above its outline.
+      text.position.set(place.x, tag ? tag.middle - text.height / 2 : place.y);
       // While renamed the field takes the words' place (positionTextarea).
       text.visible = frame.id !== this.editingId && name !== "";
       if (dropping && text.visible) {
@@ -8529,6 +8538,44 @@ export class CanvasEditor {
   }
 
   private readonly sheetCaptions = new Map<string, Text>();
+
+  // The agent's new frame (while outlined): «✦ Новый фрейм · агент» on a
+  // green tag over its top-right corner (agent-marks.ts `agentFrameTag`);
+  // its width on screen and the middle of its height, null when the frame
+  // has none or no room for it.
+  private placeAgentTag(
+    frame: StyledShape,
+    corner: Point,
+    width: number,
+  ): { width: number; middle: number } | null {
+    if (!this.marks.isNewFrame(frame.id)) return null;
+    let text = this.agentTagTexts.get(frame.id);
+    if (!text) {
+      text = new Text({
+        text: `✦ ${AGENT_FRAME_LABEL}`,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: 11.5,
+          fontWeight: "600",
+          fill: 0xffffff,
+        }),
+      });
+      this.agentTagTexts.set(frame.id, text);
+      this.frameLabels.addChild(text);
+    }
+    text.resolution = window.devicePixelRatio || 1;
+    const box = agentFrameTag(
+      { x: corner.x, y: corner.y, width, height: frame.height * this.camera.zoom },
+      text.width,
+    );
+    if (box.width + SHEET_CAPTION_GAP + SHEET_CAPTION_NAME > width) return null;
+    this.frameLabelChip
+      .roundRect(box.x, box.y, box.width, box.height, 5)
+      .fill({ color: AGENT_MARK_COLOR });
+    text.position.set(box.x + (box.width - text.width) / 2, box.y + (box.height - text.height) / 2);
+    text.visible = true;
+    return { width: box.width - AGENT_FRAME_PAD, middle: box.y + box.height / 2 };
+  }
 
   // A sheet's caption above its top-right corner while its bounds are shown
   // (its width on screen, 0 when there is none or no room for it beside the
@@ -9511,6 +9558,21 @@ export class CanvasEditor {
     for (const node of this.nodes) {
       const mark = this.marks.get(node.id);
       if (!mark || !overlaps(drawExtent(node), onScreen)) continue;
+      // The agent's new frame: a solid outline with a faint halo (its tag is
+      // drawn with the frame names).
+      if (this.marks.isNewFrame(node.id)) {
+        const b = this.screenBox(nodeBounds(node));
+        const pad = AGENT_FRAME_PAD;
+        this.overlay
+          .roundRect(b.x - pad - 3, b.y - pad - 3, b.width + 2 * pad + 6, b.height + 2 * pad + 6, 7)
+          .stroke({ width: 4, color, alpha: 0.12 });
+        this.overlay
+          .roundRect(b.x - pad, b.y - pad, b.width + 2 * pad, b.height + 2 * pad, 4)
+          .stroke({ width: 2, color });
+        continue;
+      }
+      // What lies on it is outlined with it.
+      if (ancestors(this.tree, node.id).some((id) => this.marks.isNewFrame(id))) continue;
       if (node.type !== "line") {
         this.dashScreenBox(nodeBounds(node), 4, 6, color, 1.5);
         continue;

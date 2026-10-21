@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
-import { outcomeOf } from "../../../shared/agent-history.ts";
+import { conversationTitle, outcomeOf } from "../../../shared/agent-history.ts";
 import { type ImageSize, rasterSize } from "../../../shared/image-size.ts";
 import type { RawNode } from "../../../shared/preview.ts";
 import {
@@ -312,11 +312,9 @@ export function registerAgentRoutes(
           if (attachedText(messages) > MAX_SAVED_AGENT_ATTACHED) {
             throw new ValidationError("messages", "Вложения слишком большие");
           }
-          const first = messages.find((message) => message.role === "user")?.text;
+          // Named by the agent's first answer, else by the first question.
           return {
-            title:
-              stored?.title ??
-              (typeof first === "string" ? first.trim().slice(0, 200) : body.title),
+            title: conversationTitle(messages) || body.title,
             messages,
             ...outcomeOf(messages),
           };

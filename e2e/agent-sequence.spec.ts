@@ -55,6 +55,7 @@ test("a sequence's local participant gets a block from the answer; the frame's l
   await chat.open();
   agent.reply(
     agentAnswer({
+      title: "Последовательность оплаты",
       plan: ["Нарисую последовательность оплаты"],
       blocks: [
         [
@@ -77,6 +78,10 @@ test("a sequence's local participant gets a block from the answer; the frame's l
   );
   await chat.ask("Нарисуй последовательность оплаты");
   await expect(chat.text("Готово · 1 правка")).toBeVisible();
+  // The window is named as the agent named the conversation (its <title>
+  // is not among the answer's words).
+  await expect(chat.text("Последовательность оплаты")).toBeVisible();
+  await expect(chat.text(/<title>/)).toHaveCount(0);
 
   // «Order API» is a block of the page: linked. «Antifraud» is local.
   await expect
