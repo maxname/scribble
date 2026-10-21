@@ -275,6 +275,11 @@ export function PageCanvas({
     canRedo: false,
     frames: [],
   });
+  // A smart block's list of types under it (SmartBlockList) stands in for
+  // the text toolbar and its hint while it shows, as in the design's 3.2.
+  const smartListShown =
+    !!state.editing?.smart &&
+    (editorRef.current?.smartChoicesFor(state.editing.smart.text).length ?? 0) > 0;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -933,7 +938,7 @@ export function PageCanvas({
           state.selection?.diagram && (
             <DiagramEditButton key={state.selection.ids[0]} editor={editorRef.current} />
           )}
-        {state.editing?.rich && editorRef.current && (
+        {state.editing?.rich && editorRef.current && !smartListShown && (
           <TextToolbar
             key={state.editing.id}
             editor={editorRef.current}
