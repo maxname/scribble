@@ -1075,13 +1075,11 @@ export function PageCanvas({
           title={
             heading
               ? heading.title
-              : !state.selection && state.newContainer
-                ? "Контейнер"
-                : state.selection && state.selection.ids.length > 1
-                  ? `Выбрано: ${state.selection.ids.length}`
-                  : state.selection?.form && state.selection.types[0] === "shape"
-                    ? shapeInfo(state.selection.form).name
-                    : undefined
+              : state.selection && state.selection.ids.length > 1
+                ? `Выбрано: ${state.selection.ids.length}`
+                : state.selection?.form && state.selection.types[0] === "shape"
+                  ? shapeInfo(state.selection.form).name
+                  : undefined
           }
           caption={
             heading

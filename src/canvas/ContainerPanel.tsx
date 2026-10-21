@@ -229,7 +229,7 @@ export function ContainerSections({
         />
         <SwitchRow
           label="Метка в углу"
-          hint={`«${zone ?? label}» на печати и в PNG`}
+          hint={`«${label}» на печати и в PNG`}
           checked={settings.cornerLabel}
           disabled={disabled}
           onChange={(cornerLabel) => onChange({ cornerLabel })}
