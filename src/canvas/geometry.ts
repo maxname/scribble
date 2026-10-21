@@ -137,6 +137,8 @@ export interface LineNode {
   link?: LineSheetLink;
   // The block at one of its ends whose bundle it is drawn in (bundle.ts).
   bundle?: string;
+  // In its bundle but on its own route («Вести по пучку» off; bundle.ts).
+  bundleFree?: true;
   // Bend points between the ends, in order (none for a straight line).
   points?: Point[];
   // Ends attached to shapes (null/absent: free end at x1,y1 / x2,y2). When the

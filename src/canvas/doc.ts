@@ -208,6 +208,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const step = parseStep(get("step"));
     const link = parseLineSheetLink(get("link"));
     const bundle = parseBundleRef(get("bundle"));
+    const bundleFree = !!bundle && get("bundleFree") === true;
     return {
       id,
       type,
@@ -224,6 +225,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && { step }),
       ...(link && { link }),
       ...(bundle && { bundle }),
+      ...(bundleFree && { bundleFree: true as const }),
     };
   }
   if (
@@ -627,7 +629,10 @@ export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
     for (const block of blocks) {
       const entry = naming.get(block);
       if (entry && entry.links >= 2) continue;
-      for (const map of entry?.maps ?? []) map.delete("bundle");
+      for (const map of entry?.maps ?? []) {
+        map.delete("bundle");
+        if (map.has("bundleFree")) map.delete("bundleFree");
+      }
       const settings = nodes.get(block);
       if (!(settings instanceof Y.Map) || !settings.has("bundle")) continue;
       if (parseBundle(settings.get("bundle"))?.hintOff) {
