@@ -7390,6 +7390,8 @@ export class CanvasEditor {
         ...(node.type === "datamodel" && {
           er: this.diagramEditing === node.id ? this.selectedEr : null,
         }),
+        // A diagram lying on the dark desk outside a sheet (desk.ts).
+        ...(this.deskLayout.diagrams.has(node.id) && { onDesk: true }),
         ...(node.type === "mindmap" && {
           mindmap: {
             selection:

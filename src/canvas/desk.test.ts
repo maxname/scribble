@@ -83,9 +83,11 @@ describe("what lies on the desk", () => {
       // Far from the sheet: a line belongs to the frame holding both ends.
       { ...line("wire"), y1: 500, y2: 500 } as StyledNode,
     ];
-    const { desk, sheets } = deskLayout(nodes, frameTree(nodes));
+    nodes.push(box("map", "mindmap"), box("map-on-sheet", "mindmap", "sheet"));
+    const { desk, sheets, diagrams } = deskLayout(nodes, frameTree(nodes));
     expect([...desk].sort()).toEqual(["box", "in-box", "loose", "pic", "wire"]);
     expect([...sheets]).toEqual(["sheet"]);
+    expect([...diagrams].sort()).toEqual(["map", "sequence"]);
   });
 
   it("follows the holder, not the geometry: a block over a sheet it is not in stays", () => {
