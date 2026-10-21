@@ -602,8 +602,9 @@ export function PageCanvas({
                 ref={hostRef}
                 role="application"
                 aria-label="Холст страницы"
-                // The canvas is the diagram's paper in both themes (surface.ts).
-                className="document-surface absolute inset-0"
+                // The desk sheets lie on, light or dark with the theme
+                // (surface.ts; the editor paints it with its dot grid).
+                className="document-surface absolute inset-0 bg-desk"
                 // Images dragged from the library (sidebar) onto a shape, what
                 // the «+ Вставить» palette has dragged onto the canvas.
                 onDragOver={(event) => {

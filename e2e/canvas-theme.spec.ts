@@ -1,8 +1,9 @@
-// The canvas is the diagram's paper in both themes (audit R2-U1): diagrams
-// keep their print colours, so after switching to the dark theme a default
-// block — no fill, an ink border and ink words — still reads on the canvas,
-// as the screen shows it (sampled pixels, the canvas is not in the DOM); and
-// switching the theme changes neither the stored page nor its PNG.
+// The dark theme (decision R1, mockups 5.6–5.10): the desk round the sheets
+// goes dark, a sheet (a top-level frame) stays light paper with its blocks
+// in their print colours, and a block lying on the desk outside any sheet is
+// drawn in dark-theme colours so it still reads — as the screen shows it
+// (sampled pixels, the canvas is not in the DOM). Switching the theme
+// changes neither the stored page nor its PNG (always print colours).
 
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
@@ -12,9 +13,13 @@ import { expect, test } from "./support/fixtures.ts";
 // Server copies are written a moment after the edit.
 const STORED = { timeout: 15_000 };
 
-// A block of 320 × 160 at the origin (world px; 100%, so screen px too).
-const BLOCK = { x: 0, y: 0, width: 320, height: 160 };
-const WORDS = "Шлюз оплаты";
+// World px (100%, so screen px too): a sheet at the origin, a block on it,
+// and a block below it on the desk.
+const SHEET = { x: 0, y: 0, width: 320, height: 224 };
+const ON_SHEET = { x: 48, y: 48, width: 224, height: 112 };
+const LOOSE = { x: 0, y: 288, width: 224, height: 112 };
+const SHEET_WORDS = "Шлюз оплаты";
+const LOOSE_WORDS = "Склад";
 
 type Rgb = [number, number, number];
 
@@ -82,7 +87,7 @@ async function pagePng(page: Page): Promise<Buffer> {
   return readFile(await download.path());
 }
 
-test("a default block reads on the canvas in the dark theme; the page and its PNG stay as they were", async ({
+test("the desk goes dark, a sheet stays light, a block on the desk reads; the page and its PNG stay as they were", async ({
   page,
   api,
   createProject,
@@ -92,54 +97,74 @@ test("a default block reads on the canvas in the dark theme; the page and its PN
   await expect(page.locator("html")).toHaveClass(/\blight\b/);
   await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
 
-  // A plain rectangle in the default style, with words.
-  await canvas.pickTool("r", "Прямоугольник");
+  // A sheet, a plain rectangle on it and one on the desk, in the default
+  // style, with words.
+  await canvas.pickTool("f", "Фрейм");
   await canvas.dragWorld(
-    { x: BLOCK.x, y: BLOCK.y },
-    { x: BLOCK.x + BLOCK.width, y: BLOCK.y + BLOCK.height },
+    { x: SHEET.x, y: SHEET.y },
+    { x: SHEET.x + SHEET.width, y: SHEET.y + SHEET.height },
   );
-  await canvas.writeLabel(WORDS);
+  for (const [block, words] of [
+    [ON_SHEET, SHEET_WORDS],
+    [LOOSE, LOOSE_WORDS],
+  ] as const) {
+    await canvas.pickTool("r", "Прямоугольник");
+    await canvas.dragWorld(
+      { x: block.x, y: block.y },
+      { x: block.x + block.width, y: block.y + block.height },
+    );
+    await canvas.writeLabel(words);
+  }
   await canvas.pickTool("v", "Выделение");
-  await page.keyboard.press("Escape"); // nothing selected: no ring over the border
+  await page.keyboard.press("Escape"); // nothing selected: no ring over the borders
   await expect
-    .poll(
-      async () => (await api.storedNodes(project.id, project.pageId)).map((n) => n.text),
-      STORED,
-    )
-    .toEqual([WORDS]);
+    .poll(async () => (await api.storedNodes(project.id, project.pageId)).length, STORED)
+    .toBe(3);
   const stored = await api.storedNodes(project.id, project.pageId);
+  const sheet = stored.find((node) => node.type === "frame");
+  expect(stored.find((node) => node.text === SHEET_WORDS)?.parent).toBe(sheet?.id);
+  expect(stored.find((node) => node.text === LOOSE_WORDS)?.parent ?? null).toBeNull();
   const png = await pagePng(page);
 
-  // Where to look (page px): bare canvas left of the block, a strip across
-  // its left border at mid-height, its words (centred), and inside it, clear
-  // of the words (no fill: the canvas shows through).
-  const outside = await canvas.world({ x: BLOCK.x - 48, y: BLOCK.y + BLOCK.height / 2 });
-  const borderAt = await canvas.world({ x: BLOCK.x, y: BLOCK.y + BLOCK.height / 2 });
-  const middle = await canvas.world({
-    x: BLOCK.x + BLOCK.width / 2,
-    y: BLOCK.y + BLOCK.height / 2,
+  // Where to look (page px): bare desk left of the sheet, the sheet's paper
+  // clear of its block, and for each block a strip across its left border
+  // at mid-height, its words (centred) and inside it, clear of the words (no
+  // fill: what is under it shows through).
+  const desk = await canvas.world({ x: SHEET.x - 48, y: SHEET.y + SHEET.height / 2 });
+  const paper = await canvas.world({ x: SHEET.x + 16, y: SHEET.y + SHEET.height - 16 });
+  const places = async (block: typeof ON_SHEET) => ({
+    border: await canvas.world({ x: block.x, y: block.y + block.height / 2 }),
+    middle: await canvas.world({ x: block.x + block.width / 2, y: block.y + block.height / 2 }),
+    inside: await canvas.world({ x: block.x + 16, y: block.y + 16 }),
   });
-  const inside = await canvas.world({ x: BLOCK.x + 24, y: BLOCK.y + 24 });
-  // The pointer off the block (no hover outline, no «+»).
+  const onSheet = await places(ON_SHEET);
+  const loose = await places(LOOSE);
+  // The pointer off the blocks (no hover outline, no «+»).
   const away = await canvas.at({ x: 0.92, y: 0.85 });
   await page.mouse.move(away.x, away.y);
 
-  // How the block reads: its border and its words against the canvas round
-  // and inside it.
-  const readability = async () => {
-    const background = await canvas.pixel(outside);
-    const within = await canvas.pixel(inside);
-    const strip = { x: borderAt.x - 6, y: borderAt.y - 4, width: 12, height: 8 };
-    const label = { x: middle.x - 40, y: middle.y - 8, width: 80, height: 16 };
+  // How a block reads: its border against what is round it, its words
+  // against what is inside it.
+  const reads = async (at: Awaited<ReturnType<typeof places>>, round: { x: number; y: number }) => {
+    const background = await canvas.pixel(round);
+    const within = await canvas.pixel(at.inside);
+    const strip = { x: at.border.x - 6, y: at.border.y - 4, width: 12, height: 8 };
+    const label = { x: at.middle.x - 30, y: at.middle.y - 8, width: 60, height: 16 };
     return {
-      canvas: luminance(background),
       border: await contrastIn(page, strip, background),
       words: await contrastIn(page, label, within),
     };
   };
-  const light = await readability();
-  expect(light.border).toBeGreaterThanOrEqual(4.5);
-  expect(light.words).toBeGreaterThanOrEqual(4.5);
+  const looseRound = await canvas.world({ x: LOOSE.x - 48, y: LOOSE.y + LOOSE.height / 2 });
+  const sheetRound = await canvas.world({
+    x: ON_SHEET.x - 24,
+    y: ON_SHEET.y + ON_SHEET.height / 2,
+  });
+  for (const result of [await reads(onSheet, sheetRound), await reads(loose, looseRound)]) {
+    expect(result.border).toBeGreaterThanOrEqual(4.5);
+    expect(result.words).toBeGreaterThanOrEqual(4.5);
+  }
+  const lightPaper = luminance(await canvas.pixel(paper));
 
   // The dark theme, from the header's theme menu.
   await page.getByRole("button", { name: "Сменить тему" }).click();
@@ -147,12 +172,21 @@ test("a default block reads on the canvas in the dark theme; the page and its PN
   await expect(page.locator("html")).toHaveClass(/\bdark\b/);
   await page.mouse.move(away.x, away.y);
 
-  // The canvas stays paper and the block reads on it (it was #28211d on
-  // #1e1916, 1.1:1); the chrome over it (the toolbar) went dark.
-  await expect.poll(async () => (await readability()).border).toBeGreaterThanOrEqual(4.5);
-  const dark = await readability();
-  expect(dark.canvas).toBeGreaterThan(0.5);
-  expect(dark.words).toBeGreaterThanOrEqual(4.5);
+  // The desk goes dark (#1c1713), the sheet stays light paper as it was.
+  await expect.poll(async () => luminance(await canvas.pixel(desk))).toBeLessThan(0.05);
+  expect(luminance(await canvas.pixel(paper))).toBeCloseTo(lightPaper, 2);
+  // The block on the sheet keeps its print ink and reads on the paper.
+  const sheetDark = await reads(onSheet, sheetRound);
+  expect(sheetDark.border).toBeGreaterThanOrEqual(4.5);
+  expect(sheetDark.words).toBeGreaterThanOrEqual(4.5);
+  expect(luminance(await canvas.pixel(onSheet.inside))).toBeGreaterThan(0.5);
+  // The block on the desk is drawn in light ink and reads on the dark desk
+  // (in print ink it would be #28211d on #1c1713, 1.1:1).
+  await expect.poll(async () => (await reads(loose, looseRound)).border).toBeGreaterThanOrEqual(3);
+  expect((await reads(loose, looseRound)).words).toBeGreaterThanOrEqual(4.5);
+  expect(luminance(await canvas.pixel(loose.inside))).toBeLessThan(0.05);
+
+  // The chrome over the canvas (the toolbar) went dark.
   const toolbar = await canvas.tools.evaluate(
     (group) => getComputedStyle(group.parentElement as HTMLElement).backgroundColor,
   );
@@ -160,7 +194,12 @@ test("a default block reads on the canvas in the dark theme; the page and its PN
   expect(luminance([r, g, b])).toBeLessThan(0.1);
 
   // Nothing about the document changed: the stored page, and its PNG pixel
-  // for pixel.
+  // for pixel (print colours, the block on the desk too).
   expect(await api.storedNodes(project.id, project.pageId)).toEqual(stored);
   expect((await pagePng(page)).equals(png)).toBe(true);
+
+  // Back to the light theme: the desk is light paper again.
+  await page.getByRole("button", { name: "Сменить тему" }).click();
+  await page.getByRole("menuitemradio", { name: "Светлая" }).click();
+  await expect.poll(async () => luminance(await canvas.pixel(desk))).toBeGreaterThan(0.5);
 });

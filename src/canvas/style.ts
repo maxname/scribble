@@ -315,8 +315,9 @@ export function toCss(color: number): string {
   return `#${color.toString(16).padStart(6, "0")}`;
 }
 
-// The canvas: the diagram's paper, light in both themes (surface.ts), half a
-// tone off white so frames (white sheets by default) stand out from it.
+// The canvas: the desk sheets lie on (surface.ts) — light paper half a tone
+// off white in the light theme, dark in the dark one; views draw in print
+// colours (`dark = false`), so they get the light one.
 export function canvasBackground(dark: boolean): number {
   return documentSurface(dark).canvas;
 }

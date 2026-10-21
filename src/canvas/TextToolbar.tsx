@@ -561,11 +561,17 @@ export function TextToolbar({
           onChange={() => refresh(element)}
         />
       )}
-      {/* On the canvas itself (paper in both themes, surface.ts). */}
+      {/* On the canvas itself: on the dark desk under a block lying there,
+          else on paper (surface.ts, desk.ts). */}
       <div
         ref={hintRef}
         hidden={!!sticker}
-        className="pointer-events-none absolute top-0 left-0 z-10 whitespace-nowrap text-[10.5px] text-document-muted-foreground"
+        className={cn(
+          "pointer-events-none absolute top-0 left-0 z-10 whitespace-nowrap text-[10.5px]",
+          editor.editingOnDarkDesk()
+            ? "text-desk-muted-foreground"
+            : "text-document-muted-foreground",
+        )}
       >
         Enter — новый абзац · Shift Enter — перенос строки · Esc — завершить
       </div>
