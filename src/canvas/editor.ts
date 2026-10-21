@@ -584,6 +584,9 @@ export interface Selection {
         // from the diagram.
         formatted: boolean;
       } | null;
+      // It stands for a block no longer on the page (deleted without
+      // asking): it shows the name and icon it keeps, the link stays.
+      lost: boolean;
     }[];
     text: string;
     lines: Record<string, number>;
@@ -3802,6 +3805,7 @@ export class CanvasEditor {
             here: on === sheet,
             formatted: Boolean(source?.rich),
           },
+          lost: participant.ref !== undefined && !byId.has(participant.ref),
         };
       }),
       text,

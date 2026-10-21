@@ -104,9 +104,10 @@ function editorOn(doc: Y.Doc) {
   sync();
   return {
     shown: (id: string) => inner.nodes.find((node) => node.id === id),
-    // The participant as the panel shows it.
+    // The participant as the panel shows it, and its link.
     panel: () =>
       (state as EditorState | null)?.selection?.sequence?.settings.participants[0] ?? null,
+    link: () => (state as EditorState | null)?.selection?.sequence?.links[0] ?? null,
     writes: () => writes,
   };
 }
@@ -135,7 +136,7 @@ describe("references on the canvas", () => {
 
   it("keep their links while the block is gone, so undoing its deletion restores them", () => {
     const doc = page();
-    const { shown, panel, writes } = editorOn(doc);
+    const { shown, panel, link, writes } = editorOn(doc);
     const history = new History(doc, {
       onChange() {},
       getSelection: () => [],
@@ -149,9 +150,11 @@ describe("references on the canvas", () => {
     // Meanwhile they show what they keep.
     expect(shown("alias")).toMatchObject({ type: "rect", text: "old" });
     expect(panel()).toMatchObject({ name: "old", ref: "api" });
+    expect(link()).toMatchObject({ block: null, lost: true });
     expect(history.undo()).toBe(true);
     expect(shown("alias")?.text).toBe("Orders API");
     expect(panel()?.name).toBe("Orders API");
+    expect(link()).toMatchObject({ block: { id: "api" }, lost: false });
     expect(writes()).toBe(0);
     history.destroy();
   });

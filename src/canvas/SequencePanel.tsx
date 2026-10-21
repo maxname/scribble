@@ -59,6 +59,8 @@ export interface SequencePanelProps {
       here: boolean;
       formatted: boolean;
     } | null;
+    // Its block is no longer on the page (the link stays for an undo).
+    lost?: boolean;
   }[];
   // In its edit mode (else the diagram as an object).
   editing: boolean;
@@ -320,6 +322,7 @@ export function SequenceSections({
           panel={panel}
           participant={participant}
           link={linkOf(participant.id)?.block ?? null}
+          lost={linkOf(participant.id)?.lost ?? false}
           disabled={disabled}
           moves={moves(participant.id, false)}
         />
@@ -495,19 +498,20 @@ function ParticipantSections({
   panel,
   participant,
   link,
+  lost,
   disabled,
   moves,
 }: {
   panel: SequencePanelProps;
   participant: Participant;
   link: SequencePanelProps["links"][number]["block"];
+  // Its block is gone (deleted without asking, as the agent does): the link
+  // stays, so undoing the deletion brings it back.
+  lost: boolean;
   disabled: boolean;
   moves: ReactNode;
 }) {
   const caption = PARTICIPANT_INFO[participant.kind].caption;
-  // It stands for a block that is gone (deleted without asking, as the agent
-  // does): the link stays, so undoing the deletion brings it back.
-  const lost = participant.ref !== undefined && !link;
   return (
     <>
       <Section title="Участник">
