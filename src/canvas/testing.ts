@@ -1,8 +1,8 @@
 // Fixtures for tests (not used by the app): random pages with what lines
 // meet on them — blocks of every form, frames, ports, zones, straight,
 // right-angled and curved lines bound to sides, ports and nothing, hand
-// order, bends and placed runs — on the grid, so routes share tracks and
-// cross exactly.
+// order, bends and placed runs, bundles — on the grid, so routes share
+// tracks and cross exactly.
 import type { StyledShape } from "./connectors";
 import type { StyledNode } from "./doc";
 import { GRID, SIDES, type Side } from "./geometry";
@@ -86,5 +86,28 @@ export function randomScene(
     // Lines among the blocks in z-order, not only on top.
     out.splice(Math.floor(next() * (out.length + 1)), 0, line);
   }
-  return out;
+  // Bundles (bundle.ts): settings on some blocks, most of their links in
+  // them — and a few lines naming a block that is not at their end.
+  const gathering = new Set(
+    blocks
+      .filter((block) => block.type !== "frame" && block.type !== "zone" && next() < 0.3)
+      .map((block) => {
+        block.bundle = {
+          mode: pick(["bus", "metro"] as const),
+          groupBy: pick(["contour", "direction"] as const),
+          elbow: pick(["sharp", "rounded"] as const),
+          radius: pick([0, 10, 24]),
+          autoCollect: false,
+        };
+        return block.id;
+      }),
+  );
+  return out.map((node) => {
+    if (node.type !== "line" || gathering.size === 0 || next() < 0.3) return node;
+    const ends = [node.startBinding?.nodeId, node.endBinding?.nodeId];
+    const block =
+      ends.find((id) => id && gathering.has(id)) ??
+      (next() < 0.1 ? pick([...gathering]) : undefined);
+    return block ? { ...node, bundle: block } : node;
+  });
 }

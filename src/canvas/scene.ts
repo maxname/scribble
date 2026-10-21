@@ -2,7 +2,7 @@
 // blocks, connectors routed, the frame tree, bundled links on their shared
 // routes, the drawing order and where lines cross. The editor derives it
 // after every document change; it depends on the nodes alone.
-import { type BundleResult, bundleRoutes, bundleStrokeWidth } from "./bundle";
+import { type BundleResult, bundledLine, bundleRoutes } from "./bundle";
 import { resolveConnectors } from "./connectors";
 import { containerLayoutPatches } from "./container";
 import type { StyledNode } from "./doc";
@@ -13,8 +13,14 @@ import { resolveRefs } from "./refs";
 export interface Scene {
   // In drawing order (hit tests go backwards through it).
   nodes: StyledNode[];
+  // The same nodes by id.
+  byId: Map<string, StyledNode>;
   tree: FrameTree;
   bundles: BundleResult;
+  // Bundled links as they are without their bundle (connectors resolved):
+  // what is copied, moved and written back — a bundle's route, width and
+  // elbows are its own, never the line's.
+  unbundled: Map<string, StyledNode>;
   // Where lines are broken for lines crossing over them.
   gaps: Map<string, readonly Gap[]>;
 }
@@ -37,28 +43,11 @@ export function deriveScene(
   const tree = frameTree(routed);
   // Bundled links take their shared routes.
   const bundles = bundleRoutes(routed, tree);
-  const busWidths = new Map(
-    routed
-      .filter((node) => node.type !== "line" && node.bundle?.mode === "tree")
-      .map((node) => [node.id, bundleStrokeWidth(routed, node.id)]),
-  );
+  const unbundled = new Map<string, StyledNode>();
   const resolved = routed.map((node) => {
-    const bundled = node.type === "line" ? bundles.lines.get(node.id) : undefined;
-    return bundled && node.type === "line"
-      ? {
-          ...node,
-          ...bundled,
-          style: {
-            ...node.style,
-            routing: "orthogonal" as const,
-            radius: bundles.radii.get(node.id) ?? 0,
-            ...(!bundles.casing.has(node.id) && {
-              strokeWidth:
-                busWidths.get(bundles.owners.get(node.id) ?? "") ?? node.style.strokeWidth,
-            }),
-          },
-        }
-      : node;
+    if (node.type !== "line" || !bundles.owners.has(node.id)) return node;
+    unbundled.set(node.id, node);
+    return bundledLine(node, bundles);
   });
   // Drawing order: each frame's content right after it.
   // Stickers lie on top of the diagram (and are hit first).
@@ -67,5 +56,12 @@ export function deriveScene(
     ...ordered.filter((node) => node.type !== "sticker"),
     ...ordered.filter((node) => node.type === "sticker"),
   ];
-  return { nodes, tree, bundles, gaps: crossings.gaps(nodes) };
+  return {
+    nodes,
+    byId: new Map(nodes.map((node) => [node.id, node])),
+    tree,
+    bundles,
+    unbundled,
+    gaps: crossings.gaps(nodes),
+  };
 }

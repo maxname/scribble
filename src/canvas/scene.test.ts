@@ -43,6 +43,7 @@ describe("deriveScene", () => {
       let scene = deriveScene(reader.read(), crossings);
       let scenes = 0;
       let crossed = 0;
+      let bundled = 0;
       const stop = observeNodes(doc, (transaction) => {
         reader.forget(transaction);
         scene = deriveScene(reader.read(), crossings);
@@ -96,9 +97,15 @@ describe("deriveScene", () => {
             }
             break;
           case 8:
-            writeNodeFields(doc, shape.id, {
-              bundle: next() < 0.6 ? { mode: pick(["tree", "metro"]), groupBy: "contour" } : null,
-            });
+            // A bundle's settings change, a link joins or leaves one.
+            if (next() < 0.4) {
+              writeNodeFields(doc, shape.id, {
+                bundle: next() < 0.7 ? { mode: pick(["bus", "metro"]), groupBy: "contour" } : null,
+              });
+            } else if (line) {
+              const ends = [line.startBinding?.nodeId, line.endBinding?.nodeId, shape.id];
+              writeNodeFields(doc, line.id, { bundle: next() < 0.8 ? pick(ends) : null });
+            }
             break;
           case 9:
             if (line) {
@@ -136,9 +143,11 @@ describe("deriveScene", () => {
         // In the same order too.
         expect([...scene.gaps]).toEqual([...fresh.gaps]);
         crossed += scene.gaps.size;
+        bundled += scene.bundles.bundles.size;
       }
       expect(scenes).toBeGreaterThan(40);
       expect(crossed).toBeGreaterThan(50);
+      expect(bundled).toBeGreaterThan(10);
       stop();
     }
   });

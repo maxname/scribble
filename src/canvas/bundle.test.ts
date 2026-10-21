@@ -1,14 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
-  bundleEdges,
+  anyCross,
+  autoBundle,
+  BundleHints,
+  bundleAt,
+  bundleChip,
+  bundledLine,
+  bundleMembers,
   bundleRoutes,
+  bundleWay,
+  gatherSettings,
+  gatherTarget,
   LANE,
+  looseLinks,
+  memberOf,
+  movedOffset,
+  NEW_BUNDLE,
   parseBundle,
-  shouldSuggestBundle,
-  trunkWidth,
+  parseBundleRef,
+  pickLink,
 } from "./bundle";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
+import { linePath, type Point } from "./geometry";
 import { lineGaps } from "./jumps";
 import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
@@ -36,7 +50,7 @@ const frame = (id: string, x: number, y: number): StyledNode & { type: "frame" }
     style: DEFAULT_STYLE,
     text: id,
   }) as StyledNode & { type: "frame" };
-const line = (id: string, from: string, to: string): StyledNode =>
+const line = (id: string, from: string | null, to: string | null, bundle?: string): StyledNode =>
   ({
     id,
     type: "line",
@@ -44,167 +58,460 @@ const line = (id: string, from: string, to: string): StyledNode =>
     y1: 0,
     x2: 0,
     y2: 0,
-    startBinding: { nodeId: from, side: null },
-    endBinding: { nodeId: to, side: null },
+    startBinding: from ? { nodeId: from, side: null } : null,
+    endBinding: to ? { nodeId: to, side: null } : null,
     style: DEFAULT_STYLE,
     text: "",
+    ...(bundle && { bundle }),
   }) as StyledNode;
+const settings = (mode: "bus" | "metro") => ({ ...NEW_BUNDLE, mode, elbow: "sharp" as const });
+const byIdOf = (list: readonly StyledNode[]) => new Map(list.map((node) => [node.id, node]));
+// The list with the fields of the nodes `ids` changed.
+const patched = (list: readonly StyledNode[], ids: string | string[], patch: object) =>
+  list.map((node) =>
+    [ids].flat().includes(node.id) ? ({ ...node, ...patch } as StyledNode) : node,
+  );
+const routesOf = (list: StyledNode[]) => bundleRoutes(list, frameTree(list));
 
-const nodes = (mode: "tree" | "metro") => [
-  block("kafka", 0, 200, { bundle: { mode, groupBy: "contour" } } as Partial<StyledNode>),
+// Kafka with two links out to the «pay» frame and one in from «dwh».
+const nodes = (mode: "bus" | "metro") => [
+  block("kafka", 0, 200, { bundle: settings(mode) }),
   frame("pay", 400, 0),
   frame("dwh", 400, 400),
-  block("billing", 450, 40, { parent: "pay" } as Partial<StyledNode>),
-  block("notify", 450, 140, { parent: "pay" } as Partial<StyledNode>),
-  block("loader", 450, 440, { parent: "dwh" } as Partial<StyledNode>),
-  line("l1", "kafka", "billing"),
-  line("l2", "kafka", "notify"),
-  line("l3", "loader", "kafka"),
+  block("billing", 450, 40, { parent: "pay" }),
+  block("notify", 450, 140, { parent: "pay" }),
+  block("loader", 450, 440, { parent: "dwh" }),
+  line("l1", "kafka", "billing", "kafka"),
+  line("l2", "kafka", "notify", "kafka"),
+  line("l3", "loader", "kafka", "kafka"),
 ];
 
 describe("parseBundle", () => {
-  it("defaults to metro by contour", () => {
-    expect(parseBundle({})).toEqual({ mode: "metro", groupBy: "contour" });
+  it("reads what is missing as older pages drew it, a «tree» as the bus", () => {
+    expect(parseBundle({})).toEqual({
+      mode: "bus",
+      groupBy: "contour",
+      elbow: "sharp",
+      radius: 10,
+      autoCollect: false,
+    });
+    expect(parseBundle({ mode: "tree" })?.mode).toBe("bus");
+    expect(parseBundle({ mode: "metro" })?.mode).toBe("metro");
     expect(parseBundle(null)).toBeNull();
+    expect(parseBundle("kafka")).toBeNull();
+  });
+
+  it("leaves membership lists of older versions unread and bounds what it keeps", () => {
+    const parsed = parseBundle({
+      edgeIds: ["a"],
+      excludedEdgeIds: ["b"],
+      radius: 900,
+      elbow: "rounded",
+      autoCollect: true,
+      hintOff: true,
+      offset: { x: 1e9, y: -32 },
+    });
+    expect(parsed).toEqual({
+      mode: "bus",
+      groupBy: "contour",
+      elbow: "rounded",
+      radius: 80,
+      autoCollect: true,
+      hintOff: true,
+      offset: { x: 100000, y: -32 },
+    });
+    expect(parseBundle({ offset: { x: Number.POSITIVE_INFINITY, y: 4 } })?.offset).toBeUndefined();
+  });
+
+  it("reads a line's field as a block id", () => {
+    expect(parseBundleRef("kafka")).toBe("kafka");
+    expect(parseBundleRef("")).toBeNull();
+    expect(parseBundleRef({ mode: "bus" })).toBeNull();
+  });
+});
+
+describe("membership", () => {
+  const types: Record<string, string> = { a: "rect", b: "shape", f: "frame", s: "sticker" };
+  const typeOf = (id: string) => types[id];
+
+  it("is the named block at one end, the other end on another node — in or out", () => {
+    expect(memberOf("a", "a", "b", typeOf)).toBe("a");
+    expect(memberOf("a", "b", "a", typeOf)).toBe("a");
+    // Into a frame is a link too; the block names its own end only.
+    expect(memberOf("a", "a", "f", typeOf)).toBe("a");
+    expect(memberOf("b", "a", "f", typeOf)).toBeNull();
+  });
+
+  it("is nothing for a free end, a loop, a sticker, a gone node or a frame to gather at", () => {
+    expect(memberOf("a", "a", null, typeOf)).toBeNull();
+    expect(memberOf("a", "a", "a", typeOf)).toBeNull();
+    expect(memberOf("a", "a", "s", typeOf)).toBeNull();
+    expect(memberOf("a", "a", "gone", typeOf)).toBeNull();
+    expect(memberOf("f", "f", "a", typeOf)).toBeNull();
+  });
+
+  it("lists every bundle's links in z-order, incoming ones too (R5)", () => {
+    const list = nodes("bus");
+    const members = bundleMembers(list);
+    expect(members.get("kafka")?.map((node) => node.id)).toEqual(["l1", "l2", "l3"]);
+  });
+
+  it("counts the links in no bundle drawn at each block, once per end", () => {
+    const list = [
+      ...nodes("bus"),
+      line("l4", "kafka", "billing"),
+      line("l5", "billing", "notify"),
+      line("free", "kafka", null),
+      // Named a bundle of one (not drawn): a link of its own.
+      line("l6", "notify", "loader", "notify"),
+    ];
+    const loose = looseLinks(list, byIdOf(list), routesOf(list).owners);
+    expect(loose.get("kafka")?.map((node) => node.id)).toEqual(["l4"]);
+    expect(loose.get("billing")?.map((node) => node.id)).toEqual(["l4", "l5"]);
+    expect(loose.get("notify")?.map((node) => node.id)).toEqual(["l5", "l6"]);
   });
 });
 
 describe("bundleRoutes", () => {
-  it("leaves out links whose other block is gone", () => {
-    // Deleted by someone else while a line to it was drawn.
-    const list = [
-      ...nodes("tree").filter((node) => node.id !== "notify"),
-      line("l4", "x", "kafka"),
-    ];
-    const result = bundleRoutes(list, frameTree(list));
-    expect(result.sizes.get("kafka")).toBe(2);
+  it("leaves out links whose other block is gone, and a bundle of one", () => {
+    const list = [...nodes("bus").filter((node) => node.id !== "notify"), line("l4", "x", "kafka")];
+    const result = routesOf(list);
+    expect(result.bundles.get("kafka")?.members).toEqual(["l1", "l3"]);
     expect([...result.lines.keys()].sort()).toEqual(["l1", "l3"]);
+    const alone = list.filter((node) => node.id !== "l3" && node.id !== "loader");
+    expect(routesOf(alone).bundles.size).toBe(0);
+    expect(routesOf(alone).lines.size).toBe(0);
   });
 
-  it("runs a tree's trunk to a fork and a branch to each frame", () => {
-    const list = nodes("tree");
-    const result = bundleRoutes(list, frameTree(list));
-    const trunks = result.trunks.get("kafka") ?? [];
-    expect(trunks.map((trunk) => trunk.count)).toEqual([3, 2, 1]);
-    // The trunk leaves the source's right side.
-    expect(trunks[0]?.points[0]).toEqual({ x: 96, y: 224 });
+  it("runs a bus's trunk to a fork and a branch to each frame, drawn once by its block", () => {
+    const result = routesOf(nodes("bus"));
+    const bus = result.bundles.get("kafka")?.bus;
+    // The trunk, then a branch to «pay» and one to «dwh».
+    expect(bus?.trunks).toHaveLength(3);
+    // The trunk leaves the block's right side.
+    expect(bus?.trunks[0]?.points[0]).toEqual({ x: 96, y: 224 });
     // Each link starts where it leaves its branch and ends at its block.
     const l1 = result.lines.get("l1");
     expect(l1?.x2).toBe(450);
     expect(l1?.y2).toBe(64);
-    // A link into the source runs the other way.
-    const l3 = result.lines.get("l3");
-    expect(l3?.x1).toBe(450);
+    // A link into the block runs the other way.
+    expect(result.lines.get("l3")?.x1).toBe(450);
     expect(result.casing.size).toBe(0);
+    // Its full route starts at the block (selection, hit tests).
+    expect(result.paths.get("l1")?.[0]).toEqual({ x: 96, y: 224 });
+    expect(result.paths.get("l1")?.at(-1)).toEqual({ x: 450, y: 64 });
+    expect(result.owners.get("l3")).toBe("kafka");
   });
 
   it("keeps every metro link in its own lane", () => {
-    const list = nodes("metro");
-    const result = bundleRoutes(list, frameTree(list));
+    const result = routesOf(nodes("metro"));
     const starts = ["l1", "l2"].map((id) => result.lines.get(id)?.y1 ?? 0);
     expect(Math.abs((starts[1] ?? 0) - (starts[0] ?? 0))).toBe(LANE);
     expect(result.lines.get("l3")?.y2).toBe(224 + LANE);
     expect(result.casing).toEqual(new Set(["l1", "l2", "l3"]));
-    expect(result.sizes.get("kafka")).toBe(3);
-  });
-});
-
-describe("explicit bundle membership", () => {
-  it("bundles only selected outgoing edges, retaining legacy incoming links", () => {
-    const list = nodes("metro");
-    const source = list[0] as StyledNode;
-    if (source.type === "line") throw new Error("source");
-    source.bundle = { mode: "metro", groupBy: "contour", edgeIds: ["l1", "l2", "l3"] };
-    expect(bundleEdges(list, "kafka", source.bundle).map((edge) => edge.id)).toEqual(["l1", "l2"]);
-    expect([...bundleRoutes(list, frameTree(list)).lines.keys()]).toEqual(["l1", "l2"]);
+    expect(result.bundles.get("kafka")?.bus).toBeNull();
   });
 
-  it("keeps existing unselected links out when automatic collection is enabled", () => {
-    const list = [...nodes("metro"), line("l4", "kafka", "loader")];
-    const settings = {
-      mode: "metro",
-      groupBy: "contour",
-      edgeIds: ["l1", "l2"],
-      autoCollect: true,
-      excludedEdgeIds: ["l2"],
-    } as const;
-    expect(
-      bundleEdges(list, "kafka", { ...settings, edgeIds: ["l1"], excludedEdgeIds: ["l2"] }).map(
-        (edge) => edge.id,
-      ),
-    ).toEqual(["l1"]);
+  it("takes a bus's colour and width from its first link, and the defaults without settings", () => {
+    const list = nodes("bus").map((node) =>
+      node.id === "l1"
+        ? { ...node, style: { ...node.style, strokeColor: "#ff0000", strokeWidth: 3 } }
+        : node.id === "kafka"
+          ? { ...node, bundle: undefined }
+          : node,
+    );
+    const bundle = routesOf(list).bundles.get("kafka");
+    expect(bundle?.bus).toMatchObject({ color: "#ff0000", width: 3, radius: NEW_BUNDLE.radius });
+    expect(bundle?.settings).toEqual(NEW_BUNDLE);
   });
 
-  it("does not route a bundle with fewer than two valid members", () => {
-    const list = nodes("tree");
-    const source = list[0] as StyledNode;
-    if (source.type === "line") throw new Error("source");
-    source.bundle = { mode: "tree", groupBy: "contour", edgeIds: ["l1", "missing"] };
-    const result = bundleRoutes(list, frameTree(list));
-    expect(result.lines.size).toBe(0);
-    expect(result.trunks.size).toBe(0);
-  });
-
-  it("keeps original individual routes and exposes full bus paths for selection", () => {
-    const list = nodes("tree");
-    const edge = list.find((node) => node.id === "l1");
-    if (edge?.type !== "line") throw new Error("edge");
-    edge.points = [
-      { x: 10, y: 30 },
-      { x: 20, y: 30 },
+  it("draws the links' head at the block once, on the trunk", () => {
+    // Every link points into the block (`endArrow` at it).
+    const into = (id: string, from: string) => {
+      const link = line(id, from, "hub", "hub");
+      return { ...link, style: { ...link.style, endArrow: "arrow" as const } } as StyledNode;
+    };
+    const list = [
+      block("hub", 0, 200, { bundle: settings("bus") }),
+      block("a", 400, 0),
+      block("b", 400, 400),
+      into("x", "a"),
+      into("y", "b"),
     ];
-    edge.channels = { x: 0.25 };
-    const original = structuredClone(list);
-    const result = bundleRoutes(list, frameTree(list));
-    expect(list).toEqual(original);
-    expect(result.paths.get("l1")?.[0]).toEqual({ x: 96, y: 224 });
-    expect(result.owners.get("l1")).toBe("kafka");
-    expect(result.paths.get("l1")?.at(-1)).toEqual({ x: 450, y: 64 });
-    expect(trunkWidth(2)).toBe(trunkWidth(200));
+    const result = routesOf(list);
+    expect(result.bundles.get("hub")?.bus?.trunks[0]?.arrow).toBe("arrow");
+    const scene = deriveScene(list);
+    for (const id of ["x", "y"]) {
+      expect(scene.byId.get(id)?.style.endArrow).toBe("none");
+      expect(scene.unbundled.get(id)?.style.endArrow).toBe("arrow");
+    }
+    // A metro's links keep their own heads.
+    const metro = deriveScene(patched(list, "hub", { bundle: settings("metro") }));
+    expect(metro.byId.get("x")?.style.endArrow).toBe("arrow");
   });
 
-  it("validates persisted options and uses a 10px default rounded radius", () => {
-    expect(
-      parseBundle({ edgeIds: ["a", "a", 4, ""], radius: 900, elbow: "rounded", autoCollect: true }),
-    ).toMatchObject({ edgeIds: ["a"], radius: 80, elbow: "rounded", autoCollect: true });
-    const list = nodes("tree");
-    const source = list[0] as StyledNode;
-    if (source.type === "line") throw new Error("source");
-    source.bundle = { mode: "tree", groupBy: "contour", elbow: "rounded" };
-    const result = bundleRoutes(list, frameTree(list));
-    expect(result.radii.get("l1")).toBe(10);
-    expect(result.trunks.get("kafka")?.every((trunk) => trunk.radius === 10)).toBe(true);
+  it("covers its routes in its extent", () => {
+    const bundle = routesOf(nodes("bus")).bundles.get("kafka");
+    expect(bundle?.extent.x).toBe(96);
+    expect((bundle?.extent.x ?? 0) + (bundle?.extent.width ?? 0)).toBe(450);
+  });
+
+  for (const mode of ["bus", "metro"] as const) {
+    it(`moves its ${mode} trunk, keeps the ends, never into the block`, () => {
+      const list = nodes(mode);
+      const before = routesOf(list);
+      const moved = (offset: Point) =>
+        routesOf(patched(list, "kafka", { bundle: { ...settings(mode), offset } }));
+      const after = moved({ x: 64, y: 48 });
+      expect(after.bundles.get("kafka")?.handle).toEqual({
+        x: (before.bundles.get("kafka")?.handle.x ?? 0) + 64,
+        y: (before.bundles.get("kafka")?.handle.y ?? 0) + 48,
+      });
+      for (const [id, path] of before.paths) {
+        const shifted = after.paths.get(id);
+        expect(shifted?.[0]).toEqual(path[0]);
+        expect(shifted?.at(-1)).toEqual(path.at(-1));
+        expect(shifted).not.toEqual(path);
+        // Every segment stays orthogonal, the new lead included.
+        for (let i = 1; i < (shifted?.length ?? 0); i++) {
+          expect(
+            shifted?.[i]?.x === shifted?.[i - 1]?.x || shifted?.[i]?.y === shifted?.[i - 1]?.y,
+          ).toBe(true);
+        }
+      }
+      // Pulled far back over the block, the fork stays a stub out of it.
+      const back = moved({ x: -400, y: 0 });
+      expect(back.bundles.get("kafka")?.handle.x).toBe(96 + 24);
+      for (const path of back.paths.values()) {
+        for (const p of path.slice(1)) expect(p.x).toBeGreaterThanOrEqual(96);
+      }
+    });
+  }
+});
+
+describe("bundledLine", () => {
+  it("gives a bus's links one width; dropping the field gives each its own back", () => {
+    const list = nodes("bus").map((node) =>
+      node.type === "line"
+        ? { ...node, style: { ...node.style, strokeWidth: node.id === "l1" ? 6 : 1 } }
+        : node,
+    );
+    const widths = (scene: ReturnType<typeof deriveScene>) =>
+      scene.nodes.filter((node) => node.type === "line").map((node) => node.style.strokeWidth);
+    const bundled = deriveScene(list);
+    expect(widths(bundled)).toEqual([6, 6, 6]);
+    for (const node of bundled.nodes) {
+      if (node.type === "line") expect(node.style.routing).toBe("orthogonal");
+    }
+    const apart = deriveScene(
+      list.map((node) => (node.type === "line" ? { ...node, bundle: undefined } : node)),
+    );
+    expect(widths(apart)).toEqual([6, 1, 1]);
+    // What a bundled link is without it: the same as the line apart.
+    for (const node of apart.nodes) {
+      if (node.type === "line") {
+        expect({ ...bundled.unbundled.get(node.id), bundle: undefined }).toEqual(node);
+      }
+    }
+  });
+
+  it("is the line itself when it is in no bundle", () => {
+    const result = routesOf(nodes("bus"));
+    const free = line("free", "a", "b") as StyledNode & { type: "line" };
+    expect(bundledLine(free, result)).toBe(free);
   });
 });
 
-describe("bundle suggestion", () => {
-  const crossing = () =>
+describe("gathering", () => {
+  const page = () => [
+    block("hub", 0, 200),
+    block("a", 400, 0),
+    block("b", 400, 200),
+    block("c", 400, 400),
+    line("out-a", "hub", "a"),
+    line("out-b", "hub", "b"),
+    line("in-c", "c", "hub"),
+    line("a-b", "a", "b"),
+    line("free", "hub", null),
+  ];
+  const target = (ids: string[], list = page()) =>
+    gatherTarget(
+      list.filter((node) => ids.includes(node.id)),
+      routesOf(list).bundles,
+      byIdOf(list),
+    );
+
+  it("gathers lines at the block they share, at either end (R5)", () => {
+    expect(target(["out-a", "out-b"])).toEqual({ block: "hub", lines: ["out-a", "out-b"] });
+    expect(target(["out-a", "in-c"])).toEqual({ block: "hub", lines: ["out-a", "in-c"] });
+    // A line with a free end does not count.
+    expect(target(["out-a", "out-b", "free"])).toEqual({ block: "hub", lines: ["out-a", "out-b"] });
+  });
+
+  it("says why when the lines share no block, or one line has no bundle to join", () => {
+    expect(target(["out-a", "a-b", "in-c"])).toEqual({ reason: "у связей нет общего блока" });
+    expect(target(["free"])).toEqual({ reason: "у связей нет общего блока" });
+    expect(target(["out-a"])).toEqual({ reason: "нужны две связи или больше" });
+  });
+
+  it("adds to the bundle there already, which wins between shared ends", () => {
+    const list = [
+      ...patched(page(), ["out-a", "out-b"], { bundle: "hub" }),
+      line("again", "hub", "a"),
+    ];
+    expect(target(["again"], list)).toEqual({ block: "hub", lines: ["again"] });
+    // Two lines between a and hub: hub has the bundle.
+    const twice = [...list, line("back", "a", "hub")];
+    expect(target(["again", "back"], twice)).toEqual({ block: "hub", lines: ["again", "back"] });
+  });
+
+  it("keeps a bundle's settings when gathering into it, else starts a new one", () => {
+    const list = nodes("metro");
+    const bundle = routesOf(list).bundles.get("kafka");
+    expect(gatherSettings(bundle, undefined).mode).toBe("metro");
+    expect(gatherSettings(bundle, undefined, { mode: "bus" }).mode).toBe("bus");
+    expect(gatherSettings(undefined, { ...NEW_BUNDLE, mode: "metro", hintOff: true })).toEqual({
+      ...NEW_BUNDLE,
+      hintOff: true,
+    });
+  });
+
+  it("puts a new link in a bundle that collects automatically, from or to its block", () => {
+    const list = patched(nodes("bus"), "kafka", {
+      bundle: { ...settings("bus"), autoCollect: true },
+    });
+    const bundles = routesOf(list).bundles;
+    const typeOf = (id: string) => byIdOf(list).get(id)?.type;
+    expect(autoBundle("kafka", "loader", bundles, typeOf)).toBe("kafka");
+    expect(autoBundle("billing", "kafka", bundles, typeOf)).toBe("kafka");
+    expect(autoBundle("kafka", null, bundles, typeOf)).toBeNull();
+    expect(autoBundle("billing", "notify", bundles, typeOf)).toBeNull();
+    const off = routesOf(nodes("bus")).bundles;
+    expect(autoBundle("kafka", "loader", off, typeOf)).toBeNull();
+  });
+
+  it("says which way the links run", () => {
+    const list = nodes("bus");
+    const result = routesOf(list);
+    expect(bundleWay(result.bundles.get("kafka") as never, byIdOf(list))).toBe("both");
+    const out = list.filter((node) => node.id !== "l3");
+    expect(bundleWay(routesOf(out).bundles.get("kafka") as never, byIdOf(out))).toBe("out");
+  });
+
+  it("names a selected bundle on its chip", () => {
+    expect(bundleChip(10, "bus")).toBe("Пучок · 10 связей · шина");
+    expect(bundleChip(2, "metro")).toBe("Пучок · 2 связи · метро");
+    expect(bundleChip(21, "bus")).toBe("Пучок · 21 связь · шина");
+  });
+});
+
+describe("the hint", () => {
+  const crossing = (extra: Partial<StyledNode> = {}) =>
     [
-      block("source", 0, 0),
+      block("source", 0, 0, extra),
       block("a", 300, 0),
       block("b", 300, 100),
       block("c", 300, 200),
       { ...line("a-line", "source", "a"), x1: 100, y1: 50, x2: 300, y2: 200 },
-      { ...line("b-line", "source", "b"), x1: 100, y1: 100, x2: 300, y2: 0 },
+      { ...line("b-line", "b", "source"), x1: 300, y1: 0, x2: 100, y2: 100 },
       { ...line("c-line", "source", "c"), x1: 100, y1: 150, x2: 300, y2: 250 },
     ] as StyledNode[];
+  const hintsOf = (list: StyledNode[], hints = new BundleHints()) => {
+    const routes = routesOf(list);
+    const byId = byIdOf(list);
+    return hints.candidates(looseLinks(list, byId, routes.owners), byId, routes.bundles);
+  };
 
-  it("requires three outgoing links and a crossing between two interiors", () => {
-    const list = crossing();
-    expect(shouldSuggestBundle(list, list[0] as StyledNode)).toBe(true);
-    expect(shouldSuggestBundle(list.slice(0, -1), list[0] as StyledNode)).toBe(false);
-    const parallel = list.map((node) => (node.type === "line" ? { ...node, y2: node.y1 } : node));
-    expect(shouldSuggestBundle(parallel, parallel[0] as StyledNode)).toBe(false);
+  it("needs three links in no bundle, in or out, two of them crossing", () => {
+    expect(hintsOf(crossing())).toEqual([{ id: "source", links: 3 }]);
+    expect(hintsOf(crossing().slice(0, -1))).toEqual([]);
+    const parallel = crossing().map((node) =>
+      node.type === "line" ? { ...node, y2: node.y1 } : node,
+    );
+    expect(hintsOf(parallel)).toEqual([]);
   });
 
-  it("does not repeat a dismissed or already collected suggestion", () => {
+  it("is not offered once closed, or where a bundle gathers already", () => {
+    expect(hintsOf(crossing({ bundle: { ...NEW_BUNDLE, hintOff: true } }))).toEqual([]);
+    expect(hintsOf(patched(crossing(), ["a-line", "b-line"], { bundle: "source" }))).toEqual([]);
+  });
+
+  it("tests crossings again only for a block whose links moved", () => {
+    const hints = new BundleHints();
     const list = crossing();
-    const source = list[0] as StyledNode;
-    if (source.type === "line") throw new Error("source");
-    expect(shouldSuggestBundle(list, { ...source, bundleSuggestionDismissed: true })).toBe(false);
+    expect(hintsOf(list, hints)).toHaveLength(1);
+    expect(hintsOf(list, hints)).toHaveLength(1);
+    const apart = list.map((node) => (node.type === "line" ? { ...node, y2: node.y1 } : node));
+    expect(hintsOf(apart, hints)).toEqual([]);
+    expect(hintsOf(list, hints)).toHaveLength(1);
+  });
+
+  it("finds crossings of interiors only", () => {
+    const at = (x: number, y: number) => ({ x, y });
     expect(
-      shouldSuggestBundle(list, { ...source, bundle: { mode: "tree", groupBy: "contour" } }),
+      anyCross([
+        [at(0, 0), at(10, 10)],
+        [at(0, 10), at(10, 0)],
+      ]),
+    ).toBe(true);
+    // Meeting at an end is no crossing.
+    expect(
+      anyCross([
+        [at(0, 0), at(10, 10)],
+        [at(0, 0), at(10, 0)],
+      ]),
     ).toBe(false);
+  });
+});
+
+describe("picking", () => {
+  it("picks a bundle by its route; the trunk to drop on leaves out the last runs", () => {
+    const result = routesOf(nodes("bus"));
+    expect(bundleAt(result, { x: 100, y: 224 }, 4)).toBe("kafka");
+    expect(bundleAt(result, { x: 300, y: 600 }, 4)).toBeNull();
+    // On l1's last run, before its block.
+    expect(bundleAt(result, { x: 445, y: 64 }, 2)).toBe("kafka");
+    expect(bundleAt(result, { x: 445, y: 64 }, 2, true)).toBeNull();
+  });
+
+  it("picks the nearest metro lane, not the last one drawn", () => {
+    const list = nodes("metro");
+    const result = routesOf(list);
+    const own = (id: string) => result.paths.get(id) ?? [];
+    for (const id of ["l1", "l2", "l3"]) {
+      const path = result.paths.get(id) ?? [];
+      const a = path[0] as Point;
+      const b = path[1] as Point;
+      expect(pickLink(result, "kafka", { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, own)).toBe(id);
+    }
+  });
+
+  it("on a shared bus trunk, picks the link branching off nearest", () => {
+    const list = nodes("bus");
+    const result = routesOf(list);
+    const scene = deriveScene(list);
+    const own = (id: string) => {
+      const drawn = scene.byId.get(id);
+      return drawn?.type === "line" ? linePath(drawn) : [];
+    };
+    // On the trunk next to the block: all three are as near; the link whose
+    // own part is nearest wins, the same every time.
+    const near = { x: 100, y: 224 };
+    const first = pickLink(result, "kafka", near, own);
+    expect(first).not.toBeNull();
+    expect(pickLink(result, "kafka", near, own)).toBe(first);
+    // On the branch towards «dwh»: its only link.
+    const branch = result.bundles.get("kafka")?.bus?.trunks[2]?.points ?? [];
+    const mid = {
+      x: ((branch[1] as Point).x + (branch[2] as Point).x) / 2,
+      y: ((branch[1] as Point).y + (branch[2] as Point).y) / 2,
+    };
+    expect(pickLink(result, "kafka", mid, own)).toBe("l3");
+  });
+
+  it("moves the trunk on the grid", () => {
+    expect(movedOffset(undefined, { x: 7, y: 25 })).toEqual({ x: 0, y: 32 });
+    expect(movedOffset({ x: 16, y: 0 }, { x: -9, y: -7 })).toEqual({ x: 0, y: 0 });
   });
 });
 
@@ -217,7 +524,7 @@ it("reorders metro lanes after targets exchange vertical positions", () => {
           ? { ...node, y: reversed ? 40 : 140 }
           : node,
     );
-    const bundle = bundleRoutes(list, frameTree(list));
+    const bundle = routesOf(list);
     const routes = list.flatMap((node) =>
       node.type === "line" && bundle.lines.has(node.id)
         ? [{ ...node, ...bundle.lines.get(node.id) }]
@@ -229,7 +536,7 @@ it("reorders metro lanes after targets exchange vertical positions", () => {
 
 describe("metro directions and target slots", () => {
   const routed = (list: StyledNode[]) => {
-    const result = bundleRoutes(list, frameTree(list));
+    const result = routesOf(list);
     return list.map((node) =>
       node.type === "line" && result.lines.has(node.id)
         ? { ...node, ...result.lines.get(node.id) }
@@ -253,7 +560,7 @@ describe("metro directions and target slots", () => {
         };
       };
       const list = nodes("metro").map(transform);
-      const result = bundleRoutes(list, frameTree(list));
+      const result = routesOf(list);
       const starts = ["l1", "l2"].map((id) => result.paths.get(id)?.[0]);
       expect(
         Math.hypot(
@@ -264,111 +571,43 @@ describe("metro directions and target slots", () => {
       expect(lineGaps(routed(list)).size).toBe(0);
     });
   }
-  it("uses independent outward arms when targets surround the source", () => {
-    const list: StyledNode[] = [
-      block("s", 0, 200, {
-        bundle: { mode: "metro", groupBy: "contour", edgeIds: ["l0", "l1", "l2", "l3"] },
-      }),
-    ];
+
+  it("uses independent outward arms when targets surround the block", () => {
+    const list: StyledNode[] = [block("s", 0, 200, { bundle: settings("metro") })];
     [
       [-50, 450],
       [-50, 550],
       [400, 100],
       [200, 0],
     ].forEach(([x, y], i) => {
-      list.push(block(`t${i}`, x as number, y as number), line(`l${i}`, "s", `t${i}`));
+      list.push(block(`t${i}`, x as number, y as number), line(`l${i}`, "s", `t${i}`, "s"));
     });
-    const result = bundleRoutes(list, frameTree(list));
+    const result = routesOf(list);
     expect(lineGaps(routed(list)).size).toBe(0);
-    // The two targets below the source retain separate terminal slots.
+    // The two targets below the block keep separate terminal slots.
     expect(Math.abs((result.lines.get("l0")?.x2 ?? 0) - (result.lines.get("l1")?.x2 ?? 0))).toBe(
       LANE,
     );
     expect(result.lines.get("l0")?.y1).toBe(248);
     expect(result.lines.get("l2")?.x1).toBe(96);
   });
-  it("branches by nearest nested container rather than the enclosing frame", () => {
+
+  it("branches by the nearest nested container rather than the enclosing frame", () => {
     const list: StyledNode[] = [
-      block("s", 0, 200, {
-        bundle: { mode: "tree", groupBy: "contour", edgeIds: ["a", "b", "c"] },
-      }),
+      block("s", 0, 200, { bundle: settings("bus") }),
       frame("sheet", 350, 0),
       { ...frame("outer", 380, 0), type: "container", parent: "sheet", width: 600, height: 700 },
       { ...frame("inner", 500, 0), type: "container", parent: "outer", width: 240 },
       block("t1", 540, 40, { parent: "inner" }),
       block("t2", 540, 140, { parent: "inner" }),
       block("t3", 450, 440, { parent: "outer" }),
-      line("a", "s", "t1"),
-      line("b", "s", "t2"),
-      line("c", "s", "t3"),
+      line("a", "s", "t1", "s"),
+      line("b", "s", "t2", "s"),
+      line("c", "s", "t3", "s"),
     ];
-    const result = bundleRoutes(list, frameTree(list));
-    expect(result.trunks.get("s")?.map((trunk) => trunk.count)).toEqual([3, 2, 1]);
+    const result = routesOf(list);
+    // The trunk, a branch to «inner», one to «outer».
+    expect(result.bundles.get("s")?.bus?.trunks).toHaveLength(3);
     expect(result.lines.get("a")?.x1).toBe(476);
   });
 });
-
-it("a bus has one width while dissolving restores each stored link style", () => {
-  const list = nodes("tree");
-  for (const node of list)
-    if (node.type === "line") {
-      node.style = { ...node.style, strokeWidth: node.id === "l1" ? 6 : 1 };
-    }
-  const bundled = deriveScene(list);
-  expect(
-    bundled.nodes.filter((node) => node.type === "line").map((node) => node.style.strokeWidth),
-  ).toEqual([6, 6, 6]);
-  const dissolved = deriveScene(
-    list.map((node) => (node.type === "line" ? node : { ...node, bundle: undefined })),
-  );
-  expect(
-    dissolved.nodes.filter((node) => node.type === "line").map((node) => node.style.strokeWidth),
-  ).toEqual([6, 1, 1]);
-});
-
-it("validates and bounds a stored trunk offset", () => {
-  expect(parseBundle({ offset: { x: 48, y: -32 } })?.offset).toEqual({ x: 48, y: -32 });
-  expect(parseBundle({ offset: { x: Number.POSITIVE_INFINITY, y: 4 } })?.offset).toBeUndefined();
-  expect(parseBundle({ offset: { x: 1e9, y: -1e9 } })?.offset).toEqual({ x: 100000, y: -100000 });
-});
-
-for (const mode of ["tree", "metro"] as const) {
-  it(`${mode} shifts its trunk while retaining endpoints and original routes`, () => {
-    const list = nodes(mode);
-    const before = bundleRoutes(list, frameTree(list));
-    const source = list[0];
-    if (!source || source.type === "line" || !source.bundle) throw new Error("source");
-    const settings = source.bundle;
-    const moved = list.map((node) =>
-      node.id === source.id
-        ? { ...source, bundle: { ...settings, offset: { x: 64, y: 48 } } }
-        : node,
-    );
-    const after = bundleRoutes(moved, frameTree(moved));
-    expect(after.handles.get(source.id)).toEqual({
-      x: (before.handles.get(source.id)?.x ?? 0) + 64,
-      y: (before.handles.get(source.id)?.y ?? 0) + 48,
-    });
-    for (const [id, path] of before.paths) {
-      const shifted = after.paths.get(id);
-      expect(shifted?.[0]).toEqual(path[0]);
-      expect(shifted?.at(-1)).toEqual(path.at(-1));
-      expect(shifted).not.toEqual(path);
-      // Every segment stays orthogonal, including the new source lead.
-      for (let i = 1; i < (shifted?.length ?? 0); i++)
-        expect(
-          shifted?.[i]?.x === shifted?.[i - 1]?.x || shifted?.[i]?.y === shifted?.[i - 1]?.y,
-        ).toBe(true);
-    }
-    expect(moved.filter((node) => node.type === "line")).toEqual(
-      list.filter((node) => node.type === "line"),
-    );
-    const restored = deriveScene(
-      moved.map((node) => (node.type === "line" ? node : { ...node, bundle: undefined })),
-    );
-    const baseline = deriveScene(
-      list.map((node) => (node.type === "line" ? node : { ...node, bundle: undefined })),
-    );
-    expect(restored.nodes).toEqual(baseline.nodes);
-  });
-}

@@ -1,5 +1,6 @@
 import { PAGE_SCHEMA } from "@shared/page-schema";
 import { describe, expect, it } from "vitest";
+import { NEW_BUNDLE } from "./bundle";
 import {
   assignCopyIds,
   clipboardText,
@@ -167,26 +168,31 @@ describe("assignCopyIds", () => {
   });
 });
 
-it("remaps explicit bundle members when their source and edges are copied", () => {
+it("keeps a copied link in the copy's bundle when its block is copied along", () => {
   let next = 0;
+  const target = { ...box, id: "t" };
+  const bundled = {
+    ...line,
+    startBinding: { nodeId: "a", side: null },
+    endBinding: { nodeId: "t", side: null },
+    bundle: "a",
+  } as StyledNode;
   const copies = assignCopyIds(
     [
-      {
-        ...box,
-        sourceId: "a",
-        bundle: {
-          mode: "metro",
-          groupBy: "contour",
-          edgeIds: ["b", "missing"],
-          excludedEdgeIds: ["excluded"],
-        },
-      },
-      { ...line, sourceId: "b", startBinding: { nodeId: "a", side: null } },
+      { ...box, sourceId: "a", bundle: { ...NEW_BUNDLE, mode: "metro" } },
+      { ...target, sourceId: "t" },
+      { ...bundled, sourceId: "b" },
     ],
     () => `copy-${++next}`,
   );
-  expect(copies[0]?.node).toMatchObject({ bundle: { edgeIds: ["copy-2"], excludedEdgeIds: [] } });
-  expect(copies[1]?.node).toMatchObject({ startBinding: { nodeId: "copy-1" } });
+  expect(copies[0]?.node).toMatchObject({ bundle: { mode: "metro" } });
+  expect(copies[2]?.node).toMatchObject({
+    startBinding: { nodeId: "copy-1" },
+    bundle: "copy-1",
+  });
+  // Copied without its block, it is a line of its own.
+  const alone = assignCopyIds([{ ...bundled, sourceId: "b" }], () => "solo");
+  expect(alone[0]?.node).not.toHaveProperty("bundle");
 });
 
 it("retains a component master reference while assigning new canvas instance ids", () => {

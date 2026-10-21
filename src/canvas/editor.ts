@@ -44,12 +44,30 @@ import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
 import {
+  autoBundle,
+  type Bundle,
+  type BundleHint,
+  BundleHints,
   type BundleResult,
   type BundleSettings,
-  bundleEdges,
-  bundleStrokeWidth,
-  shouldSuggestBundle,
+  bundleAt,
+  bundleChip,
+  bundleWay,
+  emptyBundles,
+  gatherSettings,
+  gatherTarget,
+  looseLinks,
+  movedOffset,
+  pickLink,
 } from "./bundle";
+import {
+  closeBundleHint,
+  dissolveBundle,
+  gatherBundle,
+  leaveBundle,
+  takeOutOfBundle,
+  updateBundle,
+} from "./bundle-doc";
 import {
   CALLOUT_FONT,
   type CalloutKind,
@@ -128,6 +146,7 @@ import { type DiagramPeer, diagramPeers } from "./diagram-presence";
 import {
   addNode,
   deleteNode,
+  deleteNodes,
   type GeometryPatch,
   geometryOf,
   MAX_ICONS,
@@ -139,6 +158,7 @@ import {
   readNodes,
   type StyledNode,
   setOrder,
+  tidyBundles,
   updateNode,
   updateNodeRich,
   updateNodeStyle,
@@ -206,7 +226,6 @@ import {
   boxFromDrag,
   boxHandlePoint,
   type CanvasNode,
-  distanceToSegment,
   GRID,
   type Handle,
   hitTest,
@@ -607,17 +626,31 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
-  // The links the selection can bundle — a selected block's, or those of
-  // the block every selected line is on (`block`: its name; `viaLines`) —:
-  // how many, and their bundle.
-  bundle: {
-    settings: BundleSettings | null;
-    links: number;
-    block: string;
-    viaLines: boolean;
-    singleLine: boolean;
-    bundled: boolean;
-  } | null;
+  // Edge bundles (bundle.ts) the selection is or can make: a bundle selected
+  // whole (its block's name, settings, links and which way they run); one
+  // of its links (k of N, «A → B»); lines to gather (at the block they
+  // share, or why not; `mode`: the bundle there); a block (its links in no
+  // bundle, its bundle's size).
+  bundle:
+    | {
+        kind: "bundle";
+        block: string;
+        name: string;
+        settings: BundleSettings;
+        links: number;
+        way: "out" | "in" | "both";
+      }
+    | { kind: "link"; block: string; name: string; index: number; links: number; route: string }
+    | {
+        kind: "lines";
+        lines: number;
+        name: string | null;
+        reason: string | null;
+        mode: BundleSettings["mode"] | null;
+        autoCollect: boolean;
+      }
+    | { kind: "block"; loose: number; links: number }
+    | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // A port of the selected block, picked on the canvas, and its lines.
@@ -669,7 +702,10 @@ export interface EditorState {
   // A link to another sheet under the pointer (its thumbnail is shown), at
   // the tag's bottom-left on screen.
   sheetHover: { pageId: string; frameId: string; x: number; y: number } | null;
-  bundleSuggestion?: { sourceId: string; name: string; count: number; x: number; y: number } | null;
+  // Blocks offered «N связей из X — собрать в пучок?» (bundle.ts
+  // BundleHints); which one shows, and where, follows the canvas
+  // (`bundleHintAt`).
+  bundleHints: (BundleHint & { name: string })[];
   // The diagram being edited in its own mode (its items are picked and
   // changed only then): which, its kind and the name of the frame holding it
   // (null: on the page).
@@ -864,6 +900,18 @@ const PLUS_RADIUS = 10;
 const ADD_PORT_REACH = 5;
 // The pointer id of a line drawn without a press («Связь»).
 const RUBBER_BAND = -1;
+// How near (screen px) a press picks a bundle's route; how far above its
+// fork the trunk's grip sits.
+const BUNDLE_HIT = 12;
+const GRIP_RISE = 24;
+
+// Worked out once per derived scene (bundle.ts): the blocks' links in no
+// bundle, and the blocks the hint is offered for.
+interface LooseMemo {
+  nodes: readonly StyledNode[];
+  loose: Map<string, StyledLine[]>;
+  hints: BundleHint[];
+}
 const PLUS_OFFSET = 15;
 const PLUS_GAP = 64;
 // A sequence being edited: how near (screen px) a press must come to a
@@ -903,7 +951,8 @@ type ConnectTarget = Binding & { t?: number; slot?: number; count?: number };
 type Interaction =
   | { kind: "idle" }
   | { kind: "pan"; pointerId: number; start: Point; camera: Camera }
-  | { kind: "bundle"; pointerId: number; sourceId: string; start: Point; offset: Point }
+  // A bundle's trunk moved by its grip (`offset`: where it was).
+  | { kind: "bundle"; pointerId: number; block: string; start: Point; offset: Point | undefined }
   | {
       kind: "draw";
       pointerId: number;
@@ -1223,31 +1272,6 @@ export class CanvasEditor {
     canvas.style.display = "block";
     canvas.style.touchAction = "none";
     this.host.appendChild(canvas);
-    const grip = document.createElement("button");
-    grip.type = "button";
-    grip.setAttribute("aria-label", "Переместить ствол пучка");
-    grip.title = "Переместить ствол пучка · тяните или используйте стрелки";
-    grip.innerHTML =
-      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>';
-    Object.assign(grip.style, {
-      position: "absolute",
-      display: "none",
-      width: "28px",
-      height: "28px",
-      padding: "4px",
-      border: "1.5px solid #7655cb",
-      borderRadius: "7px",
-      background: "#fff",
-      color: "#7655cb",
-      cursor: "move",
-      zIndex: "10",
-      touchAction: "none",
-      transform: "translate(-50%, -50%)",
-    });
-    grip.addEventListener("pointerdown", this.onBundleGripDown);
-    grip.addEventListener("keydown", this.onBundleGripKey);
-    this.host.appendChild(grip);
-    this.bundleGrip = grip;
 
     this.world.addChild(this.shapeLayer, this.preview.root);
     this.frameLabels.addChildAt(this.frameLabelChip, 0);
@@ -1400,8 +1424,6 @@ export class CanvasEditor {
 
   // Once: a second call finds nothing left to free.
   destroy(): void {
-    this.bundleGrip?.remove();
-    this.bundleGrip = null;
     if (this.destroyed) {
       return;
     }
@@ -2227,9 +2249,8 @@ export class CanvasEditor {
       for (const line of linesBoundTo(this.nodes, deleted)) {
         deleted.add(line.id);
       }
-      for (const id of deleted) {
-        deleteNode(this.doc, id);
-      }
+      // (Bundles left with one link are taken apart with them.)
+      deleteNodes(this.doc, deleted);
     });
     this.history?.attachExternal(external);
     this.selectedIds = [];
@@ -2452,34 +2473,28 @@ export class CanvasEditor {
     if (!this.ready) {
       return null;
     }
-    // A selected frame comes with its content.
+    // A selected frame comes with its content; drawn as on the canvas.
     const picked = ids ?? this.selectedIds;
+    const chosen =
+      picked.length > 0
+        ? new Set(this.withContent([...picked], true).map((node) => node.id))
+        : null;
     // Stickers are working notes: printed only when asked (or `stickers`).
-    const nodes = (picked.length > 0 ? this.withContent([...picked], true) : this.nodes)
-      .filter(
-        (node) =>
-          (node.type !== "sticker" || node.note?.print || stickers) &&
-          (node.type !== "callout" || calloutPrinted(node.callout ?? parseCallout(null))),
-      )
-      .map((node) => {
-        const path =
-          node.type === "line" && !this.bundles.casing.has(node.id)
-            ? this.bundles.paths.get(node.id)
-            : undefined;
-        if (!path || node.type !== "line") return node;
-        const first = path[0] as Point,
-          last = path.at(-1) as Point;
-        // Each exported bus link includes its shared trunk, even when the
-        // source block is outside the selection being exported.
-        return {
-          ...node,
-          x1: first.x,
-          y1: first.y,
-          x2: last.x,
-          y2: last.y,
-          points: path.slice(1, -1),
-        };
-      });
+    const nodes = (chosen ? this.nodes.filter((node) => chosen.has(node.id)) : this.nodes).filter(
+      (node) =>
+        (node.type !== "sticker" || node.note?.print || stickers) &&
+        (node.type !== "callout" || calloutPrinted(node.callout ?? parseCallout(null))),
+    );
+    // A bus's shared part is drawn once, as on the canvas: by its block, or
+    // by its first link in the picture when the block is left out.
+    const buses = new Map<string, Bundle>();
+    const inPicture = new Set(nodes.map((node) => node.id));
+    for (const bundle of this.bundles.bundles.values()) {
+      const by = inPicture.has(bundle.block)
+        ? bundle.block
+        : bundle.members.find((id) => inPicture.has(id));
+      if (bundle.bus && by) buses.set(by, bundle);
+    }
     const sheet = this.soleFrame(picked)?.id;
     // A lone frame shows nothing of its own, but its stamp and legend.
     const decor = (node: StyledNode | undefined) => !!node && !!this.sheetDraw(node, false);
@@ -2514,6 +2529,7 @@ export class CanvasEditor {
         gaps: gaps.get(node.id),
         locks: locks.get(node.id),
         ...(this.bundles.casing.has(node.id) && { casing: true }),
+        ...this.busDraw(buses.get(node.id)),
         ...(node.type === "sequence" && {
           sequence: {
             names: this.seqNames(node),
@@ -2798,323 +2814,381 @@ export class CanvasEditor {
     updateNode(this.doc, node.id, { callout: next });
   }
 
-  // --- edge bundles ---
+  // --- edge bundles (bundle.ts: the model; bundle-doc.ts: the writes) ---
 
-  private bundles: BundleResult = {
-    lines: new Map(),
-    paths: new Map(),
-    owners: new Map(),
-    radii: new Map(),
-    trunks: new Map(),
-    casing: new Set(),
-    sizes: new Map(),
-    handles: new Map(),
-  };
-  private selectedBundle: string | null = null;
-  private bundleGrip: HTMLButtonElement | null = null;
+  private bundles: BundleResult = emptyBundles();
+  // The nodes by id, and bundled links as they are without their bundle
+  // (scene.ts), from the last derivation.
+  private byId = new Map<string, StyledNode>();
+  private unbundled = new Map<string, StyledNode>();
+  private readonly hints = new BundleHints();
+  // The hint's candidates and the links in no bundle, worked out once per
+  // derived scene (when first asked for).
+  private looseMemo: LooseMemo | null = null;
+  // A line's end being dragged: the bundle it was in (left once it moves
+  // off), the bundles as they were (a trunk to drop it back on).
   private bundleDrag: {
     lineId: string;
-    sourceId: string;
+    handle: "start" | "end";
+    block: string | null;
+    snapshot: BundleResult;
     original: StyledLine;
-    detached: boolean;
-    wasBundled: boolean;
     start: Point;
-    paths: Point[][];
-    settings: BundleSettings;
+    moved: boolean;
   } | null = null;
 
-  private selectedBundleGrip(): { sourceId: string; point: Point } | null {
-    if (this.locked || this.tool !== "select" || this.editingId || this.diagramEditing) return null;
-    const sourceId =
-      this.interaction.kind === "bundle"
-        ? this.interaction.sourceId
-        : this.selectedBundle &&
-            this.selectedIds.length > 1 &&
-            this.selectedIds.every((id) => this.bundles.owners.get(id) === this.selectedBundle)
-          ? this.selectedBundle
-          : this.selectedIds.length === 1 && this.bundles.handles.has(this.selectedIds[0] ?? "")
-            ? this.selectedIds[0]
-            : undefined;
-    const point = sourceId && this.bundles.handles.get(sourceId);
-    return sourceId && point ? { sourceId, point } : null;
+  private loose(): LooseMemo {
+    if (this.looseMemo?.nodes !== this.nodes) {
+      const loose = looseLinks(this.nodes, this.byId, this.bundles.owners);
+      this.looseMemo = {
+        nodes: this.nodes,
+        loose,
+        hints: this.hints.candidates(loose, this.byId, this.bundles.bundles),
+      };
+    }
+    return this.looseMemo;
   }
 
-  private renderBundleGrip(): void {
-    const grip = this.bundleGrip;
-    if (!grip) return;
-    const selected = this.selectedBundleGrip();
-    grip.style.display = selected ? "block" : "none";
-    if (!selected) return;
-    const point = worldToScreen(this.camera, selected.point);
-    grip.style.left = `${point.x}px`;
-    grip.style.top = `${point.y - 24}px`;
-    this.overlay
-      .moveTo(point.x, point.y - 10)
-      .lineTo(point.x, point.y)
-      .stroke({ width: 1, color: this.ring, alpha: 0.7 });
+  // The bundle selected whole: the selection is exactly its links.
+  private wholeBundle(): Bundle | null {
+    const block = this.bundles.owners.get(this.selectedIds[0] ?? "");
+    const bundle = block ? this.bundles.bundles.get(block) : undefined;
+    return bundle &&
+      this.selectedIds.length === bundle.members.length &&
+      this.selectedIds.every((id) => this.bundles.owners.get(id) === block)
+      ? bundle
+      : null;
   }
 
-  private readonly onBundleGripDown = (event: PointerEvent): void => {
-    const selected = this.selectedBundleGrip();
-    const source = this.nodes.find((node) => node.id === selected?.sourceId);
+  // The bundle of the one selected link.
+  private linkBundle(): Bundle | null {
+    const block =
+      this.selectedIds.length === 1 ? this.bundles.owners.get(this.selectedIds[0] ?? "") : null;
+    return (block && this.bundles.bundles.get(block)) || null;
+  }
+
+  // The bundle the panel's settings change: the one selected whole, the
+  // selected link's, the selected block's.
+  private bundleTarget(): Bundle | null {
+    const single = this.selectedIds.length === 1 ? this.selectedIds[0] : undefined;
+    return (
+      this.wholeBundle() ??
+      this.linkBundle() ??
+      ((single && this.bundles.bundles.get(single)) || null)
+    );
+  }
+
+  private nameOf = (id: string | null | undefined): string => {
+    const node = id ? this.byId.get(id) : undefined;
+    return node ? layerName(node) : "";
+  };
+
+  private bundleInfo(): Selection["bundle"] {
+    const whole = this.wholeBundle();
+    if (whole) {
+      return {
+        kind: "bundle",
+        block: whole.block,
+        name: this.nameOf(whole.block),
+        settings: whole.settings,
+        links: whole.members.length,
+        way: bundleWay(whole, this.byId),
+      };
+    }
+    const link = this.linkBundle();
+    if (link) {
+      const line = this.byId.get(this.selectedIds[0] ?? "");
+      return {
+        kind: "link",
+        block: link.block,
+        name: this.nameOf(link.block),
+        index: link.members.indexOf(line?.id ?? "") + 1,
+        links: link.members.length,
+        route:
+          line?.type === "line"
+            ? `${this.nameOf(line.startBinding?.nodeId)} → ${this.nameOf(line.endBinding?.nodeId)}`
+            : "",
+      };
+    }
+    const nodes = this.selectedNodes();
+    const [first] = nodes;
+    if (nodes.length === 1 && first && first.type !== "line") {
+      const loose = this.loose().loose.get(first.id)?.length ?? 0;
+      const links = this.bundles.bundles.get(first.id)?.members.length ?? 0;
+      return loose >= 2 || links > 0 ? { kind: "block", loose, links } : null;
+    }
+    if (nodes.length === 0 || nodes.some((node) => node.type !== "line")) return null;
+    const target = gatherTarget(nodes, this.bundles.bundles, this.byId);
+    // One line alone is offered only a bundle at its end.
+    if (nodes.length === 1 && "reason" in target) return null;
+    const bundle = "block" in target ? this.bundles.bundles.get(target.block) : undefined;
+    return {
+      kind: "lines",
+      lines: nodes.length,
+      name: "block" in target ? this.nameOf(target.block) : null,
+      reason: "reason" in target ? target.reason : null,
+      mode: bundle?.settings.mode ?? null,
+      autoCollect: bundle?.settings.autoCollect ?? false,
+    };
+  }
+
+  // The links gathered at `block` (bundle-doc.ts) and the bundle selected
+  // whole.
+  private gather(block: string, lines: readonly string[], patch?: Partial<BundleSettings>): void {
+    const node = this.byId.get(block);
+    if (!node || node.type === "line" || this.locked) return;
+    this.history?.step();
+    gatherBundle(
+      this.doc,
+      block,
+      lines,
+      gatherSettings(this.bundles.bundles.get(block), node.bundle, patch),
+    );
+    this.selectedIds = [...(this.bundles.bundles.get(block)?.members ?? lines)];
+    this.render();
+    this.emit();
+  }
+
+  // B, «Собрать в пучок»: the selected lines into the bundle at the block
+  // they share — its settings kept (`patch`: what the mini bar or the menu
+  // picked); a selected block: its links. No shared block: the reason, as
+  // a notice; false.
+  gatherSelection(patch?: Partial<BundleSettings>): boolean {
+    const nodes = this.selectedNodes();
+    const [first] = nodes;
+    if (!this.locked && nodes.length === 1 && first && first.type !== "line") {
+      this.gatherAt(first.id, patch);
+      return true;
+    }
+    if (this.locked || nodes.length === 0 || nodes.some((node) => node.type !== "line")) {
+      return false;
+    }
+    const target = gatherTarget(nodes, this.bundles.bundles, this.byId);
+    if ("reason" in target) {
+      this.options.onNotice?.(`Собрать в пучок нельзя: ${target.reason}`);
+      return false;
+    }
+    this.gather(target.block, target.lines, patch);
+    return true;
+  }
+
+  // The hint's «Собрать», the block's menu: its links in no bundle gathered
+  // at it.
+  gatherAt(block: string, patch?: Partial<BundleSettings>): void {
+    const lines = this.loose().loose.get(block) ?? [];
+    if (lines.length + (this.bundles.bundles.get(block)?.members.length ?? 0) < 2) return;
+    this.gather(
+      block,
+      lines.map((line) => line.id),
+      patch,
+    );
+  }
+
+  // The panel's and the menu's settings of the bundle in hand.
+  setBundle(patch: Partial<BundleSettings>): void {
+    const bundle = this.bundleTarget();
+    if (!bundle || this.locked) return;
+    this.history?.step(`bundle:${bundle.block}:${Object.keys(patch).sort()}`);
+    updateBundle(this.doc, bundle.block, { ...bundle.settings, ...patch });
+  }
+
+  // «Разобрать пучок»: each link takes its own route again (one undo step).
+  dissolveBundle(): void {
+    const bundle = this.bundleTarget();
+    if (!bundle || this.locked) return;
+    this.history?.step();
+    dissolveBundle(this.doc, bundle.block);
+  }
+
+  // «Вынуть из пучка»: the selected link is a line of its own; a bundle
+  // left with one link is taken apart.
+  takeOutOfBundle(): void {
+    const bundle = this.linkBundle();
+    if (!bundle || this.locked) return;
+    this.history?.step();
+    takeOutOfBundle(this.doc, this.selectedIds);
+  }
+
+  // «Выделить весь пучок» (the selected link's, the selected block's).
+  selectBundle(): void {
+    const bundle = this.bundleTarget();
+    if (!bundle) return;
+    this.selectedIds = [...bundle.members];
+    this.render();
+    this.emit();
+  }
+
+  // The hint's ×: not offered for this block again.
+  closeBundleHint(block: string): void {
+    if (this.locked) return;
+    this.history?.step();
+    closeBundleHint(this.doc, block);
+  }
+
+  // The hint on screen, if any shows: the first candidate whose spot (right
+  // of its block, at its middle) is on screen and not cut off by a frame.
+  // Asked on every drawn frame, so it follows the canvas.
+  bundleHintAt(): { id: string; x: number; y: number } | null {
     if (
-      !selected ||
-      !source ||
-      source.type === "line" ||
-      !source.bundle ||
       this.locked ||
-      this.interaction.kind !== "idle" ||
-      this.spaceDown ||
-      event.button !== 0
-    )
+      this.tool !== "select" ||
+      this.editingId ||
+      this.diagramEditing ||
+      this.busy
+    ) {
+      return null;
+    }
+    const { width, height } = this.host.getBoundingClientRect();
+    for (const hint of this.loose().hints) {
+      const node = this.byId.get(hint.id);
+      if (!node || node.type === "line") continue;
+      const middle = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
+      const at = worldToScreen(this.camera, { x: node.x + node.width + 12, y: middle.y });
+      if (at.x < 0 || at.y < 0 || at.x > width || at.y > height) continue;
+      if (!visibleAt(this.nodes, this.tree, node.id, middle)) continue;
+      return { id: hint.id, x: at.x, y: at.y };
+    }
+    return null;
+  }
+
+  // The trunk's grip, while a bundle is selected whole (or its trunk is
+  // dragged): its spot on screen, over the first arm's fork.
+  bundleGripAt(): Point | null {
+    const block =
+      this.interaction.kind === "bundle" ? this.interaction.block : this.wholeBundle()?.block;
+    const bundle = block ? this.bundles.bundles.get(block) : undefined;
+    if (
+      !bundle ||
+      this.locked ||
+      this.tool !== "select" ||
+      this.editingId ||
+      this.diagramEditing ||
+      this.agentLocked(bundle.block)
+    ) {
+      return null;
+    }
+    const point = worldToScreen(this.camera, bundle.handle);
+    return { x: point.x, y: point.y - GRIP_RISE };
+  }
+
+  // The grip pressed: the trunk follows the pointer (on the grid) until it
+  // goes up; one undo step.
+  grabTrunk(event: PointerEvent): void {
+    const bundle = this.wholeBundle();
+    if (!bundle || !this.bundleGripAt() || this.interaction.kind !== "idle" || this.spaceDown) {
       return;
-    event.preventDefault();
-    event.stopPropagation();
+    }
     this.finishEditing();
     this.history?.step();
     this.interaction = {
       kind: "bundle",
       pointerId: event.pointerId,
-      sourceId: source.id,
+      block: bundle.block,
       start: screenToWorld(this.camera, this.localPoint(event)),
-      offset: { ...(source.bundle.offset ?? { x: 0, y: 0 }) },
+      offset: bundle.settings.offset,
     };
     this.app.canvas.setPointerCapture(event.pointerId);
     this.render();
-  };
-
-  private readonly onBundleGripKey = (event: KeyboardEvent): void => {
-    const delta: Record<string, Point> = {
-      ArrowLeft: { x: -1, y: 0 },
-      ArrowRight: { x: 1, y: 0 },
-      ArrowUp: { x: 0, y: -1 },
-      ArrowDown: { x: 0, y: 1 },
-    };
-    const by = delta[event.key];
-    const selected = this.selectedBundleGrip();
-    const source = this.nodes.find((node) => node.id === selected?.sourceId);
-    if (!by || !source || source.type === "line" || !source.bundle || this.locked) return;
-    event.preventDefault();
-    event.stopPropagation();
-    this.history?.step(`bundle-offset:${source.id}`);
-    const offset = source.bundle.offset ?? { x: 0, y: 0 };
-    const step = event.shiftKey ? 10 : 1;
-    writeNodeFields(this.doc, source.id, {
-      bundle: {
-        ...source.bundle,
-        offset: { x: offset.x + by.x * step, y: offset.y + by.y * step },
-      },
-    });
-  };
-
-  private bundleColor(id: string): number {
-    const source = this.nodes.find((node) => node.id === id);
-    const line = bundleEdges(
-      this.nodes,
-      id,
-      source?.type !== "line" ? source?.bundle : undefined,
-    )[0];
-    return resolveColor(line?.style.strokeColor ?? "ink", false);
   }
 
-  private bundleTarget(): (StyledNode & ShapeNode) | null {
-    const nodes = this.selectedNodes();
-    const [first] = nodes;
-    if (!first) return null;
-    if (nodes.length === 1 && first.type !== "line") return this.plusBlock(first.id);
-    // A legacy incoming bundle remains editable. New collection is always
-    // from one common source, never from a common destination.
-    const owner = this.bundles.owners.get(first.id);
-    if (owner && nodes.every((node) => this.bundles.owners.get(node.id) === owner))
-      return this.plusBlock(owner);
-    const source = first.type === "line" && first.startBinding?.nodeId;
-    return source &&
-      nodes.every((node) => node.type === "line" && node.startBinding?.nodeId === source)
-      ? this.plusBlock(source)
-      : null;
-  }
-
-  private bundleInfo(): Selection["bundle"] {
-    const node = this.bundleTarget();
-    if (!node) return null;
-    const selected = this.selectedNodes();
-    const viaLines = selected.every((item) => item.type === "line");
-    const members = bundleEdges(this.nodes, node.id, node.bundle);
-    const active = node.bundle && members.length >= 2 ? node.bundle : null;
-    const links = active ? members.length : viaLines ? selected.length : members.length;
-    if (links < 2 && !active) return null;
-    return {
-      settings: active,
-      links,
-      block: layerName(node),
-      viaLines,
-      singleLine: viaLines && selected.length === 1,
-      bundled: selected.length === 1 && this.bundles.owners.get(selected[0]?.id ?? "") === node.id,
-    };
-  }
-
-  // Only routing metadata lives on the source. Original routes and styles
-  // remain untouched in Yjs and are restored simply by removing the bundle.
-  setBundle(patch: Partial<BundleSettings> | null): void {
-    const node = this.bundleTarget();
-    if (!node || this.locked) return;
-    const selected = this.selectedNodes();
-    const ids = selected.every((item) => item.type === "line")
-      ? selected.map((item) => item.id)
-      : bundleEdges(this.nodes, node.id).map((item) => item.id);
-    if (patch !== null && !node.bundle && ids.length < 2) return;
-    const next =
-      patch === null
-        ? null
-        : {
-            ...(node.bundle ?? {
-              mode: "tree",
-              groupBy: "contour",
-              edgeIds: ids,
-              autoCollect: false,
-              elbow: "rounded",
-              radius: 10,
-            }),
-            ...patch,
-          };
-    this.history?.step();
-    writeNodeFields(this.doc, node.id, { bundle: next });
-    this.selectedBundle = null;
-  }
-
-  collectBundle(sourceId?: string): void {
-    if (this.locked) return;
-    if (sourceId) this.selectedIds = [sourceId];
-    this.setBundle({ mode: "tree" });
-    const source = this.bundleTarget();
-    if (source?.bundle) {
-      this.selectedIds = bundleEdges(this.nodes, source.id, source.bundle).map((line) => line.id);
-      this.selectedBundle = source.id;
-      this.render();
-      this.emit();
-    }
-  }
-
-  private changeBundleLine(sourceId: string, lineId: string, included: boolean): void {
-    const source = this.nodes.find((node) => node.id === sourceId);
-    if (!source || source.type === "line" || !source.bundle) return;
-    const ids = bundleEdges(this.nodes, sourceId, source.bundle).map((line) => line.id);
-    const edgeIds = included ? [...new Set([...ids, lineId])] : ids.filter((id) => id !== lineId);
-    const excluded = source.bundle.excludedEdgeIds ?? [];
-    const excludedEdgeIds = included
-      ? excluded.filter((id) => id !== lineId)
-      : [...new Set([...excluded, lineId])];
-    writeNodeFields(this.doc, sourceId, {
-      bundle: edgeIds.length < 2 ? null : { ...source.bundle, edgeIds, excludedEdgeIds },
+  // Arrow keys on the grip: the trunk a grid step that way.
+  nudgeTrunk(dx: number, dy: number): void {
+    const bundle = this.wholeBundle();
+    if (!bundle || this.locked) return;
+    this.history?.step(`bundle-offset:${bundle.block}`);
+    updateBundle(this.doc, bundle.block, {
+      ...bundle.settings,
+      offset: movedOffset(bundle.settings.offset, { x: dx * GRID, y: dy * GRID }),
     });
   }
 
-  toggleBundleLine(): void {
-    if (this.locked) return;
-    const selected = this.selectedNode();
-    const source = this.bundleTarget();
-    if (selected?.type !== "line" || !source?.bundle) return;
-    this.history?.step();
-    this.changeBundleLine(
-      source.id,
-      selected.id,
-      this.bundles.owners.get(selected.id) !== source.id,
-    );
+  // A bus's shared part as a view draws it (its colour as worked out with
+  // the routes; print colours on the canvas too).
+  private busDraw(bundle: Bundle | undefined): Pick<DrawOptions, "bundle"> {
+    const bus = bundle?.bus;
+    return bus
+      ? {
+          bundle: {
+            trunks: bus.trunks,
+            color: resolveColor(bus.color, false),
+            width: bus.width,
+            radius: bus.radius,
+          },
+        }
+      : {};
   }
 
-  dismissBundleSuggestion(sourceId?: string): void {
-    const source = sourceId ?? this.bundleTarget()?.id;
-    if (!source || this.locked) return;
-    this.history?.step();
-    writeNodeFields(this.doc, source, { bundleSuggestionDismissed: true });
+  // The tick from the grip down to the fork it moves.
+  private renderBundleGrip(): void {
+    const grip = this.bundleGripAt();
+    if (!grip) return;
+    this.overlay
+      .moveTo(grip.x, grip.y + GRIP_RISE - 10)
+      .lineTo(grip.x, grip.y + GRIP_RISE)
+      .stroke({ width: 1, color: this.ring, alpha: 0.7 });
   }
 
-  private bundleSuggestionState(): EditorState["bundleSuggestion"] {
-    if (this.locked || this.diagramEditing || this.editingId) return null;
-    const rect = this.host.getBoundingClientRect();
-    for (const node of this.nodes) {
-      if (node.type === "line") continue;
-      const point = worldToScreen(this.camera, {
-        x: node.x + node.width + 12,
-        y: node.y + node.height / 2,
-      });
-      if (
-        point.x < 0 ||
-        point.y < 0 ||
-        point.x > rect.width ||
-        point.y > rect.height ||
-        !visibleAt(this.nodes, this.tree, node.id, {
-          x: node.x + node.width / 2,
-          y: node.y + node.height / 2,
-        }) ||
-        !shouldSuggestBundle(this.nodes, node)
-      )
-        continue;
-      return {
-        sourceId: node.id,
-        name: layerName(node),
-        count: bundleEdges(this.nodes, node.id).length,
-        x: Math.max(12, Math.min(point.x, rect.width - 300)),
-        y: Math.max(12, Math.min(point.y, rect.height - 70)),
-      };
-    }
-    return null;
-  }
-
-  private bundleAt(world: Point, sourceId?: string): string | null {
-    const tolerance = 12 / this.camera.zoom;
-    for (const [lineId, points] of this.bundles.paths) {
-      const source = this.bundles.owners.get(lineId);
-      if (!source || (sourceId && source !== sourceId)) continue;
-      // The trunk and branching section; the final run to the target is not
-      // a drop zone for returning a detached link.
-      const end = sourceId ? Math.max(2, points.length - 1) : points.length;
-      for (let i = 1; i < end; i++) {
-        if (distanceToSegment(world, points[i - 1] as Point, points[i] as Point) <= tolerance)
-          return source;
-      }
-    }
-    return null;
-  }
-
+  // A press on a bundle (a link, or its trunk where there is no node): the
+  // first picks the whole bundle, a press on the bundle selected (or on the
+  // bundle of the selected link) picks the link there (bundle.ts pickLink).
   private selectBundleAt(node: StyledNode | undefined, world: Point): boolean {
-    const source =
+    const block =
       node?.type === "line"
         ? this.bundles.owners.get(node.id)
         : !node || node.type === "frame" || node.type === "container"
-          ? this.bundleAt(world)
+          ? bundleAt(this.bundles, world, BUNDLE_HIT / this.camera.zoom)
           : null;
-    if (!source) {
-      this.selectedBundle = null;
-      return false;
-    }
-    if (this.selectedBundle === source) {
-      // The ordinary node hit tolerance is wider than the metro's 5px gap.
-      // Pick the nearest lane, not the last line in drawing order.
-      let nearest: string | undefined;
-      let distance = Number.POSITIVE_INFINITY;
-      for (const [id, path] of this.bundles.paths) {
-        if (this.bundles.owners.get(id) !== source) continue;
-        const rounded = roundedPolyline(path, this.bundles.radii.get(id) ?? 0);
-        for (let i = 1; i < rounded.length; i++) {
-          const d = distanceToSegment(world, rounded[i - 1] as Point, rounded[i] as Point);
-          if (d < distance) {
-            distance = d;
-            nearest = id;
-          }
-        }
-      }
-      this.selectedIds = nearest ? [nearest] : [];
-      this.selectedBundle = null;
+    const bundle = block ? this.bundles.bundles.get(block) : undefined;
+    if (!bundle) return false;
+    if (this.wholeBundle() === bundle || this.linkBundle() === bundle) {
+      const own = (id: string) => {
+        const line = this.byId.get(id);
+        return line?.type === "line" ? linePath(line) : [];
+      };
+      const picked = pickLink(this.bundles, bundle.block, world, own);
+      this.selectedIds = picked ? [picked] : [];
     } else {
-      this.selectedIds = [...this.bundles.owners]
-        .filter(([, id]) => id === source)
-        .map(([id]) => id);
-      this.selectedBundle = source;
+      this.selectedIds = [...bundle.members];
     }
     this.render();
     this.emit();
     return true;
+  }
+
+  // A line's end let go after a drag (see bundleDrag): over a bundle's trunk
+  // (as the bundles were when it began) the line joins it — the end back
+  // where it was when the line's other end is on the bundle's block, else
+  // attached to the block —; otherwise the bundle it left is tidied.
+  private dropLineEnd(world: Point): void {
+    const drag = this.bundleDrag;
+    this.bundleDrag = null;
+    if (!drag?.moved) return;
+    const trunk = bundleAt(drag.snapshot, world, BUNDLE_HIT / this.camera.zoom, true);
+    const line = this.byId.get(drag.lineId);
+    // (A bundle this drag left with one link still has its settings.)
+    const bundle = trunk
+      ? (this.bundles.bundles.get(trunk) ?? drag.snapshot.bundles.get(trunk))
+      : undefined;
+    this.doc.transact(() => {
+      if (bundle && this.byId.has(bundle.block) && line?.type === "line") {
+        const fixed = drag.handle === "start" ? line.endBinding : line.startBinding;
+        const key = drag.handle === "start" ? "startBinding" : "endBinding";
+        const original = drag.original;
+        if (fixed?.nodeId === bundle.block) {
+          updateNode(
+            this.doc,
+            line.id,
+            drag.handle === "start"
+              ? { x1: original.x1, y1: original.y1, startBinding: original.startBinding ?? null }
+              : { x2: original.x2, y2: original.y2, endBinding: original.endBinding ?? null },
+          );
+        } else if (fixed && fixed.nodeId !== bundle.block) {
+          updateNode(this.doc, line.id, { [key]: { nodeId: bundle.block, side: null } });
+        }
+        gatherBundle(this.doc, bundle.block, [line.id], bundle.settings);
+      }
+      if (drag.block && drag.block !== trunk) tidyBundles(this.doc, new Set([drag.block]));
+    });
   }
 
   // --- data model diagrams ---
@@ -6778,7 +6852,11 @@ export class CanvasEditor {
         if (to && all.has(to)) all.add(node.id);
       }
     }
-    return this.nodes.filter((node) => all.has(node.id));
+    // A bundled link as it is without its bundle: copies and moves never take
+    // the bundle's route, width or elbows into the line.
+    return this.nodes.flatMap((node) =>
+      all.has(node.id) ? [this.unbundled.get(node.id) ?? node] : [],
+    );
   }
 
   // After a move: the moved nodes (the outermost of the selection; lines
@@ -7229,8 +7307,10 @@ export class CanvasEditor {
       this.componentSources,
     );
     this.nodes = scene.nodes;
+    this.byId = scene.byId;
     this.tree = scene.tree;
     this.bundles = scene.bundles;
+    this.unbundled = scene.unbundled;
     this.gaps = scene.gaps;
     this.updateAgentLocks();
     // Drop nodes deleted by someone else.
@@ -7290,7 +7370,9 @@ export class CanvasEditor {
       tool: this.tool,
       shapeKind: this.shapeKind,
       sheetHover: this.sheetHover,
-      bundleSuggestion: this.bundleSuggestionState(),
+      bundleHints: this.locked
+        ? []
+        : this.loose().hints.map((hint) => ({ ...hint, name: this.nameOf(hint.id) })),
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
       seqEdit: this.seqEditState(),
@@ -7544,7 +7626,9 @@ export class CanvasEditor {
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
-      if (!overlaps(drawExtent(node), onScreen)) {
+      // A block draws its bus's trunk too: on screen while that is.
+      const bus = this.bundles.bundles.get(node.id);
+      if (!overlaps(drawExtent(node), onScreen) && !(bus?.bus && overlaps(bus.extent, onScreen))) {
         if (view?.root.visible) {
           view.root.visible = false;
           // A sheet's stamp and legend go with it.
@@ -7591,13 +7675,7 @@ export class CanvasEditor {
         ...(node.link && { sheetLink: sheetOf(node.link) }),
         ...(locks.has(node.id) && { locks: locks.get(node.id) }),
         ...(this.bundles.casing.has(node.id) && { casing: true }),
-        ...(this.bundles.trunks.has(node.id) && {
-          bundle: {
-            trunks: this.bundles.trunks.get(node.id) ?? [],
-            color: this.bundleColor(node.id),
-            width: bundleStrokeWidth(this.nodes, node.id),
-          },
-        }),
+        ...this.busDraw(this.bundles.bundles.get(node.id)),
         ...(node.type === "table" && {
           table: {
             relations: relations.get(node.id) ?? [],
@@ -8934,6 +9012,10 @@ export class CanvasEditor {
     };
     const newId = crypto.randomUUID();
     const from = anchorPoint(node, side);
+    // Its link joins the block's bundle when that collects automatically.
+    const joins = autoBundle(node.id, newId, this.bundles.bundles, (id) =>
+      id === newId ? node.type : this.byId.get(id)?.type,
+    );
     this.history?.step();
     this.doc.transact(() => {
       addNode(
@@ -8961,6 +9043,7 @@ export class CanvasEditor {
         endBinding: { nodeId: newId, side: opposite[side] },
         style: this.options.defaultStyle,
         text: "",
+        ...(joins && { bundle: joins }),
       });
     });
     this.plus = null;
@@ -9200,7 +9283,9 @@ export class CanvasEditor {
       }
     }
     const shapes = nodes.filter((node) => node.type !== "line");
-    const many = nodes.length > 1 || group ? unionBounds(nodes.map(nodeBounds)) : null;
+    // A bundle selected whole: its links outlined, a chip naming it, no box.
+    const whole = this.wholeBundle();
+    const many = !whole && (nodes.length > 1 || group) ? unionBounds(nodes.map(nodeBounds)) : null;
     if (many) {
       // Several nodes: a dashed box round them all (solid round a group),
       // with handles that scale them together.
@@ -9222,17 +9307,22 @@ export class CanvasEditor {
     this.renderSizeChip(
       editingBlock || this.diagramEditing
         ? null
-        : (many ??
+        : whole
+          ? whole.extent
+          : (many ??
             (shapes.length === nodes.length && shapes.length > 0
               ? unionBounds(shapes.map(nodeBounds))
               : null)),
       many ? MULTI_PAD : 1,
-      chipTitle({
-        nodes,
-        group: group ? groupName(this.nodes, group) : null,
-        units:
-          many && !group ? selectedUnits(this.nodes, this.selectedIds, this.context).length : 1,
-      }),
+      whole
+        ? bundleChip(whole.members.length, whole.settings.mode)
+        : chipTitle({
+            nodes,
+            group: group ? groupName(this.nodes, group) : null,
+            units:
+              many && !group ? selectedUnits(this.nodes, this.selectedIds, this.context).length : 1,
+          }),
+      !whole,
     );
     this.renderConnectTarget();
     this.renderBundleGrip();
@@ -9544,14 +9634,15 @@ export class CanvasEditor {
 
   // «Тип · W × H» (world px) centred under the selected shapes; hidden for
   // lines. `title`: what is selected (selection-chip.ts). The canvas host
-  // describes it too (the chip is drawn, not in the page).
-  private renderSizeChip(box: Box | null, pad: number, title: string | null): void {
+  // describes it too (the chip is drawn, not in the page). `sized`: false
+  // for the title alone (a bundle's «Пучок · 10 связей · шина»).
+  private renderSizeChip(box: Box | null, pad: number, title: string | null, sized = true): void {
     this.sizeChip.visible = box !== null;
     if (!box) {
       this.host.removeAttribute("aria-description");
       return;
     }
-    const label = sizeChipLabel(title, box);
+    const label = sized ? sizeChipLabel(title, box) : (title ?? "");
     if (this.sizeChipText.text !== label) {
       this.sizeChipText.text = label;
     }
@@ -9841,9 +9932,12 @@ export class CanvasEditor {
   }
 
   // The box round the selection when several nodes are selected.
+  // (None round a bundle selected whole: its links are not scaled.)
   private multiBox(): Box | null {
     const nodes = this.selectedNodes();
-    return nodes.length > 1 || this.selectedGroupId() ? unionBounds(nodes.map(nodeBounds)) : null;
+    return (nodes.length > 1 || this.selectedGroupId()) && !this.wholeBundle()
+      ? unionBounds(nodes.map(nodeBounds))
+      : null;
   }
 
   private selectedGroupId(): string | null {
@@ -10015,6 +10109,7 @@ export class CanvasEditor {
 
   private cancelInteraction(): void {
     this.interaction = { kind: "idle" };
+    this.bundleDrag = null;
     this.preview.root.visible = false;
     this.requestFrame();
   }
@@ -10262,32 +10357,25 @@ export class CanvasEditor {
           original: selected,
         };
       } else if (handle && selected) {
-        if (selected.type === "line") {
-          const sourceId = this.bundles.owners.get(selected.id) ?? selected.startBinding?.nodeId;
-          const source = this.nodes.find((node) => node.id === sourceId);
-          const original = this.reader.read().find((node) => node.id === selected.id);
-          this.bundleDrag =
-            source?.type !== "line" && source?.bundle && original?.type === "line"
-              ? {
-                  lineId: selected.id,
-                  sourceId: source.id,
-                  original,
-                  detached: false,
-                  wasBundled: this.bundles.owners.has(selected.id),
-                  start: world,
-                  settings: source.bundle,
-                  paths: [...this.bundles.paths]
-                    .filter(([id]) => this.bundles.owners.get(id) === source.id)
-                    .map(([, path]) => path),
-                }
-              : null;
+        // A bundled link's end is dragged from where the line itself has it.
+        const own = this.unbundled.get(selected.id) ?? selected;
+        if (own.type === "line") {
+          this.bundleDrag = {
+            lineId: own.id,
+            handle: handle as "start" | "end",
+            block: this.bundles.owners.get(own.id) ?? null,
+            snapshot: this.bundles,
+            original: own,
+            start: world,
+            moved: false,
+          };
         }
         this.interaction = {
           kind: "resize",
           pointerId: event.pointerId,
           id: selected.id,
           handle,
-          original: selected,
+          original: own,
         };
       } else if (hit || labelledLine) {
         const node = (hit ?? labelledLine) as StyledNode;
@@ -10446,14 +10534,14 @@ export class CanvasEditor {
         this.render();
         return;
       case "bundle": {
-        if (this.locked) return;
-        const source = this.nodes.find((node) => node.id === interaction.sourceId);
-        if (!source || source.type === "line" || !source.bundle) return;
-        const offset = {
-          x: Math.round(interaction.offset.x + world.x - interaction.start.x),
-          y: Math.round(interaction.offset.y + world.y - interaction.start.y),
-        };
-        writeNodeFields(this.doc, source.id, { bundle: { ...source.bundle, offset } });
+        // The trunk follows the pointer, on the grid.
+        const bundle = this.bundles.bundles.get(interaction.block);
+        if (this.locked || !bundle) return;
+        const offset = movedOffset(interaction.offset, {
+          x: world.x - interaction.start.x,
+          y: world.y - interaction.start.y,
+        });
+        updateBundle(this.doc, bundle.block, { ...bundle.settings, offset });
         return;
       }
       case "move": {
@@ -10630,13 +10718,17 @@ export class CanvasEditor {
         const original = interaction.original;
         if (original.type === "line") {
           const handle = interaction.handle as "start" | "end";
-          const bundleDrag = this.bundleDrag;
-          if (bundleDrag && !bundleDrag.detached) {
-            const initial = bundleDrag.start;
-            if (Math.hypot(world.x - initial.x, world.y - initial.y) * this.camera.zoom <= 6)
-              return;
-            bundleDrag.detached = true;
-            this.changeBundleLine(bundleDrag.sourceId, original.id, false);
+          // A bundled link's end pulled off takes the link out of its bundle
+          // (tidied, or rejoined, when the end is let go: dropLineEnd).
+          const drag = this.bundleDrag;
+          if (drag && !drag.moved) {
+            const off = Math.hypot(world.x - drag.start.x, world.y - drag.start.y);
+            if (off * this.camera.zoom <= 6) {
+              if (drag.block) return;
+            } else {
+              drag.moved = true;
+              if (drag.block) leaveBundle(this.doc, [original.id]);
+            }
           }
           // Over a shape the end attaches to it (a side anchor, or floating).
           const found = this.connectionAt(screen);
@@ -10691,36 +10783,7 @@ export class CanvasEditor {
       this.app.canvas.releasePointerCapture(event.pointerId);
     }
     if (interaction.kind === "resize" && this.bundleDrag) {
-      const dragged = this.bundleDrag;
-      this.bundleDrag = null;
-      const world = screenToWorld(this.camera, this.localPoint(event));
-      const onTrunk = dragged.paths.some((path) =>
-        path
-          .slice(1, -1)
-          .some(
-            (point, index) =>
-              distanceToSegment(world, path[index] as Point, point) <= 12 / this.camera.zoom,
-          ),
-      );
-      if (dragged.detached && (dragged.wasBundled || onTrunk)) {
-        this.doc.transact(() => {
-          // Pulling a bundled end extracts the link, it does not disconnect
-          // its source/target. Returning restores both bindings and route.
-          updateNode(this.doc, dragged.lineId, {
-            ...geometryOf(dragged.original),
-            startBinding: dragged.original.startBinding ?? null,
-            endBinding: dragged.original.endBinding ?? null,
-          });
-          if (onTrunk) {
-            // Two-link bundles dissolve while dragging one link away. The
-            // same gesture may still return it to the remembered trunk.
-            const source = this.nodes.find((node) => node.id === dragged.sourceId);
-            if (source && source.type !== "line" && !source.bundle)
-              writeNodeFields(this.doc, source.id, { bundle: dragged.settings });
-            else this.changeBundleLine(dragged.sourceId, dragged.lineId, true);
-          }
-        });
-      }
+      this.dropLineEnd(screenToWorld(this.camera, this.localPoint(event)));
     }
     if (interaction.kind === "bend") {
       // A bend dragged back into line (or onto a neighbour) disappears.
@@ -10834,7 +10897,22 @@ export class CanvasEditor {
               this.agentLocks,
               ["draft"],
             );
-      const node = into ? { ...drafted, parent: into } : drafted;
+      // A link drawn from or to a block whose bundle collects automatically
+      // joins it.
+      const joins =
+        drafted.type === "line"
+          ? autoBundle(
+              drafted.startBinding?.nodeId,
+              drafted.endBinding?.nodeId,
+              this.bundles.bundles,
+              (id) => this.byId.get(id)?.type,
+            )
+          : null;
+      const node = into
+        ? { ...drafted, parent: into }
+        : drafted.type === "line" && joins
+          ? { ...drafted, bundle: joins }
+          : drafted;
       this.doc.transact(() => {
         for (const [target, end] of [
           [interaction.startBinding, "start"],
@@ -11153,16 +11231,16 @@ export class CanvasEditor {
       this.options.onInsertPalette?.("all");
       return;
     }
+    // B: the selected lines into a bundle (or why not, as a notice).
     if (
       !this.locked &&
       !event.shiftKey &&
       letter === "b" &&
-      this.selectedNodes().length >= 2 &&
-      this.selectedNodes().every((node) => node.type === "line") &&
-      this.bundleTarget()
+      this.selectedIds.length > 0 &&
+      this.selectedNodes().every((node) => node.type === "line")
     ) {
       event.preventDefault();
-      this.collectBundle();
+      this.gatherSelection();
       return;
     }
     this.shiftDown = event.shiftKey;

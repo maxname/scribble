@@ -1,4 +1,5 @@
 import {
+  IconArrowsSplit2,
   IconArrowUpRight,
   IconChevronDown,
   IconDots,
@@ -14,7 +15,7 @@ import {
   type TablerIcon,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import {
   DropdownMenu,
@@ -25,8 +26,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { plural } from "@/lib/plural";
 import type { AlignOp } from "./align";
+import type { BundleMode } from "./bundle";
 import { type ConvertKind, convertBlocked, isConvertBlockType, unitsLabel } from "./convert";
 import type { CanvasEditor, Selection } from "./editor";
 import { AssetImage, IconPicker, useUploadPicker } from "./IconLibrary";
@@ -351,6 +355,103 @@ export function SelectionMiniBar({
       </DropdownMenu>
       <Divider />
       <MoreMenu editor={editor} group />
+    </div>
+  );
+}
+
+// «Собрать в пучок ▾»'s choices (the design's 6.2).
+const BUNDLE_VIEWS: { mode: BundleMode; name: string; hint: string }[] = [
+  { mode: "bus", name: "Шина", hint: "одна линия, от неё отводы под прямым углом к каждой цели" },
+  { mode: "metro", name: "Метро", hint: "все связи идут параллельно, ответвления у контейнеров" },
+];
+
+// The mini bar over several selected lines (the design's 6.2): how many,
+// «Собрать в пучок ▾» — Шина or Метро, «Собирать автоматически» — (or why
+// not, when they share no block) and «⋯». Placed and hidden as the block's
+// bar.
+export function LinesMiniBar({
+  editor,
+  bundle,
+}: {
+  editor: CanvasEditor;
+  bundle: Extract<NonNullable<Selection["bundle"]>, { kind: "lines" }>;
+}) {
+  const barRef = useOverSelection(editor);
+  const [open, setOpen] = useState(false);
+  const [autoCollect, setAutoCollect] = useState(bundle.autoCollect);
+  const autoId = useId();
+  const gather = (mode: BundleMode) => {
+    setOpen(false);
+    editor.gatherSelection({ mode, autoCollect });
+  };
+  return (
+    <div ref={barRef} role="toolbar" aria-label="Действия со связями" className={barClass}>
+      <span className="flex-none px-1.75 text-[12.5px] text-muted-foreground tabular-nums">
+        {bundle.lines} {plural(bundle.lines, ["связь", "связи", "связей"])}
+      </span>
+      <Divider />
+      <Popover open={open} onOpenChange={setOpen}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <PopoverTrigger
+                disabled={!!bundle.reason}
+                render={<button type="button" className={cn(button, "disabled:opacity-45")} />}
+              />
+            }
+          >
+            <Icon icon={IconArrowsSplit2} className="size-3.75" />
+            Собрать в пучок
+            <Chevron />
+          </TooltipTrigger>
+          <TooltipContent>
+            {bundle.reason ? `Нельзя: ${bundle.reason}` : "Собрать в пучок · B"}
+          </TooltipContent>
+        </Tooltip>
+        <PopoverContent side="bottom" align="start" sideOffset={8} className="w-76 gap-1 p-1.5">
+          <span className="px-1.5 pt-1 font-semibold text-xs">Линия</span>
+          {BUNDLE_VIEWS.map(({ mode, name, hint }) => (
+            <button
+              key={mode}
+              type="button"
+              className="flex flex-col items-start rounded-md px-1.5 py-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground"
+              aria-pressed={bundle.mode === mode}
+              onClick={() => gather(mode)}
+            >
+              <span className="text-[13px]">{name}</span>
+              <span className="text-muted-foreground text-xs">{hint}</span>
+            </button>
+          ))}
+          <div className="flex items-center justify-between gap-2 border-t px-1.5 pt-1.5">
+            <label htmlFor={autoId} className="flex min-w-0 flex-col">
+              <span className="text-[13px]">Собирать автоматически</span>
+              <span className="truncate text-muted-foreground text-xs">
+                новые связи «{bundle.name}» попадут в пучок
+              </span>
+            </label>
+            <Switch id={autoId} checked={autoCollect} onCheckedChange={setAutoCollect} />
+          </div>
+        </PopoverContent>
+      </Popover>
+      <Divider />
+      <MoreMenu editor={editor} />
+    </div>
+  );
+}
+
+// The mini bar over a link picked in its bundle (the design's 6.5): «A → B»
+// and «Вынуть из пучка».
+export function BundleLinkMiniBar({ editor, route }: { editor: CanvasEditor; route: string }) {
+  const barRef = useOverSelection(editor);
+  return (
+    <div ref={barRef} role="toolbar" aria-label="Действия со связью в пучке" className={barClass}>
+      <span className="max-w-56 flex-none truncate px-1.75 text-[12.5px] text-muted-foreground">
+        {route}
+      </span>
+      <Divider />
+      <button type="button" className={button} onClick={() => editor.takeOutOfBundle()}>
+        Вынуть из пучка
+      </button>
     </div>
   );
 }

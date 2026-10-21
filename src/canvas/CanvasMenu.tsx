@@ -22,8 +22,111 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import type { ArrangeOp } from "./arrange";
-import type { BundleSettings } from "./bundle";
+import type { BundleMode, BundleSettings } from "./bundle";
 import type { Selection } from "./editor";
+
+// What the menu does with edge bundles (editor.ts).
+export interface BundleActions {
+  // The selected lines, or the selected block's links, into a bundle.
+  gather(patch: Partial<BundleSettings>): void;
+  change(patch: Partial<BundleSettings>): void;
+  dissolve(): void;
+  takeOut(): void;
+  select(): void;
+}
+
+const MODES: { mode: BundleMode; name: string }[] = [
+  { mode: "bus", name: "Шина" },
+  { mode: "metro", name: "Метро" },
+];
+
+// The bundle items for what is selected (editor.ts Selection["bundle"]).
+function BundleItems({
+  bundle,
+  actions,
+}: {
+  bundle: NonNullable<Selection["bundle"]>;
+  actions: BundleActions;
+}) {
+  const gather = (title: string) => (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger>
+        <Icon icon={IconArrowsSplit2} />
+        {title}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent className="w-44">
+        {MODES.map(({ mode, name }) => (
+          <ContextMenuItem key={mode} onClick={() => actions.gather({ mode })}>
+            {name}
+          </ContextMenuItem>
+        ))}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  );
+  switch (bundle.kind) {
+    case "lines":
+      return bundle.reason ? (
+        <ContextMenuItem disabled className="flex-col items-start gap-0">
+          <span className="flex items-center gap-2">
+            <Icon icon={IconArrowsSplit2} />
+            Собрать в пучок
+          </span>
+          <span className="text-muted-foreground text-xs">{bundle.reason}</span>
+        </ContextMenuItem>
+      ) : (
+        gather("Собрать в пучок")
+      );
+    case "block":
+      return (
+        <>
+          {bundle.loose >= 2 && gather("Собрать связи в пучок")}
+          {bundle.links > 0 && (
+            <>
+              <ContextMenuItem onClick={actions.select}>
+                <Icon icon={IconArrowsSplit2} />
+                Выделить пучок связей
+              </ContextMenuItem>
+              <ContextMenuItem onClick={actions.dissolve}>Разобрать пучок</ContextMenuItem>
+            </>
+          )}
+        </>
+      );
+    case "bundle":
+      return (
+        <>
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <Icon icon={IconArrowsSplit2} />
+              Вид пучка
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="w-44">
+              <ContextMenuRadioGroup
+                value={bundle.settings.mode}
+                onValueChange={(mode) => actions.change({ mode: mode as BundleMode })}
+              >
+                {MODES.map(({ mode, name }) => (
+                  <ContextMenuRadioItem key={mode} value={mode}>
+                    {name}
+                  </ContextMenuRadioItem>
+                ))}
+              </ContextMenuRadioGroup>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+          <ContextMenuItem onClick={actions.dissolve}>Разобрать пучок</ContextMenuItem>
+        </>
+      );
+    case "link":
+      return (
+        <>
+          <ContextMenuItem onClick={actions.takeOut}>
+            <Icon icon={IconArrowsSplit2} />
+            Вынуть из пучка
+          </ContextMenuItem>
+          <ContextMenuItem onClick={actions.select}>Выделить весь пучок</ContextMenuItem>
+        </>
+      );
+  }
+}
 
 // The canvas's right-click menu for the selection (the editor selects what
 // is under the pointer first).
@@ -48,7 +151,7 @@ export function CanvasMenu({
   onAddZone(): void;
   onAddLanes(): void;
   onDuplicateAsRef(): void;
-  onBundle(patch: Partial<BundleSettings> | null): void;
+  onBundle: BundleActions;
 }) {
   const none = !selection;
   const bundle = selection?.bundle;
@@ -91,34 +194,7 @@ export function CanvasMenu({
         <Icon icon={IconShield} />
         Обвести зоной безопасности
       </ContextMenuItem>
-      {bundle && !bundle.settings && (
-        <ContextMenuItem onClick={() => onBundle({ mode: "tree" })}>
-          <Icon icon={IconArrowsSplit2} />
-          Собрать в пучок
-          <ContextMenuShortcut>B</ContextMenuShortcut>
-        </ContextMenuItem>
-      )}
-      {bundle && (
-        // A block with several links, or lines sharing a block: their bundle.
-        <ContextMenuSub>
-          <ContextMenuSubTrigger>
-            <Icon icon={IconArrowsSplit2} />
-            Пучок связей
-          </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="w-56">
-            <ContextMenuRadioGroup
-              value={bundle.settings?.mode ?? "apart"}
-              onValueChange={(value) =>
-                onBundle(value === "apart" ? null : { mode: value as BundleSettings["mode"] })
-              }
-            >
-              <ContextMenuRadioItem value="apart">Отдельно</ContextMenuRadioItem>
-              <ContextMenuRadioItem value="tree">Шина</ContextMenuRadioItem>
-              <ContextMenuRadioItem value="metro">Метро</ContextMenuRadioItem>
-            </ContextMenuRadioGroup>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
-      )}
+      {bundle && <BundleItems bundle={bundle} actions={onBundle} />}
       <ContextMenuItem
         disabled={!!selection && !(selection.ids.length === 1 && selection.types[0] === "frame")}
         onClick={onAddLanes}

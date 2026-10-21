@@ -125,9 +125,8 @@ export interface ShapeNode extends Box {
   refPage?: string;
   lostRef?: string;
   componentRef?: string;
-  // Blocks: their links laid along a shared route (bundle.ts).
+  // Blocks: the settings of the bundle their links gather in (bundle.ts).
   bundle?: BundleSettings;
-  bundleSuggestionDismissed?: true;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
   // Blocks: replicas drawn as a stack, badges on the top edge (block-meta.ts).
@@ -148,6 +147,8 @@ export interface LineNode {
   step?: string;
   // A jump to another sheet at one of its ends (sheet-links.ts).
   link?: LineSheetLink;
+  // The block at one of its ends whose bundle it is drawn in (bundle.ts).
+  bundle?: string;
   // Bend points between the ends, in order (none for a straight line).
   points?: Point[];
   // Ends attached to shapes (null/absent: free end at x1,y1 / x2,y2). When the
