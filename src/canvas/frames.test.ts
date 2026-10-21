@@ -118,7 +118,8 @@ describe("dropping into frames", () => {
     const C = node("C", "frame", 200, 60, 120, 60, { parent: "B" });
     const all = [A, B, C];
     const clipped = frameTree(all);
-    expect(visibleAt(all, clipped, "C", { x: 300, y: 80 })).toBe(false);
+    const byId = new Map(all.map((one) => [one.id, one]));
+    expect(visibleAt(byId, clipped, "C", { x: 300, y: 80 })).toBe(false);
     expect(frameAt(all, clipped, { x: 300, y: 80 })).toBe("A");
     const open = [A, { ...B, clip: false }, C];
     expect(frameAt(open, frameTree(open), { x: 300, y: 80 })).toBe("C");

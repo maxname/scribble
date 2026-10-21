@@ -44,8 +44,8 @@ import { ExportDialog } from "@/project/ExportDialog";
 import { useOutline } from "@/project/outline-store";
 import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
-import { BlockMiniBar, SelectionMiniBar } from "./BlockMiniBar";
-import { BundleSuggestion } from "./BundleSuggestion";
+import { BlockMiniBar, BundleLinkMiniBar, LinesMiniBar, SelectionMiniBar } from "./BlockMiniBar";
+import { BundleGrip, BundleHint } from "./BundleHint";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
@@ -231,6 +231,7 @@ export function PageCanvas({
     tool: "select",
     shapeKind: "database",
     sheetHover: null,
+    bundleHints: [],
     diagram: null,
     deleteUsed: null,
     mindEdit: null,
@@ -647,7 +648,13 @@ export function PageCanvas({
             onAddZone={() => editorRef.current?.addZone()}
             onAddLanes={() => editorRef.current?.addLanes()}
             onDuplicateAsRef={() => editorRef.current?.duplicateAsRef()}
-            onBundle={(patch) => editorRef.current?.setBundle(patch)}
+            onBundle={{
+              gather: (patch) => editorRef.current?.gatherSelection(patch),
+              change: (patch) => editorRef.current?.setBundle(patch),
+              dissolve: () => editorRef.current?.dissolveBundle(),
+              takeOut: () => editorRef.current?.takeOutOfBundle(),
+              select: () => editorRef.current?.selectBundle(),
+            }}
           />
         </ContextMenu>
 
@@ -763,12 +770,11 @@ export function PageCanvas({
             Захватить блоки
           </label>
         )}
-        {state.bundleSuggestion && !locked && !state.editing && !state.diagram && (
-          <BundleSuggestion
-            suggestion={state.bundleSuggestion}
-            onCollect={(id) => editorRef.current?.collectBundle(id)}
-            onDismiss={(id) => editorRef.current?.dismissBundleSuggestion(id)}
-          />
+        {state.bundleHints.length > 0 && !locked && editorRef.current && (
+          <BundleHint editor={editorRef.current} hints={state.bundleHints} />
+        )}
+        {state.selection?.bundle?.kind === "bundle" && !locked && editorRef.current && (
+          <BundleGrip key={state.selection.bundle.block} editor={editorRef.current} />
         )}
         {inserting.uploadInput}
         {project && (
@@ -853,6 +859,31 @@ export function PageCanvas({
               key={state.selection.ids.join()}
               editor={editorRef.current}
               selection={state.selection}
+            />
+          )}
+        {!locked &&
+          !state.editing &&
+          !state.diagram &&
+          state.tool === "select" &&
+          editorRef.current &&
+          state.selection?.bundle?.kind === "lines" &&
+          state.selection.bundle.lines >= 2 && (
+            <LinesMiniBar
+              key={state.selection.ids.join()}
+              editor={editorRef.current}
+              bundle={state.selection.bundle}
+            />
+          )}
+        {!locked &&
+          !state.editing &&
+          !state.diagram &&
+          state.tool === "select" &&
+          editorRef.current &&
+          state.selection?.bundle?.kind === "link" && (
+            <BundleLinkMiniBar
+              key={state.selection.ids[0]}
+              editor={editorRef.current}
+              route={state.selection.bundle.route}
             />
           )}
         {!locked &&
@@ -1090,7 +1121,10 @@ export function PageCanvas({
               ? {
                   ...state.selection.bundle,
                   onChange: (patch) => editorRef.current?.setBundle(patch),
-                  onToggleLine: () => editorRef.current?.toggleBundleLine(),
+                  onDissolve: () => editorRef.current?.dissolveBundle(),
+                  onTakeOut: () => editorRef.current?.takeOutOfBundle(),
+                  onSelectAll: () => editorRef.current?.selectBundle(),
+                  onGather: () => editorRef.current?.gatherSelection(),
                 }
               : undefined
           }

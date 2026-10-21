@@ -22,6 +22,7 @@
 // both replicas add the same node — the readers tolerate (the first wins).
 import * as Y from "yjs";
 import { tablesIntoDataModels } from "./datamodel.ts";
+import { bundlesOntoLines } from "./page-bundles.ts";
 import { referencesToLocal } from "./page-references.ts";
 import { uuidV5 } from "./uuid-v5.ts";
 
@@ -109,6 +110,11 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     to: 5,
     name: "tables become one data model per sheet",
     run: tablesIntoDataModels,
+  },
+  {
+    to: 6,
+    name: "bundles' links carry their bundle",
+    run: bundlesOntoLines,
   },
 ];
 

@@ -1,5 +1,6 @@
 // The «+» after the view moves, the ⌥/Alt marquee (whatever it touches), and
-// bundling a block's links from its menu or from its selected lines.
+// bundling a block's links from its menu, from its selected lines (the panel)
+// or from the mini bar over them.
 
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
@@ -81,9 +82,15 @@ test("a marquee takes what lies in it; with ⌥/Alt, whatever it touches", async
   await expect(canvas.layer("B")).toHaveAttribute("aria-pressed", "false");
 });
 
+// The view of the bundle gathering at the block named so, and how many lines
+// are in it (each line names its bundle's block).
 type Bundled = StoredNode & { bundle?: { mode: string } };
 const bundleOf = (nodes: StoredNode[], name: string) =>
   (nodes as Bundled[]).find((node) => node.text === name)?.bundle?.mode ?? null;
+const linksOf = (nodes: StoredNode[], name: string) => {
+  const block = nodes.find((node) => node.text === name);
+  return nodes.filter((node) => block && node.bundle === block.id).length;
+};
 
 // A with a line to B and one to C.
 async function blockWithLinks(canvas: CanvasPage) {
@@ -116,11 +123,36 @@ test("selected lines sharing a block bundle that block's links", async ({
   await page.mouse.click(second.x, second.y);
   await page.keyboard.up("Shift");
 
-  await expect(canvas.panel.getByText("Источник: A")).toBeVisible();
-  await canvas.panel.getByRole("button", { name: "Одна магистраль одинаковой толщины" }).click();
+  await expect(canvas.panel.getByText("2 связи · «A»")).toBeVisible();
+  await canvas.panel.getByRole("button", { name: /Собрать в пучок/ }).click();
   await expect
     .poll(async () => bundleOf(await api.storedNodes(project.id, project.pageId), "A"), STORED)
-    .toBe("tree");
+    .toBe("bus");
+  expect(linksOf(await api.storedNodes(project.id, project.pageId), "A")).toBe(2);
+});
+
+test("the mini bar over several lines gathers them as a metro, collecting new ones", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  await blockWithLinks(canvas);
+  await canvas.showSidebar();
+  const lines = canvas.layers.getByRole("button", { name: "Линия", exact: true });
+  await lines.first().click();
+  await lines.nth(1).click({ modifiers: ["Shift"] });
+  const bar = page.getByRole("toolbar", { name: "Действия со связями" });
+  await expect(bar.getByText("2 связи")).toBeVisible();
+  await bar.getByRole("button", { name: /Собрать в пучок/ }).click();
+  await page.getByRole("switch", { name: /Собирать автоматически/ }).click();
+  await page.getByRole("button", { name: /^Метро/ }).click();
+  const stored = () => api.storedNodes(project.id, project.pageId);
+  await expect.poll(async () => bundleOf(await stored(), "A"), STORED).toBe("metro");
+  const settings = (await stored()).find((node) => node.text === "A")?.bundle;
+  expect(settings).toMatchObject({ autoCollect: true });
 });
 
 test("a block's menu bundles its links", async ({ page, api, createProject }) => {
@@ -131,9 +163,10 @@ test("a block's menu bundles its links", async ({ page, api, createProject }) =>
 
   const block = await canvas.world({ x: centre(A).x, y: centre(A).y - 24 });
   await page.mouse.click(block.x, block.y, { button: "right" });
-  await page.getByRole("menuitem", { name: "Пучок связей" }).hover();
-  await page.getByRole("menuitemradio", { name: "Метро" }).click();
+  await page.getByRole("menuitem", { name: "Собрать связи в пучок" }).hover();
+  await page.getByRole("menuitem", { name: "Метро", exact: true }).click();
   await expect
     .poll(async () => bundleOf(await api.storedNodes(project.id, project.pageId), "A"), STORED)
     .toBe("metro");
+  expect(linksOf(await api.storedNodes(project.id, project.pageId), "A")).toBe(2);
 });

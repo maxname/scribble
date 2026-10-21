@@ -31,7 +31,7 @@ import {
   VERSION_TONE,
 } from "./block-meta";
 import { portChipBox, portLabel, portTagDistance, portTagPlace } from "./block-ports";
-import { type Trunk, trunkWidth } from "./bundle";
+import type { Trunk } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
 import { curveOf } from "./curve";
@@ -454,8 +454,10 @@ export interface DrawOptions {
   };
   // Lines in a metro bundle: a white casing under them.
   casing?: boolean;
-  // A bundle's source: its tree's trunk and branches, in the links' colour.
-  bundle?: { trunks: readonly Trunk[]; color: number; width?: number };
+  // A bus's shared part (on its block's view; in a picture without the
+  // block, on its first link's): in the links' colour and width, with the
+  // head they have at the block drawn once.
+  bundle?: { trunks: readonly Trunk[]; color: number; width: number; radius: number };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
   // Data models: what is picked in the one being edited.
@@ -788,7 +790,7 @@ export class NodeView {
       this.drawZoneTag(node, textResolution);
       this.drawContainerTag(node, textResolution, options.containerWeight);
       this.drawLaneHeaders(node, textResolution, selectedLane);
-      if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
+      if (bundleExtras) this.drawTrunks(bundleExtras);
       // A diagram is laid out in its own units from its corner and drawn
       // scaled about it (diagram.ts), its words rasterized for that scale.
       const diagram =
@@ -1508,19 +1510,22 @@ export class NodeView {
     this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
   }
 
-  // A bus has a uniform stroke, without junction dots or link counters.
-  private drawTrunks(
-    bundle: { trunks: readonly Trunk[]; color: number; width?: number },
-    _resolution: number,
-  ): void {
+  // A bus has a uniform stroke, without junction dots or link counters; a
+  // head at the block where its links have one there.
+  private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
     const g = new Graphics();
+    const { color, width } = bundle;
     for (const trunk of bundle.trunks) {
-      g.poly(flat(roundedPolyline(trunk.points, trunk.radius ?? 0)), false).stroke({
-        width: bundle.width ?? trunkWidth(trunk.count),
-        color: bundle.color,
+      const [tip, from] = trunk.points as [Point, Point];
+      const head = trunk.arrow && from ? arrowHead(trunk.arrow, tip, from, width) : null;
+      const path = head ? insetPath(trunk.points, head.inset, 0) : trunk.points;
+      g.poly(flat(roundedPolyline(path, bundle.radius)), false).stroke({
+        width,
+        color,
         join: "round",
         cap: "round",
       });
+      if (head?.shape) drawHead(g, head.shape, width, color);
     }
     this.decor.addChild(g);
   }

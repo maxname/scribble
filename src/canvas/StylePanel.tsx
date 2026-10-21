@@ -78,6 +78,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { plural } from "@/lib/plural";
 import { type AlignOp, countLabel } from "./align";
 import type { ArrangeOp } from "./arrange";
+import { type BundlePanelProps, BundleSections } from "./BundlePanel";
 import {
   type BlockBadges,
   badgeCount,
@@ -86,7 +87,6 @@ import {
   type Replicas,
 } from "./block-meta";
 import type { BlockPort } from "./block-ports";
-import type { BundleSettings } from "./bundle";
 import { ColorPicker } from "./ColorPicker";
 import { type ContainerPanelProps, ContainerSections } from "./ContainerPanel";
 import {
@@ -428,18 +428,9 @@ export interface StylePanelProps {
   // A mind map is selected: its sections instead of the style ones.
   mindmap?: MindmapPanelProps;
   er?: ErPanelProps;
-  // A block with several links (selected, or the one the selected lines
-  // share — `viaLines`, `block` its name): whether they go as a bundle.
-  bundle?: {
-    settings: BundleSettings | null;
-    links: number;
-    block: string;
-    viaLines: boolean;
-    singleLine: boolean;
-    bundled: boolean;
-    onChange(patch: Partial<BundleSettings> | null): void;
-    onToggleLine?(): void;
-  };
+  // A bundle selected whole, one of its links, or lines to gather into one
+  // (BundlePanel.tsx).
+  bundle?: BundlePanelProps;
   // A reference to a block: which, and «Отвязать».
   refBlock?: RefPanel;
   // A line or a block: its step number.
@@ -759,6 +750,8 @@ export function StylePanel({
                 </div>
               )}
               {refBlock && <RefSection field={refBlock} disabled={disabled} />}
+              {/* A bundle, one of its links, lines to gather: right under the heading. */}
+              {bundle && <BundleSections panel={bundle} disabled={disabled} />}
               {/* Group / several units: their actions right under the heading. */}
               {group && (
                 <GroupFooter
@@ -1283,153 +1276,6 @@ export function StylePanel({
                       link={sheetLink}
                       disabled={disabled}
                     />
-                  )}
-                  {bundle && ((isBlock && !many) || bundle.viaLines) && (
-                    <Section
-                      title="Пучок связей"
-                      aside={`${bundle.links} ${plural(bundle.links, ["связь", "связи", "связей"])}`}
-                    >
-                      {bundle.viaLines && (
-                        <span
-                          title={`Источник: ${bundle.block}`}
-                          className="truncate text-[12px] text-muted-foreground"
-                        >
-                          Источник: {bundle.block}
-                        </span>
-                      )}
-                      <Segmented
-                        label="Вид пучка"
-                        showLabel
-                        value={[bundle.settings?.mode ?? "apart"]}
-                        disabled={disabled}
-                        onChange={([value]) =>
-                          value &&
-                          bundle.onChange(
-                            value === "apart" ? null : { mode: value as "tree" | "metro" },
-                          )
-                        }
-                        items={[
-                          {
-                            value: "apart",
-                            label: "Каждая связь своим путём",
-                            content: <span className="text-xs">Отдельно</span>,
-                          },
-                          {
-                            value: "tree",
-                            label: "Одна магистраль одинаковой толщины",
-                            content: <span className="text-xs">Шина</span>,
-                          },
-                          {
-                            value: "metro",
-                            label: "Параллельные линии, каждая видна",
-                            content: <span className="text-xs">Метро</span>,
-                          },
-                        ]}
-                      />
-                      {bundle.singleLine && bundle.settings && bundle.onToggleLine && (
-                        <SwitchRow
-                          label="Вести по пучку"
-                          checked={bundle.bundled}
-                          disabled={disabled}
-                          onChange={bundle.onToggleLine}
-                        />
-                      )}
-                      {bundle.settings && (
-                        <>
-                          <SwitchRow
-                            label="Собирать автоматически"
-                            checked={bundle.settings.autoCollect ?? false}
-                            disabled={disabled}
-                            onChange={(autoCollect) => bundle.onChange({ autoCollect })}
-                          />
-                          <Segmented
-                            label="Отводы"
-                            showLabel
-                            value={[bundle.settings.elbow ?? "sharp"]}
-                            disabled={disabled}
-                            onChange={([elbow]) =>
-                              elbow && bundle.onChange({ elbow: elbow as "sharp" | "rounded" })
-                            }
-                            items={[
-                              {
-                                value: "sharp",
-                                label: "Острые отводы",
-                                content: <span className="text-xs">Острые</span>,
-                              },
-                              {
-                                value: "rounded",
-                                label: "Скруглённые отводы",
-                                content: <span className="text-xs">Скруглённые</span>,
-                              },
-                            ]}
-                          />
-                          {bundle.settings.elbow === "rounded" && (
-                            <SliderRow
-                              label="Радиус отводов"
-                              value={bundle.settings.radius ?? 10}
-                              unit="px"
-                              min={0}
-                              max={80}
-                              step={1}
-                              disabled={disabled}
-                              onChange={(radius) => bundle.onChange({ radius })}
-                            />
-                          )}
-                          {bundle.singleLine && bundle.bundled && bundle.onToggleLine && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={disabled}
-                              onClick={bundle.onToggleLine}
-                            >
-                              Вынуть из пучка
-                            </Button>
-                          )}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={disabled}
-                            onClick={() => bundle.onChange(null)}
-                          >
-                            Разобрать пучок
-                          </Button>
-                        </>
-                      )}
-                      {!bundle.settings && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={disabled}
-                          onClick={() => bundle.onChange({ mode: "tree" })}
-                        >
-                          Собрать в пучок <Kbd>B</Kbd>
-                        </Button>
-                      )}
-                      {/* Grouping follows the enclosing containers. */}
-                      {bundle.settings && (
-                        <Segmented
-                          label="Группы"
-                          showLabel
-                          value={[bundle.settings.groupBy]}
-                          disabled={disabled}
-                          onChange={([value]) =>
-                            value && bundle.onChange({ groupBy: value as "contour" | "direction" })
-                          }
-                          items={[
-                            {
-                              value: "contour",
-                              label: "По контейнеру, в котором лежат цели",
-                              content: <span className="text-xs">Контейнер</span>,
-                            },
-                            {
-                              value: "direction",
-                              label: "По направлению от источника",
-                              content: <span className="text-xs">Направление</span>,
-                            },
-                          ]}
-                        />
-                      )}
-                    </Section>
                   )}
 
                   {!hasRouting && !many && (

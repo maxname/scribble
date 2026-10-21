@@ -203,11 +203,22 @@ export function assignCopyIds(
     const to = attached && ids.get(attached);
     return to ? { ...rest, attached: to } : rest;
   };
+  // A copied link stays in its bundle when the block it gathers at is at one
+  // of the copy's ends (copied along: its copy's bundle); otherwise it is a
+  // line of its own.
+  const line = (node: NewNode & { type: "line" }): NewNode => {
+    const startBinding = remap(node.startBinding);
+    const endBinding = remap(node.endBinding);
+    const { bundle, ...rest } = node;
+    const block = bundle && ids.get(bundle);
+    const kept = block && [startBinding?.nodeId, endBinding?.nodeId].includes(block);
+    return { ...rest, startBinding, endBinding, ...(kept && { bundle: block }) };
+  };
   return copies.map(({ sourceId, ...node }) => ({
     id: ids.get(sourceId) as string,
     node:
       node.type === "line"
-        ? { ...node, startBinding: remap(node.startBinding), endBinding: remap(node.endBinding) }
+        ? line(node)
         : node.type === "sticker" && node.note
           ? { ...node, note: attach(node.note) }
           : // Inside a copied frame: in its copy. Otherwise the frame it was in
@@ -225,13 +236,6 @@ export function assignCopyIds(
                     }),
                   },
                 }),
-              ...(node.bundle?.edgeIds && {
-                bundle: {
-                  ...node.bundle,
-                  edgeIds: node.bundle.edgeIds.flatMap((id) => ids.get(id) ?? []),
-                  excludedEdgeIds: node.bundle.excludedEdgeIds?.flatMap((id) => ids.get(id) ?? []),
-                },
-              }),
               ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }),
             },
   }));

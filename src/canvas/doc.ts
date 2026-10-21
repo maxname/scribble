@@ -2,7 +2,7 @@ import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
-import { bundleEdges, parseBundle } from "./bundle";
+import { isBundleBlock, memberOf, parseBundle, parseBundleRef } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
 import { parseContainer } from "./container";
 import { parseDiagramScale } from "./diagram";
@@ -208,6 +208,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const channels = parseChannels(get("channels"));
     const step = parseStep(get("step"));
     const link = parseLineSheetLink(get("link"));
+    const bundle = parseBundleRef(get("bundle"));
     return {
       id,
       type,
@@ -223,6 +224,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(channels && { channels }),
       ...(step && { step }),
       ...(link && { link }),
+      ...(bundle && { bundle }),
     };
   }
   if (
@@ -251,7 +253,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const step = parseStep(get("step"));
     const sheetLink = parseSheetLink(get("link"));
     const ref = parseRef(get("ref"));
-    const bundle = type === "frame" ? null : parseBundle(get("bundle"));
+    const bundle = isBundleBlock(type as string) ? parseBundle(get("bundle")) : null;
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
@@ -310,9 +312,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(ref && ref !== id && type !== "frame" && { ref }),
       ...(type === "frame" && get("agentCreated") === true && { agentCreated: true as const }),
       ...(bundle && { bundle }),
-      ...(get("bundleSuggestionDismissed") === true && {
-        bundleSuggestionDismissed: true as const,
-      }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
       ...(typeof parent === "string" &&
@@ -442,13 +441,6 @@ export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUI
   doc.transact(() => {
     nodesMap(doc).set(id, new Y.Map<unknown>(Object.entries(fields)));
     orderArray(doc).push([id]);
-    if (node.type === "line" && node.startBinding?.nodeId) {
-      const source = nodesMap(doc).get(node.startBinding.nodeId);
-      const bundle = source && parseBundle(source.get("bundle"));
-      if (bundle?.edgeIds && bundle.autoCollect && !bundle.excludedEdgeIds?.includes(id)) {
-        source?.set("bundle", { ...bundle, edgeIds: [...new Set([...bundle.edgeIds, id])] });
-      }
-    }
   });
   return id;
 }
@@ -570,25 +562,86 @@ export function setOrder(doc: Y.Doc, ids: readonly string[]): void {
 
 // The node and every z-order entry of it (replicas that added the same node
 // at once — a page conversion: shared/page-schema.ts — list it twice).
+// (Bundles it leaves alone stay as they are: `deleteNodes` tidies them.)
 export function deleteNode(doc: Y.Doc, id: string): void {
-  doc.transact(() => {
-    nodesMap(doc).delete(id);
-    const order = orderArray(doc);
-    const ids = order.toArray();
-    for (let index = ids.length - 1; index >= 0; index--) {
-      if (ids[index] === id) order.delete(index, 1);
+  doc.transact(() => removeNodes(doc, new Set([id])));
+}
+
+// Nodes and every z-order entry of them, in one pass over the z-order; the
+// bundles their lines leave with fewer than two links are taken apart in the
+// same transaction (`tidyBundles`), once for the batch. What else goes with
+// them (the lines on a deleted block) is the caller's to list.
+export function deleteNodes(doc: Y.Doc, ids: Iterable<string>): void {
+  const doomed = new Set(ids);
+  if (doomed.size === 0) return;
+  doc.transact(() => tidyBundles(doc, removeNodes(doc, doomed)));
+}
+
+// Removes the nodes and their z-order entries; returns the blocks whose
+// bundles their lines were in.
+function removeNodes(doc: Y.Doc, doomed: ReadonlySet<string>): Set<string> {
+  const nodes = nodesMap(doc);
+  const left = new Set<string>();
+  for (const id of doomed) {
+    const map = nodes.get(id);
+    if (!(map instanceof Y.Map)) continue;
+    const bundle = map.get("type") === "line" ? parseBundleRef(map.get("bundle")) : null;
+    if (bundle) left.add(bundle);
+    nodes.delete(id);
+  }
+  // Runs of entries go at once, from the end (the indices before stay put).
+  const order = orderArray(doc);
+  const listed = order.toArray();
+  for (let end = listed.length - 1; end >= 0; end--) {
+    if (!doomed.has(listed[end] as string)) continue;
+    let start = end;
+    while (start > 0 && doomed.has(listed[start - 1] as string)) start--;
+    order.delete(start, end - start + 1);
+    end = start;
+  }
+  return left;
+}
+
+// Takes apart the bundles at these blocks that have fewer than two links
+// left (bundle.ts): the last link's `bundle` and the block's settings go —
+// whether its hint was closed stays —, in the caller's transaction. Reads
+// only the lines' bundle fields and ends, in one pass.
+export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
+  if (blocks.size === 0) return;
+  const nodes = nodesMap(doc);
+  const typeOf = (id: string) => {
+    const type = nodes.get(id)?.get("type");
+    return typeof type === "string" ? type : undefined;
+  };
+  const end = (value: unknown) => {
+    const id = (value as { nodeId?: unknown } | null)?.nodeId;
+    return typeof id === "string" ? id : null;
+  };
+  const naming = new Map<string, { maps: Y.Map<unknown>[]; links: number }>();
+  for (const map of nodes.values()) {
+    if (!(map instanceof Y.Map) || map.get("type") !== "line") continue;
+    const block = parseBundleRef(map.get("bundle"));
+    if (!block || !blocks.has(block)) continue;
+    const entry = naming.get(block) ?? { maps: [], links: 0 };
+    entry.maps.push(map);
+    if (memberOf(block, end(map.get("startBinding")), end(map.get("endBinding")), typeOf)) {
+      entry.links++;
     }
-    const remaining = readNodes(doc);
-    for (const source of remaining) {
-      if (source.type === "line" || !source.bundle) continue;
-      const edgeIds = bundleEdges(remaining, source.id, source.bundle).map((line) => line.id);
-      const map = nodesMap(doc).get(source.id);
-      if (edgeIds.length < 2) map?.delete("bundle");
-      else if (
-        source.bundle.edgeIds &&
-        JSON.stringify(source.bundle.edgeIds) !== JSON.stringify(edgeIds)
-      ) {
-        map?.set("bundle", { ...source.bundle, edgeIds });
+    naming.set(block, entry);
+  }
+  doc.transact(() => {
+    for (const block of blocks) {
+      const entry = naming.get(block);
+      if (entry && entry.links >= 2) continue;
+      for (const map of entry?.maps ?? []) map.delete("bundle");
+      const settings = nodes.get(block);
+      if (!(settings instanceof Y.Map) || !settings.has("bundle")) continue;
+      if (parseBundle(settings.get("bundle"))?.hintOff) {
+        if (!sameValue(settings.get("bundle"), { hintOff: true })) {
+          settings.set("bundle", { hintOff: true });
+        }
+      } else {
+        settings.delete("bundle");
       }
     }
   });
