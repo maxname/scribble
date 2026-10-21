@@ -29,6 +29,17 @@ export function openPageDoc(
   token: () => string,
   signal?: AbortSignal,
 ): Promise<OpenPage> {
+  return openDocument(`page:${id}`, token, signal);
+}
+
+// The same for any document of the project a page writes once and lets go:
+// a page, or a component's master (`component:<id>`: components.ts), which
+// is written, flushed and closed — never kept open beside the page.
+export function openDocument(
+  name: `page:${string}` | `component:${string}`,
+  token: () => string,
+  signal?: AbortSignal,
+): Promise<OpenPage> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const doc = new Y.Doc();
   let closed = false;
@@ -60,7 +71,7 @@ export function openPageDoc(
     };
     const provider = new HocuspocusProvider({
       url: COLLAB_URL,
-      name: `page:${id}`,
+      name,
       document: doc,
       token,
       onSynced: () => {

@@ -85,10 +85,13 @@ export function BlockMiniBar({
   editor,
   projectId,
   selection,
+  onSaveComponent,
 }: {
   editor: CanvasEditor;
   projectId: string;
   selection: Selection;
+  // «Сохранить как компонент» (components.ts); absent: not offered.
+  onSaveComponent?(): void;
 }) {
   const barRef = useOverSelection(editor);
   const [iconsOpen, setIconsOpen] = useState(false);
@@ -197,13 +200,25 @@ export function BlockMiniBar({
         <TooltipContent>Провести связь к другому блоку — щёлкните по нему</TooltipContent>
       </Tooltip>
       <Divider />
-      <MoreMenu editor={editor} />
+      <MoreMenu
+        editor={editor}
+        onSaveComponent={selection.canSaveComponent ? onSaveComponent : undefined}
+      />
     </div>
   );
 }
 
-// «⋯»: the rest of what the selection can do (several units: grouping too).
-function MoreMenu({ editor, group = false }: { editor: CanvasEditor; group?: boolean }) {
+// «⋯»: the rest of what the selection can do (several units: grouping too;
+// a single block: saving it as a component).
+function MoreMenu({
+  editor,
+  group = false,
+  onSaveComponent,
+}: {
+  editor: CanvasEditor;
+  group?: boolean;
+  onSaveComponent?(): void;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -216,6 +231,9 @@ function MoreMenu({ editor, group = false }: { editor: CanvasEditor; group?: boo
           <DropdownMenuItem onClick={() => editor.groupSelection()}>
             Сгруппировать <DropdownMenuShortcut>⌘G</DropdownMenuShortcut>
           </DropdownMenuItem>
+        )}
+        {onSaveComponent && (
+          <DropdownMenuItem onClick={onSaveComponent}>Сохранить как компонент</DropdownMenuItem>
         )}
         <DropdownMenuItem onClick={() => editor.duplicateSelection()}>
           Дублировать <DropdownMenuShortcut>⌘D</DropdownMenuShortcut>

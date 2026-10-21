@@ -1,5 +1,5 @@
 // What the «+ Вставить» palette puts in (its `onChoose`, a tile dropped on
-// the canvas): catalog blocks with their icons — saved to the project's
+// the canvas): the project's components as instances, catalog blocks with their icons — saved to the project's
 // library once (iconify.ts), fetched after the block is in —, diagrams, a
 // block for an icon; the agent and the diagram import it opens; the user's
 // recent inserts (this browser, palette.ts `pushRecent`).
@@ -107,6 +107,10 @@ export function useInsert({
     const target = editor();
     if (!target) return;
     switch (item.kind) {
+      // A project component: its instance (components.ts).
+      case "component":
+        if (target.insertComponent(item.component.id, drop)) remember(itemKey(item));
+        return;
       case "container":
         target.setTool("container");
         remember(itemKey(item));

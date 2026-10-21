@@ -1,5 +1,6 @@
 import {
   IconArrowsSplit2,
+  IconComponents,
   IconContainer,
   IconCopy,
   IconLayoutRows,
@@ -142,6 +143,7 @@ export function CanvasMenu({
   onAddZone,
   onAddLanes,
   onDuplicateAsRef,
+  onSaveComponent,
   onBundle,
 }: {
   selection: Selection | null;
@@ -154,6 +156,8 @@ export function CanvasMenu({
   onAddZone(): void;
   onAddLanes(): void;
   onDuplicateAsRef(): void;
+  // «Сохранить как компонент» (a single block; components.ts).
+  onSaveComponent(): void;
   onBundle: BundleActions;
 }) {
   const none = !selection;
@@ -183,6 +187,10 @@ export function CanvasMenu({
       <ContextMenuItem disabled={!selection?.canRefer} onClick={onDuplicateAsRef}>
         <Icon icon={IconLink} />
         Дублировать как ссылку
+      </ContextMenuItem>
+      <ContextMenuItem disabled={!selection?.canSaveComponent} onClick={onSaveComponent}>
+        <Icon icon={IconComponents} />
+        Сохранить как компонент
       </ContextMenuItem>
       <ContextMenuItem disabled={none} onClick={() => onArrange("front")}>
         <Icon icon={IconStackForward} />

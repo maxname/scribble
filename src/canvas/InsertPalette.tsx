@@ -42,6 +42,7 @@ import {
   tabSections,
 } from "./palette";
 import { ItemBadge, KeyCap, Marked, SectionTitle } from "./palette-ui";
+import { useProjectComponents } from "./use-components";
 
 // Iconify is asked a moment after the last key.
 const ICONIFY_DELAY = 250;
@@ -78,6 +79,8 @@ export function InsertPalette({
   // The highlight moved by a key: its item is scrolled into view.
   const keyed = useRef(false);
   const assets = useAssets(projectId).data ?? [];
+  // The project's components that have a master to put in.
+  const components = useProjectComponents(projectId).palette;
 
   // Opened again on another section («/» while open on «Блоки»…).
   useEffect(() => {
@@ -111,6 +114,7 @@ export function InsertPalette({
         ? searchPalette(
             query,
             {
+              components,
               assets,
               iconify: (found?.icons ?? []).slice(0, GROUP_ROWS),
               sets: Object.fromEntries(
@@ -120,14 +124,19 @@ export function InsertPalette({
             tab,
           )
         : [],
-    [searching, query, assets, found, tab],
+    [searching, query, components, assets, found, tab],
   );
   const rows = groups.flatMap((group) => group.rows);
   const empty = searching && rows.length === 0 && tab !== "components";
   const actions = empty ? emptyActions(query, agent) : [];
   const sections = searching
     ? []
-    : tabSections(tab, { recent: recentItems(recent, assets), assets, agent });
+    : tabSections(tab, {
+        recent: recentItems(recent, assets, components),
+        assets,
+        components,
+        agent,
+      });
   const order: PaletteItem[] = searching
     ? (empty ? actions : rows).map((row) => row.item)
     : chooseOrder(sections);
@@ -160,6 +169,7 @@ export function InsertPalette({
   const itemProps = (item: PaletteItem) => {
     const i = index.get(item) ?? -1;
     const draggable =
+      item.kind === "component" ||
       item.kind === "block" ||
       item.kind === "diagram" ||
       item.kind === "icon" ||
@@ -276,8 +286,13 @@ export function InsertPalette({
             </div>
           </>
         )}
-        {tab === "components" && (
-          <p className="py-2 text-muted-foreground">В проекте пока нет компонентов</p>
+        {tab === "components" && components.length === 0 && (
+          <p className="py-2 text-muted-foreground">
+            В проекте пока нет компонентов — выделите блок и сохраните его как компонент
+          </p>
+        )}
+        {tab === "components" && components.length > 0 && searching && rows.length === 0 && (
+          <p className="py-2 text-muted-foreground">Ничего не нашлось по «{query.trim()}»</p>
         )}
         {!searching &&
           sections.map((section) => (
