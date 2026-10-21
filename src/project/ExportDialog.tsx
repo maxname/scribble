@@ -13,7 +13,8 @@ import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useExportSummary } from "@/api/queries";
-import type { Project, StylePresetRecord } from "@/api/types";
+import type { Component, Project, StylePresetRecord } from "@/api/types";
+import { componentIndex } from "@/canvas/components";
 import { useExportPrefs } from "@/canvas/export-prefs";
 import {
   EXPORT_MAX_SIDE,
@@ -199,6 +200,8 @@ export function ExportDialog({
     // For the stamps and legends: the project's sheets (from the thumbnails)
     // and named styles. Pages are opened one at a time, only to be drawn.
     const presets = await api.get<StylePresetRecord[]>(`/projects/${project.id}/presets`);
+    // Instances are drawn as their components' masters.
+    const components = await api.get<Component[]>(`/projects/${project.id}/components`);
     signal.throwIfAborted();
     const options = {
       pages: chosen,
@@ -214,6 +217,7 @@ export function ExportDialog({
         name: preset.name,
         style: parseStyleObject(preset.style),
       })),
+      components: componentIndex(components),
       stickers,
       scale,
       frames: new Set(

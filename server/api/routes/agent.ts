@@ -129,7 +129,13 @@ export function registerAgentRoutes(
     // Editors get proposals (applied in the browser, through their own
     // connection, so the collab permissions still hold).
     const system = agentSystem(
-      describePage(page.name, await agent.readPage(pageId), selection),
+      describePage(
+        page.name,
+        await agent.readPage(pageId),
+        selection,
+        // Instances are described as their components show them.
+        await store.listComponents(projectId),
+      ),
       can(role, "page:edit"),
     );
     const sent = messages.map(({ role, text, attachments = [] }) => {

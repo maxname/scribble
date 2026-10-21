@@ -1,3 +1,4 @@
+import type { ComponentIndex } from "@/canvas/components";
 import { DEFAULT_STYLE, type StylePreset } from "@/canvas/style";
 import { openPageDoc } from "@/collab/open-page";
 import type { ZipSink } from "@/lib/stored-zip";
@@ -22,6 +23,8 @@ interface ArchiveOptions<T> {
   project?: ArchiveProject;
   // The project's named styles (a legend lists the blocks wearing one).
   presets?: readonly StylePreset[];
+  // The project's components: instances drawn as their masters (components.ts).
+  components?: ComponentIndex;
   // Stickers in the pictures too (else only the ones marked for print).
   stickers?: boolean;
   // Pixels per world px (export-size.ts; 2× by default).
@@ -52,6 +55,7 @@ export function buildPngArchive<T>({
   pages,
   project,
   presets,
+  components,
   stickers = false,
   scale,
   frames,
@@ -72,7 +76,7 @@ export function buildPngArchive<T>({
     onSaving,
     signal,
     open: (page, stop) =>
-      openHidden(page, { project, presets, stickers, scale, token, loadAsset }, stop),
+      openHidden(page, { project, presets, components, stickers, scale, token, loadAsset }, stop),
   });
 }
 
@@ -82,7 +86,7 @@ async function openHidden(
   page: ArchivePage,
   options: Pick<
     ArchiveOptions<unknown>,
-    "project" | "presets" | "stickers" | "scale" | "token" | "loadAsset"
+    "project" | "presets" | "components" | "stickers" | "scale" | "token" | "loadAsset"
   >,
   signal?: AbortSignal,
 ): Promise<OpenedPage> {
@@ -114,6 +118,7 @@ async function openHidden(
   try {
     if (options.project) editor.setProjectInfo({ ...options.project, pageId: page.id });
     if (options.presets) editor.setPresets(options.presets);
+    if (options.components) editor.setComponents(options.components);
     await editor.mount();
     signal?.throwIfAborted();
   } catch (error) {
