@@ -143,7 +143,7 @@ test("a participant stands for a block of another page, through the block index"
   await expect.poll(() => indexed(api, project, storage), STORED).toEqual([]);
   const after = await openPage(page, project.id, project.pageId);
   await selectDiagram(page, after, id);
-  const lost = after.panel.getByText("Связь потеряна", { exact: true });
+  const lost = after.panel.getByText("связь потеряна", { exact: true });
   await expect(lost).toBeVisible();
   await expect(lost.locator("xpath=..")).toContainText("Postgres");
   expect(await participants()).toEqual([

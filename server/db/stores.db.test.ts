@@ -558,24 +558,20 @@ describe("project import", () => {
 
   it("keeps the file's order of icons in the library", async () => {
     const owner = await newUser();
-    const names = ["n.svg", "pg.svg", "af.svg", "ch.svg", "gl.svg", "gf.svg"];
+    const names = Array.from({ length: 12 }, (_, i) => `icon-${String(i).padStart(2, "0")}.svg`);
+    const many = readProjectFile(
+      buildProjectFile({
+        name: "Icons",
+        pages: [{ name: "Схема", nodes: [] }],
+        assets: names.map((name, i) => ({ id: `i${i}`, name, mime: "image/svg+xml", data: svg })),
+        presets: [],
+        colors: [],
+      }),
+    );
     const result = await importProject(
       pool,
       owner.id,
-      readProjectFile(
-        buildProjectFile({
-          name: "Icons",
-          presets: [],
-          colors: [],
-          pages: [{ name: "Схема", nodes: [] }],
-          assets: names.map((name, i) => ({
-            id: `i${i}`,
-            name,
-            mime: "image/svg+xml",
-            data: svg,
-          })),
-        }),
-      ),
+      many,
       "Icons",
       () => {},
       () => false,

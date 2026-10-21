@@ -153,6 +153,7 @@ const parseDefaults = () => ({
   elbow: "sharp",
   radius: 10,
   autoCollect: false,
+  weighted: false,
 });
 
 describe("deleting", () => {

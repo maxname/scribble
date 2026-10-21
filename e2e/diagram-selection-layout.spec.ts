@@ -88,7 +88,8 @@ test(
     await canvas.showSidebar();
     await canvas.layer("1 · pay()").click();
     await expect(canvas.panel.getByRole("heading", { level: 2, name: "Сообщение" })).toBeVisible();
-    await canvas.panel.getByRole("button", { name: "Необязательно", exact: true }).click();
+    await canvas.panel.getByRole("button", { name: "В фрагмент alt / loop" }).click();
+    await page.getByRole("menuitem", { name: /^Необязательно/ }).click();
     const type = canvas.panel.getByRole("combobox", { name: "Вид фрагмента", exact: true });
     await expect(type).toContainText("Необязательно");
     await page.mouse.move(8, 8);
@@ -122,7 +123,7 @@ test(
     const input = page.getByRole("textbox", { name: "Имя участника", exact: true });
     await expect(input).toBeVisible();
     await page.screenshot({ path: info.outputPath("sequence-scaled-label.png") });
-    expect((await input.boundingBox())?.height).toBeCloseTo(24 * scale, 0);
+    expect((await input.boundingBox())?.height).toBeCloseTo(30 * scale, 0);
     const panelBox = await canvas.panel.boundingBox();
     expect(panelBox).not.toBeNull();
     for (const color of ["Оранжевый", "Синий", "Фиолетовый", "Зелёный", "Жёлтый", "Серый"]) {

@@ -83,13 +83,23 @@ export interface Participant {
   // read from the project's block index, never from that page's document).
   // Absent: this page.
   refPage?: string;
-  // Its own icon, drawn instead of the kind's figure: the block's, kept when
-  // the participant was unlinked from it.
+  // Its block's icon, kept when the participant was unlinked from it: the
+  // lists and the panel show it (the diagram draws the kind's figure).
   icons?: string[];
 }
 
 export type SeqItem =
-  | { type: "message"; id: string; from: string; to: string; text: string; kind: MessageKind }
+  | {
+      type: "message";
+      id: string;
+      from: string;
+      to: string;
+      text: string;
+      kind: MessageKind;
+      // Left out of the step numbers (the panel's «Номер шага» off): it gets
+      // none and the next message takes its number.
+      numbered?: false;
+    }
   | { type: "note"; id: string; over: string; text: string }
   | { type: "divider"; id: string; text: string }
   | { type: "start"; id: string; op: FragmentOp; text: string }
@@ -197,6 +207,7 @@ export function parseSequence(value: unknown): SequenceSettings {
           to,
           text: text(i.text, 200),
           kind: pick(MESSAGE_KINDS, i.kind, "sync"),
+          ...(i.numbered === false && { numbered: false as const }),
         });
         break;
       }
@@ -236,36 +247,38 @@ export function parseSequence(value: unknown): SequenceSettings {
 // --- layout ---
 
 export const SEQ_COLUMN = 220;
-export const SEQ_HEAD = 104;
+export const SEQ_HEAD = 136;
 export const SEQ_PAD = 24;
 // A head's width (its figure, name and caption), centred on its lifeline.
 export const SEQ_HEAD_WIDTH = 140;
 // An empty diagram is this big: room for its first participant's place and
 // the card offering to add one.
 export const SEQ_EMPTY = { width: 600, height: 300 };
-// A head's figure (the library shape) in the head.
-export const SEQ_FIGURE = { width: 78, height: 52 };
-export const ACTIVATION = 12;
+// A head's figure (the library shape) in the head. Heads, words and rows
+// are the design's × 1.3 (its columns are 170 px, these 220), so a diagram
+// keeps the design's proportions.
+export const SEQ_FIGURE = { width: 100, height: 68 };
+export const ACTIVATION = 14;
 
 const ROW = {
-  message: 38,
-  self: 54,
-  note: 44,
-  divider: 40,
-  start: 40,
-  else: 32,
-  end: 18,
+  message: 44,
+  self: 62,
+  note: 50,
+  divider: 46,
+  start: 46,
+  else: 36,
+  end: 20,
 } as const;
 // The least a row takes: at «Плотно» words and arrows still clear the next
 // row's.
 const MIN_ROW: Record<keyof typeof ROW, number> = {
-  message: 32,
-  self: 46,
-  note: 40,
-  divider: 32,
-  start: 36,
-  else: 28,
-  end: 16,
+  message: 38,
+  self: 54,
+  note: 46,
+  divider: 36,
+  start: 40,
+  else: 32,
+  end: 18,
 };
 
 export interface LaidParticipant {
@@ -412,7 +425,7 @@ export function layoutSequence(
     switch (item.type) {
       case "message": {
         const self = item.from === item.to;
-        const rowY = y + 24;
+        const rowY = y + 31;
         if (item.kind === "sync" && !self) {
           // The call opens an activation on its receiver.
           const x1 = edge(item.from, colX(item.to) - colX(item.from));
@@ -427,8 +440,8 @@ export function layoutSequence(
         } else if (self) {
           const x1 = edge(item.from, 1);
           if (item.kind === "sync") {
-            activate(item.from, rowY + 14);
-            close(item.from, rowY + 30);
+            activate(item.from, rowY + 17);
+            close(item.from, rowY + 36);
           }
           messages.push(laid(item, rowY, x1, x1, true));
         } else {
@@ -443,8 +456,8 @@ export function layoutSequence(
       case "note": {
         const x = colX(item.over);
         const lines = Math.max(1, Math.ceil(item.text.length / 22));
-        const height = 16 + lines * 16;
-        notes.push({ item, box: { x: x - 84, y: y + 8, width: 168, height } });
+        const height = 20 + lines * 20;
+        notes.push({ item, box: { x: x - 108, y: y + 8, width: 216, height } });
         touch(item.over);
         y += Math.max(row("note"), height + 16);
         break;
@@ -533,18 +546,35 @@ export function layoutSequence(
     x2: number,
     self = false,
   ): LaidMessage {
-    if (settings.numbered !== false) number++;
+    const counted = settings.numbered !== false && item.numbered !== false;
+    if (counted) number++;
     return {
       item,
       y: rowY,
       x1,
       x2,
       self,
-      number: settings.numbered === false ? null : number,
+      number: counted ? number : null,
       tone: tones.get(item.from) ?? "blue",
       dashed: item.kind === "reply" && settings.replies !== "solid",
     };
   }
+}
+
+// A message's step number as the diagram shows it (null: none — numbers
+// are off, or this message is left out of them).
+export function messageNumber(settings: SequenceSettings, id: string): number | null {
+  if (settings.numbered === false) return null;
+  let number = 0;
+  for (const item of settings.items) {
+    if (item.type !== "message" || item.numbered === false) {
+      if (item.id === id) return null;
+      continue;
+    }
+    number++;
+    if (item.id === id) return number;
+  }
+  return null;
 }
 
 // What is under a point: a participant's head, an item's row (a message
@@ -561,12 +591,12 @@ export function sequenceHit(
   }
   for (const message of layout.messages) {
     const left = Math.min(message.x1, message.x2) - 8;
-    const right = Math.max(message.x1, message.x2) + (message.self ? 40 : 8);
+    const right = Math.max(message.x1, message.x2) + (message.self ? 48 : 8);
     if (
       p.x >= left &&
       p.x <= right &&
-      p.y >= message.y - 22 &&
-      p.y <= message.y + (message.self ? 26 : 8)
+      p.y >= message.y - 28 &&
+      p.y <= message.y + (message.self ? 30 : 8)
     ) {
       return { item: message.item.id };
     }
@@ -579,17 +609,17 @@ export function sequenceHit(
   }
   for (const fragment of [...layout.fragments].reverse()) {
     const { box } = fragment;
-    if (p.x >= box.x && p.x <= box.x + 160 && p.y >= box.y && p.y <= box.y + 24) {
+    if (p.x >= box.x && p.x <= box.x + 200 && p.y >= box.y && p.y <= box.y + 32) {
       return { item: fragment.start.id };
     }
     for (const split of fragment.splits) {
-      if (p.x >= box.x && p.x <= box.x + box.width && Math.abs(p.y - split.y) <= 8) {
+      if (p.x >= box.x && p.x <= box.x + box.width && Math.abs(p.y - split.y) <= 10) {
         return { item: split.item.id };
       }
     }
   }
   for (const divider of layout.dividers) {
-    if (Math.abs(p.y - divider.y) <= 10) return { item: divider.item.id };
+    if (Math.abs(p.y - divider.y) <= 13) return { item: divider.item.id };
   }
   return null;
 }

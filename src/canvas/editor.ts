@@ -23,12 +23,15 @@ import {
   copyHolder,
   holderAt,
   laidOutChild,
+  layoutsTouched,
   moveRowPatches,
+  newLanes,
   nodeLookup,
   parseContainer,
   patchContainer,
   resizeRow,
   rowEdgeAt,
+  rowHeaderAt,
   wrapPlan,
   zoneChipLabel,
   zoneName,
@@ -37,7 +40,7 @@ import {
 // page's CSP forbids (no 'unsafe-eval', docker/web-config.sh); this swaps in its
 // eval-free versions.
 import "pixi.js/unsafe-eval";
-import { CONTAINER_GAP, CONTAINER_HEADER, CONTAINER_PADDING, ZONE_NAMES } from "@shared/containers";
+import { ZONE_NAMES } from "@shared/containers";
 import type { ProjectPageBlocks } from "@shared/page-blocks";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -69,6 +72,7 @@ import {
   emptyBundles,
   gatherSettings,
   gatherTarget,
+  hintSpot,
   linkBundle,
   looseLinks,
   movedOffset,
@@ -78,6 +82,7 @@ import {
 import {
   closeBundleHint,
   dissolveBundle,
+  followBundle,
   gatherBundle,
   leaveBundle,
   takeOutOfBundle,
@@ -171,6 +176,7 @@ import {
 import { type DiagramPeer, diagramPeers } from "./diagram-presence";
 import {
   addNode,
+  changedNodeIds,
   deleteNode,
   deleteNodes,
   type GeometryPatch,
@@ -237,7 +243,9 @@ import {
   resizedFormat,
   type SheetCorner,
   type SheetFormat,
+  type SheetPart,
   sheetCaption,
+  sheetPartChip,
   toFront,
   visibleAt,
 } from "./frames";
@@ -345,6 +353,7 @@ import { mixedStyleKeys } from "./panel-values";
 import {
   type BlockIndex,
   blockIndex,
+  blockSheets,
   crossLink,
   crossPage,
   type ElsewherePage,
@@ -364,6 +373,7 @@ import {
   subtractBox,
 } from "./polyline";
 import { extractCanvas } from "./readback";
+import { readingOrder } from "./reading-order";
 import {
   canRefer,
   detachReferrers,
@@ -438,7 +448,7 @@ import {
   headGaps,
   headSlot,
   type MessageDraft,
-  messageLabelAnchor,
+  messageWordsAnchor,
   type SeqEditState,
   type SeqPlaces,
   settleDraft,
@@ -587,6 +597,8 @@ export interface Selection {
       kind: ParticipantKind;
       form: string;
       frame: string | null;
+      // Its first icon (the lists show it as the block's tile).
+      icon?: string;
     }[];
     // The project's other pages and their blocks a participant may stand
     // for (the block index, participant-links.ts), and this page's id.
@@ -609,6 +621,10 @@ export interface Selection {
         formatted: boolean;
         // Another page's block (its name comes from the block index).
         page?: { id: string; name: string };
+        // Its first icon, and how many sheets show it (itself, references
+        // and diagrams standing for it: participant-links.ts `blockSheets`).
+        icon?: string;
+        sheets: number;
       } | null;
       // It stands for a block no longer on the page (deleted without
       // asking), or one the index of another page no longer lists: it shows
@@ -687,6 +703,8 @@ export interface SheetState {
   // Without a legend of its own: the sheet whose legend shows here too
   // («На каждом листе»), by name.
   repeated: string | null;
+  // Its stamp or legend picked on the canvas (the panel is that part's).
+  part: SheetPart | null;
 }
 
 // A top-level frame of the page (the page panel's «Фреймы»).
@@ -1191,12 +1209,16 @@ export class CanvasEditor {
   // Where lines are broken for lines crossing over them (`lineGaps`), kept
   // up to date from one sync to the next by `crossings`.
   private gaps = new Map<string, readonly Gap[]>();
-  // Containers' pills, caption weights and crossings, per document change.
+  // Containers' pills, what their views draw and crossings, per document
+  // change.
   private containers: ContainerScene = {
     marks: new Map(),
-    weights: new Map(),
+    draws: new Map(),
     crossings: new Map(),
   };
+  // Laid-out containers this editor's changes touched, to settle when no
+  // drag is under way (`settleLayouts`).
+  private unsettled = new Set<string>();
   private readonly crossings = new LineCrossings();
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
@@ -1373,9 +1395,18 @@ export class CanvasEditor {
     // Both run after each transaction: observed before the history is made,
     // the nodes are fresh when it announces a new step.
     this.stopObserving = observeNodes(this.doc, (transaction) => {
+      // What the change touched, in the tree before it too (container.ts
+      // layoutsTouched): only those layouts are settled.
+      const before = this.tree;
+      const changed = this.owns(transaction) ? changedNodeIds(this.doc, transaction) : null;
       this.reader.forget(transaction);
       this.sync();
-      if (this.settles(transaction)) this.settleLayouts();
+      if (changed) {
+        for (const id of layoutsTouched(this.nodes, this.tree, changed, before)) {
+          this.unsettled.add(id);
+        }
+        if (this.interaction.kind !== "move") this.settleLayouts();
+      }
     });
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
@@ -1702,6 +1733,7 @@ export class CanvasEditor {
   selectIds(ids: readonly string[]): void {
     const alive = new Set(this.nodes.map((node) => node.id));
     const picked = ids.filter((id) => alive.has(id));
+    this.sheetPart = null;
     if (!this.locked) {
       this.tool = "select";
       // The diagram being edited, picked as a whole: nothing picked in it.
@@ -2550,13 +2582,13 @@ export class CanvasEditor {
     await Promise.all(icons.map((id) => this.images?.ready(id)));
     const gaps = lineGaps(nodes);
     const ports = this.portDecor(nodes);
-    const { marks: locks, weights: containerWeights } = this.containers;
+    const { marks: locks, draws: containerDraws } = this.containers;
     const layer = new Container();
     const views = new Map<string, NodeView>();
     for (const node of nodes) {
       const view = new NodeView();
       view.draw(node, false, {
-        containerWeight: containerWeights.get(node.id),
+        container: containerDraws.get(node.id),
         textResolution,
         gaps: gaps.get(node.id),
         locks: locks.get(node.id),
@@ -2993,6 +3025,14 @@ export class CanvasEditor {
     takeOutOfBundle(this.doc, this.selectedIds);
   }
 
+  // «Вести по пучку»: the selected link along its bundle's shared route, or
+  // on its own route while it stays in the bundle (bundle-doc.ts).
+  setBundleFollow(follow: boolean): void {
+    if (!this.linkBundle() || this.locked) return;
+    this.history?.step();
+    followBundle(this.doc, this.selectedIds, follow);
+  }
+
   // «Выделить весь пучок» (the selected link's, the selected block's).
   selectBundle(): void {
     const bundle = this.bundleTarget();
@@ -3009,16 +3049,19 @@ export class CanvasEditor {
     closeBundleHint(this.doc, block);
   }
 
-  // The hint on screen, if any shows: the first candidate whose spot (right
-  // of its block, at its middle) is on screen and not cut off by a frame.
-  // Asked on every drawn frame, so it follows the canvas.
+  // The hint on screen, if any shows: the first candidate whose spot (under
+  // its block's container, at the block's left — bundle.ts hintSpot; the
+  // pill's top-left) is on screen and not cut off by a frame. Not while
+  // lines are selected (their own bar offers the same). Asked on every
+  // drawn frame, so it follows the canvas.
   bundleHintAt(): { id: string; x: number; y: number } | null {
     if (
       this.locked ||
       this.tool !== "select" ||
       this.editingId ||
       this.diagramEditing ||
-      this.busy
+      this.busy ||
+      this.selectedIds.some((id) => this.byId.get(id)?.type === "line")
     ) {
       return null;
     }
@@ -3027,7 +3070,13 @@ export class CanvasEditor {
       const node = this.byId.get(hint.id);
       if (!node || node.type === "line") continue;
       const middle = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
-      const at = worldToScreen(this.camera, { x: node.x + node.width + 12, y: middle.y });
+      const holder = ancestors(this.tree, node.id)
+        .map((id) => this.byId.get(id))
+        .find((up) => up?.type === "container");
+      const at = worldToScreen(
+        this.camera,
+        hintSpot(node, holder && holder.type !== "line" ? holder : null),
+      );
       if (at.x < 0 || at.y < 0 || at.x > width || at.y > height) continue;
       if (!visibleAt(this.byId, this.tree, node.id, middle)) continue;
       return { id: hint.id, x: at.x, y: at.y };
@@ -4086,6 +4135,7 @@ export class CanvasEditor {
                 kind: participantKindOf(block),
                 form: blockForm(block),
                 frame: frameName(this.tree.parent.get(block.id)),
+                ...(block.icons?.[0] && { icon: block.icons[0] }),
               },
             ]
           : [];
@@ -4107,6 +4157,8 @@ export class CanvasEditor {
               here: false,
               formatted: false,
               page: { id: found.page, name: found.pageName },
+              ...(found.icons[0] && { icon: found.icons[0] }),
+              sheets: 1,
             },
             lost: cross.lost,
           };
@@ -4125,6 +4177,8 @@ export class CanvasEditor {
             sheet: frameName(on),
             here: on === sheet,
             formatted: Boolean(source?.rich),
+            ...(source?.icons?.[0] && { icon: source.icons[0] }),
+            sheets: blockSheets(block.id, this.nodes, sheetOf),
           },
           lost: participant.ref !== undefined && !byId.has(participant.ref),
         };
@@ -4321,6 +4375,8 @@ export class CanvasEditor {
       to?: string;
       op?: FragmentOp;
       over?: string;
+      // A message's own step number on or off (sequence.ts `numbered`).
+      numbered?: boolean;
     },
   ): void {
     const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
@@ -4328,9 +4384,14 @@ export class CanvasEditor {
     const settings = node.sequence ?? parseSequence(null);
     const items = settings.items.map((item) => {
       if (item.id !== id) return item;
+      const { numbered, ...rest } = patch;
       const next = { ...item } as Record<string, unknown>;
-      for (const [key, value] of Object.entries(patch)) {
+      for (const [key, value] of Object.entries(rest)) {
         if (value !== undefined && key in next) next[key] = value;
+      }
+      if (item.type === "message" && numbered !== undefined) {
+        if (numbered) delete next.numbered;
+        else next.numbered = false;
       }
       return next as unknown as SeqItem;
     });
@@ -4600,7 +4661,7 @@ export class CanvasEditor {
     if (typing?.kind === "message") {
       const laid = layout.messages.find((message) => message.item.id === typing.id);
       if (laid) {
-        const anchor = messageLabelAnchor(laid);
+        const anchor = messageWordsAnchor(laid);
         const at = this.seqScreen(node, anchor);
         label = {
           x: at.x,
@@ -4642,7 +4703,8 @@ export class CanvasEditor {
     return {
       box: this.screenBox(nodeBounds(node)),
       empty,
-      insert: gap ? this.seqScreen(node, { x: gap.x, y: (gap.top + gap.bottom) / 2 }) : null,
+      // The popover hangs under the gap's line (the design's 2.2).
+      insert: gap ? this.seqScreen(node, { x: gap.x, y: gap.bottom }) : null,
       draft: arrow && draft ? this.seqScreen(node, { x: arrow.middle, y: draft.y }) : null,
       label,
       drag,
@@ -4896,7 +4958,8 @@ export class CanvasEditor {
         .moveTo(top.x, top.y)
         .lineTo(bottom.x, bottom.y)
         .stroke({ width: 2, color: ring, cap: "round" });
-      const middle = { x: top.x, y: (top.y + bottom.y) / 2 };
+      // The «+» on top of the line (the design's 2.2).
+      const middle = top;
       this.overlay.circle(middle.x, middle.y, 10).fill(ring);
       const arm = 4.5;
       this.overlay
@@ -6229,19 +6292,22 @@ export class CanvasEditor {
   // leaves off its layout stays drawn as stored until the next edit on the
   // page settles it, so two editors never write each other's fixes back
   // and forth.
+  // Only the layouts its changes touched (`unsettled`) are settled, so
+  // opening a page, or an edit elsewhere on it, writes none.
   private settleLayouts(): void {
-    if (this.locked) return;
-    const patches = containerLayoutPatches(this.nodes, this.tree);
+    const scope = this.unsettled;
+    this.unsettled = new Set();
+    if (this.locked || scope.size === 0) return;
+    const patches = containerLayoutPatches(this.nodes, this.tree, new Map(), scope);
     if (patches.size > 0) this.writeLayout(patches, true);
   }
 
   // Whether a transaction's container layouts are this editor's to settle.
-  private settles(transaction: Y.Transaction): boolean {
+  private owns(transaction: Y.Transaction): boolean {
     return (
       transaction.local &&
       !transaction.meta.has(SETTLING) &&
-      !(transaction.origin instanceof Y.UndoManager) &&
-      this.interaction.kind !== "move"
+      !(transaction.origin instanceof Y.UndoManager)
     );
   }
 
@@ -6342,7 +6408,7 @@ export class CanvasEditor {
         ? snapPoint({ x: frame.x + 32, y: frame.y + 64 })
         : snapPoint(screenToWorld(this.camera, { x: 80, y: 80 }));
     const width = snap(frame && frame.type === "frame" ? Math.max(320, frame.width - 64) : 960);
-    const lane = GRID * 8;
+    const lanes = newLanes(at, width, GRID * 8, 3);
     const id = crypto.randomUUID();
     this.history?.step();
     this.doc.transact(() => {
@@ -6350,23 +6416,15 @@ export class CanvasEditor {
         this.doc,
         {
           type: "container",
-          ...at,
-          width,
-          height: CONTAINER_HEADER + lane * 3 + CONTAINER_GAP * 2 + CONTAINER_PADDING,
+          ...lanes.box,
           parent: frame?.id,
           container: parseContainer({ layout: "rows" }),
           text: "Дорожки",
         },
         id,
       );
-      for (let n = 0; n < 3; n++) {
+      for (const [n, box] of lanes.rows.entries()) {
         const row = crypto.randomUUID();
-        const box = {
-          x: at.x + CONTAINER_PADDING,
-          y: at.y + CONTAINER_HEADER + n * (lane + CONTAINER_GAP),
-          width: width - CONTAINER_PADDING * 2,
-          height: lane,
-        };
         addNode(
           this.doc,
           {
@@ -6598,7 +6656,37 @@ export class CanvasEditor {
       stamp: frame.stamp ? { fields: frame.stamp, values: this.stampValuesOf(frame) } : null,
       legend: frame.legend ? { settings: frame.legend, rows: this.gatherLegend(frame.id) } : null,
       repeated: from ? layerName(from) : null,
+      part: this.selectedSheetPart()?.part ?? null,
     };
+  }
+
+  // --- a sheet's stamp and legend picked on their own (the design's 5.4) ---
+
+  // The part picked: it holds while its frame alone is selected and still
+  // has it (its own legend: one repeated from another sheet is not).
+  private sheetPart: { frame: string; part: SheetPart } | null = null;
+
+  private selectedSheetPart(): { frame: StyledNode & ShapeNode; part: SheetPart } | null {
+    const picked = this.sheetPart;
+    if (!picked || this.selectedIds.length !== 1 || this.selectedIds[0] !== picked.frame) {
+      return null;
+    }
+    const frame = this.nodes.find((node) => node.id === picked.frame);
+    if (frame?.type !== "frame" || !frame[picked.part]) return null;
+    return { frame, part: picked.part };
+  }
+
+  // The picked part's box on the sheet (world), as last drawn.
+  private sheetPartBox(): Box | null {
+    const picked = this.selectedSheetPart();
+    return (picked && this.shapes.get(picked.frame.id)?.sheetParts[picked.part]) ?? null;
+  }
+
+  // Delete on a picked part switches it off (one undo step).
+  private deleteSheetPart(part: SheetPart): void {
+    this.sheetPart = null;
+    if (part === "stamp") this.setFrameStamp(false);
+    else this.setFrameLegend(false);
   }
 
   // The selected frames (sheets).
@@ -7543,7 +7631,8 @@ export class CanvasEditor {
         : null,
       canUndo: !this.locked && (this.history?.canUndo ?? false),
       canRedo: !this.locked && (this.history?.canRedo ?? false),
-      frames: this.sheetFrames().map((frame) => ({
+      // In reading order, as the outline and the export list them.
+      frames: readingOrder(this.sheetFrames(), nodeBounds).map((frame) => ({
         id: frame.id,
         name: layerName(frame),
         format: frame.format ?? "custom",
@@ -7664,7 +7753,7 @@ export class CanvasEditor {
       const sheet = sheets.find((ref) => ref.frameId === link.frame);
       return { label: sheet ? sheetLabel(sheet) : "", broken: !sheet };
     };
-    const { marks: locks, weights: containerWeights } = this.containers;
+    const { marks: locks, draws: containerDraws } = this.containers;
     // Ports with a line on them (drawn filled), their numbers on the lines.
     const { used: usedPorts, tags: portTags } = this.portDecor(this.nodes);
     for (const node of this.nodes) {
@@ -7691,7 +7780,7 @@ export class CanvasEditor {
       }
       // A data model as drawn while a table of it is dragged.
       view.draw(node.type === "datamodel" ? this.erShown(node) : this.drawn(node), dark, {
-        containerWeight: containerWeights.get(node.id),
+        container: containerDraws.get(node.id),
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
@@ -8563,7 +8652,9 @@ export class CanvasEditor {
         this.frameLabelTexts.set(frame.id, text);
         this.frameLabels.addChild(text);
       }
-      const selected = this.selectedIds.includes(frame.id);
+      // (Not while its stamp or legend is picked on its own.)
+      const selected =
+        this.selectedIds.includes(frame.id) && this.selectedSheetPart()?.frame.id !== frame.id;
       const dropping = frame.id === dropTarget;
       // Muted, in the ring colour when selected.
       const fill = dropping ? 0xffffff : selected ? this.ring : this.surface.frameLabel;
@@ -9293,6 +9384,27 @@ export class CanvasEditor {
           hovered.type === "frame" ? this.frameOutlineRadius : 5,
         );
       }
+    }
+    // A sheet's stamp or legend picked on its own: outlined with its handles
+    // and a chip («легенда · авто»), its frame not.
+    const sheetPart = this.selectedSheetPart();
+    const partBox = this.sheetPartBox();
+    if (sheetPart && partBox) {
+      this.strokeScreenBox(partBox, 1, 2);
+      for (const handle of BOX_HANDLES) {
+        this.drawHandle(worldToScreen(this.camera, boxHandlePoint(partBox, handle)));
+      }
+      const { frame, part } = sheetPart;
+      this.renderGroupChip(null);
+      this.renderSizeChip(
+        partBox,
+        1,
+        null,
+        sheetPartChip(part, { line: !!frame.stamp?.line, frozen: !!frame.legend?.rows }),
+      );
+      this.renderConnectTarget();
+      this.renderBundleGrip();
+      return;
     }
     const nodes = this.selectedNodes();
     const single = nodes.length === 1;
@@ -10037,10 +10149,12 @@ export class CanvasEditor {
     }
     const node = this.selectedNode();
     // A diagram being edited is not scaled (its corners belong to its items),
-    // a row or a tile is sized by its container's layout.
+    // a row or a tile is sized by its container's layout; a sheet's picked
+    // stamp or legend keeps its frame's handles off.
     if (
       !node ||
       this.locked ||
+      this.selectedSheetPart() ||
       node.id === this.diagramEditing ||
       laidOutChild(this.nodes, this.tree, node)
     ) {
@@ -10114,13 +10228,25 @@ export class CanvasEditor {
     const tolerance = HIT_TOLERANCE / this.camera.zoom;
     // A sheet's stamp and legend are drawn over its content and are part of
     // it: pressed, they pick the sheet (only stickers lie above them).
-    const sheet = this.sheetDecorAt(world);
+    const sheet = this.sheetDecorAt(world)?.node ?? null;
+    // A lane's header column picks the lane over what holds it (a press
+    // inside the lane reaches what it holds; container.ts rowHeaderAt).
+    const lane = rowHeaderAt(this.nodes, this.tree, world);
+    const laneVisible = lane && visibleAt(this.byId, this.tree, lane.id, world) ? lane : null;
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
       if (!hitTest(node, world, tolerance) || !visibleAt(this.byId, this.tree, node.id, world)) {
         continue;
       }
       if (sheet && node.type !== "sticker") return sheet;
+      if (
+        laneVisible &&
+        (node.type === "frame" ||
+          node.id === laneVisible.id ||
+          ancestors(this.tree, laneVisible.id).includes(node.id))
+      ) {
+        return laneVisible;
+      }
       if (
         node.type === "frame" &&
         !this.tree.parent.has(node.id) &&
@@ -10131,29 +10257,47 @@ export class CanvasEditor {
       }
       return node;
     }
-    return sheet ?? undefined;
+    return sheet ?? laneVisible ?? undefined;
   }
 
   // The frame whose stamp or legend is drawn at a world point (topmost
-  // first), where its clipping frames let it show.
-  private sheetDecorAt(world: Point): StyledNode | null {
+  // first), where its clipping frames let it show, and which of the two.
+  private sheetDecorAt(world: Point): { node: StyledNode; part: SheetPart } | null {
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
-      const boxes = node.type === "frame" ? this.shapes.get(node.id)?.sheetBoxes : undefined;
-      if (
-        boxes?.some(
-          (box) =>
-            world.x >= box.x &&
-            world.x <= box.x + box.width &&
-            world.y >= box.y &&
-            world.y <= box.y + box.height,
-        ) &&
-        visibleAt(this.byId, this.tree, node.id, world)
-      ) {
-        return node;
+      const parts = node.type === "frame" ? this.shapes.get(node.id)?.sheetParts : undefined;
+      if (!parts || !visibleAt(this.byId, this.tree, node.id, world)) continue;
+      for (const part of ["stamp", "legend"] as const) {
+        const box = parts[part];
+        if (
+          box &&
+          world.x >= box.x &&
+          world.x <= box.x + box.width &&
+          world.y >= box.y &&
+          world.y <= box.y + box.height
+        ) {
+          return { node, part };
+        }
       }
     }
     return null;
+  }
+
+  // The stamp or legend a press picks on its own: it is on top there (only
+  // stickers lie above), and the frame's own (a legend repeated from another
+  // sheet picks the sheet).
+  private sheetPartAt(screen: Point): { frame: string; part: SheetPart } | null {
+    const found = this.sheetDecorAt(screenToWorld(this.camera, screen));
+    const node = found?.node;
+    if (
+      !found ||
+      node?.type !== "frame" ||
+      this.nodeAt(screen)?.id !== node.id ||
+      !node[found.part]
+    ) {
+      return null;
+    }
+    return { frame: found.node.id, part: found.part };
   }
 
   private setCursor(cursor: string): void {
@@ -10222,6 +10366,15 @@ export class CanvasEditor {
     this.app.canvas.setPointerCapture(event.pointerId);
     this.clearAgentMarks();
     this.selectedPort = null;
+    const sheetPart =
+      !this.locked &&
+      this.tool === "select" &&
+      !this.spaceDown &&
+      !event.shiftKey &&
+      event.button === 0
+        ? this.sheetPartAt(screen)
+        : null;
+    this.sheetPart = null;
     const rowEdge = this.tool === "select" && !this.spaceDown ? this.rowEdge(world) : null;
     // Inside the diagram being edited: an item or a head picks it, a press on
     // a lifeline pulls a new message, a map's node is picked and dragged to
@@ -10336,6 +10489,16 @@ export class CanvasEditor {
       const spot = this.addPortAt(screen) as { nodeId: string; side: Side; t: number };
       this.app.canvas.releasePointerCapture(event.pointerId);
       this.addPort(spot.nodeId, spot.side, spot.t);
+      return;
+    } else if (sheetPart) {
+      // A press on a sheet's stamp or legend picks it on its own (its frame
+      // selected, the panel the part's); it stays in its corner — no drag.
+      this.context = [];
+      this.selectedIds = [sheetPart.frame];
+      this.sheetPart = sheetPart;
+      this.app.canvas.releasePointerCapture(event.pointerId);
+      this.render();
+      this.emit();
       return;
     } else if (!this.locked && this.tool === "select" && this.plusAt(screen)) {
       const plus = this.plusAt(screen) as { id: string; side: Side };
@@ -11310,6 +11473,9 @@ export class CanvasEditor {
         this.cancelInteraction();
       } else if (this.tool !== "select") {
         this.tool = "select";
+      } else if (this.selectedSheetPart()) {
+        // A sheet's stamp or legend: back to the sheet.
+        this.sheetPart = null;
       } else if (this.context.length > 0) {
         // Inside a group: back to the group itself.
         const group = this.context.at(-1) as string;
@@ -11325,7 +11491,9 @@ export class CanvasEditor {
     }
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
+      const part = this.selectedSheetPart();
       if (this.selectedPort) this.deletePort();
+      else if (part) this.deleteSheetPart(part.part);
       else this.deleteSelection();
       return;
     }

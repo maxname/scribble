@@ -208,6 +208,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const step = parseStep(get("step"));
     const link = parseLineSheetLink(get("link"));
     const bundle = parseBundleRef(get("bundle"));
+    const bundleFree = !!bundle && get("bundleFree") === true;
     return {
       id,
       type,
@@ -224,6 +225,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && { step }),
       ...(link && { link }),
       ...(bundle && { bundle }),
+      ...(bundleFree && { bundleFree: true as const }),
     };
   }
   if (
@@ -348,6 +350,34 @@ export function readNodes(doc: Y.Doc): StyledNode[] {
 // A Yjs type, as far as a NodeReader cares: what holds it.
 interface YType {
   readonly parent: YType | null;
+}
+
+type ChangedType = Y.Transaction["changed"] extends Map<infer K, unknown> ? K : never;
+
+// The ids of the nodes a transaction changed, added or removed (not the
+// z-order alone): what laid-out containers settle after (container.ts
+// layoutsTouched).
+export function changedNodeIds(
+  doc: Y.Doc,
+  transaction: Pick<Y.Transaction, "changed">,
+): Set<string> {
+  const nodes = nodesMap(doc) as unknown as ChangedType;
+  const ids = new Set<string>();
+  for (const [type, keys] of transaction.changed) {
+    if (type === nodes) {
+      for (const key of keys) if (key !== null) ids.add(key);
+      continue;
+    }
+    // A node's map, or something inside it: the key it has in `nodes`.
+    for (let at: ChangedType | null = type; at; at = at.parent) {
+      if (at.parent === nodes) {
+        const key = at._item?.parentSub;
+        if (key) ids.add(key);
+        break;
+      }
+    }
+  }
+  return ids;
 }
 
 // Reads the nodes as readNodes does, again and again, parsing only the nodes
@@ -627,7 +657,10 @@ export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
     for (const block of blocks) {
       const entry = naming.get(block);
       if (entry && entry.links >= 2) continue;
-      for (const map of entry?.maps ?? []) map.delete("bundle");
+      for (const map of entry?.maps ?? []) {
+        map.delete("bundle");
+        if (map.has("bundleFree")) map.delete("bundleFree");
+      }
       const settings = nodes.get(block);
       if (!(settings instanceof Y.Map) || !settings.has("bundle")) continue;
       if (parseBundle(settings.get("bundle"))?.hintOff) {

@@ -1,9 +1,22 @@
+import {
+  IconArrowsSplit2,
+  IconArrowUpRight,
+  IconLayersSelected,
+  IconUnlink,
+} from "@tabler/icons-react";
+import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
-import { plural } from "@/lib/plural";
-import { BUNDLE_RADIUS, type BundleSettings, MAX_BUNDLE_RADIUS } from "./bundle";
+import {
+  BUNDLE_RADIUS,
+  type BundleGroupBy,
+  type BundleSettings,
+  bundleSummary,
+  MAX_BUNDLE_RADIUS,
+  WAY_WORDS,
+} from "./bundle";
 import type { Selection } from "./editor";
-import { FieldRow, Section, Segmented, Stepper, SwitchRow } from "./StylePanel";
+import { ChoiceSelect, FieldRow, Section, Segmented, Stepper, SwitchRow } from "./StylePanel";
+import type { Routing } from "./style";
 
 // What the panel shows of edge bundles (editor.ts Selection["bundle"]) and
 // what it does with them.
@@ -13,15 +26,36 @@ export type BundlePanelProps = NonNullable<Selection["bundle"]> & {
   onTakeOut(): void;
   onSelectAll(): void;
   onGather(): void;
+  // «Вести по пучку» (a link).
+  onFollow(follow: boolean): void;
+  // Lines to gather: how they run («Линия»).
+  routing: Routing;
+  onRouting(routing: Routing): void;
 };
 
-const links = (n: number) => `${n} ${plural(n, ["связь", "связи", "связей"])}`;
-const WAY = { out: "из", in: "в", both: "у" } as const;
+// How lines run, in the panel's and the lines' mini bar's words.
+export const LINE_ROUTES: { value: Routing; label: string }[] = [
+  { value: "straight", label: "Прямая" },
+  { value: "orthogonal", label: "Ломаная" },
+  { value: "curved", label: "Кривая" },
+];
 
-// The panel's bundle sections (the design's 6.2–6.5): a bundle selected
-// whole — its view, elbows, grouping, «Собирать автоматически», its links and
-// «Разобрать пучок»; one of its links — «k из N», «Вынуть из пучка»,
-// «Выделить весь пучок»; lines to gather — «Собрать в пучок», or why not.
+const GROUPS: { value: BundleGroupBy; label: string }[] = [
+  { value: "contour", label: "По контурам" },
+  { value: "direction", label: "По направлению" },
+];
+
+const text = (label: string) => <span className="text-[12.5px]">{label}</span>;
+
+// The panel's bundle sections (the design's 5.9, 6.2–6.5) — they stand for
+// the line's own sections then (StylePanel leaves those out): a bundle
+// selected whole — «Вид» Нет / Шина / Метро («Нет» takes it apart), a bus's
+// «Отводы» Острые / Плавные and «Радиус», a metro's «Группы» and «Толщина по
+// числу связей», «Собирать автоматически»; «Связи» — how many, from where,
+// how many containers, «Разобрать пучок». One of its links — «k из N»,
+// «Вести по пучку», «Вынуть из пучка», «Выделить весь пучок». Lines to
+// gather — «Связи N · из X», «Линия» Прямая / Ломаная / Кривая, «Собрать в
+// пучок B», or why not.
 export function BundleSections({
   panel,
   disabled,
@@ -31,99 +65,107 @@ export function BundleSections({
 }) {
   if (panel.kind === "bundle") {
     const { settings, onChange } = panel;
+    const bus = settings.mode === "bus";
+    const summary = bundleSummary(panel);
     return (
       <>
-        <Section title="Пучок связей" aside={panel.name}>
+        <Section title="Пучок связей">
           <FieldRow label="Вид">
             <Segmented
               label="Вид пучка"
               value={[settings.mode]}
               disabled={disabled}
-              onChange={([mode]) => mode && onChange({ mode: mode as BundleSettings["mode"] })}
+              onChange={([mode]) => {
+                if (mode === "none") panel.onDissolve();
+                else if (mode) onChange({ mode: mode as BundleSettings["mode"] });
+              }}
               items={[
+                { value: "none", label: "Нет — каждая связь своей дорогой", content: text("Нет") },
                 {
                   value: "bus",
                   label: "Одна линия, от неё отводы к каждой цели",
-                  content: <span className="text-xs">Шина</span>,
+                  content: text("Шина"),
                 },
                 {
                   value: "metro",
                   label: "Каждая связь своей линией, параллельно",
-                  content: <span className="text-xs">Метро</span>,
+                  content: text("Метро"),
                 },
               ]}
             />
           </FieldRow>
-          <FieldRow label="Отводы">
-            <Segmented
-              label="Отводы"
-              value={[settings.elbow]}
-              disabled={disabled}
-              onChange={([elbow]) => elbow && onChange({ elbow: elbow as BundleSettings["elbow"] })}
-              items={[
-                {
-                  value: "sharp",
-                  label: "Острые отводы",
-                  content: <span className="text-xs">Острые</span>,
-                },
-                {
-                  value: "rounded",
-                  label: "Скруглённые отводы",
-                  content: <span className="text-xs">Скруглённые</span>,
-                },
-              ]}
-            />
-          </FieldRow>
-          {settings.elbow === "rounded" && (
-            <FieldRow label="Радиус">
-              <Stepper
-                label="Радиус отводов"
-                className="w-24"
-                value={settings.radius || BUNDLE_RADIUS}
-                unit="px"
-                min={2}
-                max={MAX_BUNDLE_RADIUS}
-                increment={2}
+          {bus ? (
+            <>
+              <FieldRow label="Отводы">
+                <Segmented
+                  label="Отводы"
+                  value={[settings.elbow]}
+                  disabled={disabled}
+                  onChange={([elbow]) =>
+                    elbow && onChange({ elbow: elbow as BundleSettings["elbow"] })
+                  }
+                  items={[
+                    { value: "sharp", label: "Острые отводы", content: text("Острые") },
+                    { value: "rounded", label: "Плавные отводы", content: text("Плавные") },
+                  ]}
+                />
+              </FieldRow>
+              {settings.elbow === "rounded" && (
+                <FieldRow label="Радиус">
+                  <Stepper
+                    label="Радиус отводов"
+                    className="min-w-0 flex-1"
+                    value={settings.radius || BUNDLE_RADIUS}
+                    unit="px"
+                    min={2}
+                    max={MAX_BUNDLE_RADIUS}
+                    increment={2}
+                    disabled={disabled}
+                    onChange={(radius) => onChange({ radius })}
+                  />
+                </FieldRow>
+              )}
+            </>
+          ) : (
+            <>
+              <FieldRow label="Группы">
+                <ChoiceSelect
+                  label="Группы"
+                  className="min-w-0 flex-1"
+                  items={GROUPS}
+                  value={settings.groupBy}
+                  disabled={disabled}
+                  onChange={(groupBy) => onChange({ groupBy })}
+                />
+              </FieldRow>
+              <SwitchRow
+                label="Толщина по числу связей"
+                checked={settings.weighted}
                 disabled={disabled}
-                onChange={(radius) => onChange({ radius })}
+                onChange={(weighted) => onChange({ weighted })}
               />
-            </FieldRow>
+            </>
           )}
-          <FieldRow label="Группы">
-            <Segmented
-              label="Группы"
-              value={[settings.groupBy]}
-              disabled={disabled}
-              onChange={([groupBy]) =>
-                groupBy && onChange({ groupBy: groupBy as BundleSettings["groupBy"] })
-              }
-              items={[
-                {
-                  value: "contour",
-                  label: "По контейнерам, в которых лежат цели",
-                  content: <span className="text-xs">Контейнеры</span>,
-                },
-                {
-                  value: "direction",
-                  label: "По направлению от блока",
-                  content: <span className="text-xs">Направление</span>,
-                },
-              ]}
-            />
-          </FieldRow>
           <SwitchRow
             label="Собирать автоматически"
-            hint={`Новые связи «${panel.name}» попадут в пучок`}
+            hint={`Новые связи  попадут в пучок`}
             checked={settings.autoCollect}
             disabled={disabled}
             onChange={(autoCollect) => onChange({ autoCollect })}
           />
         </Section>
         <Section title="Связи" aside={String(panel.links)}>
-          <span title={panel.name} className="truncate text-xs">
-            {links(panel.links)} {WAY[panel.way]} «{panel.name}»
+          <span title={panel.name} className="truncate text-[12.5px] leading-normal">
+            {summary.count} {summary.way} <b className="font-semibold">{panel.name}</b>
+            {summary.containers && ` · ${summary.containers}`}
           </span>
-          <Button variant="outline" disabled={disabled} onClick={panel.onDissolve}>
+          <Button
+            variant="outline"
+            className="w-full justify-start"
+            disabled={disabled}
+            onClick={panel.onDissolve}
+          >
+            <Icon icon={IconUnlink} data-icon="inline-start" />
             Разобрать пучок
           </Button>
         </Section>
@@ -133,10 +175,24 @@ export function BundleSections({
   if (panel.kind === "link") {
     return (
       <Section title="Связь в пучке" aside={`${panel.index} из ${panel.links}`}>
-        <Button variant="outline" disabled={disabled} onClick={panel.onTakeOut}>
+        <SwitchRow
+          label="Вести по пучку"
+          hint={`общий маршрут со всеми связями ${panel.name}`}
+          checked={panel.follow}
+          disabled={disabled}
+          onChange={panel.onFollow}
+        />
+        <Button
+          variant="outline"
+          className="w-full justify-start"
+          disabled={disabled}
+          onClick={panel.onTakeOut}
+        >
+          <Icon icon={IconArrowUpRight} data-icon="inline-start" />
           Вынуть из пучка
         </Button>
-        <Button variant="ghost" onClick={panel.onSelectAll}>
+        <Button variant="outline" className="w-full justify-start" onClick={panel.onSelectAll}>
+          <Icon icon={IconLayersSelected} data-icon="inline-start" />
           Выделить весь пучок
         </Button>
       </Section>
@@ -145,11 +201,31 @@ export function BundleSections({
   if (panel.kind === "lines") {
     return (
       <Section
-        title="Пучок связей"
-        aside={panel.name ? `${links(panel.lines)} · «${panel.name}»` : links(panel.lines)}
+        title="Связи"
+        aside={panel.name ? `${panel.lines} · ${WAY_WORDS[panel.way]} ${panel.name}` : undefined}
       >
-        <Button variant="outline" disabled={disabled || !!panel.reason} onClick={panel.onGather}>
-          Собрать в пучок <Kbd>B</Kbd>
+        {!panel.reason && (
+          <Segmented
+            label="Линия"
+            showLabel
+            value={[panel.routing]}
+            disabled={disabled}
+            onChange={([routing]) => routing && panel.onRouting(routing as Routing)}
+            items={LINE_ROUTES.map((item) => ({
+              value: item.value,
+              label: item.label,
+              content: text(item.label),
+            }))}
+          />
+        )}
+        <Button
+          className="mt-1 w-full justify-start"
+          disabled={disabled || !!panel.reason}
+          onClick={panel.onGather}
+        >
+          <Icon icon={IconArrowsSplit2} data-icon="inline-start" />
+          <span className="flex-1 text-left">Собрать в пучок</span>
+          <span className="font-mono text-[11px] opacity-75">B</span>
         </Button>
         {panel.reason && (
           <span className="truncate text-muted-foreground text-xs">Нельзя: {panel.reason}</span>

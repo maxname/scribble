@@ -197,11 +197,11 @@ describe("containers", () => {
     expect(nodes.get("box")).toMatchObject({
       container: { layout: "rows", zone: "internal", ownColor: false },
     });
-    // Full-width rows from the top in their order, the last taking the rest;
+    // Lanes edge to edge under the title band in their order, the last taking the rest;
     // the block goes with its row.
-    expect(nodes.get("r1")).toMatchObject({ x: 16, y: 40, width: 608, height: 96 });
-    expect(nodes.get("r2")).toMatchObject({ x: 16, y: 144, width: 608 });
-    expect(nodes.get("x")).toMatchObject({ x: 336 - 304, y: 304 - 112 });
+    expect(nodes.get("r1")).toMatchObject({ x: 0, y: 32, width: 640, height: 96 });
+    expect(nodes.get("r2")).toMatchObject({ x: 0, y: 128, width: 640 });
+    expect(nodes.get("x")).toMatchObject({ x: 336 - 320, y: 304 - 128 });
     // The rows' moves are the edit's: rolled back with it.
     expect(rollbackEdits(doc, records).conflicts).toEqual([]);
     expect(readNodes(doc)).toEqual(before);
@@ -216,7 +216,7 @@ describe("containers", () => {
         x: 0,
         y: 0,
         width: 640,
-        height: 320,
+        height: 296,
         container: parseContainer({ layout: "rows" }),
         text: "Ряды",
       },
@@ -226,9 +226,9 @@ describe("containers", () => {
       doc,
       {
         type: "container",
-        x: 16,
-        y: 40,
-        width: 608,
+        x: 0,
+        y: 32,
+        width: 640,
         height: 264,
         parent: "rows",
         container: parseContainer(null),
@@ -256,8 +256,8 @@ describe("containers", () => {
     );
     // Under the first row, the last one taking the rest (at least 56): the
     // rows' container grows by it.
-    expect(byId(doc).get("row2")).toMatchObject({ y: 40 + 264 + 8, height: 56 });
-    expect(byId(doc).get("rows")).toMatchObject({ height: 40 + 264 + 8 + 56 + 16 });
+    expect(byId(doc).get("row2")).toMatchObject({ y: 32 + 264, height: 56 });
+    expect(byId(doc).get("rows")).toMatchObject({ height: 32 + 264 + 56 });
     expect(rollbackEdits(doc, records).conflicts).toEqual([]);
     expect(readNodes(doc)).toEqual(before);
   });
