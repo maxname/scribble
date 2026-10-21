@@ -226,3 +226,28 @@ export function pickerGroups<
     }),
   };
 }
+
+// How many sheets show a block of this page (the panel's «2 фрейма»): its
+// own, those of references to it and those of sequence diagrams with a
+// participant standing for it; `sheetOf` gives a node's top-level frame
+// (undefined: the page, counted as one place).
+export function blockSheets(
+  block: string,
+  nodes: readonly {
+    id: string;
+    ref?: string;
+    sequence?: { participants: readonly Participant[] };
+  }[],
+  sheetOf: (id: string) => string | undefined,
+): number {
+  const sheets = new Set<string | undefined>([sheetOf(block)]);
+  for (const node of nodes) {
+    if (
+      node.ref === block ||
+      node.sequence?.participants.some((p) => p.ref === block && !p.refPage)
+    ) {
+      sheets.add(sheetOf(node.id));
+    }
+  }
+  return sheets.size;
+}

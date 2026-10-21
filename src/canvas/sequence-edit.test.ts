@@ -9,8 +9,10 @@ import {
   gripPlace,
   headGaps,
   headSlot,
+  MESSAGE_NUMBER,
   type MessageDraft,
   messageLabelAnchor,
+  messageWordsAnchor,
   settleDraft,
   slotX,
 } from "./sequence-edit";
@@ -35,8 +37,8 @@ const layout = layoutSequence(settings, { x: 0, y: 0 });
 describe("an empty diagram", () => {
   it("shows its first participant's place and the card's room right of it", () => {
     const place = emptyPlace({ x: 0, y: 0 }, SEQ_EMPTY);
-    expect(place.head).toEqual({ x: 94 - 55, y: 16, ...EMPTY_HEAD });
-    expect(place.lifeline).toEqual({ x: 94, top: 80, bottom: SEQ_EMPTY.height - 16 });
+    expect(place.head).toEqual({ x: 94 - 70, y: 16, ...EMPTY_HEAD });
+    expect(place.lifeline).toEqual({ x: 94, top: 100, bottom: SEQ_EMPTY.height - 16 });
     const card = emptyCardArea({ x: 0, y: 0 }, SEQ_EMPTY);
     expect(card.x).toBeGreaterThan(place.head.x + place.head.width);
     expect(card.x + card.width).toBe(SEQ_EMPTY.width - 24);
@@ -80,12 +82,12 @@ describe("items dragged by their grip", () => {
     const m2 = layout.messages.find((m) => m.item.id === "m2");
     expect(gripPlace(layout, "m2")).toEqual({
       x: Math.min(m2?.x1 ?? 0, m2?.x2 ?? 0) - 16,
-      y: (m2?.y ?? 0) - 8,
+      y: (m2?.y ?? 0) - 10,
     });
     const fragment = layout.fragments[0];
     expect(gripPlace(layout, "f")).toEqual({
       x: (fragment?.box.x ?? 0) - 12,
-      y: (fragment?.box.y ?? 0) + 18,
+      y: (fragment?.box.y ?? 0) + 21,
     });
     expect(gripPlace(layout, "x")).toBeNull();
   });
@@ -104,10 +106,13 @@ describe("words in place", () => {
     if (!m1 || !m3) throw new Error("laid out");
     expect(messageLabelAnchor(m1)).toEqual({
       x: (m1.x1 + m1.x2) / 2,
-      y: m1.y - 13,
+      y: m1.y - 16,
       align: "center",
     });
-    expect(messageLabelAnchor(m3)).toEqual({ x: m3.x1 + 46, y: m3.y + 9, align: "left" });
+    expect(messageLabelAnchor(m3)).toEqual({ x: m3.x1 + 54, y: m3.y + 11, align: "left" });
+    // The field typing the words leaves the number before them.
+    expect(messageWordsAnchor(m1).x).toBe(messageLabelAnchor(m1).x + MESSAGE_NUMBER.room / 2);
+    expect(messageWordsAnchor(m3).x).toBe(m3.x1 + 54 + MESSAGE_NUMBER.room);
   });
 });
 

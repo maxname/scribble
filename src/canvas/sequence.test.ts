@@ -3,6 +3,7 @@ import {
   insertIndex,
   insertParticipant,
   layoutSequence,
+  messageNumber,
   moveItem,
   moveItemTo,
   moveParticipantTo,
@@ -190,6 +191,35 @@ describe("display settings", () => {
     expect(isMermaidSequence("\n%% a comment\nsequenceDiagram\n  A->>B: x")).toBe(true);
     expect(isMermaidSequence("flowchart LR\n  A-->B")).toBe(false);
     expect(isMermaidSequence("")).toBe(false);
+  });
+});
+
+describe("a message left out of the numbers", () => {
+  const items = settings.items.map((item) =>
+    item.id === "m2" ? { ...item, numbered: false as const } : item,
+  );
+  const unnumbered = parseSequence({ ...settings, items });
+
+  it("is read and kept from text", () => {
+    expect(unnumbered.items.find((item) => item.id === "m2")).toMatchObject({ numbered: false });
+    const back = parseMermaidSequence(toMermaid(unnumbered).text, unnumbered, () => "n");
+    expect(back.settings.items.find((item) => item.id === "m2")).toMatchObject({
+      numbered: false,
+    });
+  });
+
+  it("gets no number, and the next takes it", () => {
+    const layout = layoutSequence(unnumbered, { x: 0, y: 0 });
+    expect(layout.messages.map((m) => [m.item.id, m.number])).toEqual([
+      ["m1", 1],
+      ["m2", null],
+      ["m3", 2],
+      ["m4", 3],
+      ["m5", 4],
+    ]);
+    expect(messageNumber(unnumbered, "m3")).toBe(2);
+    expect(messageNumber(unnumbered, "m2")).toBeNull();
+    expect(messageNumber({ ...unnumbered, numbered: false }, "m3")).toBeNull();
   });
 });
 
