@@ -138,9 +138,11 @@ for (const theme of ["light", "dark"] as const) {
         }
         await page.mouse.move(8, 8);
         await page.screenshot({ path: info.outputPath(`diagram-${theme}.png`) });
-        // A clear part of the page stays print-light, even with dark panels.
-        const paper = await canvas.pixel(await canvas.at({ x: 0.03, y: 0.7 }));
-        expect(Math.min(...paper)).toBeGreaterThan(220);
+        // A clear part of the desk: light paper in the light theme, the dark
+        // desk in the dark one (sheets stay print-light there — canvas-theme).
+        const desk = await canvas.pixel(await canvas.at({ x: 0.03, y: 0.7 }));
+        if (theme === "light") expect(Math.min(...desk)).toBeGreaterThan(220);
+        else expect(Math.max(...desk)).toBeLessThan(48);
         await canvas.panel.getByRole("button", { name: diagram.text, exact: true }).click();
         const text = page.getByRole("region", { name: diagram.title, exact: true });
         await expect(text).toBeVisible();
