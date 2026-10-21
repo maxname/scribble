@@ -118,13 +118,8 @@ import {
   underlineSegments,
 } from "./text";
 
-// Font faces a label may use. Canvas text does not trigger font loading, so
-// the editor loads these explicitly and redraws once they are ready.
-export const LABEL_FONTS = (["sans", "mono", "serif"] as const).flatMap((family) =>
-  ["400", "600"].flatMap((weight) =>
-    ["normal", "italic"].map((style) => `${style} ${weight} 16px ${FONT_STACKS[family]}`),
-  ),
-);
+// Font faces a label may use (loaded by the editor, see canvas-fonts.ts).
+export { LABEL_FONTS } from "./canvas-fonts";
 
 // --- label layout (the canvas and the field editing a label share it) ---
 

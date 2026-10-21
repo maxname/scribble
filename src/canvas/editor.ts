@@ -93,6 +93,7 @@ import {
   leaderPath,
   parseCallout,
 } from "./callout";
+import { loadCanvasFonts } from "./canvas-fonts";
 import { type CanvasPrefs, DEFAULT_CANVAS_PREFS } from "./canvas-prefs";
 import type { CatalogBlock } from "./catalog";
 import {
@@ -373,7 +374,6 @@ import {
   baselineShift,
   type DrawOptions,
   freeUnusedGradients,
-  LABEL_FONTS,
   labelLayout,
   NodeView,
   richLabelLayout,
@@ -832,8 +832,8 @@ const SELECTION_WIDTH = 1.5; // screen px
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
 const END_HANDLE_SIZE = 9; // screen px
-// Under a selected shape: its size, in a small ring-coloured chip.
-const SIZE_CHIP_FONT = '500 10px "IBM Plex Mono"';
+// Under a selected shape: its size, in a small ring-coloured chip (its
+// font is loaded with the others, canvas-fonts.ts).
 const SIZE_CHIP_GAP = 7; // screen px
 // Other people's cursors: an arrow in their colour with a name chip.
 const CURSOR_PATH = [4, 3, 11, 20, 13.5, 12.5, 21, 10]; // arrow, 24px box
@@ -1367,10 +1367,9 @@ export class CanvasEditor {
     this.emit();
 
     // Labels are rasterized on a canvas, which neither waits for nor triggers
-    // web font loading: load the faces, then redraw with the real metrics.
-    void Promise.allSettled(
-      [...LABEL_FONTS, SIZE_CHIP_FONT].map((font) => document.fonts.load(font)),
-    ).then(() => this.redrawAll());
+    // web font loading: load the faces (Latin and Cyrillic subsets), then
+    // redraw with the real metrics.
+    void loadCanvasFonts(document.fonts).then(() => this.redrawAll());
     document.fonts.addEventListener("loadingdone", this.redrawAll);
   }
 
