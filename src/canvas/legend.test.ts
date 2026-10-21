@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { parseContainer } from "./container";
 import { addNode, readNodes } from "./doc";
 import { frameTree } from "./frames";
-import { gatherLegend, legendRows, parseLegend, repeatedLegend } from "./legend";
+import { gatherLegend, LEGEND_SECTIONS, legendRows, parseLegend, repeatedLegend } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
 
 function page() {
@@ -20,17 +21,43 @@ function page() {
     },
     "sheet",
   );
-  const contour = { fillColor: "#edf2fc", strokeColor: "#7fa0da", fillStyle: "solid" as const };
+  // Two blue containers, one in the other.
+  const blue = { color: "#7fa0da", ownColor: true };
   addNode(
     doc,
-    { type: "frame", ...box(10, 10), parent: "sheet", text: "DEV · разработка", style: contour },
+    {
+      type: "container",
+      ...box(10, 10),
+      parent: "sheet",
+      text: "DEV · разработка",
+      container: parseContainer(blue),
+    },
     "dev",
   );
   addNode(
     doc,
-    { type: "frame", ...box(300, 10), parent: "sheet", text: "DEV 2", style: contour },
+    {
+      type: "container",
+      ...box(300, 10),
+      parent: "dev",
+      text: "DEV 2",
+      container: parseContainer({ ...blue, border: "dashed" }),
+    },
     "dev2",
   );
+  // A green one without fill or border, and a frame (no longer a contour).
+  addNode(
+    doc,
+    {
+      type: "container",
+      ...box(600, 10),
+      parent: "sheet",
+      text: "Данные",
+      container: parseContainer({ color: "#6fb08c", ownColor: true, fill: false, border: "none" }),
+    },
+    "data",
+  );
+  addNode(doc, { type: "frame", ...box(600, 300), parent: "sheet", text: "Вложенный" }, "inner");
   addNode(
     doc,
     {
@@ -79,10 +106,18 @@ describe("legend", () => {
     const rows = gatherLegend("sheet", nodes, tree, [preset]);
     expect(rows.map((row) => [row.section, row.label, row.count])).toEqual([
       ["contours", "DEV · разработка", 2],
+      ["contours", "Данные", 1],
       ["links", "Синхронный вызов", 1],
       ["links", "Асинхронно", 2],
       ["elements", "Витрины данных", 1],
     ]);
+    // A container's colour on its tint (or white paper without a fill; its
+    // fill for a border when it has none).
+    expect(rows.slice(0, 2).map((row) => [row.key, row.swatch])).toEqual([
+      ["contour:#7fa0da", { kind: "box", fill: "#f5f7fc", stroke: "#7fa0da", radius: 2 }],
+      ["contour:#6fb08c", { kind: "box", fill: "#ffffff", stroke: "#ffffff", radius: 2 }],
+    ]);
+    expect(LEGEND_SECTIONS[0]).toEqual({ id: "contours", name: "Контейнеры" });
     // Each sheet gathers its own.
     expect(gatherLegend("empty", nodes, tree, [preset])).toEqual([]);
   });
@@ -92,7 +127,7 @@ describe("legend", () => {
     const rows = gatherLegend("sheet", nodes, tree, []);
     expect(
       legendRows({ corner: "left", hidden: ["line:async"] }, rows).map((row) => row.key),
-    ).toEqual([rows[0]?.key, "line:sync"]);
+    ).toEqual([rows[0]?.key, rows[1]?.key, "line:sync"]);
     const frozen = parseLegend({ corner: "right", rows: [rows[0]], junk: 1 });
     expect(frozen?.corner).toBe("right");
     expect(legendRows(frozen ?? { corner: "left" }, rows)).toEqual([rows[0]]);
