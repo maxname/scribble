@@ -1,17 +1,19 @@
 import type { Pool } from "pg";
 import type { StoredPageBlocks } from "../shared/page-blocks.ts";
-import type { PagePreview } from "../shared/preview.ts";
+import type { PagePreview, RawNode } from "../shared/preview.ts";
+import { saveComponentMaster } from "./db/components.ts";
 import { parseDocumentName } from "./documents.ts";
 
 export interface DocumentStore {
   fetch(name: string): Promise<Uint8Array | null>;
-  // `preview`: a page's thumbnail, saved with it (pages only); `blocks`:
-  // its referable blocks (shared/page-blocks.ts), likewise.
+  // `preview`: a page's thumbnail, saved with it (pages only); `derived`: a
+  // page's referable blocks (shared/page-blocks.ts) or a component's master
+  // block (component-master.ts), likewise.
   store(
     name: string,
     state: Uint8Array,
     preview?: PagePreview | null,
-    blocks?: StoredPageBlocks,
+    derived?: { blocks?: StoredPageBlocks; master?: RawNode | null },
   ): Promise<void>;
 }
 
@@ -33,7 +35,7 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
     // Persists only documents whose page/component still exists: Hocuspocus
     // stores debounced, so a write can arrive after the page was deleted and
     // must not resurrect its row.
-    async store(name, state, preview, blocks) {
+    async store(name, state, preview, derived) {
       const ref = parseDocumentName(name);
       if (!ref || ref.kind === "project") {
         return;
@@ -52,11 +54,14 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
           JSON.stringify(preview),
         ]);
       }
-      if (ref.kind === "page" && blocks !== undefined) {
+      if (ref.kind === "page" && derived?.blocks !== undefined) {
         await pool.query("update pages set blocks = $2::jsonb where id = $1", [
           ref.id,
-          JSON.stringify(blocks),
+          JSON.stringify(derived.blocks),
         ]);
+      }
+      if (ref.kind === "component" && derived?.master !== undefined) {
+        await saveComponentMaster(pool, ref.id, derived.master);
       }
     },
   };

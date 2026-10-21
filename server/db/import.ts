@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import * as Y from "yjs";
 import { MAX_DOCUMENT_BYTES } from "../../shared/collab-limits.ts";
+import { componentMaster } from "../../shared/component-master.ts";
 import { storedPageBlocks } from "../../shared/page-blocks.ts";
 import { pageDoc, pageNodes } from "../../shared/page-doc.ts";
 import { migratePage } from "../../shared/page-schema.ts";
@@ -178,14 +179,22 @@ export function importProject(
       check();
       const source = file.components?.[index];
       if (!source) throw new StoreError("bad_file", "component document is missing");
-      const { state } = convertedPage(source.nodes.map(remap), source.schema);
+      const { state, nodes: master } = convertedPage(source.nodes.map(remap), source.schema);
       if (state.byteLength > maxDocumentBytes)
         throw new StoreError("unpacked_too_large", "component document is too large");
       const id = componentMap.get(component.id);
+      // Its master, as the collab store derives it (component-master.ts).
       await client.query(
-        `insert into components (id, project_id, name, created_by, deleted_at)
-        values ($1, $2, $3, $4, case when $5 then now() else null end)`,
-        [id, projectId, component.name, userId, component.deleted === true],
+        `insert into components (id, project_id, name, created_by, deleted_at, master)
+        values ($1, $2, $3, $4, case when $5 then now() else null end, $6::jsonb)`,
+        [
+          id,
+          projectId,
+          component.name,
+          userId,
+          component.deleted === true,
+          JSON.stringify(componentMaster(master)),
+        ],
       );
       await client.query("insert into documents (name, data) values ($1, $2)", [
         `component:${id}`,

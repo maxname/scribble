@@ -253,8 +253,47 @@ describe("recent inserts", () => {
   });
 });
 
-it("has no project components yet: their tab is empty and their keys are not kept", () => {
-  expect(tabSections("components", { assets: [], recent: [], agent: false })).toEqual([]);
-  expect(itemFromKey("component:component-id", [])).toBeNull();
-  expect(pushRecent([], "component:component-id")).toEqual([]);
+describe("project components", () => {
+  const pg = { id: "c1", name: "Postgres кластер", form: "database" as const, tint: "#3b82f6" };
+  const kafka = { id: "c2", name: "Kafka", form: "queue" as const, tint: TINTS.gray };
+  const components = [pg, kafka];
+
+  it("are listed in their tab; none: nothing", () => {
+    expect(tabSections("components", { assets: [], recent: [], agent: false })).toEqual([]);
+    const [section] = tabSections("components", {
+      assets: [],
+      recent: [],
+      agent: false,
+      components,
+    });
+    expect(section?.title).toBe("Компоненты проекта");
+    expect(section?.items).toEqual([
+      { kind: "component", component: pg },
+      { kind: "component", component: kafka },
+    ]);
+  });
+
+  it("come first in the search (spec 1.2–1.5), and alone in their tab", () => {
+    const found = searchPalette("postgres", { ...NONE, components });
+    expect(found.map((group) => group.title)).toEqual(["Компоненты проекта", "Блоки"]);
+    expect(found[0]?.rows[0]).toMatchObject({
+      title: "Postgres кластер",
+      marks: [[0, 8]],
+      subtitle: "компонент проекта · вставляется ссылкой",
+      tag: "компонент",
+      tint: "#3b82f6",
+    });
+    expect(titles("кластер", { ...NONE, components } as never, "components")).toEqual([
+      ["Компоненты проекта", ["Postgres кластер"]],
+    ]);
+    expect(titles("postgres", NONE, "components")).toEqual([]);
+  });
+
+  it("go by their keys while they exist, and are remembered as recent", () => {
+    const item: PaletteItem = { kind: "component", component: kafka };
+    expect(itemFromKey(itemKey(item), [], components)).toEqual(item);
+    expect(itemFromKey("component:gone", [], components)).toBeNull();
+    expect(pushRecent([], "component:c2")).toEqual(["component:c2"]);
+    expect(recentItems(["component:gone", "component:c2"], [], components)).toEqual([item]);
+  });
 });

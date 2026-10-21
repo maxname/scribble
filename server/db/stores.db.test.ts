@@ -825,6 +825,17 @@ describe("project export", () => {
     expect(await document(`component:${newComponent}`)).toEqual([
       { id: master, type: "rect", text: "Master", icons: [newIcon] },
     ]);
+    // Its master is derived on import, as the collab store would.
+    const stored = await pool.query<{ master: unknown }>(
+      "select master from components where id = $1",
+      [newComponent],
+    );
+    expect(stored.rows[0]?.master).toEqual({
+      id: master,
+      type: "rect",
+      text: "Master",
+      icons: [newIcon],
+    });
     for (const entity of entities) expect(nodes.find((n) => n.id === entity.id)).toEqual(entity);
     expect(imported.iconsReplaced).toBe(0);
   });

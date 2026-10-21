@@ -1,14 +1,16 @@
 // The smart block's list (smart-block.ts): while the name of a block just
-// made is typed, the catalog blocks it may stand for, under the block — the
-// highlighted one is applied by Tab (form, style, name, icon) —, and «просто
-// текст». The editor handles the keys; a click chooses too. It follows the
+// made is typed, the project's components with that name — Enter makes the
+// block an instance — and the catalog blocks it may stand for, under the
+// block — the highlighted one is applied by Tab (form, style, name, icon) —,
+// and «просто текст». The editor handles the keys; a click chooses too. It follows the
 // block on the canvas.
 import { cn } from "cn";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
 import { ItemBadge, KeyCap, Marked } from "./palette-ui";
-import { smartOptions, smartSubtitle } from "./smart-block";
+import { smartSubtitle } from "./smart-block";
+import { paletteComponent } from "./use-components";
 
 // Below the block (and below its label when that is under the drawing).
 const GAP = 6;
@@ -24,7 +26,7 @@ export function SmartBlockList({
   text: string;
   active: number;
 }) {
-  const options = useMemo(() => smartOptions(text), [text]);
+  const options = editor.smartChoicesFor(text);
   const list = useRef<HTMLDivElement>(null);
 
   // Follows the block on screen without re-rendering (placed whenever the
@@ -85,33 +87,55 @@ export function SmartBlockList({
       <span className="px-1.5 pt-0.5 pb-1 font-semibold text-[11px] text-muted-foreground">
         Тип блока по имени
       </span>
-      {options.map((option, i) => (
-        <button
-          key={option.block.id}
-          type="button"
-          role="option"
-          aria-selected={i === active}
-          title={option.block.name}
-          // Keeps the caret in the block's text.
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => choose(i)}
-          className={cn(
-            "flex h-10 flex-none items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
-            i === active && "bg-accent",
-          )}
-        >
-          <ItemBadge item={{ kind: "block", block: option.block }} projectId={projectId} />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate font-medium text-[13px] leading-tight">
-              <Marked text={option.block.name} marks={option.marks} />
+      {options.map((option, i) => {
+        const component = option.kind === "component" ? option.component : null;
+        const name = component ? component.name : option.kind === "block" ? option.block.name : "";
+        return (
+          <button
+            key={
+              component
+                ? `component:${component.id}`
+                : option.kind === "block"
+                  ? option.block.id
+                  : i
+            }
+            type="button"
+            role="option"
+            aria-selected={i === active}
+            title={name}
+            // Keeps the caret in the block's text.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => choose(i)}
+            className={cn(
+              "flex h-10 flex-none items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
+              i === active && "bg-accent",
+            )}
+          >
+            <ItemBadge
+              item={
+                component
+                  ? { kind: "component", component: paletteComponent(component) }
+                  : {
+                      kind: "block",
+                      block: (option as Extract<typeof option, { kind: "block" }>).block,
+                    }
+              }
+              projectId={projectId}
+            />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-medium text-[13px] leading-tight">
+                <Marked text={name} marks={option.marks} />
+              </span>
+              <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
+                {option.kind === "component"
+                  ? "компонент проекта · вставить ссылкой"
+                  : smartSubtitle(option.block)}
+              </span>
             </span>
-            <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
-              {smartSubtitle(option.block)}
-            </span>
-          </span>
-          {i === active && <KeyCap>Tab</KeyCap>}
-        </button>
-      ))}
+            {i === active && <KeyCap>{component ? "Enter" : "Tab"}</KeyCap>}
+          </button>
+        );
+      })}
       <button
         type="button"
         role="option"

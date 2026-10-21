@@ -392,11 +392,14 @@ function encryptedBorders(
 
 export function describePage(
   pageName: string,
-  nodes: readonly RawNode[],
+  stored: readonly RawNode[],
   selection: readonly string[] = [],
   // Blocks of the project's other pages participants may stand for.
   elsewhere?: BlockElsewhere,
+  // Components instances show (their masters).
+  components: readonly PageComponent[] = [],
 ): string {
+  const nodes = withMasters(stored, components);
   const byId = new Map(nodes.map((node) => [String(node.id), node]));
   const short = shortIds([...byId.keys()]);
   const alias = (id: string) => short.get(id) ?? id;
@@ -423,6 +426,7 @@ export function describePage(
     }
   }
   const bundles = pageBundles(lines, byId);
+  const names = new Map(components.map((component) => [component.id, component.name]));
   const bundleOf = new Map<string, string>();
   for (const [block, { links }] of bundles) for (const id of links) bundleOf.set(id, block);
 
@@ -452,6 +456,8 @@ export function describePage(
       const weight = record(node.container)?.weight;
       parts.push(`вес ${typeof weight === "number" && Number.isFinite(weight) ? weight : 1}`);
     }
+    const component = str(node.componentRef) && names.get(str(node.componentRef));
+    if (component) parts.push(`компонент «${component}»`);
     const bundle = bundles.get(id);
     if (bundle) {
       const n = bundle.links.length;
@@ -556,6 +562,33 @@ export function describePage(
     picked.length > 0 ? `Выделено: ${picked.map(alias).join(", ")}.` : "Ничего не выделено.",
   );
   return out.join("\n");
+}
+
+// A project component as the page text needs it: its name and master block
+// (shared/component-master.ts; null: none yet).
+export interface PageComponent {
+  id: string;
+  name: string;
+  master: RawNode | null;
+}
+
+// Instances (`componentRef`) as the canvas shows them: the master's form,
+// words and icons over their own fields (src/canvas/components.ts
+// `resolveInstance` — keep in step); instances of components not listed
+// keep their own copy.
+const MASTER_FIELDS = ["type", "kind", "text", "rich", "icons", "iconLooks"];
+function withMasters(nodes: readonly RawNode[], components: readonly PageComponent[]): RawNode[] {
+  const masters = new Map(components.map((component) => [component.id, component.master]));
+  return nodes.map((node) => {
+    const master = typeof node.componentRef === "string" && masters.get(node.componentRef);
+    if (!master) return node;
+    const shown: RawNode = { ...node };
+    for (const key of MASTER_FIELDS) {
+      if (master[key] === undefined || master[key] === null) delete shown[key];
+      else shown[key] = master[key];
+    }
+    return shown;
+  });
 }
 
 function inCycle(byId: Map<string, RawNode>, id: string): boolean {

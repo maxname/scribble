@@ -66,7 +66,7 @@ describe("page block index", () => {
       formatDocumentName("page", firstPage.id),
       nodesState([SHEET, DB]),
       undefined,
-      documentBlocks(doc),
+      { blocks: documentBlocks(doc) },
     );
     doc.destroy();
     expect(await stored(firstPage.id)).toEqual({

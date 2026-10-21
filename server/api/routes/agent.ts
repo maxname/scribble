@@ -137,7 +137,14 @@ export function registerAgentRoutes(
     );
     const index = crossPage ? await store.listProjectBlocks(projectId) : [];
     const system = agentSystem(
-      describePage(page.name, nodes, selection, blockElsewhere(index)),
+      describePage(
+        page.name,
+        nodes,
+        selection,
+        blockElsewhere(index),
+        // Instances are described as their components show them.
+        await store.listComponents(projectId),
+      ),
       can(role, "page:edit"),
     );
     const sent = messages.map(({ role, text, attachments = [] }) => {

@@ -21,6 +21,7 @@
 // clocks. What the merge can still produce — an id twice in the z-order when
 // both replicas add the same node — the readers tolerate (the first wins).
 import * as Y from "yjs";
+import { componentsAreInstances } from "./component-master.ts";
 import { legacyIntoContainers } from "./containers.ts";
 import { tablesIntoDataModels } from "./datamodel.ts";
 import { bundlesOntoLines } from "./page-bundles.ts";
@@ -121,6 +122,15 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     to: 7,
     name: "nested frames, zones and lanes become containers",
     run: legacyIntoContainers,
+  },
+  {
+    to: 8,
+    // Nothing is converted: pages at this schema may hold component
+    // instances (`componentRef`, src/canvas/components.ts), which step 4
+    // strips and older clients draw as plain blocks — they open such pages
+    // read-only.
+    name: "components are instances again",
+    run: componentsAreInstances,
   },
 ];
 

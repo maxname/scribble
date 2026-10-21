@@ -138,6 +138,9 @@ export function ItemGlyph({
     <ShapeGlyph id={kind} width={size + 6} height={size} mono />
   );
   switch (item.kind) {
+    // A component: its master's form.
+    case "component":
+      return form(item.component.form);
     case "container":
       return <Icon icon={IconBox} className="size-4" />;
     case "block":
@@ -172,6 +175,8 @@ export function ItemGlyph({
 // The colour an item's badge is tinted with.
 export function itemTint(item: PaletteItem): string {
   switch (item.kind) {
+    case "component":
+      return item.component.tint;
     case "block":
       return blockTint(item.block);
     case "diagram":

@@ -107,6 +107,16 @@ import {
   serializeNodes,
 } from "./clipboard";
 import {
+  type ComponentIndex,
+  canSaveAsComponent,
+  instanceCount,
+  instanceOf,
+  masterFields,
+  masterPatch,
+  type ProjectComponent,
+  patchComponent,
+} from "./components";
+import {
   anchorPoint,
   anchorPoints,
   boxCenter,
@@ -440,7 +450,7 @@ import {
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
-import { smartKey, smartOptions } from "./smart-block";
+import { type SmartOption, smartChoiceKey, smartChoices } from "./smart-block";
 import {
   type FrameStamp,
   parseFrameStamp,
@@ -640,6 +650,12 @@ export interface Selection {
   isRef: boolean;
   // The selection has blocks that can be duplicated as references.
   canRefer: boolean;
+  // The topmost selected block is an instance of a project component
+  // (components.ts): which, its name (the cached one when the component is
+  // gone — `deleted`) and how many instances of it the page holds.
+  component: { id: string; name: string; deleted: boolean; count: number } | null;
+  // A single block that can be saved as a component.
+  canSaveComponent: boolean;
 }
 
 // A frame as a sheet, for the panel (frames.ts, stamp.ts, legend.ts).
@@ -772,6 +788,10 @@ export interface EditorOptions {
   onCamera?(camera: Camera): void;
   // The canvas' background, grid snapping and guides (setCanvasPrefs later).
   canvas?: CanvasPrefs;
+  // An instance's form, words or icons edited (components.ts): the page
+  // writes these master fields into the component's document. The editor
+  // has shown them already (and cached them in the instance).
+  onComponentEdit?(componentId: string, patch: Record<string, unknown>): void;
 }
 
 // The canvas' line grid («Фон · Сетка»): fainter than the dots, as it runs
@@ -5747,6 +5767,171 @@ export class CanvasEditor {
     writeNodeFields(this.doc, node.id, localCopy(node));
   }
 
+  // --- project components (components.ts) ---
+
+  // The project's components, which instances show (from the page's list).
+  private components: ComponentIndex = new Map();
+  // Set by an optimistic change of `components` until the scene is derived
+  // again (followMaster: a write equal to what is stored derives nothing).
+  private componentsChanged = false;
+  // Master fields edited through instances, not yet handed to the page
+  // (pushMasters): by component.
+  private masterEdits = new Map<string, Record<string, unknown>>();
+
+  // The page's list of components (read again on focus, every 30 s and after
+  // this tab's own writes): instances show their masters from it.
+  setComponents(components: ComponentIndex): void {
+    this.components = components;
+    if (this.ready) this.sync();
+  }
+
+  // What the panel says of an instance (null: not one).
+  private componentInfo(node: StyledNode): Selection["component"] {
+    const id = instanceOf(node);
+    if (!id) return null;
+    const component = this.components.get(id);
+    return {
+      id,
+      name: component?.name ?? layerName(node),
+      deleted: !component,
+      count: instanceCount(this.nodes, id),
+    };
+  }
+
+  // «Сохранить как компонент»: the selected block as it is shown (null: not
+  // a single block that can be one).
+  componentSource(): (StyledNode & ShapeNode) | null {
+    const [id, ...rest] = this.selectedIds;
+    const node = id && rest.length === 0 ? this.byId.get(id) : undefined;
+    return node && canSaveAsComponent(node) && !this.locked
+      ? (node as StyledNode & ShapeNode)
+      : null;
+  }
+
+  // A block becomes an instance of `component` (its master written into the
+  // component's document by the page already): one undo step; its id, box,
+  // parent and style stay, the master's fields are cached in it. The
+  // component joins the list at once (the page's list follows). False when
+  // the block is gone or the page takes no edits.
+  makeInstance(id: string, component: ProjectComponent): boolean {
+    const node = this.byId.get(id);
+    const master = component.master;
+    if (!node || node.type === "line" || !master || this.locked) return false;
+    this.components = new Map(this.components).set(component.id, component);
+    this.componentsChanged = true;
+    this.history?.step();
+    writeNodeFields(this.doc, id, {
+      componentRef: component.id,
+      ref: null,
+      ...masterFields(master),
+    });
+    if (this.componentsChanged) this.sync();
+    return true;
+  }
+
+  // A component from the palette or the sidebar: an instance in its master's
+  // size and style, where `insertPlace` finds room or centred where it was
+  // dropped (as insertBlock), selected. Its id; null when it cannot be.
+  insertComponent(componentId: string, drop?: Point): string | null {
+    const master = this.components.get(componentId)?.master;
+    if (!this.ready || this.locked || this.diagramEditing || !master) return null;
+    const { width, height } = master;
+    const { at, frame } = this.placeNew({ width, height }, drop);
+    const parent = drop
+      ? holderAt(this.nodes, this.tree, drop, this.agentLocks)
+      : (frame?.id ?? null);
+    this.finishEditing();
+    this.history?.step();
+    const id = crypto.randomUUID();
+    const { type, kind, text, rich, icons, iconLooks } = masterFields(master);
+    this.doc.transact(() => {
+      addNode(
+        this.doc,
+        {
+          type,
+          ...(kind ? { kind } : {}),
+          ...at,
+          width,
+          height,
+          ...(parent && { parent }),
+          componentRef: componentId,
+          ...(Array.isArray(icons) && { icons }),
+          ...(iconLooks ? { iconLooks } : {}),
+          ...(Array.isArray(rich) && { rich }),
+          style: master.style,
+          text: String(text),
+        } as NewNode,
+        id,
+      );
+      if (frame && parent === frame.id) {
+        this.growFrame({ ...frame, id, ...at, parent: frame.id }, { width, height });
+      }
+    });
+    this.tool = "select";
+    this.context = [];
+    this.selectedIds = [id];
+    this.reveal([id]);
+    this.render();
+    this.emit();
+    return id;
+  }
+
+  // «Отвязать от компонента»: the selected instance becomes a plain block
+  // with what it shows now, as its own.
+  unlinkComponent(): void {
+    const node = this.selectedNode();
+    if (!node || !instanceOf(node) || this.locked) return;
+    this.history?.step();
+    writeNodeFields(this.doc, node.id, { componentRef: null, ...masterFields(node) });
+  }
+
+  // Before a component is deleted from this page: its instances here keep
+  // what they show now as their cached copy (one undo step; they stay its
+  // instances, showing that copy once it is gone).
+  keepInstanceCopies(componentId: string): void {
+    const instances = this.nodes.filter((node) => instanceOf(node) === componentId);
+    if (instances.length === 0 || this.locked) return;
+    this.history?.step();
+    this.doc.transact(() => {
+      for (const node of instances) writeNodeFields(this.doc, node.id, masterFields(node));
+    });
+  }
+
+  // An edit of a block's form, words or icons (`patch`, before it is written
+  // to the block): when the block is an instance of a listed component, its
+  // master changes too — shown at once (optimistic) and handed to the page
+  // by pushMasters. The block's own write keeps its cached copy current.
+  private followMaster(node: StyledNode, patch: Record<string, unknown>): void {
+    const id = instanceOf(node);
+    const component = id ? this.components.get(id) : undefined;
+    const fields = masterPatch(patch);
+    if (!id || !component || Object.keys(fields).length === 0) return;
+    this.components = new Map(this.components).set(id, patchComponent(component, fields));
+    this.componentsChanged = true;
+    this.masterEdits.set(id, { ...this.masterEdits.get(id), ...fields });
+  }
+
+  // Hands the masters edited through instances to the page, once each, with
+  // a notice that an undo here does not undo them. While words are typed,
+  // at the end of editing.
+  private pushMasters(): void {
+    if (this.componentsChanged) this.sync();
+    if (this.masterEdits.size === 0 || this.textarea) return;
+    const edits = [...this.masterEdits];
+    this.masterEdits.clear();
+    for (const [id, patch] of edits) this.options.onComponentEdit?.(id, patch);
+  }
+
+  // The smart block's rows for the typed name: the project's components,
+  // then the catalog (smart-block.ts). Only components with a master: the
+  // others have nothing to show yet.
+  smartChoicesFor(text: string): SmartOption[] {
+    return smartChoices(
+      text,
+      [...this.components.values()].filter((component) => component.master),
+    );
+  }
+
   // --- containers ---
 
   // What the next container drawn gets (the panel's «Новый контейнер»):
@@ -6630,6 +6815,7 @@ export class CanvasEditor {
         this.writeIcons(shape, [...ids]);
       }
     });
+    this.pushMasters();
   }
 
   // Appends icons to the given shapes (each keeps its own, no repeats).
@@ -6647,6 +6833,7 @@ export class CanvasEditor {
         }
       }
     });
+    this.pushMasters();
   }
 
   private writeIcons(shape: StyledNode, icons: string[]): void {
@@ -6662,7 +6849,10 @@ export class CanvasEditor {
         looks[id] = look;
       }
     }
-    updateNode(this.doc, shape.id, { icons: icons.slice(0, MAX_ICONS), iconLooks: looks });
+    const patch = { icons: icons.slice(0, MAX_ICONS), iconLooks: looks };
+    // An instance's icons are its component's (the caller pushes them).
+    this.followMaster(shape, patch);
+    updateNode(this.doc, shape.id, patch);
   }
 
   // Sets how an icon looks (null: plain) in the selected blocks or, with
@@ -6682,11 +6872,12 @@ export class CanvasEditor {
       for (const node of targets) {
         if (node.type === "line") continue;
         const { [assetId]: _, ...rest } = node.iconLooks ?? {};
-        updateNode(this.doc, node.id, {
-          iconLooks: look && !isPlain(look) ? { ...rest, [assetId]: look } : rest,
-        });
+        const patch = { iconLooks: look && !isPlain(look) ? { ...rest, [assetId]: look } : rest };
+        this.followMaster(node, patch);
+        updateNode(this.doc, node.id, patch);
       }
     });
+    this.pushMasters();
   }
 
   // Puts another image in an icon's place in the selected blocks (its look
@@ -6707,9 +6898,12 @@ export class CanvasEditor {
         if (node.type === "line" || !node.icons) continue;
         const icons = node.icons.flatMap((id) => (id === to ? [] : [id === from ? to : id]));
         const { [from]: look, [to]: _, ...rest } = node.iconLooks ?? {};
-        updateNode(this.doc, node.id, { icons, iconLooks: look ? { ...rest, [to]: look } : rest });
+        const patch = { icons, iconLooks: look ? { ...rest, [to]: look } : rest };
+        this.followMaster(node, patch);
+        updateNode(this.doc, node.id, patch);
       }
     });
+    this.pushMasters();
   }
 
   // How many blocks on the page show each of these images.
@@ -6744,12 +6938,12 @@ export class CanvasEditor {
     const basic = id === "rect" || id === "ellipse" || id === "triangle";
     this.doc.transact(() => {
       for (const node of blocks) {
-        writeNodeFields(this.doc, node.id, {
-          type: basic ? id : "shape",
-          kind: basic ? null : id,
-        });
+        const patch = { type: basic ? id : "shape", kind: basic ? null : id };
+        this.followMaster(node, patch);
+        writeNodeFields(this.doc, node.id, patch);
       }
     });
+    this.pushMasters();
     if (!basic) {
       this.shapeKind = id;
     }
@@ -6855,6 +7049,7 @@ export class CanvasEditor {
         if (node.icons?.includes(asset)) return;
         if (this.history && this.history.stepCount !== step) this.history.step();
         this.doc.transact(() => this.writeIcons(node, [...(node.icons ?? []), asset]));
+        this.pushMasters();
       });
   }
 
@@ -7005,7 +7200,8 @@ export class CanvasEditor {
   // document holds. Read-only: what is shown (references' blocks,
   // participants' names) is derived here, never written back.
   private readonly sync = (): void => {
-    const scene = deriveScene(this.reader.read(), this.crossings);
+    this.componentsChanged = false;
+    const scene = deriveScene(this.reader.read(), this.crossings, this.components);
     this.nodes = scene.nodes;
     this.byId = scene.byId;
     this.tree = scene.tree;
@@ -7187,6 +7383,8 @@ export class CanvasEditor {
                   })()
                 : null,
             isRef: top.type !== "line" && !!top.ref,
+            component: this.componentInfo(top),
+            canSaveComponent: nodes.length === 1 && canSaveAsComponent(top) && !this.locked,
             canRefer: nodes.some((node) => canRefer(node) && !(node.type !== "line" && node.ref)),
             bent:
               top.type === "line" &&
@@ -7904,7 +8102,10 @@ export class CanvasEditor {
     }
     const rich = richFromDom(editable, textColorCss(this.drawn(node).style), node.style.fontSize);
     const words = richPlain(rich);
+    // An instance's words are its component's (pushed when editing ends).
+    this.followMaster(node, { text: words, rich: hasFormatting(rich) ? rich : null });
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, words);
+    this.pushMasters();
     // An auto-sized sticker grows (and shrinks) with its text, as the canvas
     // lays it out (as when it is picked).
     if (node.type === "sticker" && node.note?.size === "auto") {
@@ -7933,11 +8134,11 @@ export class CanvasEditor {
     this.emit();
   }
 
-  // The catalog blocks listed for the name typed (none: no list).
-  private smartList(): ReturnType<typeof smartOptions> {
+  // The components and catalog blocks listed for the name typed (none: no list).
+  private smartList(): SmartOption[] {
     const smart = this.smart;
     return smart?.typed && !smart.done && smart.id === this.editingId
-      ? smartOptions(smart.text)
+      ? this.smartChoicesFor(smart.text)
       : [];
   }
 
@@ -7950,7 +8151,7 @@ export class CanvasEditor {
     if (event.shiftKey && event.key !== "Tab") return false;
     const options = this.smartList();
     if (options.length === 0 || (event.key === "Tab" && event.shiftKey)) return false;
-    const result = smartKey(event.key, smart.active, options.length);
+    const result = smartChoiceKey(event.key, smart.active, options);
     if (!result) return false;
     event.preventDefault();
     if ("active" in result) {
@@ -7962,15 +8163,20 @@ export class CanvasEditor {
     return true;
   }
 
-  // A row of the list chosen (Tab, a click): a catalog block gives the block
-  // its form, style, name and icon and typing goes on after the name; the
-  // last row («просто текст») keeps it as it is. The list goes either way.
+  // A row of the list chosen (Tab, Enter on a component, a click): a
+  // component makes the block its instance (editing ends: its words are the
+  // master's); a catalog block gives the block its form, style, name and
+  // icon and typing goes on after the name; the last row («просто текст»)
+  // keeps it as it is. The list goes either way.
   chooseSmart(index: number): void {
     const smart = this.smart;
-    const block = this.smartList()[index]?.block;
+    const option = this.smartList()[index];
     if (!smart || smart.done) return;
     smart.done = true;
-    if (block) this.applySmart(smart.id, block);
+    if (option?.kind === "component") {
+      this.finishEditing();
+      this.makeInstance(smart.id, option.component);
+    } else if (option) this.applySmart(smart.id, option.block);
     this.emit();
   }
 
@@ -8051,6 +8257,8 @@ export class CanvasEditor {
       return;
     }
     this.history?.step();
+    // Words typed into an instance go to its component now.
+    this.pushMasters();
     this.render();
     this.emit();
   }

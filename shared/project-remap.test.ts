@@ -64,7 +64,7 @@ describe("portable project identities", () => {
     ).toMatchObject({ componentRef: "new-master", iconLooks: { "new-icon": { scale: 75 } } });
     expect(
       remapProjectNode({ id: "instance", componentRef: "absent", text: "Cache" }, ids()),
-    ).toEqual({ id: "instance", lostRef: "absent", text: "Cache" });
+    ).toEqual({ id: "instance", text: "Cache" });
   });
   it("leaves references within their page as they are", () => {
     // Its block on the same page, or gone from it (the link is kept).

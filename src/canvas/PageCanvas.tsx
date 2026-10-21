@@ -16,11 +16,13 @@ import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
   useAgentStatus,
+  useDeleteComponent,
   useMembers,
   usePage,
   usePresets,
   useProject,
   useProjectBlocks,
+  useRenameComponent,
   useSetProjectCover,
   useUploadAssets,
 } from "@/api/queries";
@@ -79,6 +81,7 @@ import { type NodeStyle, parseStyleObject } from "./style";
 import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
+import { useEditMaster, useProjectComponents, useSaveComponent } from "./use-components";
 import { useInsert } from "./use-insert";
 
 // How far the agent's bubble moves up when the toolbar reaches its corner:
@@ -162,6 +165,27 @@ export function PageCanvas({
   useEffect(() => {
     editorRef.current?.setPresets(presets);
   }, [presets]);
+  // The project's components: instances show their masters (components.ts),
+  // read again on focus and every 30 s while the page is open.
+  const components = useProjectComponents(projectId, { live: true });
+  const componentsRef = useRef(components.index);
+  componentsRef.current = components.index;
+  useEffect(() => {
+    editorRef.current?.setComponents(components.index);
+  }, [components.index]);
+  const saveComponent = useSaveComponent(projectId);
+  const renameComponent = useRenameComponent(projectId);
+  const deleteComponent = useDeleteComponent(projectId);
+  const editMaster = useEditMaster(projectId, () => componentsRef.current);
+  const editMasterRef = useRef(editMaster);
+  editMasterRef.current = editMaster;
+  const saveSelectedComponent = () => {
+    const editor = editorRef.current;
+    const block = editor?.componentSource();
+    if (editor && block) {
+      void saveComponent(block, (component) => editor.makeInstance(block.id, component));
+    }
+  };
   const setCover = useSetProjectCover(projectId);
   const api = useApi();
   const uploadAssets = useUploadAssets(projectId);
@@ -286,9 +310,11 @@ export function PageCanvas({
         camera: useOutline.getState().views[pageId],
         onCamera: (camera) => useOutline.getState().setView(pageId, camera),
         canvas: canvasPrefsOf(useCanvasPrefs.getState()),
+        onComponentEdit: (id, patch) => editMasterRef.current(id, patch),
       });
       editorRef.current = editor;
       editor.setPresets(presetsRef.current);
+      editor.setComponents(componentsRef.current);
       editor.setProjectInfo(projectInfoRef.current);
       editor.setProjectBlocks(projectBlocksRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
@@ -642,7 +668,7 @@ export function PageCanvas({
                   const editor = editorRef.current;
                   if (key && editor && !locked) {
                     event.preventDefault();
-                    const item = itemFromKey(key, inserting.assets);
+                    const item = itemFromKey(key, inserting.assets, components.palette);
                     if (item) inserting.insert(item, editor.worldAt(event.clientX, event.clientY));
                     setPalette(null);
                     return;
@@ -670,6 +696,7 @@ export function PageCanvas({
             onAddZone={() => editorRef.current?.addZone()}
             onAddLanes={() => editorRef.current?.addLanes()}
             onDuplicateAsRef={() => editorRef.current?.duplicateAsRef()}
+            onSaveComponent={saveSelectedComponent}
             onBundle={{
               gather: (patch) => editorRef.current?.gatherSelection(patch),
               change: (patch) => editorRef.current?.setBundle(patch),
@@ -855,6 +882,7 @@ export function PageCanvas({
               editor={editorRef.current}
               projectId={projectId}
               selection={state.selection}
+              onSaveComponent={saveSelectedComponent}
             />
           )}
         {!locked &&
@@ -1166,6 +1194,36 @@ export function PageCanvas({
                     editorRef.current?.reveal([id]);
                   },
                   onUnlink: () => editorRef.current?.unlinkRef(),
+                }
+              : undefined
+          }
+          component={
+            state.selection?.component && state.selection.ids.length === 1
+              ? {
+                  ...state.selection.component,
+                  onRename: (name) => {
+                    const id = state.selection?.component?.id;
+                    if (id) {
+                      renameComponent.mutate(
+                        { id, name },
+                        {
+                          onError: (error) =>
+                            toastError(error, "Не удалось переименовать компонент"),
+                        },
+                      );
+                    }
+                  },
+                  onUnlink: () => editorRef.current?.unlinkComponent(),
+                  onDelete: () => {
+                    const component = state.selection?.component;
+                    if (!component) return;
+                    // This page's instances keep what they show now.
+                    editorRef.current?.keepInstanceCopies(component.id);
+                    deleteComponent.mutate(component.id, {
+                      onSuccess: () => toast.success(`Компонент «${component.name}» удалён`),
+                      onError: (error) => toastError(error, "Не удалось удалить компонент"),
+                    });
+                  },
                 }
               : undefined
           }

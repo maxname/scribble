@@ -3,6 +3,7 @@ import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
 import { serve } from "@hono/node-server";
 import pg from "pg";
+import { componentMaster } from "../shared/component-master.ts";
 import { redisLimiter } from "./agent/limits.ts";
 import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
@@ -18,6 +19,7 @@ import { redisBudgetStore } from "./collab-budget.ts";
 import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
+import { backfillMasters } from "./db/components.ts";
 import { backfillPageBlocks } from "./db/page-blocks.ts";
 import { backfillPreviews } from "./db/previews.ts";
 import type { DocumentRef } from "./documents.ts";
@@ -44,6 +46,10 @@ void backfillPreviews(pool).then(
 void backfillPageBlocks(pool).then(
   (count) => count > 0 && console.log(`page block indexes computed: ${count}`),
   (error: unknown) => console.error("page blocks backfill failed", error),
+);
+void backfillMasters(pool).then(
+  (count) => count > 0 && console.log(`component masters computed: ${count}`),
+  (error: unknown) => console.error("component masters backfill failed", error),
 );
 
 const verifyToken = createTokenVerifier(config.oidc);
@@ -88,7 +94,13 @@ const collabServer = new Server<CollabContext>({
           documentName,
           state,
           page ? documentPreview(document) : undefined,
-          page ? documentBlocks(document) : undefined,
+          // What is derived beside it: a page's referable blocks, a
+          // component's master block (as a page's thumbnail is).
+          page
+            ? { blocks: documentBlocks(document) }
+            : documentName.startsWith("component:")
+              ? { master: componentMaster(documentNodes(document)) }
+              : undefined,
         );
       },
     }),

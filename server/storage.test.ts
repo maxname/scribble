@@ -34,7 +34,7 @@ describe("createDocumentStore", () => {
   it("saves a page's thumbnail and block index with it, and a component's neither", async () => {
     const { pool, query } = fakePool();
     const blocks = { version: 9, blocks: [] };
-    await createDocumentStore(pool).store(`page:${ID}`, state, null, blocks);
+    await createDocumentStore(pool).store(`page:${ID}`, state, null, { blocks });
     expect(query.mock.calls.slice(1).map(([sql, params]) => [String(sql), params])).toEqual([
       [expect.stringMatching(/update pages set preview/), [ID, "null"]],
       [expect.stringMatching(/update pages set blocks/), [ID, JSON.stringify(blocks)]],

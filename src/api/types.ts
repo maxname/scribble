@@ -47,6 +47,9 @@ export interface Component {
   id: string;
   projectId: string;
   name: string;
+  // Its master block as stored (shared/component-master.ts); null while its
+  // document holds none, or before the server derived it.
+  master: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
 }

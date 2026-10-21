@@ -131,6 +131,17 @@ describe("REST API with Postgres", () => {
     expect((await call("viewer", "POST", `${base}/components`, { name: "Card" })).status).toBe(403);
     const component = await call("editor", "POST", `${base}/components`, { name: "Card" });
     expect(component.status).toBe(201);
+    // Listed with its master once its document is stored (by the collab server).
+    const master = { id: "m", type: "rect", x: 0, y: 0, width: 160, height: 64, text: "Card" };
+    await createDocumentStore(pool).store(
+      `component:${component.body.id}`,
+      nodesState([master]),
+      undefined,
+      { master },
+    );
+    expect((await call("viewer", "GET", `${base}/components`)).body).toMatchObject([
+      { id: component.body.id, name: "Card", master },
+    ]);
     expect((await call("editor", "DELETE", `${base}/components/${component.body.id}`)).status).toBe(
       204,
     );

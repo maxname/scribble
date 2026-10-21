@@ -236,11 +236,16 @@ export function useRemoveMember(projectId: string) {
 
 // --- components ---
 
-export function useComponents(projectId: string) {
+// The project's components with their masters. `live` (an open page draws
+// instances from it): read again every 30 s, as well as on focus — other
+// people's edits of masters arrive so.
+export function useComponents(projectId: string, { live = false }: { live?: boolean } = {}) {
   const api = useApi();
   return useQuery({
     queryKey: keys.components(projectId),
     queryFn: () => api.get<Component[]>(`/projects/${projectId}/components`),
+    refetchOnWindowFocus: true,
+    ...(live && { refetchInterval: 30_000 }),
   });
 }
 
@@ -259,6 +264,24 @@ export function useProjectBlocks(projectId: string, live = true) {
     refetchInterval: live ? 30_000 : false,
     staleTime: 5_000,
   });
+}
+
+export function useRenameComponent(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    ({ id, name }: { id: string; name: string }) =>
+      api.patch<Component>(`/projects/${projectId}/components/${id}`, { name }),
+    () => [keys.components(projectId)],
+  );
+}
+
+// Soft delete: instances keep showing their cached copies.
+export function useDeleteComponent(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (id: string) => api.delete(`/projects/${projectId}/components/${id}`),
+    () => [keys.components(projectId)],
+  );
 }
 
 // --- style presets ---

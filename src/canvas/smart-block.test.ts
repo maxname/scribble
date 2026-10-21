@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { catalogBlock } from "./catalog";
-import { SMART_OPTIONS, smartKey, smartOptions, smartSubtitle } from "./smart-block";
+import { componentIndex } from "./components";
+import {
+  SMART_OPTIONS,
+  smartChoiceKey,
+  smartChoices,
+  smartKey,
+  smartOptions,
+  smartSubtitle,
+} from "./smart-block";
 
 const names = (text: string) => smartOptions(text).map((option) => option.block.name);
 
@@ -47,5 +55,30 @@ describe("smartKey", () => {
 
   it("leaves every other key to the field (Enter, Esc, letters)", () => {
     for (const key of ["Enter", "Escape", "a", "ArrowLeft"]) expect(smartKey(key, 0, 2)).toBeNull();
+  });
+});
+
+describe("smartChoices", () => {
+  const components = componentIndex([
+    { id: "c1", name: "Postgres кластер", master: null },
+    { id: "c2", name: "Orders Postgres", master: null },
+    { id: "c3", name: "Postgres", master: null },
+    { id: "c4", name: "Kafka", master: null },
+  ]).values();
+  const choices = smartChoices("postgres", [...components]);
+
+  it("lists matching components first (two at most, the whole name first), then the catalog", () => {
+    const ids = choices.map((c) => (c.kind === "component" ? c.component.id : c.block.id));
+    expect(ids.slice(0, 3)).toEqual(["c3", "c1", "postgresql"]);
+    expect(ids.length).toBeLessThanOrEqual(2 + SMART_OPTIONS);
+    expect(smartChoices("P", [])).toEqual([]);
+    expect(smartChoices("Postgres\nDWH", [])).toEqual([]);
+  });
+
+  it("Enter on a component applies it; on a catalog block it is the field's", () => {
+    expect(smartChoiceKey("Enter", 0, choices)).toEqual({ apply: 0 });
+    expect(smartChoiceKey("Enter", 2, choices)).toBeNull();
+    expect(smartChoiceKey("Tab", 2, choices)).toEqual({ apply: 2 });
+    expect(smartChoiceKey("ArrowUp", 0, choices)).toEqual({ active: choices.length });
   });
 });

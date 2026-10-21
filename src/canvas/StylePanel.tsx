@@ -88,6 +88,7 @@ import {
 } from "./block-meta";
 import type { BlockPort } from "./block-ports";
 import { ColorPicker } from "./ColorPicker";
+import { type ComponentPanel, ComponentSection } from "./ComponentSection";
 import {
   type ContainerPanelProps,
   ContainerSections,
@@ -408,6 +409,8 @@ export interface StylePanelProps {
   bundle?: BundlePanelProps;
   // A reference to a block: which, and «Отвязать».
   refBlock?: RefPanel;
+  // An instance of a project component (ComponentSection.tsx).
+  component?: ComponentPanel;
   // A line or a block: its step number.
   stepField?: StepPanel;
   // A step list is selected: its words instead of the style sections.
@@ -519,6 +522,7 @@ export function StylePanel({
   mindmap,
   er,
   refBlock,
+  component,
   bundle,
   sheetLink,
 }: StylePanelProps) {
@@ -725,6 +729,7 @@ export function StylePanel({
                 </div>
               )}
               {refBlock && <RefSection field={refBlock} disabled={disabled} />}
+              {component && <ComponentSection panel={component} disabled={disabled} />}
               {/* A bundle, one of its links, lines to gather: right under the heading. */}
               {bundle && <BundleSections panel={bundle} disabled={disabled} />}
               {/* Group / several units: their actions right under the heading. */}
