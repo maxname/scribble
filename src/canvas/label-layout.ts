@@ -6,7 +6,7 @@
 // Pure math; text is measured by the caller (Pixi on the canvas).
 
 import type { Box, Point } from "./geometry";
-import type { LaidMindNode, MindLevel } from "./mindmap";
+import { type LaidMindNode, type MindLevel, mindSubtitle } from "./mindmap";
 import { LINE_LABEL_PADDING } from "./text";
 
 // How both set the words (CSS text-rendering, a canvas' textRendering):
@@ -86,6 +86,10 @@ export const MIND_TEXT: Record<
   small: { size: 11.5, weight: "400", color: "#3b3430" },
 };
 
+// The centre's subtitle under its words: its size and colour, the line's
+// height and its gap from the words.
+export const MIND_SUBTITLE = { size: 10.5, weight: "500", color: "#d8d0cb", height: 14, gap: 1 };
+
 // The gap between a node's words and the marks after them, and the words'
 // inset from the end of their line (words on a line).
 const MARKS_GAP = 6;
@@ -107,8 +111,10 @@ export interface MindTextPlace {
 
 // Where a laid-out node's words go: centred with their marks in a pill or
 // the centre, from the left on a line — ending at the branch on the left side.
+// A centre with a subtitle (`mindSubtitle`) lifts its words to make room
+// for it under them.
 export function mindTextPlace(
-  laid: Pick<LaidMindNode, "box" | "level" | "side">,
+  laid: Pick<LaidMindNode, "box" | "level" | "side"> & Partial<Pick<LaidMindNode, "node">>,
   textWidth: number,
   textHeight: number,
   marksWidth: number,
@@ -117,9 +123,13 @@ export function mindTextPlace(
   const marks = marksWidth > 0 ? MARKS_GAP + marksWidth : 0;
   if (level === "center" || level === "pill") {
     const anchor = box.x + (box.width - marks) / 2;
+    const subtitle =
+      level === "center" && laid.node && mindSubtitle(laid.node, 0)
+        ? MIND_SUBTITLE.gap + MIND_SUBTITLE.height
+        : 0;
     return {
       x: anchor - textWidth / 2,
-      y: box.y + (box.height - textHeight) / 2,
+      y: box.y + (box.height - textHeight - subtitle) / 2,
       align: "center",
       anchor,
     };

@@ -1,15 +1,22 @@
 import { describe, expect, it } from "vitest";
+import type { Point } from "./geometry";
 import {
   addChild,
   addSibling,
   countNodes,
   findNode,
+  type LaidMindNode,
   layoutMindmap,
   MIND_LAYOUTS,
   type MindNode,
+  mindColors,
   mindHit,
   mindNeighbour,
+  mindPlusAt,
+  mindPlusButtons,
+  mindSubtitle,
   moveNode,
+  nodeSize,
   outdent,
   parseMindmap,
   removeNode,
@@ -196,5 +203,67 @@ describe("global mind map appearance", () => {
     const parsed = parseOutline(`${toOutline(previous).text}\n- Новая ветка`, previous);
     expect(parsed.settings).toMatchObject({ colorByBranch: false, roundedBranches: false });
     expect(countNodes(parsed.settings.root)).toBe(countNodes(root) + 1);
+  });
+});
+
+describe("the picked node's «+»", () => {
+  const laid = layoutMindmap(settings, { x: 0, y: 0 });
+  const of = (id: string) => laid.nodes.find((node) => node.node.id === id) as LaidMindNode;
+
+  it("puts a child's past the outer side and a sibling's under the middle", () => {
+    const node = of("Загрузка");
+    const [child, sibling] = mindPlusButtons(node);
+    const { box } = node;
+    expect(child?.kind).toBe("child");
+    expect(child?.at.y).toBe(box.y + box.height / 2);
+    if (node.side > 0) expect(child?.at.x).toBeGreaterThan(box.x + box.width);
+    else expect(child?.at.x).toBeLessThan(box.x);
+    expect(sibling?.kind).toBe("sibling");
+    expect(sibling?.at.x).toBe(box.x + box.width / 2);
+    expect(sibling?.at.y).toBeGreaterThan(box.y + box.height);
+  });
+
+  it("gives the centre a child's only", () => {
+    expect(mindPlusButtons(of("Платформа")).map((b) => b.kind)).toEqual(["child"]);
+  });
+
+  it("finds which one a point is on", () => {
+    const [child, sibling] = mindPlusButtons(of("Загрузка"));
+    expect(mindPlusAt(laid, "Загрузка", child?.at as Point)).toBe("child");
+    expect(mindPlusAt(laid, "Загрузка", sibling?.at as Point)).toBe("sibling");
+    expect(mindPlusAt(laid, "Загрузка", { x: -999, y: -999 })).toBeNull();
+    expect(mindPlusAt(laid, "нет", child?.at as Point)).toBeNull();
+  });
+});
+
+describe("the centre's subtitle", () => {
+  it("is the first line of the centre's note, cut when long", () => {
+    expect(mindSubtitle(n("c", [], { note: "\nИС ПАД · 2027\nещё" }), 0)).toBe("ИС ПАД · 2027");
+    expect(mindSubtitle(n("c", [], { note: "x".repeat(80) }), 0)).toHaveLength(48);
+    expect(mindSubtitle(n("c"), 0)).toBeNull();
+    expect(mindSubtitle(n("c", [], { note: "заметка" }), 1)).toBeNull();
+  });
+
+  it("widens the centre for a long one", () => {
+    const plain = nodeSize(n("Тема"), 0).width;
+    const note = "Длинная подпись под темой карты";
+    expect(nodeSize(n("Тема", [], { note }), 0).width).toBeGreaterThan(plain);
+  });
+});
+
+describe("branch colours", () => {
+  it("keeps the colours given round the circle as before white and red came", () => {
+    const colors = mindColors(settings);
+    expect(root.children.map((child) => colors.get(child.id))).toEqual([
+      "blue",
+      "green",
+      "violet",
+      "orange",
+    ]);
+  });
+
+  it("lets a branch take white or red", () => {
+    const red = parseMindmap({ root: n("r", [n("a", [], { color: "red" })]) });
+    expect(mindColors(red).get("a")).toBe("red");
   });
 });

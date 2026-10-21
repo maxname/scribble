@@ -247,16 +247,19 @@ test(
     await page.getByRole("option", { name: "Логическая схема", exact: true }).click();
     const label = structure.locator('span[title="Логическая схема"]');
     expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-    const progress = canvas.panel.getByRole("group", { name: "Прогресс", exact: true });
-    const widths = await progress
+    // «Приоритет» beside its label, equal segments; «Прогресс» a slider.
+    const priority = canvas.panel.getByRole("group", { name: "Приоритет", exact: true });
+    const widths = await priority
       .getByRole("button")
       .evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
     expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
-    await progress.getByRole("button", { name: "75%", exact: true }).click();
-    await expect(progress.getByRole("button", { name: "75%", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await priority.getByRole("button", { name: "Приоритет 2", exact: true }).click();
+    await expect(
+      priority.getByRole("button", { name: "Приоритет 2", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await canvas.panel.getByRole("slider", { name: "Прогресс" }).focus();
+    await page.keyboard.press("End");
+    await expect(canvas.panel.getByText("100%", { exact: true })).toBeVisible();
     await page.mouse.move(8, 8);
     await page.screenshot({ path: info.outputPath("mindmap-selected-node.png") });
   },

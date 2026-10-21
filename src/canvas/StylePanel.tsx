@@ -2319,15 +2319,18 @@ export function Section({
   title,
   aside,
   children,
+  defaultOpen = true,
 }: {
   title: string;
   aside?: ReactNode;
   children: ReactNode;
+  // Folded at first (rarer settings, e.g. a mind map node's «Ещё»).
+  defaultOpen?: boolean;
 }) {
   // The title is never cut: what is on its right gives way (an object's
   // name there is cut with the whole of it in a tooltip).
   return (
-    <Collapsible defaultOpen className="border-sidebar-border border-t p-3">
+    <Collapsible defaultOpen={defaultOpen} className="border-sidebar-border border-t p-3">
       <div className="flex h-5 items-center gap-2">
         <CollapsibleTrigger className="group/section flex flex-[1_0_auto] items-center gap-1 rounded-sm text-left font-semibold text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           <h3 className="whitespace-nowrap">{title}</h3>
