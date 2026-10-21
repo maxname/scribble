@@ -66,4 +66,13 @@ export class AgentMarks {
       ? `${name} · ${AGENT_FRAME_LABEL}`
       : name;
   }
+
+  // The labels of the agent's frames labelled now (`byId`: the page's
+  // nodes), for what reads the canvas without seeing it.
+  labelled(byId: ReadonlyMap<string, { id: string; text: string }>): string[] {
+    return [...this.frames].flatMap((id) => {
+      const frame = byId.get(id);
+      return frame && this.marks.has(id) ? [this.frameLabel(frame)] : [];
+    });
+  }
 }

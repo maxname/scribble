@@ -908,6 +908,12 @@ export function PageCanvas({
           style={{ right: overlay ? PROPERTIES_WIDTH : 0 }}
         >
           <CanvasStatus status={status} readOnly={readOnly} save={save} newer={newer} />
+          {/* The agent's new frames are labelled on the canvas (drawn); said here too. */}
+          {state.agentFrames && state.agentFrames.length > 0 && (
+            <span className="sr-only" role="status">
+              {state.agentFrames.join(", ")}
+            </span>
+          )}
           {agentOn && agentWindow && (
             <AgentPanel
               projectId={projectId}

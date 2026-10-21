@@ -37,9 +37,12 @@ describe("AgentMarks", () => {
     expect(marks.frameLabel(sheet)).toBe("Оплата заказа");
     marks.apply(records);
     expect(marks.frameLabel(sheet)).toBe(`Оплата заказа · ${AGENT_FRAME_LABEL}`);
+    const page = new Map([[sheet.id, sheet]]);
+    expect(marks.labelled(page)).toEqual([`Оплата заказа · ${AGENT_FRAME_LABEL}`]);
     // The next pointer down or key press: the label clears with the outlines.
     marks.clear();
     expect(marks.frameLabel(sheet)).toBe("Оплата заказа");
+    expect(marks.labelled(page)).toEqual([]);
     // «Показать на холсте»: outlined, and labelled, again.
     marks.show(["sheet", "nginx"]);
     expect(marks.frameLabel(sheet)).toBe(`Оплата заказа · ${AGENT_FRAME_LABEL}`);

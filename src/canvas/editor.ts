@@ -702,6 +702,9 @@ export interface EditorState {
   // The sequence being edited: what the page shows over it (its places:
   // `seqPlaces`, read after each frame). Absent or null: none.
   seqEdit?: SeqEditState | null;
+  // The agent's new frames labelled «… · Новый фрейм · агент» now (while its
+  // edits are outlined: src/agent/agent-marks.ts), as drawn.
+  agentFrames?: string[];
 }
 
 export interface EditorOptions {
@@ -1466,6 +1469,7 @@ export class CanvasEditor {
     const result = write(this.doc);
     this.marks.apply(result.records);
     this.render();
+    this.emit();
     return result;
   }
 
@@ -1478,6 +1482,7 @@ export class CanvasEditor {
     const result = rollbackEdits(this.doc, records);
     this.marks.forget(records);
     this.render();
+    this.emit();
     return result;
   }
 
@@ -1489,12 +1494,15 @@ export class CanvasEditor {
     this.marks.show(present);
     this.reveal(present);
     this.render();
+    this.emit();
   }
 
   // The green outlines (and the agent's frame labels) go away at the next
   // action on the canvas.
   private clearAgentMarks(): void {
-    if (this.marks.clear()) this.render();
+    if (!this.marks.clear()) return;
+    this.render();
+    this.emit();
   }
 
   // Brings a world box into the part of the canvas not covered (screen px
@@ -6895,6 +6903,7 @@ export class CanvasEditor {
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
       seqEdit: this.seqEditState(),
+      agentFrames: this.marks.labelled(this.byId),
       deleteUsed: this.deleteUsed && {
         names: this.deleteUsed.names,
         referrers: this.deleteUsed.referrers.map((referrer) => ({
