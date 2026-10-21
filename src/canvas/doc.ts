@@ -356,7 +356,8 @@ type ChangedType = Y.Transaction["changed"] extends Map<infer K, unknown> ? K : 
 
 // The ids of the nodes a transaction changed, added or removed (not the
 // z-order alone): what laid-out containers settle after (container.ts
-// layoutsTouched).
+// layoutsTouched), and the only nodes the editor sizes to their content
+// (editor.ts `fitDue`).
 export function changedNodeIds(
   doc: Y.Doc,
   transaction: Pick<Y.Transaction, "changed">,

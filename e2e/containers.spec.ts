@@ -177,6 +177,43 @@ test("capture can be switched off; «В контейнер» wraps the selection
     .toBe(outer);
 });
 
+test("pointing at «В контейнер» previews the container on the canvas and writes nothing", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [
+      {
+        name: "Контейнеры",
+        nodes: [BLOCK, { ...BLOCK, id: "second", text: "Очередь", x: 224 }],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await canvas.showSidebar();
+  await canvas.layer("Сервис").click();
+  await canvas.layer("Очередь").click({ modifiers: ["Shift"] });
+  const wrap = canvas.panel.getByRole("button", { name: /^В контейнер/ });
+  await expect(wrap).toBeVisible();
+  // Round the blocks, with room for the caption above them.
+  const area = async () => {
+    const world = await canvas.world({ x: 64, y: 40 });
+    const end = await canvas.world({ x: 336, y: 176 });
+    return { x: world.x, y: world.y, width: end.x - world.x, height: end.y - world.y };
+  };
+  const clip = await area();
+  const before = await page.screenshot({ clip });
+  await wrap.hover();
+  await expect.poll(async () => (await page.screenshot({ clip })).equals(before)).toBe(false);
+  await page.mouse.move(0, 0);
+  await expect.poll(async () => (await page.screenshot({ clip })).equals(before)).toBe(true);
+  expect((await api.storedNodes(project.id, project.pageId)).map((node) => node.type)).toEqual([
+    "rect",
+    "rect",
+  ]);
+});
+
 test("rows, treemap weights, zone, colour and border survive reopening; nesting stops at four", async ({
   page,
   api,

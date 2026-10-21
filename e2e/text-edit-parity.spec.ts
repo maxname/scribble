@@ -59,15 +59,22 @@ const EDGES = 2;
 // on the canvas weigh about three times as much.
 const WEIGHT = [0.8, 1.25] as const;
 
-// What the field's words are hidden with for «blank» (their decorations,
-// list markers and task boxes too; patches behind code stay).
+// What the field's words are hidden with for «chrome» (their decorations,
+// list markers and task boxes too; patches behind code stay): what is left is
+// the field itself — a mind map node's white ringed field (2.8).
 const CLEAR_WORDS = `
   .rich-editor, .rich-editor *, .rich-editor *::before,
   textarea, input[aria-label="Текст узла"] {
     color: transparent !important;
     -webkit-text-fill-color: transparent !important;
     text-decoration-color: transparent !important;
+  }`;
+// And with the field itself for «blank»: the canvas as it is under it.
+const CLEAR_FIELD = `${CLEAR_WORDS}
+  textarea, input[aria-label="Текст узла"] {
     border-color: transparent !important;
+    background: transparent !important;
+    box-shadow: none !important;
   }`;
 
 interface Case {
@@ -222,18 +229,30 @@ function mindCase(title: string, item: string, weight: string, side?: 1 | -1): C
     diagram: true,
     leave: "Enter",
     async check(field, view) {
-      // Clear, in the canvas' weight, no wider than the node (short words
-      // are not widened).
+      // White with the selection ring (the design's 2.8), in the canvas'
+      // weight; its words no wider than the node (short words are not
+      // widened: the field is their width and its padding round them).
       const style = await field.evaluate((el) => {
         const css = getComputedStyle(el);
         return {
           background: css.backgroundColor,
-          border: css.borderTopWidth,
+          ringed: Number.parseFloat(css.borderTopWidth) > 0,
           weight: css.fontWeight,
+          frame:
+            Number.parseFloat(css.paddingLeft) +
+            Number.parseFloat(css.paddingRight) +
+            Number.parseFloat(css.borderLeftWidth) +
+            Number.parseFloat(css.borderRightWidth),
         };
       });
-      expect(style).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", weight });
-      expect((await field.boundingBox())?.width).toBeLessThanOrEqual(box.width * view.zoom);
+      expect({ ...style, frame: undefined }).toEqual({
+        background: "rgb(255, 255, 255)",
+        ringed: true,
+        weight,
+        frame: undefined,
+      });
+      const width = (await field.boundingBox())?.width ?? 0;
+      expect(width - style.frame).toBeLessThanOrEqual(box.width * view.zoom);
     },
   };
 }
@@ -504,7 +523,7 @@ interface Inks {
 // `threshold`: how much a pixel must differ to be ink (see INK).
 function inks(
   page: Page,
-  shots: { view: string; field: string; blank: string; after: string },
+  shots: { view: string; field: string; chrome: string; blank: string; after: string },
   threshold = INK,
 ) {
   return page.evaluate(
@@ -520,9 +539,10 @@ function inks(
         context.drawImage(image, 0, 0);
         return context.getImageData(0, 0, image.width, image.height);
       };
-      const [view, field, blank, after] = await Promise.all([
+      const [view, field, chrome, blank, after] = await Promise.all([
         pixels(shots.view),
         pixels(shots.field),
+        pixels(shots.chrome),
         pixels(shots.blank),
         pixels(shots.after),
       ]);
@@ -566,7 +586,7 @@ function inks(
       for (let i = 0; i < view.data.length; i += 4) {
         if (difference(after, view, i) > threshold) changed++;
       }
-      return { view: ink(view, blank), field: ink(field, blank), changed };
+      return { view: ink(view, blank), field: ink(field, chrome), changed };
     },
     { shots, threshold },
   ) as Promise<Inks>;
@@ -635,7 +655,12 @@ for (const item of CASES) {
         await expect(field).toBeFocused();
         await item.check?.(field, view);
         const fieldShot = await shot(page, host, region);
-        const clear = await page.addStyleTag({ content: CLEAR_WORDS });
+        // The words are compared with the field's own look under them, the
+        // canvas' words with the canvas under the field.
+        const words = await page.addStyleTag({ content: CLEAR_WORDS });
+        const chromeShot = await shot(page, host, region);
+        await words.evaluate((style) => (style as Element).remove());
+        const clear = await page.addStyleTag({ content: CLEAR_FIELD });
         const blankShot = await shot(page, host, region);
         await clear.evaluate((style) => (style as Element).remove());
         await page.keyboard.press(item.leave);
@@ -647,7 +672,13 @@ for (const item of CASES) {
 
         const found = await inks(
           page,
-          { view: viewShot, field: fieldShot, blank: blankShot, after: afterShot },
+          {
+            view: viewShot,
+            field: fieldShot,
+            chrome: chromeShot,
+            blank: blankShot,
+            after: afterShot,
+          },
           item.ink,
         );
         const { view: drawn, field: typed } = found;
@@ -668,7 +699,12 @@ for (const item of CASES) {
         const allowed = item.edges ?? EDGES;
         if (moved > allowed || shifted > CENTRE) {
           // What was compared, to look at.
-          for (const [name, data] of Object.entries({ viewShot, fieldShot, blankShot })) {
+          for (const [name, data] of Object.entries({
+            viewShot,
+            fieldShot,
+            chromeShot,
+            blankShot,
+          })) {
             await test.info().attach(`${zoom * 100}% ${name}.png`, {
               body: Buffer.from(data, "base64"),
               contentType: "image/png",
@@ -1133,6 +1169,7 @@ test("a long frame name is renamed within its frame's width, scrolling", async (
       const covered = await inks(page, {
         view: theirView,
         field: theirEdit,
+        chrome: theirEdit,
         blank: theirEdit,
         after: theirEdit,
       });
@@ -1140,6 +1177,7 @@ test("a long frame name is renamed within its frame's width, scrolling", async (
       const restored = await inks(page, {
         view: viewShot,
         field: afterShot,
+        chrome: afterShot,
         blank: afterShot,
         after: afterShot,
       });

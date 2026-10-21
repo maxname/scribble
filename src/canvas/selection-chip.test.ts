@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { parseContainer } from "./container";
 import type { StyledNode } from "./doc";
-import { chipTitle, nodeTypeName, sizeChipLabel } from "./selection-chip";
+import { frameTree } from "./frames";
+import { chipTitle, layoutChipLabel, nodeTypeName, sizeChipLabel } from "./selection-chip";
 import { DEFAULT_STYLE } from "./style";
 
 const node = (patch: Partial<StyledNode>): StyledNode =>
@@ -52,5 +54,32 @@ describe("selection chip", () => {
       ),
     ).toBe("Группа «Шлюз» · 315 × 69");
     expect(sizeChipLabel(null, box)).toBe("315 × 69");
+  });
+});
+
+describe("treemap chip", () => {
+  const container = (id: string, layout: string, parent?: string): StyledNode =>
+    node({ id, type: "container", parent, container: parseContainer({ layout }) });
+  const block = (id: string, parent: string): StyledNode => node({ id, parent });
+
+  it("counts the tiles and the blocks inside", () => {
+    const nodes = [
+      container("map", "treemap"),
+      container("a", "free", "map"),
+      container("b", "free", "map"),
+      block("a1", "a"),
+      block("a2", "a"),
+      block("b1", "b"),
+      node({ id: "s", type: "sticker", parent: "b" }),
+    ];
+    const tree = frameTree(nodes);
+    expect(layoutChipLabel(nodes, tree, nodes[0] as StyledNode)).toBe("Контейнер · тримап · 2 × 3");
+  });
+
+  it("leaves other nodes to their size", () => {
+    const nodes = [container("rows", "rows"), node({ id: "r" })];
+    const tree = frameTree(nodes);
+    expect(layoutChipLabel(nodes, tree, nodes[0] as StyledNode)).toBeNull();
+    expect(layoutChipLabel(nodes, tree, nodes[1] as StyledNode)).toBeNull();
   });
 });

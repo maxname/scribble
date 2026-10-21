@@ -512,6 +512,8 @@ export interface StylePanelProps {
   onGroup?(): void;
   // Several units or a group: «В контейнер» (⌥⌘G), the main action.
   onWrap?(): void;
+  // The pointer over «В контейнер»: the canvas previews the container.
+  onWrapPreview?(on: boolean): void;
   // A single block: its form (rectangle, ellipse, triangle or a library shape).
   form?: { value: ShapeId; onChange(id: ShapeId): void };
   // The selection is one group: its name (editable) and ungrouping. The
@@ -540,6 +542,7 @@ export function StylePanel({
   layout,
   onGroup,
   onWrap,
+  onWrapPreview,
   group,
   paragraph,
   form,
@@ -786,11 +789,14 @@ export function StylePanel({
                   onRename={group.onRename}
                   onUngroup={group.onUngroup}
                   onWrap={onWrap}
+                  onWrapPreview={onWrapPreview}
                 />
               )}
               {!group && (layout || onGroup || onWrap) && (
                 <div className="flex flex-col gap-2 border-sidebar-border border-t p-3">
-                  {onWrap && <WrapButton disabled={disabled} onWrap={onWrap} />}
+                  {onWrap && (
+                    <WrapButton disabled={disabled} onWrap={onWrap} onPreview={onWrapPreview} />
+                  )}
                   {onGroup && (
                     <Button
                       variant={onWrap ? "outline" : "default"}
@@ -1386,9 +1392,26 @@ export function StylePanel({
 // The selected group: its name (saved on Enter or leaving the field) and
 // ungrouping.
 // «В контейнер ⌥⌘G»: the selection's main action (R14).
-function WrapButton({ disabled, onWrap }: { disabled: boolean; onWrap(): void }) {
+// Hovered or focused, the canvas previews the container (`onPreview`, 4.2).
+function WrapButton({
+  disabled,
+  onWrap,
+  onPreview,
+}: {
+  disabled: boolean;
+  onWrap(): void;
+  onPreview?(on: boolean): void;
+}) {
   return (
-    <Button className="w-full justify-start" disabled={disabled} onClick={onWrap}>
+    <Button
+      className="w-full justify-start"
+      disabled={disabled}
+      onClick={onWrap}
+      onPointerEnter={() => onPreview?.(true)}
+      onPointerLeave={() => onPreview?.(false)}
+      onFocus={() => onPreview?.(true)}
+      onBlur={() => onPreview?.(false)}
+    >
       <Icon icon={IconContainer} data-icon="inline-start" />
       <span className="flex-1 text-left">В контейнер</span>
       <span className="font-mono text-[11px] opacity-75">⌥⌘G</span>
@@ -1402,12 +1425,14 @@ function GroupFooter({
   onRename,
   onUngroup,
   onWrap,
+  onWrapPreview,
 }: {
   name: string;
   disabled: boolean;
   onRename(name: string): void;
   onUngroup(): void;
   onWrap?(): void;
+  onWrapPreview?(on: boolean): void;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(name);
@@ -1443,7 +1468,7 @@ function GroupFooter({
           }}
         />
       </div>
-      {onWrap && <WrapButton disabled={disabled} onWrap={onWrap} />}
+      {onWrap && <WrapButton disabled={disabled} onWrap={onWrap} onPreview={onWrapPreview} />}
       <Button
         variant="outline"
         className="w-full justify-start"

@@ -39,6 +39,7 @@ import {
   routeCost,
   SEARCH_MARGIN,
   type Segment,
+  TIGHT_CLEARANCE,
 } from "./routing";
 import { BoxGrid } from "./spatial";
 
@@ -227,7 +228,20 @@ export function orthogonalRoute(
   const cost = (path: Point[]) => routeCost(path, near(path));
   const crossing = !placed && any && countCrossings(full(middle), near(full(middle))) > 0;
   if (blocked || crossing) {
-    const around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
+    let around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
+    // No way round because a stub end sits within a neighbour's clearance
+    // (blocks a grid row apart): squeeze through the gaps at a tighter one
+    // instead of crossing the shapes. Only then — a second search where an
+    // end lies in a shape would fail just as slowly.
+    if (!around && blocked) {
+      const tight = shapes.all().map((box) => inflate(box, TIGHT_CLEARANCE - 0.5));
+      const crowded = (p: Point) =>
+        inflated(shapes.all()).some((box) => insideBox(p, box)) &&
+        !tight.some((box) => insideBox(p, box));
+      if (crowded(p1) || crowded(p2)) {
+        around = findRouteCached(p1, sd, p2, ed, tight, others, preferred);
+      }
+    }
     // A detour round other lines only when it is cheaper than crossing them.
     if (around && (blocked || cost(full(around.slice(1, -1))) < cost(full(middle)))) {
       middle = around.slice(1, -1);
@@ -235,6 +249,10 @@ export function orthogonalRoute(
   }
   return simplify(start, [p1, ...middle, p2], end);
 }
+
+// Whether a point lies strictly inside a box.
+const insideBox = (p: Point, box: Box) =>
+  p.x > box.x && p.x < box.x + box.width && p.y > box.y && p.y < box.y + box.height;
 
 // The simple route between the stub ends: one or two turns.
 function elbow(

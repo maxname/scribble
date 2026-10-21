@@ -29,6 +29,17 @@ describe("stamp", () => {
     expect(sheetNumber("x", frames, 0, 0)).toBeNull();
   });
 
+  it("numbers by the outline's and the export's rule: a row a few pixels apart is one row", () => {
+    const frames = [
+      { id: "right", x: 1700, y: 0, width: 1600, height: 1100 },
+      { id: "left", x: 0, y: 8, width: 1600, height: 1100 },
+      { id: "old" },
+    ];
+    expect(sheetNumber("left", frames, 0, 0)).toEqual({ n: 1, of: 3 });
+    expect(sheetNumber("right", frames, 0, 0)).toEqual({ n: 2, of: 3 });
+    expect(sheetNumber("old", frames, 0, 0)).toEqual({ n: 3, of: 3 });
+  });
+
   it("falls back to the frame's and the project's names", () => {
     const values = stampValues(
       { version: "1.4" },

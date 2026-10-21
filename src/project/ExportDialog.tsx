@@ -24,6 +24,7 @@ import {
 } from "@/canvas/export-size";
 import { formatLabel, frameOrientation, parseOrientation, parseSheetFormat } from "@/canvas/frames";
 import { reducedNote, ScalePicker } from "@/canvas/PngExport";
+import { placedReadingOrder } from "@/canvas/reading-order";
 import { parseStyleObject } from "@/canvas/style";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -49,7 +50,6 @@ import {
   formatBytes,
   progressLabel,
   progressShare,
-  readingOrder,
 } from "./archive-pages";
 import { type ArchiveProgress, buildPngArchive } from "./png-archive";
 
@@ -129,7 +129,7 @@ export function ExportDialog({
   const framesOf = (page: (typeof pages)[number]) => {
     const listed = project.pages.find((item) => item.id === page.id);
     const frames = "frames" in page && page.frames ? page.frames : (listed?.preview?.frames ?? []);
-    return readingOrder(frames);
+    return placedReadingOrder(frames);
   };
   // What a page's pictures are ticked by: its frames, or the page itself.
   const keysOf = (page: (typeof pages)[number]) => {

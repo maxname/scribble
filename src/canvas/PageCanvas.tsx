@@ -145,7 +145,15 @@ export function PageCanvas({
       pageId,
       pages: (project?.pages ?? []).map((page) => ({
         id: page.id,
-        frames: (page.preview?.frames ?? []).map((frame) => ({ id: frame.id, name: frame.name })),
+        // With their places: the sheets are numbered in reading order.
+        frames: (page.preview?.frames ?? []).map(({ id, name, x, y, width, height }) => ({
+          id,
+          name,
+          x,
+          y,
+          width,
+          height,
+        })),
       })),
     }),
     [project, pageId],
@@ -280,6 +288,11 @@ export function PageCanvas({
     canRedo: false,
     frames: [],
   });
+  // A smart block's list of types under it (SmartBlockList) stands in for
+  // the text toolbar and its hint while it shows, as in the design's 3.2.
+  const smartListShown =
+    !!state.editing?.smart &&
+    (editorRef.current?.smartChoicesFor(state.editing.smart.text).length ?? 0) > 0;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -887,7 +900,9 @@ export function PageCanvas({
           state.tool === "select" &&
           editorRef.current &&
           state.selection?.ids.length === 1 &&
-          state.selection.form && (
+          state.selection.form &&
+          // A picked port shows only its ring and panel, as in the design's 5.5.
+          !state.selection.port && (
             <BlockMiniBar
               key={state.selection.ids[0]}
               editor={editorRef.current}
@@ -944,7 +959,7 @@ export function PageCanvas({
           state.selection?.diagram && (
             <DiagramEditButton key={state.selection.ids[0]} editor={editorRef.current} />
           )}
-        {state.editing?.rich && editorRef.current && (
+        {state.editing?.rich && editorRef.current && !smartListShown && (
           <TextToolbar
             key={state.editing.id}
             editor={editorRef.current}
@@ -1368,6 +1383,7 @@ export function PageCanvas({
               ? () => editorRef.current?.wrapInContainer()
               : undefined
           }
+          onWrapPreview={(on) => editorRef.current?.previewWrap(on)}
           group={
             state.selection?.group
               ? {

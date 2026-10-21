@@ -98,6 +98,7 @@ import {
   leaderPath,
   parseCallout,
 } from "./callout";
+import { loadCanvasFonts } from "./canvas-fonts";
 import { type CanvasPrefs, DEFAULT_CANVAS_PREFS } from "./canvas-prefs";
 import type { CatalogBlock } from "./catalog";
 import {
@@ -162,6 +163,7 @@ import {
   EDIT_TAG_HEIGHT,
   editFrame,
   editRevealBox,
+  editTagPlace,
   escapeAction,
   freeSpot,
   inEditFrame,
@@ -294,7 +296,7 @@ import {
   unitGroup,
   unitIds,
 } from "./groups";
-import { type GuideSnap, type GuideTarget, snapToGuides } from "./guides";
+import { type GuideSnap, guideTargets, snapToGuides } from "./guides";
 import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
@@ -373,7 +375,7 @@ import {
   subtractBox,
 } from "./polyline";
 import { extractCanvas } from "./readback";
-import { readingOrder } from "./reading-order";
+import { type MaybePlaced, readingOrder } from "./reading-order";
 import {
   canRefer,
   detachReferrers,
@@ -388,7 +390,6 @@ import {
   baselineShift,
   type DrawOptions,
   freeUnusedGradients,
-  LABEL_FONTS,
   labelLayout,
   NodeView,
   richLabelLayout,
@@ -409,7 +410,7 @@ import {
   translateNode,
   unionBounds,
 } from "./selection";
-import { chipTitle, sizeChipLabel } from "./selection-chip";
+import { chipTitle, layoutChipLabel, sizeChipLabel } from "./selection-chip";
 import {
   type FragmentOp,
   insertIndex,
@@ -871,8 +872,8 @@ const SELECTION_WIDTH = 1.5; // screen px
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
 const END_HANDLE_SIZE = 9; // screen px
-// Under a selected shape: its size, in a small ring-coloured chip.
-const SIZE_CHIP_FONT = '500 10px "IBM Plex Mono"';
+// Under a selected shape: its size, in a small ring-coloured chip (its
+// font is loaded with the others, canvas-fonts.ts).
 const SIZE_CHIP_GAP = 7; // screen px
 // Other people's cursors: an arrow in their colour with a name chip.
 const CURSOR_PATH = [4, 3, 11, 20, 13.5, 12.5, 21, 10]; // arrow, 24px box
@@ -1135,6 +1136,13 @@ export class CanvasEditor {
   private readonly plusHint = new Container();
   // «Добавить порт» by the selected block's edge.
   private readonly addPortHint = new Container();
+  // «В контейнер» under the pointer (the mini bar's or the panel's button):
+  // the container it would make is previewed (`renderWrapPreview`).
+  private wrapPreview = false;
+  private readonly wrapTag = new Text({
+    text: "Новый контейнер · ⌥⌘G",
+    style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 10.5, fontWeight: "600" }),
+  });
   // The two hints' pills: white, tinted with the desk's hint tone.
   private readonly hintPills: Graphics[] = [];
   private readonly sizeChip = new Container();
@@ -1200,6 +1208,11 @@ export class CanvasEditor {
   // The dot grid painted behind the (transparent) canvas: last CSS applied.
   private backgroundCss = "";
   private frameLabelRects = new Map<string, Box>();
+  // Nodes my own transactions changed since they were last drawn: only
+  // these are sized to their content (a diagram's layout, a callout's words),
+  // so opening a page never writes to it (the «Сохранено» pill stays away)
+  // and clients measuring text slightly differently don't take turns.
+  private readonly fitDue = new Set<string>();
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
   private reportedCamera: Camera | null = null;
@@ -1370,6 +1383,7 @@ export class CanvasEditor {
       this.guideChips,
       this.plusHint,
       this.addPortHint,
+      this.wrapTag,
       this.sizeChip,
       this.groupChip,
       this.diagramTag,
@@ -1400,6 +1414,11 @@ export class CanvasEditor {
       const before = this.tree;
       const changed = this.owns(transaction) ? changedNodeIds(this.doc, transaction) : null;
       this.reader.forget(transaction);
+      // Only my own changes size diagrams, callouts and step lists again:
+      // opening a page, or another client's change, writes nothing.
+      if (transaction.local) {
+        for (const id of changedNodeIds(this.doc, transaction)) this.fitDue.add(id);
+      }
       this.sync();
       if (changed) {
         for (const id of layoutsTouched(this.nodes, this.tree, changed, before)) {
@@ -1422,10 +1441,9 @@ export class CanvasEditor {
     this.emit();
 
     // Labels are rasterized on a canvas, which neither waits for nor triggers
-    // web font loading: load the faces, then redraw with the real metrics.
-    void Promise.allSettled(
-      [...LABEL_FONTS, SIZE_CHIP_FONT].map((font) => document.fonts.load(font)),
-    ).then(() => this.redrawAll());
+    // web font loading: load the faces (Latin and Cyrillic subsets), then
+    // redraw with the real metrics.
+    void loadCanvasFonts(document.fonts).then(() => this.redrawAll());
     document.fonts.addEventListener("loadingdone", this.redrawAll);
   }
 
@@ -5664,7 +5682,7 @@ export class CanvasEditor {
   // with its kind on a tag over the frame's top edge.
   private renderEditFrame(node: StyledNode & ShapeNode): void {
     const kind = node.type as DiagramKind;
-    const { frame, tag } = editFrame(this.screenBox(nodeBounds(node)));
+    const { frame } = editFrame(this.screenBox(nodeBounds(node)));
     const corners = [
       { x: frame.x, y: frame.y },
       { x: frame.x + frame.width, y: frame.y },
@@ -5696,10 +5714,10 @@ export class CanvasEditor {
     text.resolution = window.devicePixelRatio || 1;
     const pad = 7;
     const gap = 5;
-    this.diagramTagBg
-      .clear()
-      .roundRect(0, 0, pad + icon + gap + text.width + pad, EDIT_TAG_HEIGHT, 5)
-      .fill({ color: this.ring });
+    const width = pad + icon + gap + text.width + pad;
+    this.diagramTagBg.clear().roundRect(0, 0, width, EDIT_TAG_HEIGHT, 5).fill({ color: this.ring });
+    // Clear of the frames' names (drawn first, renderFrameLabels).
+    const tag = editTagPlace(frame, width, [...this.frameLabelRects.values()]);
     this.diagramTagIcon.position.set(pad, (EDIT_TAG_HEIGHT - icon) / 2);
     text.position.set(pad + icon + gap, (EDIT_TAG_HEIGHT - text.height) / 2);
     this.diagramTag.position.set(Math.round(tag.x), Math.round(tag.y));
@@ -6165,11 +6183,48 @@ export class CanvasEditor {
     });
   }
 
+  // Shows (or hides) what «В контейнер» would make, while the pointer is
+  // over its button (the design's 4.2).
+  previewWrap(on: boolean): void {
+    if (this.wrapPreview === on) return;
+    this.wrapPreview = on;
+    this.render();
+  }
+
+  // The container «В контейнер» would make: its box dashed with «Новый
+  // контейнер» under its corner, the blocks it would take veiled.
+  private renderWrapPreview(): void {
+    this.wrapTag.visible = false;
+    if (!this.wrapPreview || this.locked || this.interaction.kind !== "idle") return;
+    const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
+    if (!plan || "notice" in plan) return;
+    for (const id of plan.members) {
+      const node = this.nodes.find((other) => other.id === id);
+      if (!node) continue;
+      const b = this.screenBox(nodeBounds(node));
+      this.overlay.roundRect(b.x, b.y, b.width, b.height, 4).fill({ color: 0xffffff, alpha: 0.55 });
+    }
+    this.dashScreenBox(plan.box, 0, 8, this.ring, SELECTION_WIDTH);
+    const box = this.screenBox(plan.box);
+    // A ring chip under the box (its top is where the mini bar over the
+    // selection sits), readable over whatever lies there.
+    this.wrapTag.style.fill = 0xffffff;
+    this.wrapTag.resolution = window.devicePixelRatio || 1;
+    const x = Math.round(box.x);
+    const y = Math.round(box.y + box.height + 6);
+    this.overlay
+      .roundRect(x, y, Math.ceil(this.wrapTag.width) + 12, 18, 5)
+      .fill({ color: this.ring });
+    this.wrapTag.position.set(x + 6, y + Math.round((18 - this.wrapTag.height) / 2));
+    this.wrapTag.visible = true;
+  }
+
   // «В контейнер» (⌘/Ctrl+Alt+G): the selected blocks — a group's too — in
   // a new container round them, in the holder they share (inside their
   // container when they are in one), right under the first of them; they
   // leave their groups. False (with a notice) when they cannot go together.
   wrapInContainer(): boolean {
+    this.wrapPreview = false;
     if (this.locked) return false;
     const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
     if (!plan) return false;
@@ -6518,14 +6573,15 @@ export class CanvasEditor {
   private projectName = "";
   // The project's pages with their sheets (top-level frames, from their
   // thumbnails), and this page's id.
-  private projectPages: { id: string; frames: { id: string; name: string }[] }[] = [];
+  private projectPages: { id: string; frames: ({ id: string; name: string } & MaybePlaced)[] }[] =
+    [];
   private pageId = "";
 
   // The project's name and sheets (stamps' numbers, links between sheets).
   setProjectInfo(info: {
     name: string;
     pageId: string;
-    pages: { id: string; frames: { id: string; name: string }[] }[];
+    pages: { id: string; frames: ({ id: string; name: string } & MaybePlaced)[] }[];
   }): void {
     this.projectName = info.name;
     if (info.pageId !== this.pageId) {
@@ -6570,6 +6626,8 @@ export class CanvasEditor {
         name: frame.text.trim().split("\n")[0] || "Фрейм",
         x: frame.x,
         y: frame.y,
+        width: frame.width,
+        height: frame.height,
       }));
     return projectSheets(this.projectPages, this.pageId, live);
   }
@@ -7838,12 +7896,16 @@ export class CanvasEditor {
           },
         }),
       });
-      if (node.type === "callout") this.fitCallout(node, view);
-      if (node.type === "sequence") this.fitSequence(node);
-      if (node.type === "mindmap") this.fitMindmap(node);
-      if (node.type === "datamodel") this.fitEr(node);
-      if (node.type === "steps") this.fitStepList(node, view);
+      // Sized to their content after my changes only (`fitDue`).
+      if (this.fitDue.delete(node.id)) {
+        if (node.type === "callout") this.fitCallout(node, view);
+        if (node.type === "sequence") this.fitSequence(node);
+        if (node.type === "mindmap") this.fitMindmap(node);
+        if (node.type === "datamodel") this.fitEr(node);
+        if (node.type === "steps") this.fitStepList(node, view);
+      }
     }
+    for (const id of this.fitDue) if (!alive.has(id)) this.fitDue.delete(id);
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
       if (!alive.has(id)) {
@@ -8836,7 +8898,7 @@ export class CanvasEditor {
   // handle, not on a port).
   private addPortAt(screen: Point): { nodeId: string; side: Side; t: number } | null {
     const node = this.plusBlock(this.selectedIds.length === 1 ? this.selectedIds[0] : undefined);
-    if (!node || this.editingId || this.handleAt(screen)) return null;
+    if (!node || this.editingId || this.selectedPort || this.handleAt(screen)) return null;
     const world = screenToWorld(this.camera, screen);
     const spot = nearestSide(nodeBounds(node), world);
     if (spot.distance * this.camera.zoom > ADD_PORT_REACH) return null;
@@ -9230,14 +9292,25 @@ export class CanvasEditor {
     const moving = new Set(originals.map((node) => node.id));
     const parent = this.tree.parent.get(first.id) ?? null;
     const view = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
-    const targets: GuideTarget[] = this.nodes.flatMap((node) =>
-      node.type !== "line" &&
-      node.type !== "sticker" &&
-      !moving.has(node.id) &&
-      ((this.tree.parent.get(node.id) ?? null) === parent || node.id === parent) &&
-      overlaps(nodeBounds(node), view)
-        ? [{ box: nodeBounds(node), name: layerName(node) }]
+    // Blocks on screen; guides.ts picks the siblings, the holder and the
+    // blocks of the containers beside it.
+    const candidates = this.nodes.flatMap((node) =>
+      node.type !== "line" && node.type !== "sticker" && overlaps(nodeBounds(node), view)
+        ? [
+            {
+              id: node.id,
+              box: nodeBounds(node),
+              name: layerName(node),
+              container: node.type === "container",
+            },
+          ]
         : [],
+    );
+    const targets = guideTargets(
+      candidates,
+      (id) => this.tree.parent.get(id) ?? null,
+      moving,
+      parent,
     );
     if (targets.length === 0) return null;
     return snapToGuides(box, targets, raw, grid, GUIDE_REACH / this.camera.zoom);
@@ -9297,7 +9370,7 @@ export class CanvasEditor {
       const end = line.near === "from" ? from : to;
       const out = line.near === "from" ? -10 : 10;
       chip(
-        `= ${line.label}`,
+        line.label,
         line.axis === "x" ? { x: end.x, y: end.y + out } : { x: end.x + out, y: end.y },
       );
     }
@@ -9309,6 +9382,7 @@ export class CanvasEditor {
   private renderSelection(): void {
     this.overlay.clear();
     this.diagramTag.visible = false;
+    this.wrapTag.visible = false;
     const dragging = this.interaction;
     if (dragging.kind === "mindDrag") {
       const node = this.nodes.find((other) => other.id === dragging.id);
@@ -9411,6 +9485,17 @@ export class CanvasEditor {
     // A selected group is drawn as one box (its members are not outlined).
     const group = this.selectedGroupId();
     for (const node of group ? [] : nodes) {
+      // A picked port is the selection: a ring round it (screen-sized, so it
+      // shows at any zoom), not its block's outline and handles.
+      if (this.selectedPort?.nodeId === node.id) {
+        const port = this.portOf(node.id, this.selectedPort.portId);
+        if (port && node.type !== "line") {
+          const p = worldToScreen(this.camera, sidePoint(node, port.side, port.t));
+          this.overlay.circle(p.x, p.y, 10).fill({ color: this.ring, alpha: 0.16 });
+          this.overlay.circle(p.x, p.y, 6).stroke({ width: 2, color: this.ring });
+        }
+        continue;
+      }
       if (node.id === this.diagramEditing && node.type !== "line") {
         this.renderEditFrame(node.type === "datamodel" ? this.erShown(node) : node);
         continue;
@@ -9487,10 +9572,13 @@ export class CanvasEditor {
         }
       }
     }
+    this.renderWrapPreview();
     this.renderGroupChip(group && many ? { box: many, name: groupName(this.nodes, group) } : null);
     // While a block's text is edited its hint sits there instead; a diagram
     // being edited has its tag.
     const editingBlock = this.editingId !== null && this.textarea instanceof HTMLDivElement;
+    // Blocks dragged with guides show those (the gaps, the names) instead.
+    const guiding = this.interaction.kind === "move" && Boolean(this.interaction.guides);
     // A container being drawn has its size; a selected container with a
     // zone says how many lines cross its boundary instead, and a bundle
     // selected whole what it is («Пучок · 10 связей · шина»).
@@ -9504,7 +9592,7 @@ export class CanvasEditor {
       this.renderSizeChip(nodeBounds(draft), 1, "Контейнер");
     } else {
       this.renderSizeChip(
-        editingBlock || this.diagramEditing
+        editingBlock || this.diagramEditing || guiding || this.selectedPort
           ? null
           : whole
             ? whole.extent
@@ -9523,7 +9611,9 @@ export class CanvasEditor {
           ? bundleChip(whole.members.length, whole.settings.mode)
           : zone && only
             ? zoneChipLabel(zone, this.containers.crossings.get(only.id) ?? 0)
-            : undefined,
+            : single && only
+              ? (layoutChipLabel(this.nodes, this.tree, only) ?? undefined)
+              : undefined,
       );
     }
     this.renderConnectTarget();
@@ -10150,10 +10240,12 @@ export class CanvasEditor {
     const node = this.selectedNode();
     // A diagram being edited is not scaled (its corners belong to its items),
     // a row or a tile is sized by its container's layout; a sheet's picked
-    // stamp or legend keeps its frame's handles off.
+    // stamp or legend keeps its frame's handles off, and a picked port hides
+    // its block's handles: none to press either.
     if (
       !node ||
       this.locked ||
+      this.selectedPort ||
       this.selectedSheetPart() ||
       node.id === this.diagramEditing ||
       laidOutChild(this.nodes, this.tree, node)

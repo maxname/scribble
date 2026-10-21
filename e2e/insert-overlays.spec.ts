@@ -35,18 +35,14 @@ for (const theme of ["light", "dark"] as const) {
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(host.y + host.height);
       expect(bounds.x).toBeGreaterThanOrEqual(host.x);
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(host.x + host.width);
-      const formatting = await page
-        .getByRole("toolbar", { name: "Форматирование текста" })
-        .boundingBox();
-      expect(formatting).not.toBeNull();
-      if (formatting) {
-        expect(
-          bounds.y + bounds.height <= formatting.y || bounds.y >= formatting.y + formatting.height,
-        ).toBe(true);
-      }
+      // The list stands in for the text toolbar and its hint (the design's 3.2).
+      const formatting = page.getByRole("toolbar", { name: "Форматирование текста" });
+      await expect(formatting).toBeHidden();
+      await expect(page.getByText("Esc — завершить")).toBeHidden();
       const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
       await plain.click();
       await expect(list).toBeHidden();
+      await expect(formatting).toBeVisible();
       await page.keyboard.press("Escape");
       await expect
         .poll(
@@ -100,7 +96,8 @@ for (const theme of ["light", "dark"] as const) {
       await page.keyboard.press("ArrowDown");
       const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
       await expect(plain).toHaveAttribute("aria-selected", "true");
-      expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      // The last option is in view (scrolled to when the list is cut; with no
+      // text toolbar above the block it may fit whole).
       const bounds = await list.boundingBox();
       const selected = await plain.boundingBox();
       expect((selected?.y ?? 0) + (selected?.height ?? 0)).toBeLessThanOrEqual(
