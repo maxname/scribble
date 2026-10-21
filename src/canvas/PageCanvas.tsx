@@ -49,6 +49,7 @@ import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
 import { BlockMiniBar, BundleLinkMiniBar, LinesMiniBar, SelectionMiniBar } from "./BlockMiniBar";
 import { BundleGrip, BundleHint } from "./BundleHint";
+import { bundleHeading } from "./bundle";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
 import { CanvasToolbar } from "./CanvasToolbar";
@@ -538,7 +539,9 @@ export function PageCanvas({
     });
   }, [editedDiagram, pickedInDiagram]);
   const heading = state.selection
-    ? (diagramHeading(state.selection) ?? sheetPartHeading(state.selection.sheet))
+    ? (diagramHeading(state.selection) ??
+      sheetPartHeading(state.selection.sheet) ??
+      bundleHeading(state.selection.bundle))
     : null;
 
   useEffect(() => {
@@ -916,6 +919,8 @@ export function PageCanvas({
               key={state.selection.ids.join()}
               editor={editorRef.current}
               bundle={state.selection.bundle}
+              routing={state.selection.style.routing}
+              onRouting={(routing) => changeStyle({ routing })}
             />
           )}
         {!locked &&
@@ -1180,6 +1185,9 @@ export function PageCanvas({
                   onTakeOut: () => editorRef.current?.takeOutOfBundle(),
                   onSelectAll: () => editorRef.current?.selectBundle(),
                   onGather: () => editorRef.current?.gatherSelection(),
+                  onFollow: (follow) => editorRef.current?.setBundleFollow(follow),
+                  routing: state.selection.style.routing,
+                  onRouting: (routing) => changeStyle({ routing }),
                 }
               : undefined
           }

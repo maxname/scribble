@@ -1635,11 +1635,13 @@ export class NodeView {
   }
 
   // A bus has a uniform stroke, without junction dots or link counters; a
-  // head at the block where its links have one there.
+  // head at the block where its links have one there. A weighted bundle's
+  // runs each have their own width (bundle.ts weightedWidth).
   private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
     const g = new Graphics();
-    const { color, width } = bundle;
+    const { color } = bundle;
     for (const trunk of bundle.trunks) {
+      const width = trunk.width ?? bundle.width;
       const [tip, from] = trunk.points as [Point, Point];
       const head = trunk.arrow && from ? arrowHead(trunk.arrow, tip, from, width) : null;
       const path = head ? insetPath(trunk.points, head.inset, 0) : trunk.points;

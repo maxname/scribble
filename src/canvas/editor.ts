@@ -72,6 +72,7 @@ import {
   emptyBundles,
   gatherSettings,
   gatherTarget,
+  hintSpot,
   linkBundle,
   looseLinks,
   movedOffset,
@@ -81,6 +82,7 @@ import {
 import {
   closeBundleHint,
   dissolveBundle,
+  followBundle,
   gatherBundle,
   leaveBundle,
   takeOutOfBundle,
@@ -3004,6 +3006,14 @@ export class CanvasEditor {
     takeOutOfBundle(this.doc, this.selectedIds);
   }
 
+  // «Вести по пучку»: the selected link along its bundle's shared route, or
+  // on its own route while it stays in the bundle (bundle-doc.ts).
+  setBundleFollow(follow: boolean): void {
+    if (!this.linkBundle() || this.locked) return;
+    this.history?.step();
+    followBundle(this.doc, this.selectedIds, follow);
+  }
+
   // «Выделить весь пучок» (the selected link's, the selected block's).
   selectBundle(): void {
     const bundle = this.bundleTarget();
@@ -3020,16 +3030,19 @@ export class CanvasEditor {
     closeBundleHint(this.doc, block);
   }
 
-  // The hint on screen, if any shows: the first candidate whose spot (right
-  // of its block, at its middle) is on screen and not cut off by a frame.
-  // Asked on every drawn frame, so it follows the canvas.
+  // The hint on screen, if any shows: the first candidate whose spot (under
+  // its block's container, at the block's left — bundle.ts hintSpot; the
+  // pill's top-left) is on screen and not cut off by a frame. Not while
+  // lines are selected (their own bar offers the same). Asked on every
+  // drawn frame, so it follows the canvas.
   bundleHintAt(): { id: string; x: number; y: number } | null {
     if (
       this.locked ||
       this.tool !== "select" ||
       this.editingId ||
       this.diagramEditing ||
-      this.busy
+      this.busy ||
+      this.selectedIds.some((id) => this.byId.get(id)?.type === "line")
     ) {
       return null;
     }
@@ -3038,7 +3051,13 @@ export class CanvasEditor {
       const node = this.byId.get(hint.id);
       if (!node || node.type === "line") continue;
       const middle = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
-      const at = worldToScreen(this.camera, { x: node.x + node.width + 12, y: middle.y });
+      const holder = ancestors(this.tree, node.id)
+        .map((id) => this.byId.get(id))
+        .find((up) => up?.type === "container");
+      const at = worldToScreen(
+        this.camera,
+        hintSpot(node, holder && holder.type !== "line" ? holder : null),
+      );
       if (at.x < 0 || at.y < 0 || at.x > width || at.y > height) continue;
       if (!visibleAt(this.byId, this.tree, node.id, middle)) continue;
       return { id: hint.id, x: at.x, y: at.y };

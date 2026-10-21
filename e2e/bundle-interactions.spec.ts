@@ -281,7 +281,7 @@ test("B gathers lines sharing their target into an incoming bundle", async ({
   await canvas.showSidebar();
   await canvas.layer("Связь p").click();
   await canvas.layer("Связь q").click({ modifiers: ["Shift"] });
-  await expect(canvas.panel.getByText("2 связи · «Хранилище»")).toBeVisible();
+  await expect(canvas.panel.getByText("2 · в Хранилище")).toBeVisible();
   await page.keyboard.press("b");
   const stored = () => api.storedNodes(project.id, project.pageId);
   await expect.poll(async () => memberIds(await stored(), "store"), STORED).toEqual(["p", "q"]);
@@ -467,7 +467,7 @@ test("the hint shows by a visible block with crossing links, follows the canvas,
   });
   const canvas = await openPage(page, project.id, project.pageId);
   const hint = page.getByRole("status").filter({ hasText: "Видимый" });
-  await expect(hint).toContainText("3 связи из «Видимый» — собрать в пучок?");
+  await expect(hint).toContainText("3 связи из Видимый — собрать в пучок?");
   const before = await hint.boundingBox();
   // Panned, it stays by its block.
   await page.mouse.move(400, 400);
@@ -526,4 +526,109 @@ test("an older page's bundle comes in converted: its links on their lines", asyn
   const at = await canvas.world({ x: 290, y: 248 });
   await page.mouse.click(at.x, at.y);
   await expect(canvas.host).toHaveAttribute("aria-description", "Пучок · 3 связи · шина");
+});
+
+// No control in the panel spills over its box (the segments' words fit).
+async function overflowing(page: Page) {
+  return page
+    .getByRole("complementary", { name: "Свойства" })
+    .evaluate((panel) =>
+      [...panel.querySelectorAll<HTMLElement>("[aria-pressed], button, [role=radio]")]
+        .filter((el) => el.offsetWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent?.trim() ?? ""),
+    );
+}
+
+test("a bundle's panel: Нет / Шина / Метро, a bus's elbows, a metro's groups and weights, nothing of the line's own", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ pages: [{ name: "Панель", nodes: fixture("bus") }] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const at = await canvas.world({ x: 290, y: 248 });
+  await page.mouse.click(at.x, at.y);
+  const panel = canvas.panel;
+  await expect(panel.getByText("Шина · Источник → 3 цели")).toBeVisible();
+  await expect(panel.getByText("3 связи из")).toBeVisible();
+  // Neither grouping nor the line's own sections.
+  await expect(panel.getByRole("button", { name: /Сгруппировать/ })).toHaveCount(0);
+  await expect(panel.getByText("Тип связи")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Плавные отводы" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(await overflowing(page)).toEqual([]);
+  const stored = () => api.storedNodes(project.id, project.pageId);
+  await panel.getByRole("button", { name: "Острые отводы" }).click();
+  await expect.poll(async () => settingsOf(await stored())?.elbow, STORED).toBe("sharp");
+  // Metro: groups as a list and «Толщина по числу связей».
+  await panel.getByRole("button", { name: "Каждая связь своей линией, параллельно" }).click();
+  await expect.poll(async () => settingsOf(await stored())?.mode, STORED).toBe("metro");
+  await expect(panel.getByRole("combobox", { name: "Группы" })).toContainText("По контурам");
+  await panel.getByRole("switch", { name: "Толщина по числу связей" }).click();
+  await expect.poll(async () => settingsOf(await stored())?.weighted, STORED).toBe(true);
+  expect(await overflowing(page)).toEqual([]);
+  // «Нет»: the bundle is taken apart.
+  await panel.getByRole("button", { name: "Нет — каждая связь своей дорогой" }).click();
+  await expect.poll(async () => memberIds(await stored()), STORED).toEqual([]);
+});
+
+test("«Вести по пучку» off keeps the link in its bundle on its own route, on again it follows", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ pages: [{ name: "Своя дорога", nodes: fixture() }] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const at = await canvas.world({ x: 290, y: 243 });
+  await page.mouse.click(at.x, at.y);
+  await page.mouse.click(at.x, at.y);
+  await expect(canvas.panel.getByText("Связь в пучке")).toBeVisible();
+  const follow = canvas.panel.getByRole("switch", { name: /^Вести по пучку/ });
+  await expect(follow).toBeChecked();
+  await follow.click();
+  const stored = () => api.storedNodes(project.id, project.pageId);
+  const link = async () => (await stored()).find((node) => node.id === "a");
+  await expect.poll(async () => (await link())?.bundleFree, STORED).toBe(true);
+  expect(memberIds(await stored())).toEqual(["a", "b", "c"]);
+  await expect(follow).not.toBeChecked();
+  await follow.click();
+  await expect.poll(async () => (await link())?.bundleFree, STORED).toBeUndefined();
+});
+
+test("lines to gather: «Связи» with «Линия» and «Собрать в пучок», «Линия ▾» in their bar", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const loose = fixture().map((node) => {
+    const { bundle: _bundle, ...rest } = node;
+    return rest as StoredNode;
+  });
+  const project = await createProject({ pages: [{ name: "Связи", nodes: loose }] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await canvas.showSidebar();
+  await canvas.layer("Связь a").click();
+  await canvas.layer("Связь b").click({ modifiers: ["Shift"] });
+  await canvas.layer("Связь c").click({ modifiers: ["Shift"] });
+  await expect(canvas.panel.getByText("Выбрано 3 · все из Источник")).toBeVisible();
+  await expect(canvas.panel.getByText("Тип связи")).toHaveCount(0);
+  await expect(canvas.panel.getByRole("button", { name: /Сгруппировать/ })).toHaveCount(0);
+  expect(await overflowing(page)).toEqual([]);
+  const bar = page.getByRole("toolbar", { name: "Действия со связями" });
+  await bar.getByRole("button", { name: /Линия/ }).click();
+  await page.getByRole("menuitemradio", { name: "Ломаная" }).click();
+  const stored = () => api.storedNodes(project.id, project.pageId);
+  await expect
+    .poll(
+      async () =>
+        (await stored())
+          .filter((node) => node.type === "line")
+          .map((node) => (node as { routing?: string }).routing),
+      STORED,
+    )
+    .toEqual(["orthogonal", "orthogonal", "orthogonal"]);
+  await canvas.panel.getByRole("button", { name: /Собрать в пучок/ }).click();
+  await expect.poll(async () => memberIds(await stored()), STORED).toEqual(["a", "b", "c"]);
 });
