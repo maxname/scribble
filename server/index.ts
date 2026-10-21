@@ -21,11 +21,12 @@ import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { backfillMasters } from "./db/components.ts";
 import { backfillPageBlocks } from "./db/page-blocks.ts";
+import { backfillPageDiagrams } from "./db/page-diagrams.ts";
 import { backfillPreviews } from "./db/previews.ts";
 import type { DocumentRef } from "./documents.ts";
 import { runMigrations } from "./migrate.ts";
 import { documentNodes, migratedNodes } from "./page-doc.ts";
-import { documentBlocks, documentPreview } from "./preview.ts";
+import { documentBlocks, documentDiagrams, documentPreview } from "./preview.ts";
 import { createDocumentStore } from "./storage.ts";
 
 // One process, two listeners: the Hocuspocus collab server (WebSocket) and the
@@ -46,6 +47,10 @@ void backfillPreviews(pool).then(
 void backfillPageBlocks(pool).then(
   (count) => count > 0 && console.log(`page block indexes computed: ${count}`),
   (error: unknown) => console.error("page blocks backfill failed", error),
+);
+void backfillPageDiagrams(pool).then(
+  (count) => count > 0 && console.log(`page diagram indexes computed: ${count}`),
+  (error: unknown) => console.error("page diagrams backfill failed", error),
 );
 void backfillMasters(pool).then(
   (count) => count > 0 && console.log(`component masters computed: ${count}`),
@@ -94,10 +99,11 @@ const collabServer = new Server<CollabContext>({
           documentName,
           state,
           page ? documentPreview(document) : undefined,
-          // What is derived beside it: a page's referable blocks, a
-          // component's master block (as a page's thumbnail is).
+          // What is derived beside it: a page's referable blocks and its
+          // diagrams (the project's templates), a component's master block
+          // (as a page's thumbnail is).
           page
-            ? { blocks: documentBlocks(document) }
+            ? { blocks: documentBlocks(document), diagrams: documentDiagrams(document) }
             : documentName.startsWith("component:")
               ? { master: componentMaster(documentNodes(document)) }
               : undefined,

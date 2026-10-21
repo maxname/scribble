@@ -1,11 +1,13 @@
 // The «+ Вставить» palette (the spec's «Вставка», screens 1.2–1.5) and the
 // smart block («Умный блок», 3.2): «/» and the toolbar's button open the
-// palette, Tab goes through its sections, a search lists catalog blocks
-// first and Enter puts the first one in (its form, name and icon), nothing
-// found offers a plain block with that name, a diagram opens for editing, a
-// tile can be dragged onto the canvas; the name typed into a new block lists
-// the catalog blocks it may be and Tab turns it into one. «Экспорт» is a menu
-// too: «Картинка PNG…» and «Проект целиком…».
+// palette, Tab goes through its sections, «Всё» shows the blocks as cards and
+// «Контейнер» as its own section, a search lists the project's components,
+// catalog blocks, icons and templates in that order with what matched
+// highlighted, Enter puts the first one in (its form, name and icon), nothing
+// found offers a plain block with that name, a diagram opens for editing, the
+// project's diagrams are put in as copies («Шаблоны проекта»), a tile can be
+// dragged onto the canvas; the name typed into a new block lists the catalog
+// blocks it may be and Tab turns it into one.
 
 import type { Page } from "@playwright/test";
 import type { StoredNode } from "./support/api.ts";
@@ -105,7 +107,8 @@ test("«postgres» lists PostgreSQL first; Enter puts in a database block with i
   await expect(palette.getByRole("group", { name: "Блоки" })).toBeVisible();
   // The first row is highlighted.
   await expect(palette.locator("[data-active]")).toContainText("PostgreSQL");
-  await expect(palette.locator("[data-active]")).toContainText("блок");
+  // Its kind word gives way to ↵ while it is highlighted.
+  await expect(palette.locator("[data-active]")).toContainText("↵");
   await page.keyboard.press("Enter");
   await expect(palette).toBeHidden();
   // Its form, name and the catalog's icon (saved to the project's library).
@@ -244,24 +247,134 @@ test("Esc leaves a new block's name without a type", async ({ page, api, createP
     .toEqual({ type: "rect", kind: undefined, icons: 0 });
 });
 
-test("«Экспорт» → «Картинка PNG…» shows the PNG popover", async ({ page, createProject }) => {
+test("«Всё»: blocks as cards, «Контейнер» its own section; the search grouped and highlighted", async ({
+  page,
+  createProject,
+}) => {
+  await mockIconify(page, { postgres: ["logos:postgresql", "devicon:postgresql"] });
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
-  await canvas.drawRect();
-  await page.keyboard.press("Escape");
+  const palette = await canvas.openPalette();
+  const titles = palette.locator("span.font-semibold");
+  await expect(titles).toContainText(["Блоки", "Диаграммы", "Контейнер"]);
+  await expect(palette.getByRole("button", { name: "Контейнер", exact: true })).toContainText(
+    "для блоков; зона, шифрование, ряды и тримап — в свойствах",
+  );
+  // Eight blocks, the container not among them.
+  await expect(palette.getByRole("button", { name: "Внешняя система", exact: true })).toBeVisible();
+
+  // The search: groups in the spec's order, what matched highlighted, the
+  // kind word on the right and ↵ on the highlighted row only.
+  await page.keyboard.type("postgres");
+  const groups = palette.getByRole("group");
+  await expect
+    .poll(async () => groups.evaluateAll((all) => all.map((g) => g.getAttribute("aria-label"))))
+    .toEqual(["Блоки", "Иконки"]);
+  await expect(palette.locator("[data-active] mark").first()).toHaveText(/^postgres$/i);
+  await expect(palette.locator("[data-active]")).toContainText("↵");
+  await expect(palette.locator("[data-active]")).not.toContainText("блок");
+  // Iconify: a couple beside the catalog, one per name.
+  await expect(palette.getByRole("group", { name: "Иконки" }).getByRole("button")).toHaveCount(1);
+});
+
+// A page holding a sequence in the frame «Оплата заказа»; its participant
+// stands for the page's block «db».
+const SCENARIOS = {
+  name: "Сценарии",
+  nodes: [
+    {
+      id: "sheet",
+      type: "frame",
+      x: 0,
+      y: 0,
+      width: 900,
+      height: 600,
+      text: "Оплата заказа",
+    },
+    {
+      id: "db",
+      type: "shape",
+      kind: "database",
+      x: 32,
+      y: 32,
+      width: 96,
+      height: 80,
+      text: "Postgres",
+      parent: "sheet",
+    },
+    {
+      id: "seq",
+      type: "sequence",
+      x: 160,
+      y: 64,
+      width: 600,
+      height: 300,
+      parent: "sheet",
+      text: "Последовательность",
+      sequence: {
+        participants: [
+          { id: "a", name: "Клиент", kind: "actor", tone: "blue" },
+          { id: "b", name: "Postgres", kind: "database", tone: "green", ref: "db" },
+        ],
+        items: [{ type: "message", id: "m1", from: "a", to: "b", text: "INSERT", kind: "sync" }],
+      },
+    },
+  ],
+};
+
+test("«Шаблоны проекта»: another page's diagram is put in as a copy", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  await mockIconify(page);
+  const project = await createProject({ pages: [{ name: "Схема", nodes: [] }, SCENARIOS] });
+  const scenarios = (await api.listPages(project.id))[1]?.id ?? "";
+  const canvas = await openPage(page, project.id, project.pageId);
+  const palette = await canvas.openPalette();
+  await palette.getByRole("tab", { name: "Диаграммы", exact: true }).click();
+  await expect(palette.getByText("Шаблоны проекта", { exact: true })).toBeVisible();
+  const template = palette.getByRole("button", { name: "Оплата заказа", exact: true });
+  await expect(template).toContainText("последовательность");
+  await template.click();
+  await expect(palette).toBeHidden();
+  // A copy: a new id, the scenario as it was, its participant still the
+  // other page's block.
+  await expect
+    .poll(async () => {
+      const nodes = await api.storedNodes(project.id, project.pageId);
+      const copy = nodes.find((node) => node.type === "sequence");
+      const sequence = copy?.sequence as
+        | { participants: { name: string; ref?: string; refPage?: string }[] }
+        | undefined;
+      return copy && { fresh: copy.id !== "seq", participants: sequence?.participants };
+    }, STORED)
+    .toEqual({
+      fresh: true,
+      participants: [
+        expect.objectContaining({ name: "Клиент" }),
+        expect.objectContaining({ name: "Postgres", ref: "db", refPage: scenarios }),
+      ],
+    });
+  // The search finds it under «Шаблоны», with what it holds.
+  await canvas.openPalette();
+  await page.keyboard.type("оплата");
+  const found = palette.getByRole("group", { name: "Шаблоны" });
+  await expect(found).toContainText("Оплата заказа");
+  await expect(found).toContainText("последовательность · 2 участника");
+  await expect(found.locator("[data-active]")).toContainText("↵");
+});
+
+test("«Экспорт» opens the export dialog, no menu in between", async ({ page, createProject }) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
   const exportButton = canvas.toolbar.getByRole("button", { name: "Экспорт", exact: true });
-
   await exportButton.click();
-  await expect(page.getByRole("menuitem", { name: "Проект целиком…" })).toBeVisible();
-  await page.getByRole("menuitem", { name: "Картинка PNG…" }).click();
-  const popover = page.getByRole("dialog").filter({ hasText: "Сохранить в PNG" });
-  await expect(popover).toBeVisible();
-  await expect(popover.getByTestId("png-size")).toHaveText(/\d+ × \d+ px/);
+  const dialog = page.getByRole("dialog").filter({ hasText: "Экспорт «" });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
+  // Shown pressed while its dialog is open.
+  await expect(page.locator("[data-toolbar-slot=export]")).toHaveAttribute("data-active", "true");
   await page.keyboard.press("Escape");
-  await expect(popover).toBeHidden();
-
-  // «Проект целиком…»: the project's export dialog.
-  await exportButton.click();
-  await page.getByRole("menuitem", { name: "Проект целиком…" }).click();
-  await expect(page.getByRole("dialog").filter({ hasText: "Экспорт «" })).toBeVisible();
+  await expect(dialog).toBeHidden();
 });
