@@ -1,7 +1,7 @@
 import {
-  IconChevronDown,
+  IconArrowDown,
+  IconArrowUp,
   IconChevronRight,
-  IconChevronUp,
   IconComponents,
   IconDots,
   IconFile,
@@ -288,7 +288,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
           >
             <Icon icon={IconDots} />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
+          <DropdownMenuContent align="start" className="min-w-55">
             <PageMenuItems
               kind="dropdown"
               first={first}
@@ -308,7 +308,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
   return (
     <ContextMenu>
       <ContextMenuTrigger>{row}</ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent className="min-w-55">
         <PageMenuItems kind="context" first={first} last={last} only={only} onAction={onAction} />
       </ContextMenuContent>
     </ContextMenu>
@@ -340,11 +340,11 @@ function PageMenuItems({
           Переименовать
         </Item>
         <Item disabled={first} onClick={() => onAction("up")}>
-          <Icon icon={IconChevronUp} />
+          <Icon icon={IconArrowUp} />
           Переместить вверх
         </Item>
         <Item disabled={last} onClick={() => onAction("down")}>
-          <Icon icon={IconChevronDown} />
+          <Icon icon={IconArrowDown} />
           Переместить вниз
         </Item>
       </Group>

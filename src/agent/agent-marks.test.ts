@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_FRAME_LABEL, AgentMarks } from "./agent-marks";
+import { AGENT_FRAME_LABEL, AgentMarks, agentFrameTag } from "./agent-marks";
 import type { EditRecord } from "./edits";
 
 // An answer's block that added a frame with a diagram and renamed a block.
@@ -32,25 +32,35 @@ describe("AgentMarks", () => {
     expect(marks.clear()).toBe(false);
   });
 
-  it("labels the agent's new frame while it is outlined, and only then", () => {
+  it("tags the agent's new frame while it is outlined, and only then", () => {
     const marks = new AgentMarks();
-    expect(marks.frameLabel(sheet)).toBe("Оплата заказа");
+    const page = new Map([
+      [sheet.id, sheet],
+      ["other", { id: "other", text: "" }],
+    ]);
+    expect(marks.isNewFrame("sheet")).toBe(false);
     marks.apply(records);
-    expect(marks.frameLabel(sheet)).toBe(`Оплата заказа · ${AGENT_FRAME_LABEL}`);
-    const page = new Map([[sheet.id, sheet]]);
+    expect(marks.isNewFrame("sheet")).toBe(true);
     expect(marks.labelled(page)).toEqual([`Оплата заказа · ${AGENT_FRAME_LABEL}`]);
-    // The next pointer down or key press: the label clears with the outlines.
+    // The next pointer down or key press: the tag clears with the outlines.
     marks.clear();
-    expect(marks.frameLabel(sheet)).toBe("Оплата заказа");
+    expect(marks.isNewFrame("sheet")).toBe(false);
     expect(marks.labelled(page)).toEqual([]);
-    // «Показать на холсте»: outlined, and labelled, again.
+    // «Показать на холсте»: outlined, and tagged, again.
     marks.show(["sheet", "nginx"]);
-    expect(marks.frameLabel(sheet)).toBe(`Оплата заказа · ${AGENT_FRAME_LABEL}`);
-    // A frame the agent did not add is never labelled; a nameless one reads «Фрейм».
+    expect(marks.isNewFrame("sheet")).toBe(true);
+    // A frame the agent did not add is never tagged.
     marks.show(["other"]);
-    expect(marks.frameLabel({ id: "other", text: "" })).toBe("Фрейм");
+    expect(marks.isNewFrame("other")).toBe(false);
     // Rolled back: no longer outlined.
     marks.forget(records);
-    expect(marks.frameLabel(sheet)).toBe("Оплата заказа");
+    expect(marks.isNewFrame("sheet")).toBe(false);
+  });
+});
+
+describe("agentFrameTag", () => {
+  it("sits above the outline, its right edge on the outline's", () => {
+    const frame = { x: 100, y: 200, width: 400, height: 300 };
+    expect(agentFrameTag(frame, 120)).toEqual({ x: 370, y: 170, width: 136, height: 20 });
   });
 });

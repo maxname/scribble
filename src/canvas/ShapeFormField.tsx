@@ -1,10 +1,11 @@
 import { IconChevronDown, IconSearch, IconSelector, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { KeyCap } from "./palette-ui";
+import { panelAnchor } from "./panel-anchor";
 import { ShapeGlyph, useRecentShapes } from "./ShapeGlyph";
 import { SHAPE_CATEGORIES, type ShapeId, searchShapes, shapeInfo } from "./shapes";
 
@@ -26,6 +27,9 @@ export function ShapeFormField({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // In the panel: beside the panel, as the design draws it.
+  const anchor = useMemo(() => panelAnchor(() => trigger.current), []);
   const addRecent = useRecentShapes((state) => state.add);
   const matches = searchShapes(query);
   return (
@@ -43,6 +47,7 @@ export function ShapeFormField({
             <button
               type="button"
               disabled={disabled}
+              ref={trigger}
               aria-label={`Форма блока: ${shapeInfo(value).name}`}
               title={bar ? `Форма: ${shapeInfo(value).name}` : undefined}
               className={cn(
@@ -75,6 +80,7 @@ export function ShapeFormField({
         </PopoverTrigger>
         <PopoverContent
           side={bar ? "bottom" : "left"}
+          anchor={bar ? undefined : anchor}
           align="start"
           sideOffset={8}
           className="w-68 gap-2 rounded-xl p-3"

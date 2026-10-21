@@ -41,10 +41,17 @@ type Participants = { name: string; ref?: string }[];
 // «только этот блок» (the dialog lists what refers to it).
 async function deleteSource(page: Page, canvas: CanvasPage, referrer: string) {
   await canvas.showSidebar();
-  await canvas.layers.locator('[data-layer="api"] button[aria-pressed]').click();
+  const source = canvas.layers.locator('[data-layer="api"] button[aria-pressed]');
+  await source.click();
   await page.keyboard.press("Delete");
   const dialog = page.getByRole("alertdialog");
-  await expect(dialog).toContainText("в других местах этой страницы");
+  // ↗ on a referrer shows it instead: nothing is deleted, it is selected.
+  await dialog.getByTitle(new RegExp(`^Показать: .*${referrer}`)).click();
+  await expect(dialog).toBeHidden();
+  await expect(source).toHaveAttribute("aria-pressed", "false");
+  await source.click();
+  await page.keyboard.press("Delete");
+  await expect(dialog).toContainText("Блок используется в других местах этой страницы");
   await expect(dialog).toContainText(referrer);
   await expect(dialog.getByRole("radio", { name: /Удалить только этот блок/ })).toBeChecked();
   await dialog.getByRole("button", { name: "Удалить", exact: true }).click();

@@ -11,10 +11,17 @@ import {
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
   IconPhoto,
+  IconTransform,
   type TablerIcon,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useEffect, useId, useRef, useState } from "react";
+import {
+  IconOutlineContainer,
+  IconOutlineMindmap,
+  IconOutlineSequence,
+  IconOutlineTable,
+} from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import {
   DropdownMenu,
@@ -257,10 +264,35 @@ function MoreMenu({
 
 // «Превратить»: the diagrams the blocks can become (convert.ts), each with
 // what it makes of them — or, when it can't, why.
-const CONVERSIONS: { kind: ConvertKind; name: string; hint: string }[] = [
-  { kind: "sequence", name: "Последовательность", hint: "блоки → участники, связи → сообщения" },
-  { kind: "mindmap", name: "Карта мыслей", hint: "верхний блок — корень, связи — ветки" },
-  { kind: "datamodel", name: "Модель данных", hint: "таблицы → модель данных" },
+// Each on its own tinted tile, as the design's 1.6 draws them.
+const CONVERSIONS: {
+  kind: ConvertKind;
+  name: string;
+  hint: string;
+  icon: TablerIcon;
+  tint: string;
+}[] = [
+  {
+    kind: "sequence",
+    name: "Последовательность",
+    hint: "блоки → участники, связи → сообщения",
+    icon: IconOutlineSequence,
+    tint: "bg-primary-soft text-primary-soft-foreground",
+  },
+  {
+    kind: "mindmap",
+    name: "Карта мыслей",
+    hint: "верхний блок — корень, связи — ветки",
+    icon: IconOutlineMindmap,
+    tint: "bg-success/12 text-success",
+  },
+  {
+    kind: "datamodel",
+    name: "Модель данных",
+    hint: "таблицы → модель данных",
+    icon: IconOutlineTable,
+    tint: "bg-warning/14 text-warning",
+  },
 ];
 
 const ALIGN_ITEMS: { op: AlignOp; label: string; icon: TablerIcon }[] = [
@@ -297,26 +329,35 @@ export function SelectionMiniBar({
       </span>
       <Divider />
       <button type="button" className={button} onClick={() => editor.wrapInContainer()}>
-        В контейнер
+        <Icon icon={IconOutlineContainer} className="size-3.75 flex-none" />В контейнер
       </button>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={button} />}>
+          <Icon icon={IconTransform} className="size-3.75 flex-none" />
           Превратить
           <Chevron />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={8} className="w-80">
-          {CONVERSIONS.map(({ kind, name, hint }) => {
+          {CONVERSIONS.map(({ kind, name, hint, icon, tint }) => {
             const reason = convertBlocked(kind, blocks);
             return (
               <DropdownMenuItem
                 key={kind}
                 disabled={reason !== null}
-                className="flex-col items-start gap-0 py-1.5 data-disabled:opacity-45"
+                className="items-center gap-2.5 py-1.5 data-disabled:opacity-45"
                 onClick={() => editor.convertSelection(kind)}
               >
-                <span>{name}</span>
-                <span className="w-full truncate text-muted-foreground text-xs">
-                  {reason ?? hint}
+                <span
+                  className={cn(
+                    "flex size-6.5 flex-none items-center justify-center rounded-md",
+                    tint,
+                  )}
+                >
+                  <Icon icon={icon} className="size-4" />
+                </span>
+                <span className="flex min-w-0 flex-col">
+                  <span>{name}</span>
+                  <span className="truncate text-muted-foreground text-xs">{reason ?? hint}</span>
                 </span>
               </DropdownMenuItem>
             );
@@ -325,6 +366,7 @@ export function SelectionMiniBar({
       </DropdownMenu>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={button} />}>
+          <Icon icon={IconLayoutAlignLeft} className="size-3.75 flex-none" />
           Выровнять
           <Chevron />
         </DropdownMenuTrigger>

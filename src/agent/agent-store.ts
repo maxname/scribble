@@ -1,3 +1,4 @@
+import { conversationTitle } from "@shared/agent-history";
 import { PAGE_SCHEMA, pageSchema } from "@shared/page-schema";
 import {
   type AgentAttachment,
@@ -719,9 +720,8 @@ export const useAgent = create<AgentState>()((set, get) => {
   // saves that once more and shows it (with what changed here meanwhile).
   const persist = async (pageId: string, where: Where, id: string, messages: AgentMessage[]) => {
     const put = async (list: readonly AgentMessage[], revision: number) => {
-      const title = list.find((message) => message.role === "user")?.text.trim() ?? "";
       const saved = await where.api.put<{ revision: number }>(savePath(where, id), {
-        title: title.slice(0, 200),
+        title: conversationTitle(list),
         revision,
         messages: savedMessages(list),
       });
