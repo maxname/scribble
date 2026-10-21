@@ -876,7 +876,9 @@ export function PageCanvas({
           state.tool === "select" &&
           editorRef.current &&
           state.selection?.ids.length === 1 &&
-          state.selection.form && (
+          state.selection.form &&
+          // A picked port shows only its ring and panel, as in the design's 5.5.
+          !state.selection.port && (
             <BlockMiniBar
               key={state.selection.ids[0]}
               editor={editorRef.current}

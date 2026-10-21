@@ -8630,7 +8630,7 @@ export class CanvasEditor {
   // handle, not on a port).
   private addPortAt(screen: Point): { nodeId: string; side: Side; t: number } | null {
     const node = this.plusBlock(this.selectedIds.length === 1 ? this.selectedIds[0] : undefined);
-    if (!node || this.editingId || this.handleAt(screen)) return null;
+    if (!node || this.editingId || this.selectedPort || this.handleAt(screen)) return null;
     const world = screenToWorld(this.camera, screen);
     const spot = nearestSide(nodeBounds(node), world);
     if (spot.distance * this.camera.zoom > ADD_PORT_REACH) return null;
@@ -9195,6 +9195,8 @@ export class CanvasEditor {
     // A selected group is drawn as one box (its members are not outlined).
     const group = this.selectedGroupId();
     for (const node of group ? [] : nodes) {
+      // A picked port is the selection: its ring (drawPorts), not its block's.
+      if (this.selectedPort?.nodeId === node.id) continue;
       if (node.id === this.diagramEditing && node.type !== "line") {
         this.renderEditFrame(node.type === "datamodel" ? this.erShown(node) : node);
         continue;
@@ -9290,7 +9292,7 @@ export class CanvasEditor {
       this.renderSizeChip(nodeBounds(draft), 1, "Контейнер");
     } else {
       this.renderSizeChip(
-        editingBlock || this.diagramEditing || guiding
+        editingBlock || this.diagramEditing || guiding || this.selectedPort
           ? null
           : whole
             ? whole.extent
@@ -9923,9 +9925,11 @@ export class CanvasEditor {
     const node = this.selectedNode();
     // A diagram being edited is not scaled (its corners belong to its items),
     // a row or a tile is sized by its container's layout.
+    // A picked port hides its block's handles: none to press either.
     if (
       !node ||
       this.locked ||
+      this.selectedPort ||
       node.id === this.diagramEditing ||
       laidOutChild(this.nodes, this.tree, node)
     ) {
