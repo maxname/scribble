@@ -1,7 +1,10 @@
 // The «+ Вставить» palette (pure): its sections and what each lists, the
-// search over everything — catalog blocks, then icons (the project's, then
-// Iconify's), then diagrams —, what it offers when nothing is found, the
-// user's recent inserts and the keyboard over what is listed.
+// search over everything — the project's components, catalog blocks, icons
+// (the project's, then a few of Iconify's), then templates (the diagram kinds
+// and the project's own diagrams) —, what it offers when nothing is found,
+// the user's recent inserts and the keyboard over what is listed.
+
+import { plural } from "@/lib/plural";
 import {
   CATALOG,
   type CatalogBlock,
@@ -36,15 +39,17 @@ export const INSERT_DRAG_TYPE = "application/x-scribble-insert";
 
 // --- what can be put in ---
 
-// Badge colours: a style preset's middle tone (its border), shown at 16 % on
-// the popover (`color-mix`), so it reads in both themes.
+// Badge colours (the design's): the glyph in the colour on its 16 % tint over
+// the popover (`color-mix`), so it reads in both themes; `gray` is the muted
+// ground with the muted text (palette-ui.tsx `tintStyle`).
 export const TINTS = {
-  gray: "#a8a09b",
-  blue: "#7fa0da",
-  green: "#6fb08c",
-  orange: "#e39a62",
-  yellow: "#d2ae3c",
-  purple: "#a28ae0",
+  gray: "muted",
+  blue: "#3b6fd8",
+  green: "#2f8f5b",
+  orange: "#d0652a",
+  yellow: "#b98900",
+  purple: "#7c3aed",
+  red: "#c43d3d",
 } as const;
 
 export const PALETTE_DIAGRAMS = [
@@ -53,7 +58,7 @@ export const PALETTE_DIAGRAMS = [
     name: "Последовательность",
     // Under its name in «Всё», and on its card in «Диаграммы».
     hint: "участники и сообщения",
-    card: "участники и сообщения",
+    card: "участники и сообщения по порядку",
     tint: TINTS.purple,
     aliases: ["sequence", "sequence diagram", "диаграмма последовательности", "сообщения", "uml"],
   },
@@ -70,7 +75,7 @@ export const PALETTE_DIAGRAMS = [
     name: "Модель данных",
     hint: "таблицы и связи",
     card: "таблицы и связи колонок",
-    tint: TINTS.orange,
+    tint: TINTS.yellow,
     aliases: [
       "data model",
       "er",
@@ -106,8 +111,21 @@ export interface PaletteComponent {
   tint: string;
 }
 
+// A diagram of the project («Шаблоны проекта», shared/page-diagrams.ts): put
+// in as a copy. `page`: the page holding it (this one's come from its live
+// document, the others' from the server's index).
+export interface PaletteTemplate {
+  page: string;
+  id: string;
+  kind: PaletteDiagram;
+  name: string;
+  // Participants, a map's nodes or tables.
+  count: number;
+}
+
 export type PaletteItem =
   | { kind: "component"; component: PaletteComponent }
+  | { kind: "template"; template: PaletteTemplate }
   | { kind: "container" }
   // A catalog block: its form, style, name and icon.
   | { kind: "block"; block: CatalogBlock }
@@ -131,6 +149,8 @@ export function itemKey(item: PaletteItem): string {
   switch (item.kind) {
     case "component":
       return `component:${item.component.id}`;
+    case "template":
+      return `template:${item.template.page}:${item.template.id}`;
     case "container":
       return "container";
     case "block":
@@ -151,7 +171,8 @@ export function itemKey(item: PaletteItem): string {
 }
 
 // What a key stands for (a drag's payload, a recent insert); null when it
-// is gone (an icon deleted from the library, a component deleted) or unknown.
+// is gone (an icon deleted from the library, a component deleted) or unknown
+// (templates are chosen, not dragged or remembered).
 export function itemFromKey(
   key: string,
   assets: readonly PaletteAsset[],
@@ -209,12 +230,18 @@ export function mainBlocks(): CatalogBlock[] {
   return MAIN_BLOCKS.map((id) => catalogBlock(id) as CatalogBlock);
 }
 
-// A block's badge colour: its style preset's border (a neutral one for the
-// default style).
+// Generic blocks of these forms (people and devices) are badged neutral.
+const NEUTRAL_FORMS = new Set<string>(["user", "users", "computer", "laptop", "phone"]);
+
+// A block's badge colour: its style preset's hue in the badges' colours
+// (gray and the default style: neutral); a generic block without one is blue
+// (infrastructure), people and devices neutral.
 export function blockTint(block: CatalogBlock): string {
   const preset = block.preset ? BUILT_IN_PRESETS.find((p) => p.id === block.preset) : undefined;
-  const color = preset?.style.strokeColor;
-  return color && preset?.id !== "solid-default" ? color : TINTS.gray;
+  const hue = preset?.id.replace(/^solid-/, "");
+  if (hue && hue in TINTS) return TINTS[hue as keyof typeof TINTS];
+  if (preset) return TINTS.gray;
+  return block.generic && !NEUTRAL_FORMS.has(block.kind) ? TINTS.blue : TINTS.gray;
 }
 
 // Under a block's name: what it is and what it brings («база данных · иконка
@@ -262,6 +289,19 @@ export function iconKind(name: string): ShapeId {
 
 type Marks = [number, number][];
 
+// A diagram kind in a sentence («последовательность»).
+export const diagramWord = (id: PaletteDiagram) => diagramInfo(id).name.toLowerCase();
+
+// What a template holds: «4 участника», «12 узлов», «3 таблицы».
+export function templateCount({ kind, count }: PaletteTemplate): string {
+  const words: Record<PaletteDiagram, readonly [string, string, string]> = {
+    sequence: ["участник", "участника", "участников"],
+    mindmap: ["узел", "узла", "узлов"],
+    datamodel: ["таблица", "таблицы", "таблиц"],
+  };
+  return `${count} ${plural(count, words[kind])}`;
+}
+
 // An item's words where it is listed: its name, what it is or does, the
 // kind word on the right.
 export function describeItem(item: PaletteItem): { title: string; subtitle: string; tag: string } {
@@ -272,8 +312,18 @@ export function describeItem(item: PaletteItem): { title: string; subtitle: stri
         subtitle: "компонент проекта · вставляется ссылкой",
         tag: "компонент",
       };
+    case "template":
+      return {
+        title: item.template.name,
+        subtitle: `${diagramWord(item.template.kind)} · ${templateCount(item.template)}`,
+        tag: "шаблон",
+      };
     case "container":
-      return { title: "Контейнер", subtitle: "нарисуйте рамку вокруг блоков", tag: "контейнер" };
+      return {
+        title: "Контейнер",
+        subtitle: "для блоков; зона, шифрование, ряды и тримап — в свойствах",
+        tag: "контейнер",
+      };
     case "block":
       return { title: item.block.name, subtitle: blockSubtitle(item.block), tag: "блок" };
     case "named":
@@ -287,7 +337,11 @@ export function describeItem(item: PaletteItem): { title: string; subtitle: stri
       return { title: info.name, subtitle: info.hint, tag: "диаграмма" };
     }
     case "icon":
-      return { title: iconTitle(item.asset.name), subtitle: "иконка проекта", tag: "иконка" };
+      return {
+        title: iconTitle(item.asset.name),
+        subtitle: "иконка для любого блока",
+        tag: "иконка",
+      };
     case "iconify":
       return {
         title: iconTitle(item.icon),
@@ -330,7 +384,7 @@ export interface PaletteRow {
 }
 
 export interface ResultGroup {
-  title: "Компоненты проекта" | "Блоки" | "Иконки" | "Диаграммы";
+  title: "Компоненты проекта" | "Блоки" | "Иконки" | "Шаблоны";
   rows: PaletteRow[];
 }
 
@@ -372,23 +426,34 @@ export function iconRow(asset: PaletteAsset, marks: Marks = []): PaletteRow {
     item,
     title: iconTitle(asset.name),
     marks,
-    subtitle: "иконка проекта · для любого блока",
+    subtitle: "иконка для любого блока",
     tag: "иконка",
     tint: TINTS.gray,
   };
 }
 
-export function iconifyRow(icon: string, set?: string): PaletteRow {
+export function iconifyRow(icon: string, set?: string, marks: Marks = []): PaletteRow {
   const item: PaletteItem = { kind: "iconify", icon };
   const [prefix = "", name = ""] = icon.split(":");
   return {
     key: itemKey(item),
     item,
     title: name,
-    marks: [],
+    marks,
     subtitle: `иконка для любого блока · ${set ?? prefix}`,
     tag: "иконка",
     tint: TINTS.gray,
+  };
+}
+
+export function templateRow(template: PaletteTemplate, marks: Marks = []): PaletteRow {
+  const item: PaletteItem = { kind: "template", template };
+  return {
+    key: itemKey(item),
+    item,
+    ...describeItem(item),
+    marks,
+    tint: diagramInfo(template.kind).tint,
   };
 }
 
@@ -408,6 +473,9 @@ export function diagramRow(id: PaletteDiagram, marks: Marks = []): PaletteRow {
 
 // At most this many rows a group in the results.
 export const GROUP_ROWS = 6;
+// Iconify's icons listed beside other results (alone: GROUP_ROWS): they are
+// what is left when nothing of the project's or the catalog's fits.
+export const ICONIFY_BESIDE = 2;
 
 export interface SearchSources {
   // The project's components.
@@ -418,12 +486,16 @@ export interface SearchSources {
   // sets' names.
   iconify: readonly string[];
   sets?: Readonly<Record<string, string>>;
+  // The project's diagrams («Шаблоны проекта»).
+  templates?: readonly PaletteTemplate[];
 }
 
-// What a query finds, grouped (spec 1.2–1.5): the project's components by
-// name, catalog blocks, icons (the project's by name, then Iconify's not
-// saved to it yet), diagrams by name or alias. `tab` narrows it to its own
-// kind («Всё»: everything).
+// What a query finds, grouped in the spec's order (1.2–1.5): the project's
+// components by name, catalog blocks, icons (the project's by name, then a
+// few of Iconify's not saved to it yet, one per name), templates (the
+// diagram kinds by name or alias, then the project's diagrams by name).
+// `tab` narrows it to its own kind («Всё»: everything; «Диаграммы»: the
+// templates).
 export function searchPalette(
   query: string,
   sources: SearchSources,
@@ -431,51 +503,68 @@ export function searchPalette(
 ): ResultGroup[] {
   const q = foldText(query);
   if (!q) return [];
-  const groups: ResultGroup[] = [];
+  const components: PaletteRow[] = [];
   if (tab === "all" || tab === "components") {
-    const rows = (sources.components ?? [])
-      .flatMap((component) => {
-        const marks = titleMarks(component.name, q);
-        return marks ? [componentRow(component, marks)] : [];
-      })
-      .slice(0, GROUP_ROWS);
-    if (rows.length > 0) groups.push({ title: "Компоненты проекта", rows });
+    for (const component of sources.components ?? []) {
+      const marks = titleMarks(component.name, q);
+      if (marks) components.push(componentRow(component, marks));
+    }
   }
+  const blocks: PaletteRow[] = [];
   if (tab === "all" || tab === "blocks") {
-    const rows = searchCatalog(query, GROUP_ROWS).map(blockRow);
+    blocks.push(...searchCatalog(query, GROUP_ROWS).map(blockRow));
     if ("контейнер container".includes(q)) {
       const item: PaletteItem = { kind: "container" };
-      rows.unshift({
+      blocks.unshift({
         key: "container",
         item,
         ...describeItem(item),
-        marks: [],
-        tint: TINTS.purple,
+        marks: titleMarks("Контейнер", q) ?? [],
+        tint: TINTS.blue,
       });
     }
-    if (rows.length > 0) groups.push({ title: "Блоки", rows });
   }
+  const own: PaletteRow[] = [];
+  const found: PaletteRow[] = [];
   if (tab === "all" || tab === "icons") {
-    const own = sources.assets.flatMap((asset) => {
+    for (const asset of sources.assets) {
       const marks = titleMarks(iconTitle(asset.name), q);
-      return marks ? [iconRow(asset, marks)] : [];
-    });
+      if (marks) own.push(iconRow(asset, marks));
+    }
+    // One icon a name (sets draw the same logo again and again), none the
+    // project's library already has.
+    const names = new Set(own.map((row) => foldText(row.title)));
     const saved = new Set(sources.assets.map((asset) => asset.name.replace(/\.svg$/i, "")));
-    const found = sources.iconify
-      .filter((icon) => !saved.has(icon))
-      .map((icon) => iconifyRow(icon, sources.sets?.[icon.split(":")[0] ?? ""]));
-    const rows = [...own, ...found].slice(0, GROUP_ROWS);
-    if (rows.length > 0) groups.push({ title: "Иконки", rows });
+    for (const icon of sources.iconify) {
+      const name = icon.split(":")[1] ?? "";
+      if (!name || saved.has(icon) || names.has(foldText(name))) continue;
+      names.add(foldText(name));
+      const set = sources.sets?.[icon.split(":")[0] ?? ""];
+      found.push(iconifyRow(icon, set, titleMarks(name, q) ?? []));
+    }
   }
+  const templates: PaletteRow[] = [];
   if (tab === "all" || tab === "diagrams") {
-    const rows = PALETTE_DIAGRAMS.flatMap((diagram) => {
+    for (const diagram of PALETTE_DIAGRAMS) {
       const marks = titleMarks(diagram.name, q);
-      if (marks) return [diagramRow(diagram.id, marks)];
       const alias = q.length > 1 && diagram.aliases.some((a) => foldText(a).startsWith(q));
-      return alias ? [diagramRow(diagram.id)] : [];
-    });
-    if (rows.length > 0) groups.push({ title: "Диаграммы", rows });
+      if (marks || alias) templates.push(diagramRow(diagram.id, marks ?? []));
+    }
+    for (const template of sources.templates ?? []) {
+      const marks = titleMarks(template.name, q);
+      if (marks) templates.push(templateRow(template, marks));
+    }
   }
+  const others = components.length + blocks.length + own.length + templates.length;
+  const icons = [...own, ...found.slice(0, others > 0 ? ICONIFY_BESIDE : GROUP_ROWS)];
+  const groups: ResultGroup[] = [];
+  const add = (title: ResultGroup["title"], rows: PaletteRow[]) => {
+    if (rows.length > 0) groups.push({ title, rows: rows.slice(0, GROUP_ROWS) });
+  };
+  add("Компоненты проекта", components);
+  add("Блоки", blocks);
+  add("Иконки", icons);
+  add("Шаблоны", templates);
   return groups;
 }
 
@@ -494,7 +583,7 @@ export function emptyActions(query: string, agent: boolean): PaletteRow[] {
       marks: [],
       subtitle: "обычный блок — тип и иконку можно выбрать потом",
       tag: "",
-      tint: TINTS.gray,
+      tint: TINTS.blue,
     },
     ...(agent
       ? [
@@ -526,9 +615,12 @@ export function emptyActions(query: string, agent: boolean): PaletteRow[] {
 export interface PaletteSection {
   id: string;
   title: string;
-  // A grid of tiles (a glyph over the name), of chips (a badge beside the
-  // name: recent inserts, the main blocks), rows, the diagrams' cards.
-  layout: "tiles" | "chips" | "rows" | "cards";
+  // Bordered chips (a badge beside the name and a line under it: recent
+  // inserts, diagrams, the container, templates) in `columns`, bordered
+  // tiles (a badge over the name: the main blocks), a grid of small tiles
+  // (the catalog, icons), bordered rows, the diagrams' cards.
+  layout: "chips" | "tiles" | "grid" | "rows" | "cards";
+  columns?: number;
   items: PaletteItem[];
   // A link on the heading: «все 90 →» (the «Блоки» tab), «из текста
   // Mermaid →» (the import).
@@ -541,9 +633,24 @@ export interface SectionSources {
   recent: readonly PaletteItem[];
   assets: readonly PaletteAsset[];
   agent: boolean;
+  // The project's diagrams («Шаблоны проекта» in «Диаграммы»).
+  templates?: readonly PaletteTemplate[];
 }
 
-// What a section shows before anything is typed.
+// «Шаблоны проекта» shown in «Диаграммы» (the search finds the rest).
+export const TEMPLATES_SHOWN = 6;
+
+// What a chip says under its name: a recent insert's kind, a template's kind
+// of diagram, else what the item is.
+export function chipSubtitle(item: PaletteItem, section: string): string {
+  if (section === "recent") return describeItem(item).tag;
+  if (item.kind === "template") return diagramWord(item.template.kind);
+  return describeItem(item).subtitle;
+}
+
+// What a section shows before anything is typed (the design's 1.2 and 1.5):
+// «Всё» — the recent inserts, the eight main blocks, the diagrams, the
+// container; «Диаграммы» — the cards, other ways, the project's templates.
 export function tabSections(tab: PaletteTab, sources: SectionSources): PaletteSection[] {
   const diagrams = PALETTE_DIAGRAMS.map((d): PaletteItem => ({ kind: "diagram", diagram: d.id }));
   switch (tab) {
@@ -555,6 +662,7 @@ export function tabSections(tab: PaletteTab, sources: SectionSources): PaletteSe
                 id: "recent",
                 title: "Недавние",
                 layout: "chips" as const,
+                columns: 4,
                 items: sources.recent.slice(0, RECENT_SHOWN),
               },
             ]
@@ -562,32 +670,39 @@ export function tabSections(tab: PaletteTab, sources: SectionSources): PaletteSe
         {
           id: "blocks",
           title: "Блоки",
-          layout: "chips",
-          items: [
-            ...mainBlocks().map((block): PaletteItem => ({ kind: "block", block })),
-            { kind: "container" },
-          ],
+          layout: "tiles",
+          columns: 4,
+          items: mainBlocks().map((block): PaletteItem => ({ kind: "block", block })),
           link: { label: `все ${CATALOG.length} →`, tab: "blocks" },
         },
         {
           id: "diagrams",
           title: "Диаграммы",
-          layout: "rows",
+          layout: "chips",
+          columns: 3,
           items: diagrams,
           link: { label: "из текста Mermaid →", item: { kind: "import" } },
+        },
+        {
+          id: "container",
+          title: "Контейнер",
+          layout: "chips",
+          columns: 1,
+          items: [{ kind: "container" }],
         },
       ];
     case "blocks":
       return catalogGroups().map((group) => ({
         id: group.name,
         title: group.name,
-        layout: "tiles",
+        layout: "grid",
         items: [
           ...group.blocks.map((block): PaletteItem => ({ kind: "block", block })),
           ...(group.name === "Основные" ? [{ kind: "container" as const }] : []),
         ],
       }));
-    case "diagrams":
+    case "diagrams": {
+      const templates = (sources.templates ?? []).slice(0, TEMPLATES_SHOWN);
       return [
         { id: "diagrams", title: "", layout: "cards", items: diagrams },
         {
@@ -602,7 +717,19 @@ export function tabSections(tab: PaletteTab, sources: SectionSources): PaletteSe
               : []),
           ],
         },
+        ...(templates.length > 0
+          ? [
+              {
+                id: "templates",
+                title: "Шаблоны проекта",
+                layout: "chips" as const,
+                columns: 3,
+                items: templates.map((template): PaletteItem => ({ kind: "template", template })),
+              },
+            ]
+          : []),
       ];
+    }
     case "components":
       return sources.components?.length
         ? [
@@ -621,7 +748,7 @@ export function tabSections(tab: PaletteTab, sources: SectionSources): PaletteSe
         {
           id: "icons",
           title: "Иконки проекта",
-          layout: "tiles",
+          layout: "grid",
           items: [
             ...sources.assets.map((asset): PaletteItem => ({ kind: "icon", asset })),
             { kind: "upload", name: "" },
