@@ -2,6 +2,7 @@
 // frame, topmost first (like Figma's layers), with display names.
 
 import type { StyledNode } from "./doc";
+import { erRelationName } from "./er-diagram";
 import { type FrameTree, frameTree } from "./frames";
 import { type GroupRef, nodeBounds, type Point } from "./geometry";
 import { chainOf, inContext } from "./groups";
@@ -38,7 +39,6 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   zone: "Зона",
   container: "Контейнер",
   lanes: "Дорожки",
-  table: "Таблица",
   sequence: "Последовательность",
   mindmap: "Карта мыслей",
   datamodel: "Модель данных",
@@ -208,7 +208,8 @@ export interface DiagramRow {
     | { participant: string }
     | { item: string }
     | { node: string }
-    | { table: string; column?: string }
+    | { table: string }
+    | { relation: string }
     | null;
   // A heading's rows, a map node's children.
   count: number;
@@ -216,7 +217,9 @@ export interface DiagramRow {
 
 // A diagram's structure: a sequence's «Участники» (names, from their blocks
 // when they stand for one) and «Сообщения» («2 · check(order)», numbered
-// when the diagram is); a map's tree (folded branches folded here too).
+// when the diagram is); a map's tree (folded branches folded here too); a
+// data model's tables (with their column counts) and «Связи»
+// («client_id → dim_client»).
 export function diagramRows(diagram: StyledNode, nodes: readonly StyledNode[]): DiagramRow[] {
   if (diagram.type === "sequence") {
     const settings = diagram.sequence ?? parseSequence(null);
@@ -254,23 +257,28 @@ export function diagramRows(diagram: StyledNode, nodes: readonly StyledNode[]): 
       }),
     ];
   }
-  if (diagram.type === "datamodel")
-    return (diagram.er?.tables ?? []).flatMap((table) => [
-      {
-        key: table.id,
-        name: table.table.name,
-        depth: 0,
-        pick: { table: table.id },
-        count: table.table.columns.length,
-      },
-      ...table.table.columns.map((column) => ({
-        key: column.id,
-        name: column.name,
+  if (diagram.type === "datamodel" && diagram.er) {
+    const er = diagram.er;
+    const rows: DiagramRow[] = er.tables.map((table) => ({
+      key: table.id,
+      name: table.table.name,
+      depth: 0,
+      pick: { table: table.id },
+      count: table.table.columns.length,
+    }));
+    if (er.relations.length === 0) return rows;
+    return [
+      ...rows,
+      { key: "relations", name: "Связи", depth: 0, pick: null, count: er.relations.length },
+      ...er.relations.map((relation) => ({
+        key: relation.id,
+        name: erRelationName(er, relation),
         depth: 1,
-        pick: { table: table.id, column: column.id },
+        pick: { relation: relation.id },
         count: 0,
       })),
-    ]);
+    ];
+  }
   if (diagram.type === "mindmap") {
     const rows: DiagramRow[] = [];
     const visit = (node: MindNode, depth: number) => {

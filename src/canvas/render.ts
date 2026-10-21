@@ -22,7 +22,6 @@ import {
   TextStyle,
   type Texture,
 } from "pixi.js";
-import { plural } from "@/lib/plural";
 import {
   type BadgeTone,
   CRITICAL_TONE,
@@ -38,17 +37,7 @@ import { sidePoint } from "./connectors";
 import { curveOf } from "./curve";
 import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
-import {
-  parseTable,
-  type Relation,
-  relationMarks,
-  TABLE_COLORS,
-  TABLE_HEADER,
-  TABLE_ROW,
-  tableTone,
-  visibleColumns,
-} from "./er";
-import { type ErPick, parseEr } from "./er-diagram";
+import { type ErPick, type ErSettings, erDrawnColumn, layoutEr, parseEr } from "./er-diagram";
 import { type SheetCorner, sheetDecorBoxes } from "./frames";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
@@ -76,11 +65,10 @@ import {
   offsetPolyline,
   PATTERN_SPACING,
   roundedPolyline,
-  TABLE_RADIUS,
   ZONE_RADIUS,
 } from "./outline";
 import { RefCache } from "./ref-cache";
-import { drawEr } from "./render-er";
+import { ErDrawing } from "./render-er";
 import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
@@ -123,7 +111,6 @@ import {
 import { parsePath } from "./svg-path";
 import {
   blockOrigin,
-  ellipsize,
   iconBoxes,
   labelBox,
   labelVerticalAlign,
@@ -142,6 +129,19 @@ export const LABEL_FONTS = (["sans", "mono", "serif"] as const).flatMap((family)
 );
 
 // --- label layout (the canvas and the field editing a label share it) ---
+
+// A number per parsed data model (doc.ts parses one per change): what a
+// view's keys hold instead of the model itself, which may be big.
+const identities = new WeakMap<ErSettings, number>();
+let lastIdentity = 0;
+function identity(settings: ErSettings): number {
+  let id = identities.get(settings);
+  if (id === undefined) {
+    id = ++lastIdentity;
+    identities.set(settings, id);
+  }
+  return id;
+}
 
 // Whether a label is drawn as formatted text: formatted, or plain with space
 // between its paragraphs (stickers always: their task boxes). Lines never.
@@ -445,9 +445,6 @@ export interface DrawOptions {
   footnotes?: readonly string[];
   // A link to another sheet: «Лист 3 · Дашборды», or the sheet is gone.
   sheetLink?: { label: string; broken: boolean };
-  // Tables: the relations from their foreign keys, and the columns to
-  // highlight (a selected relation's two ends).
-  table?: { relations: readonly Relation[]; highlight: readonly string[] };
   // Sequence diagrams: participants' names from their blocks, and what is
   // picked in it.
   sequence?: {
@@ -461,6 +458,7 @@ export interface DrawOptions {
   bundle?: { trunks: readonly Trunk[]; color: number; width?: number };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
+  // Data models: what is picked in the one being edited.
   er?: ErPick | null;
   // Swimlanes: the lane picked on the canvas (a violet frame and its
   // height handle).
@@ -653,6 +651,8 @@ export class NodeView {
   sheetLinkBox: Box | null = null;
   private labelKey = "";
   private iconKey = "";
+  // A data model's drawing (render-er.ts), kept across redraws.
+  private erDrawing: ErDrawing | null = null;
 
   constructor() {
     this.root.addChild(
@@ -707,7 +707,10 @@ export class NodeView {
   draw(node: StyledNode, dark: boolean, options: DrawOptions = {}): void {
     const { alpha = 1, textResolution = 1, hideLabel = false, gaps = [], image } = options;
     this.root.alpha = alpha;
-    const { text: _text, ...shape } = node;
+    // What was drawn is told by the node's fields; a data model's (big) by
+    // the identity of its parsed model (a change parses a new one).
+    const keyed = node.type === "datamodel" && node.er ? { ...node, er: identity(node.er) } : node;
+    const { text: _text, ...shape } = keyed;
     const tie = options.tie ?? null;
     const leader = options.callout?.leader ?? null;
     const casing = !!options.casing;
@@ -735,7 +738,6 @@ export class NodeView {
     const sheetLink = options.sheetLink ?? null;
     const locks = options.locks ?? null;
     const selectedLane = options.lanes?.selected ?? null;
-    const tableExtras = options.table ?? null;
     const sequenceExtras = options.sequence ?? null;
     const mindExtras = options.mindmap ?? null;
     const bundleExtras = options.bundle ?? null;
@@ -746,7 +748,7 @@ export class NodeView {
           )
         : [];
     const labelKey = JSON.stringify([
-      node,
+      keyed,
       bearing,
       dark,
       textResolution,
@@ -762,7 +764,6 @@ export class NodeView {
       sheetLink,
       locks,
       selectedLane,
-      tableExtras,
       sequenceExtras,
       sequenceIcons,
       mindExtras,
@@ -787,7 +788,6 @@ export class NodeView {
       this.drawZoneTag(node, textResolution);
       this.drawContainerTag(node, textResolution, options.containerWeight);
       this.drawLaneHeaders(node, textResolution, selectedLane);
-      this.drawTableContent(node, textResolution, tableExtras);
       if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
       // A diagram is laid out in its own units from its corner and drawn
       // scaled about it (diagram.ts), its words rasterized for that scale.
@@ -803,15 +803,22 @@ export class NodeView {
       const decorResolution = Math.min(16, Math.max(1, textResolution * scale));
       // (Their old drawing went with the decor's children in drawDecor.)
       this.decorGradients = this.redraw(this.decorGradients, () => {
-        if (node.type === "datamodel")
-          drawEr(
-            this.decor,
-            node.er ?? parseEr(null),
+        if (node.type === "datamodel") {
+          const settings = node.er ?? parseEr(null);
+          const picked = options.er ?? null;
+          this.erDrawing ??= new ErDrawing();
+          this.decor.addChild(this.erDrawing.root);
+          this.erDrawing.draw(
+            settings,
+            layoutEr(settings, undefined, erDrawnColumn(picked)),
             node,
             decorResolution,
-            dark,
-            options.er ?? null,
+            picked,
           );
+        } else if (this.erDrawing) {
+          this.erDrawing.destroy();
+          this.erDrawing = null;
+        }
         if (node.type === "mindmap") {
           drawMindmap(
             this.decor,
@@ -940,7 +947,6 @@ export class NodeView {
       node.type === "zone" ||
       node.type === "container" ||
       node.type === "lanes" ||
-      node.type === "table" ||
       node.type === "sequence" ||
       node.type === "mindmap" ||
       node.type === "datamodel"
@@ -1131,10 +1137,6 @@ export class NodeView {
     }
     if (node.type === "lanes") {
       this.drawLanes(node);
-      return;
-    }
-    if (node.type === "table") {
-      this.drawTableBox(node);
       return;
     }
     if (
@@ -1383,8 +1385,9 @@ export class NodeView {
   // A sticker's «Агент» label and its footer: the author's initial on a
   // light disc and «Ирина К. · вчера».
   private drawDecor(node: StyledNode, resolution: number, byline: string): void {
+    // A data model's drawing is kept (its words reused): drawn again after.
     for (const child of this.decor.removeChildren()) {
-      child.destroy();
+      if (child !== this.erDrawing?.root) child.destroy();
     }
     if (node.type !== "sticker") {
       return;
@@ -1520,169 +1523,6 @@ export class NodeView {
       });
     }
     this.decor.addChild(g);
-  }
-
-  // A table: white with a tinted header, hairlines between the rows, a
-  // faint shadow.
-  private drawTableBox(node: StyledNode & ShapeNode): void {
-    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
-      graphics.clear();
-    }
-    this.shadow.visible = false;
-    this.pattern.mask = null;
-    this.patternMask.visible = false;
-    this.fill.alpha = 1;
-    this.stroke.alpha = 1;
-    const table = node.table ?? parseTable(null);
-    const tone = tableTone(table);
-    const outline = nodeOutline(node, TABLE_RADIUS);
-    this.fill.poly(flat(outline.points)).fill(0xffffff);
-    // The header: the box's top, rounded at its corners only.
-    const r = TABLE_RADIUS;
-    const header = Math.min(TABLE_HEADER, node.height);
-    this.fill
-      .moveTo(node.x, node.y + header)
-      .lineTo(node.x, node.y + r)
-      .arcTo(node.x, node.y, node.x + r, node.y, r)
-      .lineTo(node.x + node.width - r, node.y)
-      .arcTo(node.x + node.width, node.y, node.x + node.width, node.y + r, r)
-      .lineTo(node.x + node.width, node.y + header)
-      .closePath()
-      .fill(resolveColor(tone.header, false));
-    const rule = resolveColor(TABLE_COLORS.rule, false);
-    const rows = Math.round((node.height - header) / TABLE_ROW);
-    for (let i = 1; i < rows; i++) {
-      const y = node.y + header + i * TABLE_ROW;
-      this.fill.rect(node.x + 1, y - 0.5, node.width - 2, 1).fill(rule);
-    }
-    this.fill
-      .rect(node.x, node.y + header - 0.5, node.width, 1)
-      .fill(resolveColor(tone.border, false));
-    this.stroke.poly(flat(outline.points), true).stroke({
-      width: 1,
-      color: resolveColor(tone.border, false),
-      alignment: 0.5,
-    });
-  }
-
-  // A table's words (the name, the schema, the columns with their keys and
-  // types, «+ ещё N колонок») and the relations from its foreign keys.
-  private drawTableContent(
-    node: StyledNode,
-    resolution: number,
-    extras: { relations: readonly Relation[]; highlight: readonly string[] } | null,
-  ): void {
-    if (node.type !== "table") return;
-    const table = node.table ?? parseTable(null);
-    const mono = FONT_STACKS.mono;
-    const ink = resolveColor(TABLE_COLORS.text, false);
-    const muted = resolveColor(TABLE_COLORS.muted, false);
-    const back = new Graphics();
-    const g = new Graphics();
-    this.decor.addChild(back, g);
-    const label = (value: string, size: number, weight: string, color: number, family = mono) => {
-      const t = new Text({
-        text: value,
-        style: new TextStyle({
-          fontFamily: family,
-          fontSize: size,
-          fontWeight: weight as "400",
-          fill: color,
-        }),
-      });
-      t.resolution = resolution;
-      this.decor.addChild(t);
-      return t;
-    };
-    // The header: a table glyph, the name, the schema on the right.
-    const hx = node.x + 10;
-    const hy = node.y + TABLE_HEADER / 2;
-    g.roundRect(hx, hy - 5.5, 11, 11, 1.5)
-      .moveTo(hx, hy - 1.5)
-      .lineTo(hx + 11, hy - 1.5)
-      .moveTo(hx + 4, hy - 1.5)
-      .lineTo(hx + 4, hy + 5.5)
-      .stroke({ width: 1.3, color: ink });
-    const schema = table.schema ? label(table.schema, 10.5, "400", muted, FONT_STACKS.sans) : null;
-    const room = node.width - 37 - (schema ? schema.width + 16 : 10);
-    const name = label(
-      ellipsize(table.name, room, (value) => value.length * 7.6),
-      12.5,
-      "600",
-      ink,
-    );
-    name.position.set(node.x + 27, hy - name.height / 2);
-    if (schema)
-      schema.position.set(node.x + node.width - 10 - schema.width, hy - schema.height / 2);
-    const { columns, more } = visibleColumns(table);
-    const highlight = new Set(extras?.highlight ?? []);
-    columns.forEach((column, i) => {
-      const top = node.y + TABLE_HEADER + i * TABLE_ROW;
-      const mid = top + TABLE_ROW / 2;
-      if (highlight.has(column.id)) {
-        back
-          .rect(node.x + 1, top + 0.5, node.width - 2, TABLE_ROW - 1)
-          .fill(resolveColor(TABLE_COLORS.highlight, false));
-      }
-      const type = label(column.type, 11.5, "400", muted);
-      const typeWidth = Math.max(62, type.width);
-      type.position.set(node.x + node.width - 10 - type.width, mid - type.height / 2);
-      let right = node.x + node.width - 10 - typeWidth - 6;
-      for (const key of [column.fk ? "FK" : null, column.pk ? "PK" : null]) {
-        if (!key) continue;
-        const colors = key === "PK" ? TABLE_COLORS.pk : TABLE_COLORS.fk;
-        const badge = label(key, 9.5, "600", resolveColor(colors.text, false));
-        const width = badge.width + 8 + (key === "PK" ? 13 : 0);
-        right -= width;
-        back.roundRect(right, mid - 8, width, 16, 3).fill(resolveColor(colors.fill, false));
-        badge.position.set(right + width - 4 - badge.width, mid - badge.height / 2);
-        if (key === "PK") {
-          // A key: its bow and its bit.
-          const kx = right + 4;
-          const ky = mid - 5.5;
-          const k = 11 / 24;
-          g.circle(kx + 8 * k, ky + 15 * k, 4 * k)
-            .moveTo(kx + 11 * k, ky + 12 * k)
-            .lineTo(kx + 20 * k, ky + 3 * k)
-            .moveTo(kx + 17 * k, ky + 6 * k)
-            .lineTo(kx + 20 * k, ky + 9 * k)
-            .stroke({ width: 1.1, color: resolveColor(colors.text, false), cap: "round" });
-        }
-        right -= 6;
-      }
-      const nameRoom = right - (node.x + 10);
-      const columnName = label(
-        ellipsize(column.name, nameRoom, (value) => value.length * 6.9),
-        11.5,
-        column.pk ? "700" : "500",
-        ink,
-      );
-      columnName.position.set(node.x + 10, mid - columnName.height / 2);
-    });
-    if (more > 0 || table.collapsed) {
-      const top = node.y + TABLE_HEADER + columns.length * TABLE_ROW;
-      const count = table.columns.length;
-      const words = table.collapsed
-        ? `${count} ${plural(count, ["колонка", "колонки", "колонок"])} · развернуть`
-        : `+ ещё ${more} ${plural(more, ["колонка", "колонки", "колонок"])}`;
-      const t = label(words, 11, "400", muted, FONT_STACKS.sans);
-      t.position.set(node.x + 10, top + (TABLE_ROW - t.height) / 2);
-    }
-    // The relations from this table's foreign keys.
-    const relations = extras?.relations ?? [];
-    if (relations.length > 0) {
-      const lines = new Graphics();
-      for (const relation of relations) {
-        lines.poly(flat(relation.path), false);
-        for (const [a, b] of relationMarks(relation)) lines.moveTo(a.x, a.y).lineTo(b.x, b.y);
-      }
-      lines.stroke({
-        width: 1.5,
-        color: resolveColor(TABLE_COLORS.relation, false),
-        join: "round",
-      });
-      this.decor.addChild(lines);
-    }
   }
 
   // Swimlanes: alternating rows (columns) with a tinted header, hairlines.
@@ -2431,6 +2271,7 @@ export class NodeView {
     // Textures stay: icons and gradients are shared.
     this.root.destroy({ children: true, context: true });
     this.overlay.destroy({ children: true, context: true });
+    this.erDrawing = null;
     this.blur?.destroy();
     gradients.release([...this.shapeGradients, ...this.decorGradients]);
     this.shapeGradients = [];

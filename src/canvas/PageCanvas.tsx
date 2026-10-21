@@ -60,6 +60,8 @@ import { DIAGRAM_INFO } from "./diagram";
 import { ErOverlay } from "./ErOverlay";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, CursorUser, EditorState, Selection, SheetState, Tool } from "./editor";
+import { erRelationName } from "./er-diagram";
+import { toErDdl } from "./er-text";
 import { pngFileName } from "./export-name";
 import { useExportPrefs } from "./export-prefs";
 import type { SheetPanel } from "./FramePanel";
@@ -280,8 +282,11 @@ export function PageCanvas({
   initial.current = { locked, dark, defaultStyle };
   // The scenario's text beside a selected sequence diagram.
   const [sequenceText, setSequenceText] = useState(false);
-  // The outline beside a selected mind map.
+  // The DDL beside a selected data model, and what the limits left out of
+  // the last text read into it.
   const [erText, setErText] = useState(false);
+  const [erNotice, setErNotice] = useState<string | null>(null);
+  // The outline beside a selected mind map.
   const [mindText, setMindText] = useState(false);
   const [state, setState] = useState<EditorState>({
     tool: "select",
@@ -522,8 +527,16 @@ export function PageCanvas({
     ? (state.selection?.sequence?.item?.id ??
       state.selection?.sequence?.participant?.id ??
       state.selection?.mindmap?.picked?.node.id ??
+      state.selection?.er?.picked?.relation ??
+      state.selection?.er?.picked?.table ??
       null)
     : null;
+  // The selected data model as SQL, written only while its card is open.
+  const erSettings = state.selection?.er?.settings ?? null;
+  const erDdl = useMemo(
+    () => (erText && erSettings ? toErDdl(erSettings) : null),
+    [erText, erSettings],
+  );
   useEffect(() => {
     useActivePage.getState().set({
       diagram: editedDiagram ? { id: editedDiagram, picked: pickedInDiagram } : null,
@@ -743,19 +756,32 @@ export function PageCanvas({
             onClose={() => setMindText(false)}
           />
         )}
-        {erText && state.selection?.er && state.selection.ids.length === 1 && (
+        {erDdl && state.selection?.er && state.selection.ids.length === 1 && (
           <SequenceText
             key={`er:${state.selection.ids[0]}`}
             below={state.diagram !== null}
             title="Модель данных · DDL"
             format="ddl"
-            text={state.selection.er.text}
-            lines={state.selection.er.lines}
-            picked={state.selection.er.picked?.column ?? state.selection.er.picked?.table ?? null}
+            text={erDdl.text}
+            lines={erDdl.lines}
+            picked={
+              state.selection.er.picked?.relation ??
+              state.selection.er.picked?.column ??
+              state.selection.er.picked?.table ??
+              null
+            }
+            notice={erNotice}
             readOnly={locked}
-            onChange={(text) => editorRef.current?.setErText(text) ?? []}
+            onChange={(text) => {
+              const read = editorRef.current?.setErText(text);
+              setErNotice(read?.notice ?? null);
+              return read?.errors ?? [];
+            }}
             onPick={(id) => editorRef.current?.selectErText(id)}
-            onClose={() => setErText(false)}
+            onClose={() => {
+              setErText(false);
+              setErNotice(null);
+            }}
           />
         )}
         {state.mindEdit && (
@@ -775,9 +801,10 @@ export function PageCanvas({
             onOpenText={() => setSequenceText(true)}
           />
         )}
-        {state.diagram?.kind === "datamodel" && editorRef.current && !locked && (
-          <ErOverlay editor={editorRef.current} />
-        )}
+        {state.diagram?.kind === "datamodel" &&
+          state.selection?.er &&
+          editorRef.current &&
+          !locked && <ErOverlay editor={editorRef.current} er={state.selection.er} />}
         {state.tool === "container" && !locked && (
           <label className="absolute top-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-xl border bg-popover px-3 py-2 text-sm shadow-float">
             <input
@@ -1011,9 +1038,12 @@ export function PageCanvas({
                   onEdit: () => editorRef.current?.enterDiagram(),
                   onChange: (patch) => editorRef.current?.setEr(patch),
                   onSelect: (table, column) => editorRef.current?.pickEr(table, column),
+                  onRelation: (id) => editorRef.current?.pickErRelation(id),
                   onTable: (table, patch) => editorRef.current?.setErTable(table, patch),
                   onColumn: (table, column, patch) =>
                     editorRef.current?.setErColumn(table, column, patch),
+                  onMoveColumn: (table, column, by) =>
+                    editorRef.current?.moveErColumn(table, column, by),
                   onAddTable: () => editorRef.current?.addErTable(),
                   onAddColumn: (table) => editorRef.current?.addErColumn(table),
                   onRemoveTable: (table) => editorRef.current?.removeErTable(table),
@@ -1032,9 +1062,6 @@ export function PageCanvas({
                           state.selection &&
                           editorRef.current?.addSteps(state.selection.ids[0] as string)
                       : undefined,
-                  onLayoutTables: state.selection.canLayoutTables
-                    ? () => editorRef.current?.layoutTables()
-                    : undefined,
                   onAddLanes:
                     state.selection.ids.length === 1
                       ? () => editorRef.current?.addLanes()
@@ -1187,27 +1214,6 @@ export function PageCanvas({
                   onDisplay: (patch) => editorRef.current?.setSeqDisplay(patch),
                   onShowBlock: (id) => editorRef.current?.showReference(id),
                   onMakeBlock: (id) => editorRef.current?.makeParticipantBlock(id),
-                }
-              : undefined
-          }
-          table={
-            state.selection?.table && state.selection.ids.length === 1
-              ? {
-                  ...state.selection.table,
-                  id: state.selection.ids[0] as string,
-                  onChange: (patch) => editorRef.current?.setTable(patch),
-                  onColumn: (id, patch) => editorRef.current?.setColumn(id, patch),
-                  onAddColumn: () => editorRef.current?.addColumn(),
-                  onRemoveColumn: (id) => editorRef.current?.removeColumn(id),
-                  onMoveColumn: (id, by) => editorRef.current?.moveColumn(id, by),
-                  onSelectRelation: (column) => editorRef.current?.selectRelation(column),
-                  onShowTable: (id) => {
-                    editorRef.current?.selectIds([id]);
-                    editorRef.current?.reveal([id]);
-                  },
-                  onLayout: state.selection.canLayoutTables
-                    ? () => editorRef.current?.layoutTables()
-                    : undefined,
                 }
               : undefined
           }
@@ -1395,11 +1401,14 @@ function diagramHeading(selection: Selection): { title: string; caption: string 
     return { title: "Диаграмма", caption: diagram.frame ? `${kind} · ${diagram.frame}` : kind };
   }
   if (er?.picked) {
+    const relation = er.settings.relations.find((r) => r.id === er.picked?.relation);
+    if (relation) return { title: "Связь", caption: erRelationName(er.settings, relation) };
     const table = er.settings.tables.find((table) => table.id === er.picked?.table);
     const column = table?.table.columns.find((column) => column.id === er.picked?.column);
+    const name = table ? [table.table.schema, table.table.name].filter(Boolean).join(".") : "";
     return {
       title: column ? "Колонка" : "Таблица",
-      caption: column ? `${table?.table.name} · ${column.name}` : (table?.table.name ?? "Таблица"),
+      caption: column ? `${table?.table.name} · ${column.name}` : name || "Таблица",
     };
   }
   if (sequence?.participant) {

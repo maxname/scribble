@@ -6,7 +6,6 @@ import { bundleEdges, parseBundle } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
 import { parseContainer } from "./container";
 import { parseDiagramScale } from "./diagram";
-import { parseTable } from "./er";
 import { parseEr } from "./er-diagram";
 import { parseOrientation, parsePrintMargins, parseSheetFormat } from "./frames";
 import {
@@ -238,7 +237,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "zone" ||
     type === "container" ||
     type === "lanes" ||
-    type === "table" ||
     type === "sequence" ||
     type === "mindmap" ||
     type === "datamodel"
@@ -272,7 +270,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       type === "zone" ||
       type === "container" ||
       type === "lanes" ||
-      type === "table" ||
       type === "sequence" ||
       type === "mindmap" ||
       type === "datamodel"
@@ -289,7 +286,6 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "container" && { container: parseContainer(get("container")) }),
         ...(type === "zone" && { zone: parseZone(get("zone")) }),
         ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
-        ...(type === "table" && { table: parseTable(get("table")) }),
         ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
         ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
         ...(type === "datamodel" && { er: parseEr(get("er")) }),

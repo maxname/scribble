@@ -97,7 +97,6 @@ import {
   calloutPrinted,
 } from "./callout";
 import { type ErPanelProps, ErSections } from "./ErPanel";
-import { DEFAULT_SHOWN, type TableSettings, visibleColumns } from "./er";
 import { SheetDecorSection, type SheetPanel, SheetSizeSection } from "./FramePanel";
 import type { CanvasNode, Side } from "./geometry";
 import type { LanesSettings } from "./lanes";
@@ -263,7 +262,6 @@ const TITLES: Record<StyleTarget, string> = {
   zone: "Зона безопасности",
   container: "Контейнер",
   lanes: "Дорожки",
-  table: "Таблица",
   sequence: "Последовательность",
   mindmap: "Карта мыслей",
   datamodel: "Модель данных",
@@ -283,7 +281,6 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   zone: IconShield,
   container: IconSquare,
   lanes: IconLayoutRows,
-  table: IconTableColumn,
   sequence: IconArrowsLeftRight,
   mindmap: IconBinaryTree2,
   datamodel: IconTableColumn,
@@ -384,35 +381,6 @@ export interface RefPanel {
   onUnlink(): void;
 }
 
-// A table of a data model (er.ts).
-export interface TablePanel {
-  id: string;
-  settings: TableSettings;
-  relations: readonly { column: string; target: { id: string; name: string; column: string } }[];
-  selected: string | null;
-  targets: readonly {
-    id: string;
-    name: string;
-    columns: readonly { id: string; name: string }[];
-  }[];
-  onChange(patch: { name?: string; schema?: string; collapsed?: boolean; shown?: number }): void;
-  onColumn(
-    id: string,
-    patch: {
-      name?: string;
-      type?: string;
-      pk?: boolean;
-      fk?: { table: string; column: string } | null;
-    },
-  ): void;
-  onAddColumn(): void;
-  onRemoveColumn(id: string): void;
-  onMoveColumn(id: string, by: -1 | 1): void;
-  onSelectRelation(column: string | null): void;
-  onShowTable(id: string): void;
-  onLayout?(): void;
-}
-
 // Swimlanes (lanes.ts).
 export interface LanesPanel {
   settings: LanesSettings;
@@ -455,8 +423,6 @@ export interface StylePanelProps {
   container?: ContainerPanelProps;
   // Swimlanes are selected: their section instead of the style ones.
   lanes?: LanesPanel;
-  // A table is selected: its sections instead of the style ones.
-  table?: TablePanel;
   // A sequence diagram is selected: its sections instead of the style ones.
   sequence?: SequencePanelProps;
   // A mind map is selected: its sections instead of the style ones.
@@ -519,8 +485,6 @@ export interface StylePanelProps {
     cover?: { on: boolean; locked: boolean; onChange(on: boolean): void };
     // A single frame as a sheet: «Размер» and «Оформление листа».
     sheet?: SheetPanel;
-    // The frame's tables laid out by their relations (two or more).
-    onLayoutTables?(): void;
     // Swimlanes across the frame.
     onAddLanes?(): void;
     // A security zone in the frame.
@@ -583,7 +547,6 @@ export function StylePanel({
   zone,
   container,
   lanes,
-  table,
   sequence,
   mindmap,
   er,
@@ -776,7 +739,6 @@ export function StylePanel({
         {container && <ContainerSections panel={container} disabled={disabled} />}
         {zone && <ZoneSection zone={zone} disabled={disabled} />}
         {lanes && <LanesSection lanes={lanes} disabled={disabled} />}
-        {table && <TableSections key={table.id} table={table} disabled={disabled} />}
         {sequence && <SequenceSections panel={sequence} disabled={disabled} />}
         {mindmap && <MindmapSections panel={mindmap} disabled={disabled} />}
         {er && <ErSections panel={er} disabled={disabled} />}
@@ -787,7 +749,6 @@ export function StylePanel({
           !zone &&
           !container &&
           !lanes &&
-          !table &&
           !sequence &&
           !mindmap &&
           !er && (
@@ -917,17 +878,6 @@ export function StylePanel({
                         >
                           <Icon icon={IconListNumbers} data-icon="inline-start" />
                           Добавить описание шагов
-                        </Button>
-                      )}
-                      {frame.onLayoutTables && (
-                        <Button
-                          variant="outline"
-                          className="mt-1 w-full"
-                          disabled={disabled}
-                          onClick={frame.onLayoutTables}
-                        >
-                          <Icon icon={IconLayoutDistributeHorizontal} data-icon="inline-start" />
-                          Разложить по связям
                         </Button>
                       )}
                       {frame.onAddLanes && (
@@ -1971,219 +1921,6 @@ function CalloutSection({ callout, disabled }: { callout: CalloutPanel; disabled
           </div>
         </Section>
       )}
-    </>
-  );
-}
-
-function TableSections({ table, disabled }: { table: TablePanel; disabled: boolean }) {
-  const { settings } = table;
-  const [open, setOpen] = useState<string | null>(null);
-  const column = settings.columns.find((candidate) => candidate.id === open);
-  const shown = visibleColumns(settings).columns.length;
-  const targets = table.targets.flatMap((target) =>
-    target.columns.map((other) => ({
-      value: `${target.id}|${other.id}`,
-      label: `${target.name}.${other.name}`,
-    })),
-  );
-  return (
-    <>
-      <Section title="Таблица">
-        <TextField
-          label="Имя"
-          value={settings.name}
-          mono
-          disabled={disabled}
-          onCommit={(name) => table.onChange({ name })}
-        />
-        <TextField
-          label="Схема"
-          value={settings.schema ?? ""}
-          placeholder="Например, dm"
-          mono
-          disabled={disabled}
-          onCommit={(schema) => table.onChange({ schema })}
-        />
-        <SwitchRow
-          label="Свернуть до заголовка"
-          checked={!!settings.collapsed}
-          disabled={disabled}
-          onChange={(collapsed) => table.onChange({ collapsed })}
-        />
-        {!settings.collapsed && settings.columns.length > 1 && (
-          <div className="flex items-center gap-2">
-            <span className="w-18 shrink-0 text-muted-foreground text-xs">Видно</span>
-            <Stepper
-              label="Сколько колонок видно"
-              className="min-w-0 flex-1"
-              value={settings.shown ?? DEFAULT_SHOWN}
-              min={1}
-              max={Math.max(1, settings.columns.length)}
-              disabled={disabled}
-              onChange={(value) => table.onChange({ shown: value })}
-            />
-          </div>
-        )}
-      </Section>
-      <Section title="Колонки" aside={`${shown} из ${settings.columns.length}`}>
-        <div className="flex flex-col gap-1">
-          {settings.columns.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-expanded={item.id === open}
-              onClick={() => setOpen(item.id === open ? null : item.id)}
-              className="flex h-7 items-center gap-1.5 rounded-md border bg-card px-2 text-left font-mono text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:border-ring aria-expanded:ring-2 aria-expanded:ring-ring/20"
-            >
-              <span
-                title={item.name}
-                className={cn("min-w-0 flex-1 truncate", item.pk && "font-bold")}
-              >
-                {item.name || "—"}
-              </span>
-              {item.pk && (
-                <span className="rounded-[3px] bg-[#fcf3d2] px-1 font-semibold text-[#7a5a00] text-[9.5px]">
-                  PK
-                </span>
-              )}
-              {item.fk && (
-                <span className="rounded-[3px] bg-[#e6eefb] px-1 font-semibold text-[#1e3a6e] text-[9.5px]">
-                  FK
-                </span>
-              )}
-              <span className="shrink-0 text-[11px] text-muted-foreground">{item.type}</span>
-            </button>
-          ))}
-          <Button
-            variant="outline"
-            className="w-full border-dashed"
-            disabled={disabled}
-            onClick={table.onAddColumn}
-          >
-            <Icon icon={IconPlus} data-icon="inline-start" />
-            Колонка
-          </Button>
-        </div>
-      </Section>
-      {column && (
-        <Section title="Колонка" aside={column.name}>
-          <TextField
-            key={`${column.id}-name`}
-            label="Имя"
-            value={column.name}
-            mono
-            disabled={disabled}
-            onCommit={(name) => table.onColumn(column.id, { name })}
-          />
-          <TextField
-            key={`${column.id}-type`}
-            label="Тип"
-            value={column.type}
-            placeholder="bigint"
-            mono
-            disabled={disabled}
-            onCommit={(type) => table.onColumn(column.id, { type })}
-          />
-          <SwitchRow
-            label="Первичный ключ (PK)"
-            checked={!!column.pk}
-            disabled={disabled}
-            onChange={(pk) => table.onColumn(column.id, { pk })}
-          />
-          <ChoiceSelect
-            label="Ссылается на (FK)"
-            showLabel
-            items={
-              [{ value: "none", label: "Нет" }, ...targets] as { value: string; label: string }[]
-            }
-            value={column.fk ? `${column.fk.table}|${column.fk.column}` : ("none" as string)}
-            disabled={disabled}
-            onChange={(value) => {
-              const [target, other] = value.split("|");
-              table.onColumn(column.id, {
-                fk: value === "none" || !target || !other ? null : { table: target, column: other },
-              });
-            }}
-          />
-          <div className="flex gap-1">
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Выше"
-              disabled={disabled || settings.columns[0]?.id === column.id}
-              onClick={() => table.onMoveColumn(column.id, -1)}
-            >
-              <Icon icon={IconArrowUp} />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Ниже"
-              disabled={disabled || settings.columns.at(-1)?.id === column.id}
-              onClick={() => table.onMoveColumn(column.id, 1)}
-            >
-              <Icon icon={IconArrowDown} />
-            </Button>
-            <Button
-              variant="outline"
-              className="flex-1"
-              disabled={disabled}
-              onClick={() => {
-                table.onRemoveColumn(column.id);
-                setOpen(null);
-              }}
-            >
-              <Icon icon={IconTrash} data-icon="inline-start" />
-              Удалить
-            </Button>
-          </div>
-        </Section>
-      )}
-      <Section title="Связи" aside={`${table.relations.length}`}>
-        {table.relations.length === 0 ? (
-          <span className="text-[12px] text-muted-foreground">Нет связей</span>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {table.relations.map((relation) => {
-              const from = settings.columns.find((item) => item.id === relation.column);
-              return (
-                <div
-                  key={relation.column}
-                  data-selected={relation.column === table.selected || undefined}
-                  className="flex h-7 items-center gap-1.5 rounded-md border bg-card px-2 font-mono text-[12px] data-selected:border-ring data-selected:ring-2 data-selected:ring-ring/20"
-                >
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    onClick={() =>
-                      table.onSelectRelation(
-                        relation.column === table.selected ? null : relation.column,
-                      )
-                    }
-                  >
-                    <span className="truncate">{from?.name}</span>
-                    <span className="text-muted-foreground">→</span>
-                    <span className="truncate">{relation.target.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="shrink-0 text-[10.5px] text-muted-foreground hover:text-foreground"
-                    onClick={() => table.onShowTable(relation.target.id)}
-                  >
-                    N:1
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {table.onLayout && (
-          <Button variant="outline" className="w-full" disabled={disabled} onClick={table.onLayout}>
-            <Icon icon={IconLayoutDistributeHorizontal} data-icon="inline-start" />
-            Разложить по связям
-          </Button>
-        )}
-      </Section>
     </>
   );
 }

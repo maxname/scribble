@@ -6,7 +6,6 @@ import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
 import type { ContainerSettings } from "./container";
 import { curveOf } from "./curve";
-import type { TableSettings } from "./er";
 import type { ErSettings } from "./er-diagram";
 import type { Orientation, SheetFormat } from "./frames";
 import type { IconLook } from "./icon-look";
@@ -51,7 +50,6 @@ export type ShapeType =
   | "zone"
   | "container"
   | "lanes"
-  | "table"
   | "sequence"
   | "mindmap"
   | "datamodel";
@@ -104,14 +102,13 @@ export interface ShapeNode extends Box {
   container?: ContainerSettings;
   // Swimlanes (type "lanes"): the lanes and their sizes (lanes.ts).
   lanes?: LanesSettings;
-  // Tables of a data model (type "table"): name, schema, columns (er.ts).
-  table?: TableSettings;
   // Sequence diagrams (type "sequence"): participants and the scenario
   // (sequence.ts); laid out from their order.
   sequence?: SequenceSettings;
   // Mind maps (type "mindmap"): the tree of ideas (mindmap.ts), laid out
   // by its structure.
   mindmap?: MindmapSettings;
+  // Data models (type "datamodel"): tables and relations (er-diagram.ts).
   er?: ErSettings;
   // Sequence diagrams and mind maps: how big their layout is drawn (absent:
   // 1; diagram.ts). The box is the scaled one.
@@ -323,7 +320,6 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
     case "sticker":
     case "steps":
     case "callout":
-    case "table":
     case "sequence":
     case "mindmap":
     case "datamodel":

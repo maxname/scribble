@@ -1,18 +1,17 @@
-// Data models (pure, the design's sheet 12 and the «Модель данных» frame):
-// a table is a block with a name, a schema and typed columns, some of them
-// primary (PK) or foreign keys (FK) pointing at another table's column. The
-// relations are drawn from the foreign keys themselves — from the column's
-// row to the referenced column's, with a crow's foot on the «many» side and
-// a double bar on the «one» side — so there is nothing to keep in sync.
+// A data model's tables (pure, the design's sheet 12 and the spec's 2.9):
+// a table has a name, a schema and typed columns, some of them primary (PK)
+// or foreign keys (FK) pointing at another table's column. The tables live
+// in one data-model object (er-diagram.ts), which lays them out and draws
+// the relations from the foreign keys.
 import dagre from "@dagrejs/dagre";
-import type { Box, Point } from "./geometry";
+import type { Point } from "./geometry";
 
 export interface TableColumn {
   id: string;
   name: string;
   type: string;
   pk?: true;
-  // The referenced column: a table node and its column.
+  // The referenced column: a table of the model and its column.
   fk?: { table: string; column: string };
 }
 
@@ -28,9 +27,24 @@ export interface TableSettings {
 
 export const TABLE_HEADER = 34;
 export const TABLE_ROW = 24;
+// A new table's width; tables widen to their words up to the widest.
 export const TABLE_WIDTH = 240;
+export const TABLE_MIN_WIDTH = 128;
+export const TABLE_MAX_WIDTH = 480;
+export const TABLE_RADIUS = 6;
 export const MAX_COLUMNS = 200;
 export const DEFAULT_SHOWN = 6;
+
+// The words' sizes (px at scale 1), in IBM Plex Mono but «+ ещё N колонок».
+export const TABLE_FONT = {
+  name: 12.5,
+  schema: 10.5,
+  column: 11.5,
+  type: 11.5,
+  badge: 9.5,
+  more: 11,
+  relation: 10,
+};
 
 export const TABLE_TONES = {
   // Facts (tables with foreign keys) and dimensions.
@@ -43,6 +57,7 @@ export const TABLE_COLORS = {
   muted: "#706762",
   rule: "#f0ece9",
   highlight: "#f3eefc",
+  pick: "#6d28d9",
   pk: { fill: "#fcf3d2", text: "#7a5a00" },
   fk: { fill: "#e6eefb", text: "#1e3a6e" },
   relation: "#57504b",
@@ -51,6 +66,9 @@ export const TABLE_COLORS = {
 const text = (value: unknown, max: number) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
+// A table's settings as stored: columns with ids (no repeats), at most
+// MAX_COLUMNS; a foreign key is kept as it is (the model drops the ones
+// pointing nowhere: er-diagram.ts `parseEr`).
 export function parseTable(value: unknown): TableSettings {
   const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   const columns: TableColumn[] = [];
@@ -92,172 +110,23 @@ export function tableTone(table: TableSettings) {
   return table.columns.some((column) => column.fk) ? TABLE_TONES.fact : TABLE_TONES.dim;
 }
 
-// The columns drawn, and how many are left out.
-export function visibleColumns(table: TableSettings): { columns: TableColumn[]; more: number } {
-  if (table.collapsed) return { columns: [], more: table.columns.length };
-  const shown = table.shown ?? DEFAULT_SHOWN;
-  // «+ ещё 1 колонка» takes as much room as the column itself: show it.
-  const count = table.columns.length <= shown + 1 ? table.columns.length : shown;
-  return { columns: table.columns.slice(0, count), more: table.columns.length - count };
-}
-
-// The height a table needs: the header, its rows and the «ещё» row.
-export function tableHeight(table: TableSettings): number {
-  const { columns, more } = visibleColumns(table);
-  const rows = columns.length + (more > 0 || table.collapsed ? 1 : 0);
-  return TABLE_HEADER + Math.max(1, rows) * TABLE_ROW;
-}
-
-// Where a column's row is (its middle); a hidden column: the header's.
-export function columnY(box: Box, table: TableSettings, columnId: string): number {
-  const index = visibleColumns(table).columns.findIndex((column) => column.id === columnId);
-  return index === -1
-    ? box.y + TABLE_HEADER / 2
-    : box.y + TABLE_HEADER + index * TABLE_ROW + TABLE_ROW / 2;
-}
-
-export interface Relation {
-  // The table and column holding the foreign key («many»).
-  from: { table: string; column: string };
-  // The referenced table and column («one»).
-  to: { table: string; column: string };
-  // From the «many» end to the «one» end; the first and the last segments
-  // are horizontal.
-  path: Point[];
-  // Which way each end leaves its table: 1 to the right, -1 to the left.
-  fromDir: 1 | -1;
-  toDir: 1 | -1;
-}
-
-const STUB = 24;
-// Between parallel vertical runs of relations.
-const TRACK = 8;
-
-// Every relation between `tables`, from their foreign keys (keys to missing
-// tables or columns are left out).
-export function tableRelations(
-  tables: readonly { id: string; box: Box; table: TableSettings }[],
-): Relation[] {
-  const byId = new Map(tables.map((table) => [table.id, table]));
-  const relations: Relation[] = [];
-  for (const source of tables) {
-    for (const column of source.table.columns) {
-      if (!column.fk) continue;
-      const target = byId.get(column.fk.table);
-      if (!target?.table.columns.some((other) => other.id === column.fk?.column)) {
-        continue;
-      }
-      const a = source.box;
-      const b = target.box;
-      const ay = columnY(a, source.table, column.id);
-      const by = columnY(b, target.table, column.fk.column);
-      let path: Point[];
-      let fromDir: 1 | -1;
-      let toDir: 1 | -1;
-      if (target.id === source.id) {
-        // A table referring to itself: out of its right side and back.
-        const x = a.x + a.width + STUB;
-        path = [
-          { x: a.x + a.width, y: ay },
-          { x, y: ay },
-          { x, y: by },
-          { x: a.x + a.width, y: by },
-        ];
-        fromDir = 1;
-        toDir = 1;
-      } else if (b.x >= a.x + a.width + STUB) {
-        const mid = (a.x + a.width + b.x) / 2;
-        path = [
-          { x: a.x + a.width, y: ay },
-          { x: mid, y: ay },
-          { x: mid, y: by },
-          { x: b.x, y: by },
-        ];
-        fromDir = 1;
-        toDir = -1;
-      } else if (a.x >= b.x + b.width + STUB) {
-        const mid = (b.x + b.width + a.x) / 2;
-        path = [
-          { x: a.x, y: ay },
-          { x: mid, y: ay },
-          { x: mid, y: by },
-          { x: b.x + b.width, y: by },
-        ];
-        fromDir = -1;
-        toDir = 1;
-      } else {
-        // One above the other: round the right sides.
-        const x = Math.max(a.x + a.width, b.x + b.width) + STUB;
-        path = [
-          { x: a.x + a.width, y: ay },
-          { x, y: ay },
-          { x, y: by },
-          { x: b.x + b.width, y: by },
-        ];
-        fromDir = 1;
-        toDir = 1;
-      }
-      relations.push({
-        from: { table: source.id, column: column.id },
-        to: { table: target.id, column: column.fk.column },
-        path,
-        fromDir,
-        toDir,
-      });
-    }
+// How wide words are in IBM Plex Mono (every glyph 0.6 em; wide ones — CJK,
+// emoji — two cells): the same on every client, fonts loaded or not, so a
+// table's width (and with it the object's box, which is stored) never
+// depends on who measured it.
+export function monoWidth(words: string, size: number): number {
+  let cells = 0;
+  for (const char of words) {
+    const code = char.codePointAt(0) ?? 0;
+    cells += code >= 0x1100 && (code <= 0x115f || (code >= 0x2e80 && code <= 0xffdc)) ? 2 : 1;
+    if (code >= 0x1f000) cells += 1;
   }
-  // Relations leaving a table on the same side run on their own vertical
-  // tracks, a few pixels apart, so they do not merge into one.
-  const groups = new Map<string, Relation[]>();
-  for (const relation of relations) {
-    const key = `${relation.from.table}|${relation.fromDir}`;
-    groups.set(key, [...(groups.get(key) ?? []), relation]);
-  }
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    // The topmost target gets the outermost track on the way up, and so on.
-    group.sort((a, b) => (a.path[2] as Point).y - (b.path[2] as Point).y);
-    group.forEach((relation, i) => {
-      const shift = (i - (group.length - 1) / 2) * TRACK * relation.fromDir;
-      for (const k of [1, 2]) {
-        const point = relation.path[k] as Point;
-        relation.path[k] = { x: point.x + shift, y: point.y };
-      }
-    });
-  }
-  return relations;
+  return cells * 0.6 * size;
 }
 
-// The ends' marks: a crow's foot (three prongs and a bar) at the «many» end,
-// a double bar at the «one» end. Segments in world coordinates.
-export function relationMarks(relation: Relation): [Point, Point][] {
-  const start = relation.path[0] as Point;
-  const end = relation.path.at(-1) as Point;
-  const f = relation.fromDir;
-  const t = relation.toDir;
-  return [
-    [
-      { x: start.x, y: start.y - 7 },
-      { x: start.x + 12 * f, y: start.y },
-    ],
-    [
-      { x: start.x, y: start.y + 7 },
-      { x: start.x + 12 * f, y: start.y },
-    ],
-    [
-      { x: start.x + 16 * f, y: start.y - 7 },
-      { x: start.x + 16 * f, y: start.y + 7 },
-    ],
-    [
-      { x: end.x + 6 * t, y: end.y - 7 },
-      { x: end.x + 6 * t, y: end.y + 7 },
-    ],
-    [
-      { x: end.x + 11 * t, y: end.y - 7 },
-      { x: end.x + 11 * t, y: end.y + 7 },
-    ],
-  ];
-}
+// «+ ещё N колонок» and «N колонок · развернуть» are in the UI's sans font:
+// a generous estimate (they are short).
+export const sansWidth = (words: string, size: number): number => [...words].length * 0.58 * size;
 
 // A new column's name: «column_3».
 export function newColumnName(table: TableSettings): string {

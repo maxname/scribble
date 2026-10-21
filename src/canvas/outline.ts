@@ -100,8 +100,6 @@ export function ellipsePoints(box: Box): Point[] {
 export const FRAME_RADIUS = 3;
 // Security zones' corners.
 export const ZONE_RADIUS = 10;
-// Tables' corners (er.ts).
-export const TABLE_RADIUS = 6;
 
 export function nodeOutline(node: CanvasNode, radius: number): Outline {
   switch (node.type) {
@@ -134,8 +132,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
     case "frame":
     case "zone":
     case "container":
-    case "lanes":
-    case "table": {
+    case "lanes": {
       const right = node.x + node.width;
       const bottom = node.y + node.height;
       const corners = [
@@ -147,13 +144,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return {
         points: roundedPolygon(
           corners,
-          node.type === "frame"
-            ? FRAME_RADIUS
-            : node.type === "zone"
-              ? ZONE_RADIUS
-              : node.type === "table"
-                ? TABLE_RADIUS
-                : radius,
+          node.type === "frame" ? FRAME_RADIUS : node.type === "zone" ? ZONE_RADIUS : radius,
         ),
         closed: true,
       };

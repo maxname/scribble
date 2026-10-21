@@ -23,7 +23,6 @@ describe("selection chip", () => {
     expect(nodeTypeName(node({ type: "shape", kind: "database" }))).toBe("База данных");
     expect(nodeTypeName(node({ type: "shape", kind: "process" }))).toBe("Процесс");
     expect(nodeTypeName(node({ type: "frame" }))).toBe("Фрейм");
-    expect(nodeTypeName(node({ type: "table" }))).toBe("Таблица");
     expect(nodeTypeName(node({ type: "sticker" }))).toBe("Стикер");
     expect(nodeTypeName(node({ type: "zone" }))).toBe("Зона");
     expect(nodeTypeName(node({ type: "lanes" }))).toBe("Дорожки");

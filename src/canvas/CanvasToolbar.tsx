@@ -101,6 +101,8 @@ interface DiagramAction {
   icon: typeof IconPointer;
   priority: number;
   run(editor: CanvasEditor): void;
+  // Whether it has something to act on (else it is disabled).
+  ready?(state: EditorState): boolean;
 }
 
 const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
@@ -120,6 +122,8 @@ const DIAGRAM_ACTIONS: Record<DiagramKind, DiagramAction[]> = {
       icon: IconCirclePlus,
       priority: 62,
       run: (e) => e.addErColumn(),
+      // Into the picked table (the spec: «выделена таблица»).
+      ready: (state) => !!state.selection?.er?.picked && !state.selection.er.picked.relation,
     },
   ],
   sequence: [
@@ -433,7 +437,11 @@ export function CanvasToolbar({
     const action = actions.find((a) => a.id === id);
     if (action) {
       return (
-        <DropdownMenuItem key={id} disabled={locked} onClick={run(action.run)}>
+        <DropdownMenuItem
+          key={id}
+          disabled={locked || action.ready?.(state) === false}
+          onClick={run(action.run)}
+        >
           <Icon icon={action.icon} />
           {action.label}
           <DropdownMenuShortcut>{action.shortcut}</DropdownMenuShortcut>
@@ -583,7 +591,7 @@ export function CanvasToolbar({
                   variant="ghost"
                   data-toolbar-slot={action.id}
                   className="gap-1.5 px-2 font-normal text-[13px]"
-                  disabled={locked}
+                  disabled={locked || action.ready?.(state) === false}
                   onClick={run(action.run)}
                 />
               }

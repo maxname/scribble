@@ -295,11 +295,7 @@ export function SelectionMiniBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={8} className="w-80">
           {CONVERSIONS.map(({ kind, name, hint }) => {
-            const reason = convertBlocked(
-              kind,
-              blocks,
-              selection.kinds.filter((type) => type === "table").length,
-            );
+            const reason = convertBlocked(kind, blocks);
             return (
               <DropdownMenuItem
                 key={kind}

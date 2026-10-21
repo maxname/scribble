@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { StyledNode } from "../canvas/doc";
-import { TABLE_WIDTH, tableHeight } from "../canvas/er";
+import { MAX_ER_TABLES } from "../canvas/er-diagram";
 import { DEFAULT_STYLE } from "../canvas/style";
-import { dataModel } from "./data-model";
 import { detectFormat, isBlockFormat } from "./detect";
-import { modelTables, placeTables, readPaste } from "./paste";
+import { readPaste } from "./paste";
 
 const counter = () => {
   let n = 0;
@@ -127,66 +126,18 @@ describe("readPaste", () => {
   });
 });
 
-describe("a data model as table nodes", () => {
-  it("gives tables and columns ids and points foreign keys at them", () => {
-    const tables = modelTables(
-      dataModel([
-        {
-          name: "orders",
-          schema: "sales",
-          columns: [
-            { name: "id", type: "bigint", pk: true },
-            {
-              name: "customer_id",
-              type: "bigint",
-              fk: { table: "customers", column: "id" },
-            },
-            { name: "lost_id", type: "int", fk: { table: "nowhere", column: "id" } },
-          ],
-        },
-        { name: "customers", columns: [{ name: "id", type: "bigint", pk: true }] },
-      ]),
-      counter(),
-    );
-    expect(tables).toEqual([
-      {
-        id: "id1",
-        table: {
-          name: "orders",
-          schema: "sales",
-          columns: [
-            { id: "id3", name: "id", type: "bigint", pk: true },
-            { id: "id4", name: "customer_id", type: "bigint", fk: { table: "id2", column: "id6" } },
-            { id: "id5", name: "lost_id", type: "int" },
-          ],
-        },
-      },
-      {
-        id: "id2",
-        table: {
-          name: "customers",
-          columns: [{ id: "id6", name: "id", type: "bigint", pk: true }],
-        },
-      },
-    ]);
-  });
-
-  it("lays the tables out from the top-left, sized as the canvas draws them", () => {
-    const tables = modelTables(
-      dataModel([
-        { name: "a", columns: [{ name: "b_id", type: "int", fk: { table: "b", column: "id" } }] },
-        { name: "b", columns: [{ name: "id", type: "int", pk: true }] },
-      ]),
-      counter(),
-    );
-    const { tables: placed, width, height } = placeTables(tables);
-    expect(Math.min(...placed.map((table) => table.x))).toBe(0);
-    expect(Math.min(...placed.map((table) => table.y))).toBe(0);
-    for (const table of placed) {
-      expect(table.width).toBe(TABLE_WIDTH);
-      expect(table.height).toBe(tableHeight(table.table));
-    }
-    expect(width).toBeGreaterThan(2 * TABLE_WIDTH);
-    expect(height).toBeGreaterThan(0);
+describe("a pasted data model", () => {
+  it("is one object, and tells what the limits leave out", () => {
+    const text = (count: number) =>
+      Array.from({ length: count }, (_, i) => `CREATE TABLE t${i} (id bigint PRIMARY KEY);`).join(
+        "\n",
+      );
+    const few = readPaste(text(3), [], counter());
+    expect(few).toMatchObject({ kind: "datamodel", notice: null });
+    const many = readPaste(text(MAX_ER_TABLES + 1), [], counter());
+    expect(many.kind).toBe("datamodel");
+    if (many.kind !== "datamodel") return;
+    expect(many.er.tables).toHaveLength(MAX_ER_TABLES);
+    expect(many.notice).toBe(`Взяты первые ${MAX_ER_TABLES} таблиц из ${MAX_ER_TABLES + 1}.`);
   });
 });
