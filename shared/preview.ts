@@ -7,8 +7,9 @@ import { PAGE_SCHEMA } from "./page-schema.ts";
 
 // Raised when what a thumbnail holds changes (its format, what it shows):
 // 1 — frames carry their sheet's format and orientation;
-// 2 — containers (and what is in them) and data models show.
-const PREVIEW_FORMAT = 2;
+// 2 — containers (and what is in them) and data models show;
+// 3 — frames carry their place (reading order in the export dialog).
+const PREVIEW_FORMAT = 3;
 // What a stored thumbnail was computed at: raised by a new format and by
 // every page schema step (stored pages are read converted, so what they show
 // may change). Thumbnails stored at an older one (or none: before versions)
@@ -37,7 +38,9 @@ export interface ShapesPreview {
 export interface FramePreview extends ShapesPreview {
   id: string;
   name: string;
-  // Its size (world px).
+  // Its place and size (world px).
+  x?: number;
+  y?: number;
   width?: number;
   height?: number;
   // The sheet's format and orientation (src/canvas/frames.ts; absent:
@@ -259,6 +262,8 @@ export function buildFramePreviews(nodes: readonly RawNode[]): FramePreview[] {
       {
         id: String(node.id),
         name: frameName(node),
+        x: Math.round(frame.x),
+        y: Math.round(frame.y),
         width: Math.round(frame.width),
         height: Math.round(frame.height),
         ...sheetOf(node),
