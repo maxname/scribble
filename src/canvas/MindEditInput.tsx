@@ -5,6 +5,12 @@ import { FONT_STACKS } from "./style";
 
 // Room for the caret after the words (screen px).
 const CARET = 2;
+// The field round the words (screen px): its inner padding and its border.
+const PAD_X = 6;
+const PAD_Y = 2;
+const BORDER = 1.5;
+// The words on the white field (print ink, the centre's white words too).
+const PAPER_INK = "#28211d";
 
 let measuring: CanvasRenderingContext2D | null = null;
 
@@ -19,11 +25,12 @@ function wordsWidth(text: string, font: string): number {
   return measuring.measureText(text).width;
 }
 
-// Typing a mind map node's words in place: a clear field right where the
-// canvas draws them, in their font and colour (the node's shape and its ring
-// stay on the canvas), growing from where they stay put — their left edge,
-// right edge or middle. Enter or a click elsewhere keeps the words, Esc drops
-// the change, Tab keeps them and adds a child.
+// Typing a mind map node's words in place (the design's 2.8): a white field
+// with the selection ring — a pill on a pill or the centre — round the words,
+// which stay right where the canvas draws them, in their font, growing from
+// where they stay put — their left edge, right edge or middle. Enter or a
+// click elsewhere keeps the words, Esc drops the change, Tab keeps them and
+// adds a child.
 export function MindEditInput({
   edit,
   onType,
@@ -57,6 +64,9 @@ export function MindEditInput({
       : edit.align === "right"
         ? edit.anchor - width
         : edit.anchor - width / 2;
+  // The field's padding and border lie round the words, not over them.
+  const frameX = PAD_X + BORDER;
+  const frameY = PAD_Y + BORDER;
   return (
     <input
       ref={ref}
@@ -80,18 +90,25 @@ export function MindEditInput({
           finish(text, "child");
         }
       }}
-      className="absolute z-20 border-0 bg-transparent p-0 outline-none"
+      className="absolute z-20 box-border outline-none"
       style={{
-        left,
-        top: edit.top,
-        width,
-        height: edit.height,
+        left: left - frameX,
+        top: edit.top - frameY,
+        width: width + frameX * 2,
+        height: edit.height + frameY * 2,
+        padding: `${PAD_Y}px ${PAD_X}px`,
+        // Print paper and the canvas' selection violet: the field lies on
+        // the sheet, alike in both themes.
+        background: "#ffffff",
+        border: `${BORDER}px solid var(--document-ring)`,
+        borderRadius: edit.align === "center" ? 999 : 6,
+        boxShadow: "0 0 0 3px color-mix(in srgb, var(--document-ring) 18%, transparent)",
         fontFamily: FONT_STACKS.sans,
         fontSize: edit.fontSize,
         fontWeight: edit.fontWeight,
         lineHeight: `${edit.height}px`,
         textRendering: TEXT_RENDERING,
-        color: edit.color,
+        color: PAPER_INK,
         textAlign: edit.align,
       }}
     />

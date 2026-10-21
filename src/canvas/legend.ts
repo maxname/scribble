@@ -10,6 +10,7 @@
 // column, no titles). «На каждом листе» (`repeat`): the page's other sheets
 // without a legend of their own show one with these settings, each with
 // its own rows.
+import { plural } from "@/lib/plural";
 import { parseContainer } from "./container";
 import type { StyledNode } from "./doc";
 import { descendants, type FrameTree, type SheetCorner } from "./frames";
@@ -174,6 +175,16 @@ export function legendRows(settings: LegendSettings, gathered: readonly LegendRo
   const hidden = new Set(settings.hidden ?? []);
   return (settings.rows ?? gathered).filter((row) => !hidden.has(row.key));
 }
+
+// The panel's heading under «Легенда» when it is picked: how it gathers and
+// how many rows it offers («Собрана автоматически · 7 строк»).
+export function legendCaption(settings: LegendSettings, gathered: readonly LegendRow[]): string {
+  const rows = (settings.rows ?? gathered).length;
+  return `${settings.rows ? "Свои строки" : "Собрана автоматически"} · ${rowsLabel(rows)}`;
+}
+
+// «1 строка», «3 строки», «7 строк».
+export const rowsLabel = (n: number): string => `${n} ${plural(n, ["строка", "строки", "строк"])}`;
 
 const isSection = (value: unknown): value is LegendSection =>
   value === "contours" || value === "links" || value === "elements";

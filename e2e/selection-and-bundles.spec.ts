@@ -123,7 +123,7 @@ test("selected lines sharing a block bundle that block's links", async ({
   await page.mouse.click(second.x, second.y);
   await page.keyboard.up("Shift");
 
-  await expect(canvas.panel.getByText("2 связи · «A»")).toBeVisible();
+  await expect(canvas.panel.getByText("2 · из A")).toBeVisible();
   await canvas.panel.getByRole("button", { name: /Собрать в пучок/ }).click();
   await expect
     .poll(async () => bundleOf(await api.storedNodes(project.id, project.pageId), "A"), STORED)

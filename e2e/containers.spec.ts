@@ -343,12 +343,13 @@ test("rows are stored as laid out: a pulled row moves the next with their blocks
   api,
   createProject,
 }) => {
-  // Three rows of 128 under the header, 8 apart; a block in the third.
+  // A table of three lanes of 128 under its 32px title band, edge to edge;
+  // a block in the third.
   const row = (n: number): StoredNode => ({
     ...container(`row${n}`, `Ряд ${n}`, "rows"),
-    x: 16,
-    y: 40 + (n - 1) * 136,
-    width: 608,
+    x: 0,
+    y: 32 + (n - 1) * 128,
+    width: 640,
     height: 128,
   });
   const project = await createProject({
@@ -359,13 +360,13 @@ test("rows are stored as laid out: a pulled row moves the next with their blocks
           {
             ...container("rows", "Ряды"),
             width: 640,
-            height: 456,
+            height: 416,
             container: settings({ layout: "rows" }),
           },
           row(1),
           row(2),
           row(3),
-          { ...BLOCK, x: 192, y: 344, parent: "row3" },
+          { ...BLOCK, x: 192, y: 336, parent: "row3" },
         ],
       },
     ],
@@ -373,10 +374,16 @@ test("rows are stored as laid out: a pulled row moves the next with their blocks
   const canvas = await openPage(page, project.id, project.pageId);
   const nodes = () => api.storedNodes(project.id, project.pageId);
   const find = async (id: string) => (await nodes()).find((node) => node.id === id);
+  // A lane's header column picks the lane.
+  const header = await canvas.world({ x: 60, y: 200 });
+  await page.mouse.click(header.x, header.y);
+  await expect(canvas.panel.getByRole("textbox", { name: "Название контейнера" })).toHaveValue(
+    "Ряд 2",
+  );
   await canvas.showSidebar();
   await canvas.layer("Ряды").click();
-  // Row 1's far edge pulled down to y 272: it is 232 tall, the rest 104 lower.
-  await canvas.dragWorld({ x: 300, y: 168 }, { x: 300, y: 272 });
+  // Row 1's far edge pulled down to y 272: it is 240 tall, the rest 112 lower.
+  await canvas.dragWorld({ x: 300, y: 160 }, { x: 300, y: 272 });
   await expect
     .poll(async () => ({
       row1: (await find("row1"))?.height,
@@ -384,7 +391,7 @@ test("rows are stored as laid out: a pulled row moves the next with their blocks
       block: (await find("block"))?.y,
       rows: (await find("rows"))?.height,
     }))
-    .toEqual({ row1: 232, row3: 416, block: 448, rows: 560 });
+    .toEqual({ row1: 240, row3: 400, block: 448, rows: 528 });
   // The block dragged 16px right: stored exactly there, still in its row.
   await canvas.dragWorld({ x: 240, y: 480 }, { x: 256, y: 480 });
   await expect.poll(() => find("block")).toMatchObject({ x: 208, y: 448, parent: "row3" });
@@ -399,7 +406,52 @@ test("rows are stored as laid out: a pulled row moves the next with their blocks
       row2: (await find("row2"))?.y,
       row1: (await find("row1"))?.y,
     }))
-    .toEqual({ row2: 40, row1: 176 });
+    .toEqual({ row2: 32, row1: 160 });
+});
+
+test("opening a page writes no layout; a treemap tile is never narrower than its blocks", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  // A treemap stored off its layout (another version laid it out), a wide
+  // block in one tile, and a loose block elsewhere on the page.
+  const project = await createProject({
+    pages: [
+      {
+        name: "Тримап",
+        nodes: [
+          {
+            ...container("map", "Платформа"),
+            width: 400,
+            height: 300,
+            container: settings({ layout: "treemap" }),
+          },
+          { ...container("wide", "Ingest", "map"), x: 16, y: 40, width: 200, height: 120 },
+          { ...container("small", "BI", "map"), x: 224, y: 40, width: 160, height: 120 },
+          { ...BLOCK, id: "long", x: 32, y: 80, width: 480, parent: "wide" },
+          { ...BLOCK, id: "loose", x: 800, y: 96 },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const find = async (id: string) =>
+    (await api.storedNodes(project.id, project.pageId)).find((node) => node.id === id);
+  // An edit elsewhere on the page: written, the treemap left as stored.
+  await canvas.dragWorld({ x: 848, y: 128 }, { x: 880, y: 128 });
+  await expect.poll(() => find("loose")).toMatchObject({ x: 832 });
+  expect(await find("wide")).toMatchObject({ x: 16, y: 40, width: 200, height: 120 });
+  // An edit in the treemap lays it out, every tile round what it holds.
+  await canvas.dragWorld({ x: 300, y: 50 }, { x: 300, y: 70 });
+  await expect
+    .poll(async () => {
+      const wide = await find("wide");
+      const long = await find("long");
+      const right = (node?: StoredNode) => Number(node?.x) + Number(node?.width);
+      return right(wide) - right(long);
+    })
+    .toBeGreaterThanOrEqual(16);
 });
 
 test("an encrypted zone puts protocol pills on crossing lines and counts them on its chip", async ({
@@ -450,7 +502,8 @@ test("an encrypted zone puts protocol pills on crossing lines and counts them on
   await canvas.showSidebar();
   await canvas.layer("DMZ").click();
   await expect(canvas.host).toHaveAttribute("aria-description", "DMZ · 1 связь пересекает");
-  await expect(canvas.panel.getByText("DMZ · 1 связь пересекает", { exact: true })).toBeVisible();
+  // Counted on the chip only: the panel has no «Пересечения» row.
+  await expect(canvas.panel.getByText("DMZ · 1 связь пересекает", { exact: true })).toHaveCount(0);
   await canvas.panel.getByRole("switch", { name: /^Шифрование на входе/ }).click();
   // Nothing selected (its outline would cover the boundary): no pill.
   const empty = await canvas.world({ x: 720, y: 520 });
@@ -587,13 +640,9 @@ test("the corner label switch hides a container's caption and persists", async (
       ctx.drawImage(image, 0, 0);
       const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
       let ink = 0;
+      // The caption is in its colour's deep tone (dark blue here).
       for (let i = 0; i < pixels.length; i += 4)
-        if (
-          (pixels[i] ?? 255) < 130 &&
-          (pixels[i + 1] ?? 255) < 130 &&
-          (pixels[i + 2] ?? 255) < 130
-        )
-          ink++;
+        if ((pixels[i] ?? 255) + (pixels[i + 1] ?? 255) + (pixels[i + 2] ?? 255) < 360) ink++;
       return ink;
     }, shot.toString("base64"));
   };

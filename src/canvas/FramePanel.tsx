@@ -17,34 +17,32 @@ import {
   FORMAT_INFO,
   formatFieldLabel,
   formatListSize,
+  marginsHint,
   type Orientation,
   type PaperFormat,
   PRINT_MARGINS,
   SHEET_FORMATS,
   type SheetCorner,
   type SheetFormat,
+  type SheetPart,
 } from "./frames";
-import type { LegendRow, LegendSettings } from "./legend";
-import {
-  ChoiceSelect,
-  CommitInput,
-  LineKindSample,
-  Section,
-  Segmented,
-  Stepper,
-  SwitchRow,
-} from "./StylePanel";
+import { type LegendRow, type LegendSettings, rowsLabel } from "./legend";
+import { ChoiceSelect, Section, Segmented, Stepper, SwitchRow } from "./StylePanel";
 import {
   type FrameStamp,
+  parseStampDate,
   STAMP_STATUS_INFO,
   STAMP_STATUSES,
   type StampFields,
   type StampValues,
+  stampDate,
 } from "./stamp";
 
 // The frame panel's sheet (the design's 5.1–5.4): «Размер» — its format,
-// orientation and size — and «Оформление листа» — its stamp, legend and
-// print margins (frames.ts, stamp.ts, legend.ts).
+// orientation and size —, «Оформление листа» — whether it has a stamp, a
+// legend and print margins, and their corners —, and the panels of its
+// stamp and its legend picked on the canvas (frames.ts, stamp.ts,
+// legend.ts).
 
 export interface SheetPanel {
   format: SheetFormat;
@@ -59,6 +57,8 @@ export interface SheetPanel {
   legend: { settings: LegendSettings; rows: readonly LegendRow[] } | null;
   // Without a legend of its own: the sheet whose legend shows here too.
   repeated: string | null;
+  // Its stamp or legend picked on the canvas: the panel is that part's.
+  part: SheetPart | null;
   onFormat(format: SheetFormat): void;
   onOrientation(orientation: Orientation): void;
   onSize(size: { width?: number; height?: number }): void;
@@ -101,12 +101,17 @@ const CORNER_ITEMS = [
   },
 ];
 
+// The list's items: the check on the left (the design's 5.2), the size on
+// the right.
+const FORMAT_ITEM =
+  "pr-2 pl-7 [&>span.absolute]:right-auto [&>span.absolute]:left-2 [&>span.absolute]:text-primary";
+
 // «Размер»: the format (paper in mm, screens in px, or «Свой размер» — what
 // dragging an edge makes it), the orientation, the size in px and whether
 // the sheet's bounds show while editing.
 export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean }) {
   return (
-    <Section title="Размер">
+    <Section title="Размер" aside="мм — печать, px — холст">
       <div className="flex items-center gap-2">
         <span className={LABEL}>Формат</span>
         <Select
@@ -117,7 +122,7 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
         >
           <SelectTrigger
             aria-label="Формат"
-            className="min-w-0 flex-1 gap-1 pr-1 pl-2 text-[12.5px] [&>svg]:flex-none"
+            className="min-w-0 flex-1 gap-1 pr-1.5 pl-2.5 text-[13px] [&>svg]:flex-none"
           >
             <SelectValue className="min-w-0">
               {(value: SheetFormat) => (
@@ -125,23 +130,28 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
               )}
             </SelectValue>
           </SelectTrigger>
-          <SelectContent className="min-w-56">
+          {/* Under the field, as wide as it (not over it). */}
+          <SelectContent
+            alignItemWithTrigger={false}
+            align="end"
+            className="w-(--anchor-width) min-w-56"
+          >
             <SelectGroup>
-              <SelectLabel>Бумага</SelectLabel>
+              <SelectLabel className="font-medium">Бумага</SelectLabel>
               {PAPER.map((format) => (
                 <FormatItem key={format} format={format} />
               ))}
             </SelectGroup>
             <SelectSeparator />
             <SelectGroup>
-              <SelectLabel>Экран</SelectLabel>
+              <SelectLabel className="font-medium">Экран</SelectLabel>
               {SCREEN.map((format) => (
                 <FormatItem key={format} format={format} />
               ))}
             </SelectGroup>
             <SelectSeparator />
             <SelectGroup>
-              <SelectItem value="custom">
+              <SelectItem value="custom" className={FORMAT_ITEM}>
                 <span className="flex-1">Свой размер</span>
                 <span className="text-muted-foreground text-xs">тянуть за край</span>
               </SelectItem>
@@ -149,7 +159,7 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
           </SelectContent>
         </Select>
       </div>
-      <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
         <span className={LABEL}>Ориентация</span>
         <Segmented
           label="Ориентация листа"
@@ -161,22 +171,12 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
             {
               value: "landscape",
               label: "Альбомная",
-              content: (
-                <span className="flex items-center gap-1 text-xs">
-                  <Icon icon={IconRectangle} className="size-3.5 flex-none" />
-                  Альбомная
-                </span>
-              ),
+              content: <Icon icon={IconRectangle} className="size-3.5 flex-none" />,
             },
             {
               value: "portrait",
               label: "Книжная",
-              content: (
-                <span className="flex items-center gap-1 text-xs">
-                  <Icon icon={IconRectangleVertical} className="size-3.5 flex-none" />
-                  Книжная
-                </span>
-              ),
+              content: <Icon icon={IconRectangleVertical} className="size-3.5 flex-none" />,
             },
           ]}
         />
@@ -202,7 +202,7 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
       </div>
       <SwitchRow
         label="Показывать границы листа"
-        hint="поля и формат над листом"
+        hint="поля печати затемнены; что за краем, не попадёт в Word и PNG"
         checked={sheet.bounds}
         disabled={disabled}
         onChange={sheet.onBounds}
@@ -215,11 +215,9 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
 // screens in px).
 function FormatItem({ format }: { format: PaperFormat }) {
   return (
-    <SelectItem value={format}>
+    <SelectItem value={format} className={FORMAT_ITEM}>
       <span className="flex-1">{FORMAT_INFO[format].name}</span>
-      <span className="font-mono text-muted-foreground text-xs tabular-nums">
-        {formatListSize(format)}
-      </span>
+      <span className="text-muted-foreground text-xs tabular-nums">{formatListSize(format)}</span>
     </SelectItem>
   );
 }
@@ -248,7 +246,7 @@ function PixelField({
   };
   return (
     <div className="relative min-w-0 flex-1">
-      <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 font-mono text-[11px] text-muted-foreground">
+      <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground text-xs">
         {prefix}
       </span>
       <Input
@@ -256,7 +254,7 @@ function PixelField({
         inputMode="numeric"
         value={draft}
         disabled={disabled}
-        className="pl-6 font-mono text-[12.5px] tabular-nums"
+        className="pr-1 pl-5.5 text-[13px] tabular-nums"
         onChange={(event) => setDraft(event.target.value.replace(/\D/g, ""))}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -273,42 +271,53 @@ function PixelField({
   );
 }
 
-// «Оформление листа»: the stamp (its corner and fields), the legend (its
-// corner, rows, view and «На каждом листе») and the print margins.
+// «Оформление листа»: whether the sheet has a stamp and a legend (and in
+// which corner), and print margins. Their own settings are in their panels
+// (a press on them on the canvas).
 export function SheetDecorSection({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean }) {
   return (
-    <Section title="Оформление листа">
+    <Section title="Оформление листа" aside="для печати и PNG">
       <SwitchRow
         label="Штамп"
-        hint="проект, автор, версия, дата"
+        hint="проект, автор, версия, дата · из проекта"
         checked={sheet.stamp !== null}
         disabled={disabled}
         onChange={sheet.onStamp}
       />
-      {sheet.stamp && <StampFieldsBlock sheet={sheet} disabled={disabled} />}
-      <div className="mt-1 border-sidebar-border border-t pt-2">
-        <SwitchRow
-          label="Легенда"
-          hint={
-            sheet.legend || !sheet.repeated
-              ? "из линий и элементов на фрейме"
-              : `с листа «${sheet.repeated}»`
-          }
-          checked={sheet.legend !== null}
+      {sheet.stamp && (
+        <CornerRow
+          label="Угол штампа"
+          value={sheet.stamp.fields.corner}
           disabled={disabled}
-          onChange={sheet.onLegend}
+          onChange={(corner) => sheet.onStampChange({ corner })}
         />
-      </div>
-      {sheet.legend && <LegendBlock sheet={sheet} disabled={disabled} />}
-      <div className="mt-1 border-sidebar-border border-t pt-2">
-        <SwitchRow
-          label="Поля печати"
-          hint="штамп и легенда внутри них"
-          checked={sheet.margins !== null}
+      )}
+      <SwitchRow
+        label="Легенда"
+        hint={
+          sheet.legend || !sheet.repeated
+            ? "собирается из стилей и иконок на фрейме"
+            : `с листа «${sheet.repeated}»`
+        }
+        checked={sheet.legend !== null}
+        disabled={disabled}
+        onChange={sheet.onLegend}
+      />
+      {sheet.legend && (
+        <CornerRow
+          label="Угол легенды"
+          value={sheet.legend.settings.corner}
           disabled={disabled}
-          onChange={(on) => sheet.onMargins(on ? PRINT_MARGINS.default : null)}
+          onChange={(corner) => sheet.onLegendChange({ corner })}
         />
-      </div>
+      )}
+      <SwitchRow
+        label="Поля печати"
+        hint={marginsHint(sheet.format, sheet.margins)}
+        checked={sheet.margins !== null}
+        disabled={disabled}
+        onChange={(on) => sheet.onMargins(on ? PRINT_MARGINS.default : null)}
+      />
       {sheet.margins !== null && (
         <div className="flex items-center gap-2">
           <span className={LABEL}>Ширина</span>
@@ -329,27 +338,46 @@ export function SheetDecorSection({ sheet, disabled }: { sheet: SheetPanel; disa
   );
 }
 
-// The stamp's corner, view and fields (empty «Схема» and «Проект» show
-// their defaults — the frame's and the project's names — as placeholders).
-function StampFieldsBlock({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean }) {
-  const dateId = useId();
+// «Угол»: Слева / Справа.
+function CornerRow({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: SheetCorner;
+  disabled: boolean;
+  onChange(corner: SheetCorner): void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className={LABEL}>Угол</span>
+      <Segmented
+        label={label}
+        className="min-w-0 flex-1"
+        value={[value]}
+        disabled={disabled}
+        onChange={([next]) => next && onChange(next as SheetCorner)}
+        items={CORNER_ITEMS}
+      />
+    </div>
+  );
+}
+
+// The panel of a sheet's stamp picked on the canvas: its view and its
+// fields (empty «Схема» and «Проект» show their defaults — the frame's and
+// the project's names — as placeholders; the date is typed the Russian way).
+export function StampSections({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean }) {
   const stamp = sheet.stamp;
   if (!stamp) return null;
   const { fields, values } = stamp;
   const onChange = sheet.onStampChange;
   return (
-    <>
-      <div className="flex items-center gap-2">
-        <span className={LABEL}>Угол</span>
-        <Segmented
-          label="Угол штампа"
-          className="min-w-0 flex-1"
-          value={[fields.corner]}
-          disabled={disabled}
-          onChange={([next]) => next && onChange({ corner: next as SheetCorner })}
-          items={CORNER_ITEMS}
-        />
-      </div>
+    <Section
+      title="Штамп"
+      aside={values.sheet ? `лист ${values.sheet.n} из ${values.sheet.of}` : undefined}
+    >
       <div className="flex items-center gap-2">
         <span className={LABEL}>Вид</span>
         <Segmented
@@ -372,21 +400,22 @@ function StampFieldsBlock({ sheet, disabled }: { sheet: SheetPanel; disabled: bo
           ]}
         />
       </div>
-      <CommitInput
+      <TextField
         label="Схема"
         value={fields.title ?? ""}
         placeholder={values.title || "Название фрейма"}
+        maxLength={160}
         disabled={disabled}
         onCommit={(title) => onChange({ title })}
       />
-      <CommitInput
+      <TextField
         label="Проект"
         value={fields.project ?? ""}
         placeholder={values.project || "Проект"}
         disabled={disabled}
         onCommit={(project) => onChange({ project })}
       />
-      <CommitInput
+      <TextField
         label="Версия"
         value={fields.version ?? ""}
         placeholder="1.0"
@@ -410,40 +439,97 @@ function StampFieldsBlock({ sheet, disabled }: { sheet: SheetPanel; disabled: bo
           onChange={(status) => onChange({ status: status === "none" ? undefined : status })}
         />
       </div>
-      <div className="flex items-center gap-2">
-        <label htmlFor={dateId} className={LABEL}>
-          Дата
-        </label>
-        <Input
-          id={dateId}
-          type="date"
-          value={fields.date ?? ""}
-          disabled={disabled}
-          className="min-w-0 flex-1 text-[12.5px]"
-          onChange={(event) => onChange({ date: event.target.value || undefined })}
-        />
-      </div>
-      <CommitInput
+      <TextField
+        label="Дата"
+        value={stampDate(fields.date)}
+        placeholder="дд.мм.гггг"
+        disabled={disabled}
+        parse={(typed) => {
+          const date = parseStampDate(typed);
+          return date === null ? null : date;
+        }}
+        onCommit={(date) => onChange({ date: date || undefined })}
+      />
+      <TextField
         label="Автор"
         value={fields.author ?? ""}
         placeholder="М. Комлев"
         disabled={disabled}
         onCommit={(author) => onChange({ author })}
       />
-      <CommitInput
+      <TextField
         label="Согласовал"
         value={fields.approver ?? ""}
         placeholder="И. Козлова"
         disabled={disabled}
         onCommit={(approver) => onChange({ approver })}
       />
-    </>
+    </Section>
   );
 }
 
-// The legend's corner, gathering, rows (checkboxes and counts), view and
-// «На каждом листе».
-function LegendBlock({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean }) {
+// A text field after its label, committed on Enter or leaving it (Esc puts
+// it back). `parse`: what is written for the words typed (null: refused,
+// the field goes back).
+function TextField({
+  label,
+  value,
+  placeholder,
+  maxLength = 80,
+  disabled,
+  parse,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  maxLength?: number;
+  disabled: boolean;
+  parse?(typed: string): string | null;
+  onCommit(value: string): void;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    const typed = draft.trim();
+    if (typed === value) return;
+    const next = parse ? parse(typed) : typed;
+    if (next === null) setDraft(value);
+    else onCommit(next);
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor={id} className={LABEL}>
+        {label}
+      </label>
+      <Input
+        id={id}
+        value={draft}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        disabled={disabled}
+        className="min-w-0 flex-1 text-[13px]"
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          } else if (event.key === "Escape") {
+            setDraft(value);
+            event.currentTarget.blur();
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+// The panel of a sheet's legend picked on the canvas (the design's 5.4):
+// «Собирать автоматически», its rows (a tick and how many on the frame),
+// «Вид»; «Печать» — «На каждом листе».
+export function LegendSections({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean }) {
   const base = useId();
   const legend = sheet.legend;
   if (!legend) return null;
@@ -454,96 +540,77 @@ function LegendBlock({ sheet, disabled }: { sheet: SheetPanel; disabled: boolean
   const hidden = new Set(settings.hidden ?? []);
   return (
     <>
-      <div className="flex items-center gap-2">
-        <span className={LABEL}>Угол</span>
-        <Segmented
-          label="Угол легенды"
-          className="min-w-0 flex-1"
-          value={[settings.corner]}
+      <Section title="Легенда" aside={rowsLabel(rows.length)}>
+        <SwitchRow
+          label="Собирать автоматически"
+          hint="из линий и элементов на фрейме"
+          checked={auto}
           disabled={disabled}
-          onChange={([next]) => next && onChange({ corner: next as SheetCorner })}
-          items={CORNER_ITEMS}
+          onChange={(on) => onChange({ auto: on })}
         />
-      </div>
-      <SwitchRow
-        label="Собирать автоматически"
-        hint="из линий и элементов на фрейме"
-        checked={auto}
-        disabled={disabled}
-        onChange={(on) => onChange({ auto: on })}
-      />
-      <div className="-mx-1 flex flex-col">
-        {rows.map((row, index) => (
-          <label
-            key={row.key}
-            htmlFor={`${base}-${index}`}
-            className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-1 text-[13px] hover:bg-accent/60"
-          >
-            <Checkbox
-              id={`${base}-${index}`}
-              checked={!hidden.has(row.key)}
-              disabled={disabled}
-              onCheckedChange={(on) =>
-                onChange({
-                  hidden: on ? [...hidden].filter((key) => key !== row.key) : [...hidden, row.key],
-                })
-              }
-            />
-            {row.swatch.kind === "port" ? (
-              <span className="flex w-4.5 flex-none justify-center">
-                <span className="size-2.5 rounded-full bg-[#57504b]" />
-              </span>
-            ) : row.swatch.kind === "line" ? (
-              <span className="flex-none text-[#57504b]">
-                <LineKindSample kind={row.swatch.line} width={24} />
-              </span>
-            ) : (
-              <span
-                className="h-3 w-4.5 flex-none rounded-[2px] border"
-                style={{ background: row.swatch.fill, borderColor: row.swatch.stroke }}
+        <div className="flex flex-col">
+          {rows.map((row, index) => (
+            <label
+              key={row.key}
+              htmlFor={`${base}-${index}`}
+              className="flex h-7 cursor-pointer items-center gap-2.5 text-[13px]"
+            >
+              <Checkbox
+                id={`${base}-${index}`}
+                checked={!hidden.has(row.key)}
+                disabled={disabled}
+                onCheckedChange={(on) =>
+                  onChange({
+                    hidden: on
+                      ? [...hidden].filter((key) => key !== row.key)
+                      : [...hidden, row.key],
+                  })
+                }
               />
-            )}
-            <span className="min-w-0 flex-1 truncate" title={row.label}>
-              {row.label}
+              <span className="min-w-0 flex-1 truncate" title={row.label}>
+                {row.label}
+              </span>
+              <span className="text-muted-foreground text-xs tabular-nums">{row.count}</span>
+            </label>
+          ))}
+          {rows.length === 0 && (
+            <span className="py-1 text-muted-foreground text-xs">
+              На фрейме пока нечего показать
             </span>
-            <span className="text-muted-foreground text-xs tabular-nums">{row.count}</span>
-          </label>
-        ))}
-        {rows.length === 0 && (
-          <span className="px-1 py-1 text-[12px] text-muted-foreground">
-            На фрейме пока нечего показать
-          </span>
-        )}
-      </div>
-      <div className="flex items-center gap-2">
-        <span className={LABEL}>Вид</span>
-        <Segmented
-          label="Вид легенды"
-          className="min-w-0 flex-1"
-          value={[settings.view === "brief" ? "brief" : "full"]}
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={LABEL}>Вид</span>
+          <Segmented
+            label="Вид легенды"
+            className="min-w-0 flex-1"
+            value={[settings.view === "brief" ? "brief" : "full"]}
+            disabled={disabled}
+            onChange={([next]) => next && onChange({ brief: next === "brief" })}
+            items={[
+              {
+                value: "full",
+                label: "Полная — разделы рядом, с заголовками",
+                content: <span className="text-xs">Полная</span>,
+              },
+              {
+                value: "brief",
+                label: "Краткая — одним столбцом, без заголовков",
+                content: <span className="text-xs">Краткая</span>,
+              },
+            ]}
+          />
+        </div>
+      </Section>
+      <Section title="Печать">
+        <SwitchRow
+          label="На каждом листе"
+          hint="повторять в PNG и при печати"
+          checked={!!settings.repeat}
           disabled={disabled}
-          onChange={([next]) => next && onChange({ brief: next === "brief" })}
-          items={[
-            {
-              value: "full",
-              label: "Полная — разделы рядом, с заголовками",
-              content: <span className="text-xs">Полная</span>,
-            },
-            {
-              value: "brief",
-              label: "Краткая — одним столбцом, без заголовков",
-              content: <span className="text-xs">Краткая</span>,
-            },
-          ]}
+          onChange={(on) => onChange({ repeat: on })}
         />
-      </div>
-      <SwitchRow
-        label="На каждом листе"
-        hint="на листах без своей легенды"
-        checked={!!settings.repeat}
-        disabled={disabled}
-        onChange={(on) => onChange({ repeat: on })}
-      />
+      </Section>
     </>
   );
 }

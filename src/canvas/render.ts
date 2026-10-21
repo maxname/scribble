@@ -1,4 +1,11 @@
-import { type BoundaryMark, containerCaption, parseContainer, zoneName } from "./container";
+import { containerInk, ROW_LABEL_WIDTH, ROWS_HEADER } from "@shared/containers";
+import { plural } from "@/lib/plural";
+import {
+  type BoundaryMark,
+  type ContainerDraw,
+  containerCaption,
+  parseContainer,
+} from "./container";
 import type { Participant } from "./sequence";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/400-italic.css";
@@ -39,7 +46,7 @@ import { diagramInk } from "./desk-diagrams";
 import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
 import { type ErPick, type ErSettings, erDrawnColumn, layoutEr, parseEr } from "./er-diagram";
-import { type SheetCorner, sheetDecorBoxes } from "./frames";
+import { lineStampWidth, type SheetCorner, type SheetPart, sheetDecorBoxes } from "./frames";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
@@ -49,7 +56,6 @@ import { LINE_KIND_INFO } from "./line-kinds";
 import { layoutMindmap, parseMindmap } from "./mindmap";
 import {
   arrowHead,
-  CONTAINER_RADIUS,
   cutPath,
   dashPattern,
   dashSegments,
@@ -403,8 +409,9 @@ export interface SheetDraw {
 
 export interface DrawOptions {
   alpha?: number;
-  // Child containers in a treemap: the parent's selected weight measure.
-  containerWeight?: number;
+  // A container's place in its parent's layout, its weight and count
+  // (container.ts containerScene).
+  container?: ContainerDraw;
   // Label texture resolution (see textResolution).
   textResolution?: number;
   // The label is being edited in an HTML overlay.
@@ -488,6 +495,28 @@ const STAMP_WIDTH = 400;
 // tint of the paper, the same in both themes (the sheet keeps its print
 // colours).
 const SHEET_MARGIN_TINT = 0xfdf8f5;
+// The margins' dashed line over that band (the frame names' muted tone).
+const SHEET_MARGIN_LINE = 0xc9c1bc;
+
+// A box's outline as dashes (`dash` on, `gap` off along each side), added
+// to `g`'s path for one stroke.
+function dashedRect(g: Graphics, box: Box, dash: number, gap: number): void {
+  const side = (x1: number, y1: number, x2: number, y2: number) => {
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    for (let at = 0; at < length; at += dash + gap) {
+      const to = Math.min(length, at + dash);
+      g.moveTo(x1 + ((x2 - x1) * at) / length, y1 + ((y2 - y1) * at) / length).lineTo(
+        x1 + ((x2 - x1) * to) / length,
+        y1 + ((y2 - y1) * to) / length,
+      );
+    }
+  };
+  const { x, y, width, height } = box;
+  side(x, y, x + width, y);
+  side(x + width, y, x + width, y + height);
+  side(x + width, y + height, x, y + height);
+  side(x, y + height, x, y);
+}
 // Replicas: how far each copy behind a block steps down and right.
 const STACK_STEP = 6;
 // A port's dot (about 7px across), and its colour when selected (the
@@ -526,6 +555,15 @@ const CODE_BACKGROUND = 0xf2efed;
 // The patch under a line's label (world px): rounded, with a hairline border.
 const LABEL_PATCH_RADIUS = 4;
 const LABEL_PATCH_BORDER = 0xe3dedc;
+// «Ряды» as a table of lanes (the design's 3.6): its edge, the rules between
+// lanes, every other lane's tone, the header column and its words; a
+// treemap's block count.
+const TABLE_EDGE = 0xddd8d5;
+const LANE_RULE = 0xe9e4e0;
+const LANE_TINT = 0xfbfaf9;
+const LANE_HEADER = 0xf4f1ef;
+const LANE_INK = 0x3b3430;
+const CAPTION_MUTED = 0x706762;
 const PATTERN_WIDTH = 1;
 
 // Gradient start → end in the shape's local 0..1 box; the end gets the gradient color.
@@ -619,6 +657,8 @@ export class NodeView {
   readonly overlay = new Container();
   // Where the stamp and the legend are (world), for picking the frame by them.
   sheetBoxes: Box[] = [];
+  // The same by part, for picking (and outlining) the stamp or the legend.
+  sheetParts: Partial<Record<SheetPart, Box>> = {};
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
   // The shared gradients (their keys) its shape and its decor (sequence
@@ -632,6 +672,8 @@ export class NodeView {
   private shapeKey = "";
   // The line being drawn has a white casing (a metro bundle).
   private casing = false;
+  // The container being drawn is a lane of a «Ряды» table or a treemap tile.
+  private containerRole: ContainerDraw["role"] | null = null;
   // Where the label was drawn (world), for hit testing; null without one.
   labelRect: Box | null = null;
   // A line label's patch (world), for the selection drawn round it.
@@ -714,10 +756,12 @@ export class NodeView {
     // A curved line's path also follows the directions its ends leave in.
     const curve = curveOf(node);
     const bearing = curve ? [curve.start, curve.end] : null;
-    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing, bearing]);
+    const role = options.container?.role ?? null;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing, bearing, role]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.casing = casing;
+      this.containerRole = role;
       this.shapeGradients = this.redraw(this.shapeGradients, () => {
         this.drawShape(node, dark, gaps);
         this.drawTie(node, tie);
@@ -764,7 +808,7 @@ export class NodeView {
       sequenceIcons,
       mindExtras,
       options.er,
-      options.containerWeight,
+      options.container,
       bundleExtras,
       onDesk,
     ]);
@@ -782,7 +826,7 @@ export class NodeView {
       this.drawCalloutDecor(node, textResolution, callout);
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
-      this.drawContainerTag(node, textResolution, options.containerWeight);
+      this.drawContainerTag(node, textResolution, options.container);
       if (bundleExtras) this.drawTrunks(bundleExtras);
       // A diagram is laid out in its own units from its corner and drawn
       // scaled about it (diagram.ts), its words rasterized for that scale.
@@ -841,7 +885,6 @@ export class NodeView {
             decorResolution,
             sequenceExtras?.selection ?? null,
             this.gradient,
-            image,
             diagramInk(onDesk),
           );
         }
@@ -1417,6 +1460,11 @@ export class NodeView {
     }
   }
 
+  // A container (the design's 3.6, 4.1–4.4): a zone is a dashed tinted
+  // field with rounder corners; a «Ряды» table a white sheet with a
+  // hairline, its lanes edge to edge — alternating tones, a header column
+  // on the left —; a treemap tile a stronger tint with a thin edge; any
+  // other a light tint in its colour.
   private drawContainer(node: StyledNode & ShapeNode): void {
     for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke])
       graphics.clear();
@@ -1427,61 +1475,168 @@ export class NodeView {
     this.stroke.alpha = 1;
     const settings = parseContainer(node.container);
     const color = resolveColor(settings.color, false);
-    const outline = nodeOutline(node, CONTAINER_RADIUS);
-    if (settings.fill) this.fill.poly(flat(outline.points)).fill({ color, alpha: 0.07 });
+    const role = this.containerRole;
+    const { x, y, width, height } = node;
+    if (role && role !== "tile") {
+      // A lane: its tone, the header column and the rules between lanes.
+      const header = settings.ownColor ? mixRgb(color, 0xffffff, 0.86) : LANE_HEADER;
+      this.fill
+        .rect(x, y, width, height)
+        .fill(role.row % 2 === 0 ? LANE_TINT : 0xffffff)
+        .rect(x, y, Math.min(ROW_LABEL_WIDTH, width), height)
+        .fill(header);
+      if (settings.border !== "none") {
+        const label = Math.min(ROW_LABEL_WIDTH, width);
+        this.stroke
+          .moveTo(x + label - 0.5, y)
+          .lineTo(x + label - 0.5, y + height)
+          .moveTo(x, y + height - 0.5)
+          .lineTo(x + width, y + height - 0.5)
+          .stroke({ width: 1, color: LANE_RULE });
+      }
+      return;
+    }
+    const table = settings.layout === "rows";
+    const zone = settings.zone !== "none";
+    const radius = table ? 0 : role === "tile" ? 5 : zone ? 10 : 6;
+    const outline = nodeOutline({ ...node, type: "rect" }, radius);
+    if (table) {
+      this.fill.poly(flat(outline.points)).fill(0xffffff);
+      this.fill
+        .rect(x, y + ROWS_HEADER - 1, width, 1)
+        .fill({ color: LANE_RULE, alpha: settings.border === "none" ? 0 : 1 });
+    } else if (settings.fill) {
+      this.fill
+        .poly(flat(outline.points))
+        .fill({ color, alpha: role === "tile" ? 0.2 : zone ? 0.08 : 0.07 });
+    }
+    const stroke = table ? TABLE_EDGE : color;
     if (settings.border === "dashed") {
       for (const dash of dashSegments(outline, [6, 4])) this.stroke.poly(flat(dash), false);
     } else if (settings.border === "solid") this.stroke.poly(flat(outline.points), true);
-    if (settings.border !== "none") this.stroke.stroke({ width: 1.5, color, cap: "butt" });
+    if (settings.border !== "none") {
+      this.stroke.stroke({ width: table || role === "tile" ? 1 : 1.5, color: stroke, cap: "butt" });
+    }
   }
 
-  private drawContainerTag(node: StyledNode, resolution: number, weight?: number): void {
+  // A container's name: a zone's on a white tag over its top edge with the
+  // zone's sign; a «Ряды» table's in its title band; a lane's in its header
+  // column; any other's in its top-left corner — in its colour's deep tone,
+  // a treemap tile's weight and a treemap's block count after it, fainter.
+  private drawContainerTag(node: StyledNode, resolution: number, draw?: ContainerDraw): void {
     if (node.type !== "container") return;
     const settings = parseContainer(node.container);
-    if (!settings.cornerLabel) return;
-    const color = resolveColor(settings.color, false);
-    const zone = zoneName(settings) ?? "";
-    const text = new Text({
-      text: containerCaption(node.text, weight),
-      style: new TextStyle({
-        fontFamily: FONT_STACKS.sans,
-        fontSize: 12,
-        fontWeight: "600",
-        fill: 0x3b3430,
-      }),
-    });
-    text.resolution = resolution;
-    const tag = zone
-      ? new Text({
-          text: zone,
-          style: new TextStyle({ fontFamily: FONT_STACKS.mono, fontSize: 10, fill: color }),
-        })
+    const role = draw?.role;
+    const lane = role !== undefined && role !== "tile";
+    if (!settings.cornerLabel && !lane) return;
+    const ink = resolveColor(containerInk(settings.color), false);
+    const words = (text: string, size: number, weight: "500" | "600", fill: number) => {
+      const piece = new Text({
+        text,
+        style: new TextStyle({
+          fontFamily: FONT_STACKS.sans,
+          fontSize: size,
+          fontWeight: weight,
+          fill,
+        }),
+      });
+      piece.resolution = resolution;
+      piece.eventMode = "none";
+      return piece;
+    };
+    const cut = (piece: Text, room: number) => {
+      while (piece.width > room && piece.text.length > 2)
+        piece.text = `${piece.text.slice(0, -2)}…`;
+    };
+    const name = containerCaption(node.text);
+    if (lane) {
+      const text = words(name, 12, "600", settings.ownColor ? ink : LANE_INK);
+      text.style.wordWrap = true;
+      text.style.breakWords = true;
+      text.style.wordWrapWidth = Math.max(24, Math.min(ROW_LABEL_WIDTH, node.width) - 28);
+      text.style.lineHeight = 16;
+      // Whole lines only, within the lane.
+      const lines = Math.max(1, Math.floor((node.height - 24) / 16));
+      const all = text.text;
+      while (text.height > lines * 16 + 1 && text.text.length > 2) {
+        text.text = `${text.text.slice(0, -2)}…`;
+      }
+      if (text.text !== all && text.text.length <= 2) text.text = all.slice(0, 1);
+      text.position.set(node.x + 14, node.y + 14);
+      this.decor.addChild(text);
+      return;
+    }
+    if (settings.zone !== "none") {
+      const color = resolveColor(settings.color, false);
+      const text = words(name, 11, "600", ink);
+      cut(text, Math.max(24, node.width - 24 - 33));
+      const width = text.width + 33;
+      const left = node.x + 12;
+      const top = node.y - 10;
+      const tag = new Graphics()
+        .roundRect(left, top, width, 20, 5)
+        .fill(0xffffff)
+        .stroke({ width: 1, color, alignment: 1 });
+      // The sign, 12px: a globe for the internet, a shield for the others.
+      const cx = left + 14;
+      const cy = top + 10;
+      if (settings.zone === "internet") {
+        tag
+          .circle(cx, cy, 4.5)
+          .moveTo(cx - 4.5, cy)
+          .lineTo(cx + 4.5, cy)
+          .moveTo(cx, cy - 4.5)
+          .quadraticCurveTo(cx + 3, cy, cx, cy + 4.5)
+          .moveTo(cx, cy - 4.5)
+          .quadraticCurveTo(cx - 3, cy, cx, cy + 4.5);
+      } else {
+        tag
+          .moveTo(cx, cy - 4.5)
+          .lineTo(cx + 4, cy - 3)
+          .lineTo(cx + 4, cy)
+          .bezierCurveTo(cx + 4, cy + 2.5, cx + 2.25, cy + 4, cx, cy + 4.5)
+          .bezierCurveTo(cx - 2.25, cy + 4, cx - 4, cy + 2.5, cx - 4, cy)
+          .lineTo(cx - 4, cy - 3)
+          .closePath();
+      }
+      tag.stroke({ width: 1.1, color: ink, join: "round", cap: "round" });
+      text.position.set(left + 23, top + (20 - text.height) / 2);
+      this.decor.addChild(tag, text);
+      return;
+    }
+    const tile = role === "tile";
+    const size = tile ? 11.5 : 12;
+    const text = words(name, size, "600", ink);
+    const suffix =
+      draw?.weight !== undefined
+        ? ` · ${draw.weight}`
+        : draw?.blocks !== undefined
+          ? ` · ${draw.blocks} ${plural(draw.blocks, ["блок", "блока", "блоков"])}`
+          : "";
+    const extra = suffix
+      ? words(suffix, size, "500", draw?.weight !== undefined ? ink : CAPTION_MUTED)
       : null;
-    if (tag)
-      while (tag.width > Math.max(24, node.width * 0.4) && tag.text.length > 2)
-        tag.text = `${tag.text.slice(0, -2)}…`;
-    const available = Math.max(24, node.width - 32 - (tag ? tag.width + 20 : 0));
-    const full = text.text;
-    while (text.width > available && text.text.length > 2) text.text = `${text.text.slice(0, -2)}…`;
-    if (full !== text.text) text.eventMode = "none";
-    text.position.set(node.x + 16, node.y + 12);
+    if (extra && draw?.weight !== undefined) extra.alpha = 0.7;
+    const room = Math.max(24, node.width - 20 - (extra?.width ?? 0));
+    cut(text, room);
+    const left = node.x + 10;
+    const top = settings.layout === "rows" ? node.y + (ROWS_HEADER - text.height) / 2 : node.y + 7;
+    text.position.set(left, top);
     this.decor.addChild(text);
-    if (tag) {
-      tag.resolution = resolution;
-      tag.position.set(node.x + node.width - tag.width - 16, node.y + 13);
-      const pill = new Graphics()
-        .roundRect(tag.x - 6, tag.y - 3, tag.width + 12, tag.height + 6, 4)
-        .fill({ color, alpha: 0.1 });
-      this.decor.addChild(pill, tag);
+    if (extra) {
+      extra.position.set(left + text.width, top);
+      this.decor.addChild(extra);
     }
   }
 
   // A bus has a uniform stroke, without junction dots or link counters; a
-  // head at the block where its links have one there.
+  // head at the block where its links have one there. A weighted bundle's
+  // runs each have their own width (bundle.ts weightedWidth).
   private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
     const g = new Graphics();
-    const { color, width } = bundle;
+    const { color } = bundle;
     for (const trunk of bundle.trunks) {
+      const width = trunk.width ?? bundle.width;
       const [tip, from] = trunk.points as [Point, Point];
       const head = trunk.arrow && from ? arrowHead(trunk.arrow, tip, from, width) : null;
       const path = head ? insetPath(trunk.points, head.inset, 0) : trunk.points;
@@ -1848,25 +2003,38 @@ export class NodeView {
     this.sheetTint.clear();
     for (const child of this.overlay.removeChildren()) child.destroy();
     this.sheetBoxes = [];
+    this.sheetParts = {};
     if (node.type !== "frame" || !sheet) return;
     const { inset } = sheet;
     if (sheet.tint && inset > 0 && node.width > 2 * inset && node.height > 2 * inset) {
+      const inner = {
+        x: node.x + inset,
+        y: node.y + inset,
+        width: node.width - 2 * inset,
+        height: node.height - 2 * inset,
+      };
       this.sheetTint
         .roundRect(node.x, node.y, node.width, node.height, FRAME_RADIUS)
         .fill(SHEET_MARGIN_TINT)
-        .rect(node.x + inset, node.y + inset, node.width - 2 * inset, node.height - 2 * inset)
+        .rect(inner.x, inner.y, inner.width, inner.height)
         .cut();
+      // The margins' line dashed (the design's 5.3): what is outside it is
+      // not printed.
+      dashedRect(this.sheetTint, inner, 4, 3);
+      this.sheetTint.stroke({ width: 1, color: SHEET_MARGIN_LINE });
     }
     const stamp = sheet.stamp && new Container();
     const legend = sheet.legend && new Container();
-    const stampWidth = sheet.stamp?.line ? Math.max(0, node.width - 2 * inset) : STAMP_WIDTH;
+    const stampWidth = sheet.stamp?.line ? lineStampWidth(node.width, inset) : STAMP_WIDTH;
+    // The stamp stands in from the sheet's edges (frames.ts decorInset): a
+    // heavy rule along its top and left side, hairlines closing the others
+    // (the design's 5.1).
     const stampSize =
       stamp && sheet.stamp
         ? drawStampTable(stamp, stampWidth, resolution, sheet.stamp, {
-            // The sides on the sheet's edge are closed by it.
-            left: !(inset === 0 && sheet.stamp.corner === "left"),
-            right: !(inset === 0 && sheet.stamp.corner === "right"),
-            bottom: inset > 0,
+            left: true,
+            right: false,
+            bottom: false,
           })
         : null;
     const legendSize =
@@ -1881,14 +2049,15 @@ export class NodeView {
         : null,
       sheet.legend && legendSize ? { corner: sheet.legend.corner, ...legendSize } : null,
     );
-    for (const [view, box] of [
-      [stamp, boxes.stamp],
-      [legend, boxes.legend],
+    for (const [part, view, box] of [
+      ["stamp", stamp, boxes.stamp],
+      ["legend", legend, boxes.legend],
     ] as const) {
       if (!view || !box) continue;
       view.position.set(box.x, box.y);
       this.overlay.addChild(view);
       this.sheetBoxes.push(box);
+      this.sheetParts[part] = box;
     }
   }
 
@@ -2127,10 +2296,10 @@ export class NodeView {
   }
 }
 
-// A stamp at (0, 0), `width` wide: the full table (heavy rules along its
-// top and the sides not on the sheet's edge — the edges close it —,
-// hairlines between the cells, small-caps labels over the values, the
-// status as a chip) or one line under a heavy rule. Returns its size.
+// A stamp at (0, 0), `width` wide: the full table (a heavy rule along its
+// top and the sides in `rules`, hairlines closing the rest and between the
+// cells, small-caps labels over the values, the status as a chip) or one
+// line under a heavy rule. Returns its size.
 function drawStampTable(
   target: Container,
   width: number,
@@ -2259,6 +2428,8 @@ function drawStampTable(
     }
     y += height;
   }
+  if (!rules.right) hairlines.moveTo(width - 0.5, 0).lineTo(width - 0.5, y);
+  if (!rules.bottom) hairlines.moveTo(0, y - 0.5).lineTo(width, y - 0.5);
   hairlines.stroke({ width: 1, color: LEGEND_BORDER });
   paper.rect(0, 0, width, y).fill(0xffffff);
   lines.moveTo(0, 0).lineTo(width, 0);

@@ -27,7 +27,7 @@ type ErTable = {
   id: string;
   x: number;
   y: number;
-  table: { name: string; columns: Column[]; collapsed?: boolean; shown?: number };
+  table: { name: string; schema?: string; columns: Column[]; collapsed?: boolean; shown?: number };
 };
 type ErNode = StoredNode & {
   er?: {
@@ -138,7 +138,7 @@ test("ER edits one diagram, changes a column in place and creates a foreign key 
   const name = overlay.getByRole("textbox", { name: "Имя колонки на схеме" });
   await expect(name).toBeFocused();
   await name.fill("customer_id");
-  const type = overlay.getByRole("textbox", { name: "Тип колонки на схеме" });
+  const type = overlay.getByRole("combobox", { name: "Тип колонки на схеме" });
   await type.fill("uuid");
   // Enter keeps it and opens the next column: typing goes on.
   await type.press("Enter");
@@ -309,6 +309,52 @@ test("a table folds to its header and shows its other columns from «+ ещё N 
   await overlay.getByRole("button", { name: "Развернуть таблицу users" }).click();
   await expect.poll(async () => (await users())?.collapsed, STORED).toBeUndefined();
   await expect(overlay.getByRole("button", { name: "Колонка users.c8" })).toBeVisible();
+});
+
+test("a table's panel lists the columns it shows, keys first, schema and type from lists", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ pages: [modelPage(8)] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await editModel(page, canvas, { x: 120, y: 96 });
+  const overlay = overlayOf(page);
+  const users = () => modelOf(api, project).then((node) => node?.er?.tables[0]?.table);
+
+  // «Колонки 6 из 9»: the six the table shows, the key's badge before its
+  // name; «ещё 3 колонки» lists the rest here.
+  const list = canvas.panel.getByRole("button", { name: /^(PK|FK)?\s*(id|c\d)/ });
+  await expect(list).toHaveCount(6);
+  const id = canvas.panel.getByRole("button", { name: /id/ }).first();
+  const badge = await id.getByText("PK", { exact: true }).boundingBox();
+  const words = await id.getByText("id", { exact: true }).boundingBox();
+  expect((badge?.x ?? 0) < (words?.x ?? 0)).toBe(true);
+  await canvas.panel.getByRole("button", { name: "ещё 3 колонки", exact: true }).click();
+  await expect(list).toHaveCount(9);
+  await canvas.panel.getByRole("button", { name: "Только показанные", exact: true }).click();
+  await expect(list).toHaveCount(6);
+
+  // «Схема»: one of the model's or typed.
+  const schema = canvas.panel.getByRole("combobox", { name: "Схема", exact: true });
+  await schema.fill("dm");
+  await schema.press("Enter");
+  await expect.poll(async () => (await users())?.schema, STORED).toBe("dm");
+
+  // «+ Колонка» under the list.
+  await canvas.panel.getByRole("button", { name: "+ Колонка", exact: true }).click();
+  await expect.poll(async () => (await users())?.columns.length, STORED).toBe(10);
+  await overlay.getByRole("textbox", { name: "Имя колонки на схеме" }).press("Escape");
+
+  // A column's type in place, picked from its list (kept at once).
+  await overlay.getByRole("button", { name: "Колонка users.c1", exact: true }).dblclick();
+  const type = overlay.getByRole("combobox", { name: "Тип колонки на схеме" });
+  await expect(type).toHaveValue("text");
+  await overlay.getByRole("button", { name: "Тип колонки на схеме: варианты" }).click();
+  await page.getByRole("option", { name: "uuid", exact: true }).click();
+  await expect
+    .poll(async () => (await users())?.columns.find((c) => c.name === "c1")?.type, STORED)
+    .toBe("uuid");
 });
 
 test("over a table being edited the wheel zooms and pans the canvas", async ({

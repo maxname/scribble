@@ -6,9 +6,11 @@ import {
   bundleAt,
   bundleChip,
   bundledLine,
+  bundleHeading,
   bundleMembers,
   bundleRoutes,
   bundleSelection,
+  bundleSummary,
   bundleWay,
   gatherSettings,
   gatherTarget,
@@ -21,6 +23,7 @@ import {
   parseBundle,
   parseBundleRef,
   pickLink,
+  weightedWidth,
   wholeBundle,
 } from "./bundle";
 import type { StyledNode } from "./doc";
@@ -97,6 +100,7 @@ describe("parseBundle", () => {
       elbow: "sharp",
       radius: 10,
       autoCollect: false,
+      weighted: false,
     });
     expect(parseBundle({ mode: "tree" })?.mode).toBe("bus");
     expect(parseBundle({ mode: "metro" })?.mode).toBe("metro");
@@ -120,6 +124,7 @@ describe("parseBundle", () => {
       elbow: "rounded",
       radius: 80,
       autoCollect: true,
+      weighted: false,
       hintOff: true,
       offset: { x: 100000, y: -32 },
     });
@@ -503,6 +508,7 @@ describe("the selection", () => {
       index: 2,
       links: 3,
       route: "kafka → notify",
+      follow: true,
     });
   });
 
@@ -560,8 +566,8 @@ describe("picking", () => {
     // On the branch towards «dwh»: its only link.
     const branch = result.bundles.get("kafka")?.bus?.trunks[2]?.points ?? [];
     const mid = {
-      x: ((branch[1] as Point).x + (branch[2] as Point).x) / 2,
-      y: ((branch[1] as Point).y + (branch[2] as Point).y) / 2,
+      x: ((branch[0] as Point).x + (branch[1] as Point).x) / 2,
+      y: ((branch[0] as Point).y + (branch[1] as Point).y) / 2,
     };
     expect(pickLink(result, "kafka", mid, own)).toBe("l3");
   });
@@ -666,5 +672,193 @@ describe("metro directions and target slots", () => {
     // The trunk, a branch to «inner», one to «outer».
     expect(result.bundles.get("s")?.bus?.trunks).toHaveLength(3);
     expect(result.lines.get("a")?.x1).toBe(476);
+  });
+});
+
+// The design's 6.x fan: Kafka in «Ядро», three targets in «Платежи» and four
+// in «Аналитика» to the right, three in «Поиск и CRM» below, side by side.
+describe("the Kafka fan (6.3–6.4)", () => {
+  const box = (id: string, type: string, x: number, y: number, w: number, h: number) =>
+    ({ ...frame(id, x, y), type, width: w, height: h }) as StyledNode;
+  const fan = (bundle: object) => {
+    const list: StyledNode[] = [
+      box("core", "container", 30, 238, 166, 100),
+      box("pay", "container", 570, 69, 266, 147),
+      box("an", "container", 570, 334, 266, 184),
+      box("crm", "container", 206, 437, 324, 80),
+      block("kafka", 50, 267, { width: 130, height: 44, parent: "core", bundle: bundle as never }),
+    ];
+    const target = (id: string, x: number, y: number, w: number, parent: string) => {
+      list.push(block(id, x, y, { width: w, height: 26, parent }));
+      list.push(line(`l-${id}`, "kafka", id, "kafka"));
+    };
+    ["billing", "antifraud", "notify"].forEach((id, i) => {
+      target(id, 626, 96 + i * 36, 132, "pay");
+    });
+    ["dwh", "reports", "ml", "rec"].forEach((id, i) => {
+      target(id, 626, 362 + i * 36, 132, "an");
+    });
+    ["search", "crm-sync", "audit"].forEach((id, i) => {
+      target(id, 220 + i * 102, 466, 97, "crm");
+    });
+    return list;
+  };
+  // The blocks a polyline runs through (2px in), but the two it joins.
+  const throughBlocks = (path: readonly Point[], skip: readonly string[], list: StyledNode[]) =>
+    list.filter((node) => {
+      if (node.type !== "rect" || skip.includes(node.id)) return false;
+      const x0 = node.x + 2;
+      const x1 = node.x + node.width - 2;
+      const y0 = node.y + 2;
+      const y1 = node.y + node.height - 2;
+      return path.slice(1).some((b, i) => {
+        const a = path[i] as Point;
+        return (
+          Math.max(a.x, b.x) > x0 &&
+          Math.min(a.x, b.x) < x1 &&
+          Math.max(a.y, b.y) > y0 &&
+          Math.min(a.y, b.y) < y1
+        );
+      });
+    });
+
+  for (const mode of ["bus", "metro"] as const) {
+    it(`runs the ${mode} through no block and gives each target its own end`, () => {
+      const list = fan({ ...NEW_BUNDLE, mode });
+      const result = routesOf(list);
+      for (const node of list) {
+        if (node.type !== "line") continue;
+        const path = result.paths.get(node.id) ?? [];
+        const target = node.endBinding?.nodeId as string;
+        expect(throughBlocks(path, ["kafka", target], list).map((n) => n.id)).toEqual([]);
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1] as Point;
+          const b = path[i] as Point;
+          expect(a.x === b.x || a.y === b.y).toBe(true);
+        }
+      }
+      // The links into «Поиск и CRM» come down onto their blocks' tops.
+      for (const id of ["search", "crm-sync", "audit"]) {
+        expect(result.paths.get(`l-${id}`)?.at(-1)?.y).toBe(466);
+      }
+      // Those ahead come in from the left.
+      expect(result.paths.get("l-billing")?.at(-1)?.x).toBe(626);
+    });
+  }
+
+  it("drops a bus's runs straight off the trunk to the blocks beside it", () => {
+    const result = routesOf(fan({ ...NEW_BUNDLE, mode: "bus" }));
+    const trunk = result.bundles.get("kafka")?.bus?.trunks[0]?.points ?? [];
+    // The trunk leaves Kafka's middle and runs straight to the spine.
+    expect(trunk[0]).toEqual({ x: 180, y: 289 });
+    expect(trunk.every((p) => p.y === 289)).toBe(true);
+    for (const id of ["search", "crm-sync", "audit"]) {
+      // Only its own drop is drawn for the link: one straight run.
+      const drawn = result.lines.get(`l-${id}`);
+      expect(drawn?.points).toEqual([]);
+      expect(drawn?.x1).toBe(drawn?.x2);
+      expect(drawn?.y1).toBe(289);
+    }
+    // One spine for both containers ahead, short of them.
+    expect(result.bundles.get("kafka")?.handle.x).toBe(570 - 24);
+    expect(result.bundles.get("kafka")?.containers).toBe(3);
+  });
+
+  it("keeps the metro's lanes from crossing", () => {
+    const list = fan({ ...NEW_BUNDLE, mode: "metro" });
+    const result = routesOf(list);
+    const routed = list.map((node) =>
+      node.type === "line" && result.lines.has(node.id)
+        ? ({ ...node, ...result.lines.get(node.id) } as StyledNode)
+        : node,
+    );
+    expect([...lineGaps(routed).values()].flat()).toHaveLength(0);
+    expect(result.casing.size).toBe(10);
+  });
+
+  it("weights a metro's shared runs by the links they carry", () => {
+    const result = routesOf(fan({ ...NEW_BUNDLE, mode: "metro", weighted: true }));
+    const bus = result.bundles.get("kafka")?.bus;
+    expect(bus).not.toBeNull();
+    expect(result.casing.size).toBe(0);
+    // The trunk carries all ten, the branch into «Платежи» three.
+    expect(bus?.trunks[0]?.width).toBe(weightedWidth(DEFAULT_STYLE.strokeWidth, 10));
+    expect(
+      bus?.trunks.some((trunk) => trunk.width === weightedWidth(DEFAULT_STYLE.strokeWidth, 3)),
+    ).toBe(true);
+    expect(weightedWidth(1, 1)).toBe(1);
+    expect(weightedWidth(1, 100)).toBe(12);
+    // A bus is never weighted.
+    const plain = routesOf(fan({ ...NEW_BUNDLE, mode: "bus", weighted: true }));
+    const trunks = plain.bundles.get("kafka")?.bus?.trunks ?? [];
+    expect(trunks.every((trunk) => trunk.width === undefined)).toBe(true);
+  });
+
+  it("leaves a link on its own route, still in the bundle («Вести по пучку» off)", () => {
+    const list = patched(fan({ ...NEW_BUNDLE, mode: "bus" }), "l-billing", { bundleFree: true });
+    const result = routesOf(list);
+    expect(result.bundles.get("kafka")?.members).toHaveLength(10);
+    expect(result.owners.get("l-billing")).toBe("kafka");
+    expect(result.lines.has("l-billing")).toBe(false);
+    const own = list.find((node) => node.id === "l-billing") as StyledNode & { type: "line" };
+    expect(result.paths.get("l-billing")).toEqual(linePath(own));
+    expect(bundledLine(own, result)).toBe(own);
+  });
+});
+
+describe("headings", () => {
+  const bundle = {
+    kind: "bundle" as const,
+    block: "k",
+    name: "Kafka",
+    settings: NEW_BUNDLE,
+    links: 10,
+    way: "out" as const,
+    containers: 3,
+  };
+
+  it("names a bundle, one of its links and lines to gather", () => {
+    expect(bundleHeading(bundle)).toEqual({
+      title: "Пучок связей",
+      caption: "Шина · Kafka → 10 целей",
+    });
+    expect(
+      bundleHeading({ ...bundle, way: "in", settings: { ...NEW_BUNDLE, mode: "metro" } }),
+    ).toEqual({ title: "Пучок связей", caption: "Метро · 10 источников → Kafka" });
+    expect(
+      bundleHeading({
+        kind: "link",
+        block: "k",
+        name: "Kafka",
+        index: 1,
+        links: 10,
+        route: "Kafka → billing",
+        follow: true,
+      }),
+    ).toEqual({ title: "Связь", caption: "Kafka → billing · в пучке" });
+    const lines = {
+      kind: "lines" as const,
+      lines: 10,
+      name: "Kafka",
+      way: "out" as const,
+      reason: null,
+      mode: null,
+      autoCollect: false,
+    };
+    expect(bundleHeading(lines)).toEqual({ title: "Связи", caption: "Выбрано 10 · все из Kafka" });
+    expect(bundleHeading({ ...lines, name: null, reason: "у связей нет общего блока" })).toBeNull();
+    expect(bundleHeading({ kind: "block", loose: 3, links: 0 })).toBeNull();
+  });
+
+  it("sums a bundle up: links, which way, containers or contours", () => {
+    expect(bundleSummary(bundle)).toEqual({
+      count: "10 связей",
+      way: "из",
+      containers: "3 контейнера",
+    });
+    expect(
+      bundleSummary({ ...bundle, containers: 1, settings: { ...NEW_BUNDLE, mode: "metro" } }),
+    ).toMatchObject({ containers: "1 контур" });
+    expect(bundleSummary({ ...bundle, containers: 0 }).containers).toBeNull();
   });
 });

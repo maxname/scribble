@@ -44,3 +44,96 @@ export const IconParagraphSpacing = createReactComponent(
     ["path", { d: "M12 10.5v3", key: "c" }],
   ],
 );
+
+// A block with a port on its side.
+export const IconBlockPort = createReactComponent("outline", "block-port", "BlockPort", [
+  ["rect", { x: "4", y: "5", width: "10", height: "14", rx: "2", key: "a" }],
+  ["circle", { cx: "17.5", cy: "12", r: "2.5", key: "b" }],
+]);
+
+// «Структура страницы» (the design's outline glyphs, 13px on its rows).
+
+// A container: a dashed box.
+export const IconOutlineContainer = createReactComponent(
+  "outline",
+  "outline-container",
+  "OutlineContainer",
+  [
+    [
+      "rect",
+      { x: "3", y: "4", width: "18", height: "16", rx: "2", strokeDasharray: "3 2.5", key: "a" },
+    ],
+  ],
+);
+
+// A block: a rounded box.
+export const IconOutlineBlock = createReactComponent("outline", "outline-block", "OutlineBlock", [
+  ["rect", { x: "4", y: "6", width: "16", height: "12", rx: "2", key: "a" }],
+]);
+
+// Lines (a level's folder and each line in it): a right-angled link.
+export const IconOutlineLine = createReactComponent("outline", "outline-line", "OutlineLine", [
+  ["path", { d: "M5 19v-7h14V5", key: "a" }],
+]);
+
+// A sequence diagram: two heads, their lifelines and a message.
+export const IconOutlineSequence = createReactComponent(
+  "outline",
+  "outline-sequence",
+  "OutlineSequence",
+  [
+    ["rect", { x: "3", y: "3", width: "6", height: "4", rx: "1", key: "a" }],
+    ["rect", { x: "15", y: "3", width: "6", height: "4", rx: "1", key: "b" }],
+    ["path", { d: "M6 7v14M18 7v14M6 12h10.5M15 10.5 17 12l-2 1.5", key: "c" }],
+  ],
+);
+
+// A mind map: a centre with branches both ways.
+export const IconOutlineMindmap = createReactComponent(
+  "outline",
+  "outline-mindmap",
+  "OutlineMindmap",
+  [
+    ["rect", { x: "9", y: "10", width: "6", height: "4", rx: "2", key: "a" }],
+    [
+      "path",
+      { d: "M9 12C6 12 6 6 3 6M9 12C6 12 6 18 3 18M15 12c3 0 3-6 6-6M15 12c3 0 3 6 6 6", key: "b" },
+    ],
+  ],
+);
+
+// A data model: a table.
+export const IconOutlineTable = createReactComponent("outline", "outline-table", "OutlineTable", [
+  ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2", key: "a" }],
+  ["path", { d: "M3 9h18M9 9v11", key: "b" }],
+]);
+
+// A sequence's participant: a head and its lifeline.
+export const IconOutlineParticipant = createReactComponent(
+  "outline",
+  "outline-participant",
+  "OutlineParticipant",
+  [
+    ["rect", { x: "7", y: "3", width: "10", height: "6", rx: "1.5", key: "a" }],
+    ["path", { d: "M12 9v12", strokeDasharray: "2 2.5", key: "b" }],
+  ],
+);
+
+// A sequence's message: an arrow.
+export const IconOutlineMessage = createReactComponent(
+  "outline",
+  "outline-message",
+  "OutlineMessage",
+  [["path", { d: "M4 12h15M15 8l4 4-4 4", key: "a" }]],
+);
+
+// A map's node: a dot with its branches.
+export const IconOutlineMindNode = createReactComponent(
+  "outline",
+  "outline-mind-node",
+  "OutlineMindNode",
+  [
+    ["circle", { cx: "7", cy: "12", r: "3", key: "a" }],
+    ["path", { d: "M10 12h4c2 0 3-5 6-5M14 12c2 0 3 5 6 5", key: "b" }],
+  ],
+);

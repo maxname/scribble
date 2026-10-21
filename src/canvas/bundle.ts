@@ -11,11 +11,14 @@
 // route is derived here, and dropping the field gives each its own back.
 // The targets are grouped by the container they lie in (or by direction,
 // 60° sectors from the block); each side with links has its own arm: the
-// trunk leaves the block, forks once and a branch runs to each group, where
-// every link turns off to its own block. A «bus» draws the shared part once,
-// in the links' colour and width, with no dots or counts (the links start
-// where they leave it); in «metro» every link keeps its own lane, 5px
-// apart, in an order where none crosses another.
+// trunk leaves the block, groups beside its way take a run straight off it
+// to each block, those ahead a branch from one spine (bundleRoutes). A «bus»
+// draws the shared part once, in the links' colour and width, with no dots
+// or counts (the links start where they leave it); in «metro» every link
+// keeps its own lane, 5px apart, in an order where none crosses another
+// («Толщина по числу связей»: the shared runs once, as thick as the links
+// they carry). A link may stay in its bundle on its own route (`bundleFree`
+// on the line, «Вести по пучку» off).
 import { plural } from "@/lib/plural";
 import type { StyledNode } from "./doc";
 import { ancestors, type FrameTree } from "./frames";
@@ -49,6 +52,9 @@ export interface BundleSettings {
   radius: number;
   // New lines drawn from or to the block join the bundle.
   autoCollect: boolean;
+  // A metro draws its shared runs once, as thick as the links they carry
+  // («Толщина по числу связей»).
+  weighted: boolean;
   // Where the trunk was moved (world px, on the grid); the ends stay.
   offset?: Point;
   // The hint «собрать в пучок?» was closed for this block.
@@ -62,6 +68,7 @@ export const NEW_BUNDLE: BundleSettings = {
   elbow: "rounded",
   radius: BUNDLE_RADIUS,
   autoCollect: false,
+  weighted: false,
 };
 
 const oneOf = <T extends string>(list: readonly T[], value: unknown, fallback: T): T =>
@@ -85,6 +92,7 @@ export function parseBundle(value: unknown): BundleSettings | null {
       ? Math.max(0, Math.min(MAX_BUNDLE_RADIUS, raw.radius))
       : BUNDLE_RADIUS,
     autoCollect: raw.autoCollect === true,
+    weighted: raw.weighted === true,
     ...(offset &&
       finite(offset.x) &&
       finite(offset.y) && { offset: { x: clamp(offset.x), y: clamp(offset.y) } }),
@@ -296,12 +304,25 @@ export type BundleSelection =
       settings: BundleSettings;
       links: number;
       way: "out" | "in" | "both";
+      // How many containers its links lead to.
+      containers: number;
     }
-  | { kind: "link"; block: string; name: string; index: number; links: number; route: string }
+  | {
+      kind: "link";
+      block: string;
+      name: string;
+      index: number;
+      links: number;
+      route: string;
+      // Along the shared route («Вести по пучку»).
+      follow: boolean;
+    }
   | {
       kind: "lines";
       lines: number;
       name: string | null;
+      // Which way they run at the block they share (none: «both»).
+      way: "out" | "in" | "both";
       reason: string | null;
       mode: BundleMode | null;
       autoCollect: boolean;
@@ -328,6 +349,7 @@ export function bundleSelection(
       settings: whole.settings,
       links: whole.members.length,
       way: bundleWay(whole, byId),
+      containers: whole.containers,
     };
   }
   const link = linkBundle(result, ids);
@@ -340,6 +362,7 @@ export function bundleSelection(
       index: link.members.indexOf(first.id) + 1,
       links: link.members.length,
       route: `${nameOf(first.startBinding?.nodeId)} → ${nameOf(first.endBinding?.nodeId)}`,
+      follow: !first.bundleFree,
     };
   }
   if (selected.length === 1 && first && first.type !== "line") {
@@ -356,9 +379,74 @@ export function bundleSelection(
     kind: "lines",
     lines: selected.length,
     name: "block" in target ? nameOf(target.block) : null,
+    way: !("block" in target)
+      ? "both"
+      : selected.every((node) => node.type === "line" && node.startBinding?.nodeId === target.block)
+        ? "out"
+        : selected.every((node) => node.type === "line" && node.endBinding?.nodeId === target.block)
+          ? "in"
+          : "both",
     reason: "reason" in target ? target.reason : null,
     mode: bundle?.settings.mode ?? null,
     autoCollect: bundle?.settings.autoCollect ?? false,
+  };
+}
+
+// «из Kafka», «в Kafka», «у Kafka»: which way links run at their block.
+export const WAY_WORDS = { out: "из", in: "в", both: "у" } as const;
+
+const linksLabel = (n: number) => `${n} ${plural(n, ["связь", "связи", "связей"])}`;
+
+// The panel's heading for what the selection is of bundles (the design's
+// 5.9, 6.2–6.5): «Пучок связей» / «Шина · Kafka → 10 целей», «Связь» /
+// «Kafka → billing · в пучке», «Связи» / «Выбрано 10 · все из Kafka». Null
+// for a block, or lines that share no block.
+export function bundleHeading(
+  selection: BundleSelection | null | undefined,
+): { title: string; caption: string } | null {
+  if (!selection) return null;
+  switch (selection.kind) {
+    case "bundle": {
+      const { name, links: n, way } = selection;
+      const view = selection.settings.mode === "bus" ? "Шина" : "Метро";
+      const route =
+        way === "out"
+          ? `${name} → ${n} ${plural(n, ["цель", "цели", "целей"])}`
+          : way === "in"
+            ? `${n} ${plural(n, ["источник", "источника", "источников"])} → ${name}`
+            : `${name} · ${linksLabel(n)}`;
+      return { title: "Пучок связей", caption: `${view} · ${route}` };
+    }
+    case "link":
+      return { title: "Связь", caption: `${selection.route} · в пучке` };
+    case "lines":
+      return selection.name && selection.lines > 1
+        ? {
+            title: "Связи",
+            caption: `Выбрано ${selection.lines} · все ${WAY_WORDS[selection.way]} ${selection.name}`,
+          }
+        : null;
+    default:
+      return null;
+  }
+}
+
+// What a bundle's «Связи» says: «10 связей», «из», «3 контейнера» (a metro:
+// «3 контура»; none: null).
+export function bundleSummary(selection: Extract<BundleSelection, { kind: "bundle" }>): {
+  count: string;
+  way: string;
+  containers: string | null;
+} {
+  const n = selection.containers;
+  const words: [string, string, string] =
+    selection.settings.mode === "metro"
+      ? ["контур", "контура", "контуров"]
+      : ["контейнер", "контейнера", "контейнеров"];
+  return {
+    count: linksLabel(selection.links),
+    way: WAY_WORDS[selection.way],
+    containers: n > 0 ? `${n} ${plural(n, words)}` : null,
   };
 }
 
@@ -408,9 +496,18 @@ export function anyCross(paths: readonly (readonly Point[])[]): boolean {
   return false;
 }
 
+// Where the hint's pill goes (its top-left, world px): under the block's
+// container (else the block), 12px down, at the block's left (6.1).
+export function hintSpot(block: Box, container: Box | null): Point {
+  const under = container ?? block;
+  return { x: block.x, y: under.y + under.height + 12 };
+}
+
 // The blocks to offer bundling for: blocks a bundle can gather at, without
 // one and with the hint not closed, with three links or more in no bundle,
-// two of which cross (`loose`: looseLinks). Kept per block between calls:
+// two of which cross (`loose`: looseLinks) — the spec's rule («3 и более
+// связей и хотя бы две из них пересекаются»; the text wins over the 6.1
+// mockup, whose fan does not cross). Kept per block between calls:
 // the crossing test runs again only for a block whose links' paths changed
 // (the editor asks once per derived scene).
 export class BundleHints {
@@ -446,6 +543,15 @@ export class BundleHints {
 
 export const LANE = 5;
 const STUB = 24;
+// How much wider a weighted bundle's shared run gets per link it carries
+// beyond the first (world px), and the widest it gets.
+const WEIGHT_STEP = 0.75;
+const MAX_WEIGHT = 12;
+
+// The width of a shared run carrying `count` links of width `width`
+// («Толщина по числу связей»).
+export const weightedWidth = (width: number, count: number): number =>
+  Math.min(MAX_WEIGHT, width + Math.max(0, count - 1) * WEIGHT_STEP);
 
 export interface BundledLine {
   x1: number;
@@ -455,21 +561,25 @@ export interface BundledLine {
   points: Point[];
 }
 
-// A bus's shared part on one side of its block: from the block to the fork,
-// or a branch from the fork to a group; `arrow`: the head the links have at
-// the block, drawn once where the trunk meets it.
+// A bus's shared part: from the block to the fork, a branch from the fork to
+// a group, or a rail along a group beside the trunk; `arrow`: the head the
+// links have at the block, drawn once where the trunk meets it; `width`: its
+// own width (a weighted bundle: by the links it carries).
 export interface Trunk {
   points: Point[];
   arrow?: ArrowHead;
+  width?: number;
 }
 
 export interface Bundle {
   block: string;
   settings: BundleSettings;
-  // Its links, in z-order.
+  // Its links, in z-order (those with their own route too).
   members: string[];
-  // A bus: its shared part, drawn once on the block's view, in the colour
-  // and width of its first link.
+  // How many containers its links lead to («· 3 контейнера»).
+  containers: number;
+  // A bus (or a weighted metro): its shared part, drawn once on the block's
+  // view, in the colour and width of its first link.
   bus: { trunks: Trunk[]; color: string; width: number; radius: number } | null;
   // Where the grip that moves the trunk sits (the first arm's fork).
   handle: Point;
@@ -500,15 +610,18 @@ export const emptyBundles = (): BundleResult => ({
 });
 
 type Axis = { toUV(p: Point): Point; fromUV(p: Point): Point };
+type Direction = "right" | "left" | "down" | "up";
 
-const AXES: Record<"right" | "left" | "down" | "up", Axis> = {
+const AXES: Record<Direction, Axis> = {
   right: { toUV: (p) => ({ x: p.x, y: p.y }), fromUV: (p) => ({ x: p.x, y: p.y }) },
   left: { toUV: (p) => ({ x: -p.x, y: p.y }), fromUV: (p) => ({ x: -p.x, y: p.y }) },
   down: { toUV: (p) => ({ x: p.y, y: p.x }), fromUV: (p) => ({ x: p.y, y: p.x }) },
   up: { toUV: (p) => ({ x: -p.y, y: p.x }), fromUV: (p) => ({ x: p.y, y: -p.x }) },
 };
 
-function boxToUV(box: Box, axis: Axis): { u0: number; u1: number; v0: number; v1: number } {
+type UVBox = { u0: number; u1: number; v0: number; v1: number };
+
+function boxToUV(box: Box, axis: Axis): UVBox {
   const a = axis.toUV({ x: box.x, y: box.y });
   const b = axis.toUV({ x: box.x + box.width, y: box.y + box.height });
   return {
@@ -555,151 +668,309 @@ const pathsBox = (paths: readonly (readonly Point[])[]): Box => {
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 };
 
+const unionBox = (boxes: readonly Box[]): Box => {
+  const x = Math.min(...boxes.map((b) => b.x));
+  const y = Math.min(...boxes.map((b) => b.y));
+  return {
+    x,
+    y,
+    width: Math.max(...boxes.map((b) => b.x + b.width)) - x,
+    height: Math.max(...boxes.map((b) => b.y + b.height)) - y,
+  };
+};
+
+// The side a box lies on from a point: the dominant axis of the way to its
+// centre.
+const directionTo = (from: Point, box: Box): Direction => {
+  const dx = box.x + box.width / 2 - from.x;
+  const dy = box.y + box.height / 2 - from.y;
+  return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left") : dy >= 0 ? "down" : "up";
+};
+
+// What a run across the trunk must not go through: the blocks on the page
+// (not frames, containers, zones or lines — those it may cross).
+const isObstacle = (node: StyledNode) =>
+  isBundleBlock(node.type) ||
+  node.type === "datamodel" ||
+  node.type === "sequence" ||
+  node.type === "mindmap";
+
+type Link = { line: Line; target: StyledNode; reversed: boolean };
+type Member = Link & { box: UVBox; vc: number; uc: number };
+type Group = { key: string; holder: Box | null; members: Member[] };
+
 // The routes of every bundle on the page (resolved nodes: lines with their
 // ends where they are drawn). Deterministic: the same nodes give the same
 // routes, whatever came before.
+//
+// The links are grouped (by the container their block lies in, or by
+// direction), and each group goes the way its box lies from the block — one
+// arm per side. On an arm the trunk leaves the block's middle and runs out:
+// groups across its way (their blocks one after another along it) take a run
+// straight off the trunk to each block — or, when that would cut through
+// another block, a rail outside their container —; the groups ahead are
+// reached from one spine just short of the nearest of them, a branch to each
+// group and a turn into each block. So the trunk never runs along a target
+// container or through blocks, and every target has its own branch (the
+// design's 6.3–6.4). In a metro the same ways hold every link in its own
+// lane, ordered so none crosses another; a weighted bundle draws the shared
+// runs once, as thick as the links they carry.
 export function bundleRoutes(
   nodes: readonly StyledNode[],
   tree: FrameTree,
   byId: ReadonlyMap<string, StyledNode> = new Map(nodes.map((node) => [node.id, node])),
 ): BundleResult {
   const result = emptyBundles();
+  let obstacles: StyledNode[] | null = null;
+  const blocks = () => {
+    obstacles ??= nodes.filter(isObstacle);
+    return obstacles;
+  };
   for (const [blockId, lines] of bundleMembers(nodes, byId)) {
     const source = byId.get(blockId);
     if (lines.length < 2 || !source || source.type === "line") continue;
     // (Links joined while someone took the settings away: the defaults.)
     const settings = source.bundle ?? NEW_BUNDLE;
-    // Its links: the other end's node (an incoming link runs reversed).
-    const links = lines.map((line) => {
-      const reversed = line.startBinding?.nodeId !== blockId;
-      const other = (reversed ? line.startBinding?.nodeId : line.endBinding?.nodeId) as string;
-      return { line, target: byId.get(other) as StyledNode, reversed };
-    });
     const s = nodeBounds(source);
     const sc = { x: s.x + s.width / 2, y: s.y + s.height / 2 };
     const metro = settings.mode === "metro";
+    // A shared part drawn once: a bus, or a metro weighted by its links.
+    const weighted = metro && settings.weighted;
+    const shared = !metro || weighted;
     const radius = settings.elbow === "rounded" ? settings.radius : 0;
+    const { style } = lines[0] as Line;
+    const width = (count: number) =>
+      weighted ? { width: weightedWidth(style.strokeWidth, count) } : {};
     const trunks: Trunk[] = [];
     const drawn: Point[][] = [];
     let handle: Point | null = null;
-    // Each side has its own outward arm. A single averaged direction makes
-    // links behind the block turn back through the other metro lanes.
-    const arms = new Map<keyof typeof AXES, typeof links>();
+    // Links with their own route («Вести по пучку» off) stay members.
+    const links: Link[] = [];
+    for (const line of lines) {
+      result.owners.set(line.id, blockId);
+      if (line.bundleFree) {
+        result.paths.set(line.id, linePath(line));
+        continue;
+      }
+      const reversed = line.startBinding?.nodeId !== blockId;
+      const other = (reversed ? line.startBinding?.nodeId : line.endBinding?.nodeId) as string;
+      links.push({ line, target: byId.get(other) as StyledNode, reversed });
+    }
+    // Groups: the innermost container (else the outermost frame) of each
+    // target, or a 60° sector.
+    const sourceHolders = ancestors(tree, blockId);
+    const sourceContainer = sourceHolders.find((id) => byId.get(id)?.type === "container");
+    const containers = new Set<string>();
+    const grouped = new Map<string, Link[]>();
     for (const link of links) {
-      const target = nodeBounds(link.target);
-      const dx = target.x + target.width / 2 - sc.x;
-      const dy = target.y + target.height / 2 - sc.y;
-      const direction =
-        Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left") : dy >= 0 ? "down" : "up";
+      const holders = ancestors(tree, link.target.id);
+      const targetContainer = holders.find((id) => byId.get(id)?.type === "container");
+      if (targetContainer) containers.add(targetContainer);
+      let key: string;
+      if (settings.groupBy === "contour") {
+        key = targetContainer ?? holders.at(-1) ?? `own:${link.target.id}`;
+        if (key === sourceContainer || key === sourceHolders.at(-1)) key = `own:${link.target.id}`;
+      } else {
+        const c = nodeBounds(link.target);
+        const angle = Math.atan2(c.y + c.height / 2 - sc.y, c.x + c.width / 2 - sc.x);
+        key = `sector:${Math.floor((angle + Math.PI) / (Math.PI / 3))}`;
+      }
+      const list = grouped.get(key) ?? [];
+      list.push(link);
+      grouped.set(key, list);
+    }
+    // Each group goes the way its box lies: one outward arm per side (a
+    // single averaged direction makes links behind the block turn back
+    // through the others).
+    const arms = new Map<Direction, { key: string; holder: Box | null; links: Link[] }[]>();
+    for (const [key, list] of grouped) {
+      const holderNode = byId.get(key);
+      const holder = holderNode && holderNode.type !== "line" ? nodeBounds(holderNode) : null;
+      const box = holder ?? unionBox(list.map((link) => nodeBounds(link.target)));
+      const direction = directionTo(sc, box);
       const arm = arms.get(direction) ?? [];
-      arm.push(link);
+      arm.push({ key, holder, links: list });
       arms.set(direction, arm);
     }
-    for (const [direction, armLinks] of arms) {
+    for (const [direction, armGroups] of arms) {
       const axis = AXES[direction];
-      const centres = armLinks.map(({ target }) => {
-        const b = nodeBounds(target);
-        return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
-      });
       const su = boxToUV(s, axis);
       const exit = { u: su.u1, v: (su.v0 + su.v1) / 2 };
-      // Groups: the innermost container (else the outermost frame) of each
-      // target, or a 60° sector.
-      const groups = new Map<string, { key: string; members: typeof items }>();
-      const boxes = armLinks.map((link) => boxToUV(nodeBounds(link.target), axis));
-      const items = armLinks.map((link, i) => {
-        const box = boxes[i] as ReturnType<typeof boxToUV>;
-        const centreV = (box.v0 + box.v1) / 2;
-        // Collinear targets need separate attachment slots too, otherwise
-        // the final runs merge and the farther line passes through the
-        // nearer link's lane.
-        const aligned = boxes
-          .map((other, index) => ({ other, index }))
-          .filter(({ other }) => Math.abs((other.v0 + other.v1) / 2 - centreV) < 1);
-        const slot = aligned.findIndex(({ index }) => index === i);
-        const offset = metro ? (slot - (aligned.length - 1) / 2) * LANE : 0;
-        const vc =
-          centreV +
-          Math.max(-(box.v1 - box.v0) / 2 + 4, Math.min((box.v1 - box.v0) / 2 - 4, offset));
-        return { ...link, box, vc, centre: centres[i] as Point };
-      });
-      const sourceHolders = ancestors(tree, blockId);
-      const sourceContainer = sourceHolders.find((id) => byId.get(id)?.type === "container");
-      for (const item of items) {
-        let key: string;
-        if (settings.groupBy === "contour") {
-          const holders = ancestors(tree, item.target.id);
-          const targetContainer = holders.find((id) => byId.get(id)?.type === "container");
-          key = targetContainer ?? holders.at(-1) ?? `own:${item.target.id}`;
-          if (key === sourceContainer || key === sourceHolders.at(-1))
-            key = `own:${item.target.id}`;
-        } else {
-          const angle = Math.atan2(item.centre.y - sc.y, item.centre.x - sc.x);
-          key = `sector:${Math.floor((angle + Math.PI) / (Math.PI / 3))}`;
+      const delta = axis.toUV(settings.offset ?? { x: 0, y: 0 });
+      const spine = exit.v + delta.y;
+      const armLinks = armGroups.flatMap((group) => group.links);
+      const boxes = new Map(armLinks.map((link) => [link, boxToUV(nodeBounds(link.target), axis)]));
+      const walls = blocks()
+        .filter((node) => node.id !== blockId)
+        .map((node) => ({ id: node.id, box: boxToUV(nodeBounds(node), axis) }));
+      // Whether a run across the trunk at `u` from `a` to `b` stays clear of
+      // every block but its own.
+      const clear = (u: number, a: number, b: number, own: string) =>
+        walls.every(
+          ({ id, box }) =>
+            id === own ||
+            u <= box.u0 + 0.5 ||
+            u >= box.u1 - 0.5 ||
+            Math.max(a, b) <= box.v0 + 0.5 ||
+            Math.min(a, b) >= box.v1 - 0.5,
+        );
+      const groups: Group[] = armGroups.map(({ key, holder, links: list }) => ({
+        key,
+        holder,
+        members: list.map((link) => {
+          const box = boxes.get(link) as UVBox;
+          const centreV = (box.v0 + box.v1) / 2;
+          // Collinear targets need separate attachment slots too, otherwise
+          // the final runs merge and the farther line passes through the
+          // nearer link's lane.
+          const aligned = armLinks.filter((other) => {
+            const b = boxes.get(other) as UVBox;
+            return Math.abs((b.v0 + b.v1) / 2 - centreV) < 1;
+          });
+          const slot = aligned.indexOf(link);
+          const offset = metro && !shared ? (slot - (aligned.length - 1) / 2) * LANE : 0;
+          const vc =
+            centreV +
+            Math.max(-(box.v1 - box.v0) / 2 + 4, Math.min((box.v1 - box.v0) / 2 - 4, offset));
+          return { ...link, box, vc, uc: (box.u0 + box.u1) / 2 };
+        }),
+      }));
+      // Where a run across the trunk meets a target: its centre, else the
+      // nearest spot along it that no other block is in the way of.
+      const dropAt = (member: Member, from: number, to: number) => {
+        const { box } = member;
+        const room = Math.min(6, (box.u1 - box.u0) / 2);
+        const spots = [member.uc];
+        for (let d = GRID / 2; d <= (box.u1 - box.u0) / 2; d += GRID / 2) {
+          spots.push(member.uc - d, member.uc + d);
         }
-        const group = groups.get(key) ?? { key, members: [] };
-        group.members.push(item);
-        groups.set(key, group);
-      }
-      const laid = [...groups.values()].map((group) => {
+        return (
+          spots.find(
+            (u) =>
+              u >= box.u0 + room - 0.5 &&
+              u <= box.u1 - room + 0.5 &&
+              clear(u, from, to, member.target.id),
+          ) ?? member.uc
+        );
+      };
+      // Across or ahead: a group whose blocks follow one another along the
+      // trunk, beside its way, is across it (a single block only when it
+      // lies more beside than ahead and a run to it is clear).
+      const across = (group: Group) => {
+        const box = boxToUV(
+          group.holder ?? unionBox(group.members.map((m) => nodeBounds(m.target))),
+          axis,
+        );
+        if (box.v0 <= spine && box.v1 >= spine) return false;
+        const us = group.members.map((m) => m.uc);
+        const vs = group.members.map((m) => m.vc);
+        if (group.members.length > 1) {
+          return Math.max(...us) - Math.min(...us) > Math.max(...vs) - Math.min(...vs);
+        }
+        const [m] = group.members as [Member];
+        const entry = m.vc > spine ? m.box.v0 : m.box.v1;
+        return m.uc - exit.u <= Math.abs(m.vc - spine) && clear(m.uc, spine, entry, m.target.id);
+      };
+      const ahead: (Group & { v: number; uSub: number })[] = [];
+      const beside: (Group & { side: 1 | -1; near: number })[] = [];
+      for (const group of groups) {
+        if (across(group)) {
+          const box = boxToUV(
+            group.holder ?? unionBox(group.members.map((m) => nodeBounds(m.target))),
+            axis,
+          );
+          const side = box.v0 > spine ? 1 : -1;
+          beside.push({
+            ...group,
+            members: [...group.members].sort(
+              (a, b) => a.uc - b.uc || a.line.id.localeCompare(b.line.id),
+            ),
+            side,
+            near: side > 0 ? box.v0 : box.v1,
+          });
+          continue;
+        }
         const members = [...group.members].sort(
           (a, b) => a.vc - b.vc || a.line.id.localeCompare(b.line.id),
         );
         const vs = members.map((m) => m.vc);
         const median = vs[Math.floor((vs.length - 1) / 2)] as number;
-        const holder = byId.get(group.key);
-        return {
+        ahead.push({
+          ...group,
           members,
           v: members.length === 1 ? median : (Math.min(...vs) + Math.max(...vs)) / 2,
           uSub:
             Math.min(
               ...members.map((m) => m.box.u0),
-              ...(holder && holder.type !== "line" ? [boxToUV(nodeBounds(holder), axis).u0] : []),
+              ...(group.holder ? [boxToUV(group.holder, axis).u0] : []),
             ) - STUB,
-        };
-      });
-      laid.sort((a, b) => a.v - b.v);
-      const nearest = Math.min(...laid.map((g) => g.uSub));
-      const delta = axis.toUV(settings.offset ?? { x: 0, y: 0 });
-      // A moved trunk stays out of the block on every arm.
-      const fork = Math.max(
-        exit.u + STUB,
-        exit.u + Math.max(STUB, Math.min(64, (nearest - exit.u) / 2)) + delta.x,
-      );
-      const spine = exit.v + delta.y;
-      const lead = exit.u + Math.min(STUB, Math.abs(fork - exit.u) / 2);
-      handle ??= axis.fromUV({ x: fork, y: spine });
-      const ordered = laid.flatMap((group) => group.members.map((member) => ({ member, group })));
-      const n = ordered.length;
-      const uv = (points: { u: number; v: number }[]) =>
-        simplify(points.map((p) => axis.fromUV({ x: p.u, y: p.v })));
-      if (!metro) {
-        // The head the arm's first link has at the block.
-        const first = ordered[0]?.member;
-        const head =
-          first && (first.reversed ? first.line.style.endArrow : first.line.style.startArrow);
-        trunks.push({
-          points: uv([exit, { u: lead, v: exit.v }, { u: lead, v: spine }, { u: fork, v: spine }]),
-          ...(head && head !== "none" && { arrow: head }),
         });
       }
-      ordered.forEach(({ member, group }, k) => {
-        const kg = group.members.indexOf(member);
-        const m = group.members.length;
-        const off = metro ? (k - (n - 1) / 2) * LANE : 0;
-        const offIn = metro ? (kg - (m - 1) / 2) * LANE : 0;
-        const straight = Math.abs(group.v - spine) < 1;
-        const up = group.v < spine;
-        const turn = fork + (straight ? 0 : up ? off : -off);
-        const branchV = straight ? spine + off : group.v + offIn;
-        const above = member.vc < branchV;
-        const stubU = group.uSub + (metro ? (above ? offIn : -offIn) : 0);
-        const end = { u: member.box.u0, v: member.vc };
-        const ownBranch = [{ u: stubU, v: branchV }, { u: stubU, v: end.v }, end];
-        // A shifted spine needs an orthogonal lead from the block. Parallel
-        // lead turns keep the metro's lane order in either direction.
+      ahead.sort((a, b) => a.v - b.v);
+      // Where a group across the trunk leaves it: just before its first block.
+      const leave = (group: (typeof beside)[number]) =>
+        Math.max(exit.u + STUB, (group.members[0] as Member).uc - STUB);
+      beside.sort((a, b) => leave(a) - leave(b) || a.key.localeCompare(b.key));
+      // The metro's lanes, top to bottom: the groups across on the near side
+      // (the first to leave outermost), those ahead, those across on the far
+      // side (the first to leave outermost again).
+      const up = beside.filter((group) => group.side < 0);
+      const down = beside.filter((group) => group.side > 0);
+      const stack: Member[] = [
+        ...up.flatMap((group) => group.members),
+        ...ahead.flatMap((group) => group.members),
+        ...[...down].reverse().flatMap((group) => [...group.members].reverse()),
+      ];
+      const n = stack.length;
+      const laneOf = new Map(
+        stack.map((member, k) => [member, metro && !shared ? (k - (n - 1) / 2) * LANE : 0]),
+      );
+      // How each group across the trunk is reached (a bus: straight runs
+      // when every one is clear, else a rail; its runs' spots).
+      const plans = beside.map((group) => {
+        const entryOf = (member: Member) => (group.side > 0 ? member.box.v0 : member.box.v1);
+        const rail = group.near - group.side * STUB;
+        const drops = group.members.map((member) => dropAt(member, spine, entryOf(member)));
+        const direct =
+          shared &&
+          group.members.every(
+            (member, i) =>
+              (drops[i] as number) >= exit.u + STUB &&
+              clear(drops[i] as number, spine, entryOf(member), member.target.id),
+          );
+        return {
+          group,
+          entryOf,
+          rail,
+          direct,
+          drops: direct
+            ? drops
+            : group.members.map((member) => dropAt(member, rail, entryOf(member))),
+        };
+      });
+      // The spine just short of the nearest group ahead (a metro leaves room
+      // for its lanes to turn); a moved trunk stays out of the block.
+      const nearest = ahead.length > 0 ? Math.min(...ahead.map((g) => g.uSub)) : null;
+      const reach = Math.max(
+        exit.u + STUB,
+        ...plans.flatMap((plan) => (plan.direct ? plan.drops : [leave(plan.group)])),
+      );
+      const fork = Math.max(
+        exit.u + STUB,
+        (nearest === null
+          ? reach
+          : nearest - (metro && !shared ? STUB + ((n - 1) / 2) * LANE : 0)) + delta.x,
+      );
+      const lead = exit.u + Math.min(STUB, Math.abs(fork - exit.u) / 2);
+      handle ??= axis.fromUV({ x: fork, y: spine });
+      const uv = (points: { u: number; v: number }[]) =>
+        simplify(points.map((p) => axis.fromUV({ x: p.u, y: p.v })));
+      // From the block to the spine's level, in a link's lane: the lead turns
+      // when the trunk was moved off the block's middle (parallel lead turns
+      // keep the metro's lane order either way).
+      const prefix = (off: number) => {
         const leadU = lead + (delta.y < 0 ? off : -off);
-        const full = [
+        return [
           { u: exit.u, v: exit.v + off },
           ...(delta.y === 0
             ? []
@@ -707,16 +978,14 @@ export function bundleRoutes(
                 { u: leadU, v: exit.v + off },
                 { u: leadU, v: spine + off },
               ]),
-          { u: turn, v: spine + off },
-          { u: turn, v: branchV },
-          ...ownBranch,
         ];
-        // A bus: the link starts where it leaves the branch.
-        const points = uv(metro ? full : ownBranch);
+      };
+      const place = (member: Member, full: { u: number; v: number }[], own: number) => {
+        // A shared part drawn once: the link starts where it leaves it.
+        const points = uv(shared ? full.slice(own) : full);
         const path = member.reversed ? [...points].reverse() : points;
         const fullPath = uv(full);
-        result.paths.set(member.line.id, member.reversed ? fullPath.reverse() : fullPath);
-        result.owners.set(member.line.id, blockId);
+        result.paths.set(member.line.id, member.reversed ? [...fullPath].reverse() : fullPath);
         drawn.push(fullPath);
         const first = path[0] as Point;
         const last = path.at(-1) as Point;
@@ -727,28 +996,123 @@ export function bundleRoutes(
           y2: last.y,
           points: path.slice(1, -1),
         });
-        if (metro) result.casing.add(member.line.id);
-      });
-      if (!metro) {
-        for (const group of laid) {
+        if (metro && !shared) result.casing.add(member.line.id);
+      };
+      if (shared && armLinks.length > 0) {
+        // The head the arm's first link has at the block.
+        const first = (stack[0] ?? armLinks[0]) as Link;
+        const head = first.reversed ? first.line.style.endArrow : first.line.style.startArrow;
+        const end = Math.max(nearest === null ? reach : fork, reach);
+        trunks.push({
+          points: uv([exit, { u: lead, v: exit.v }, { u: lead, v: spine }, { u: end, v: spine }]),
+          ...(head && head !== "none" && { arrow: head }),
+          ...width(armLinks.length),
+        });
+      }
+      // Ahead: the spine, a branch to each group, a turn into each block.
+      ahead.forEach((group) => {
+        const m = group.members.length;
+        group.members.forEach((member, kg) => {
+          const off = laneOf.get(member) ?? 0;
+          const offIn = metro && !shared ? (kg - (m - 1) / 2) * LANE : 0;
+          const straight = Math.abs(group.v - spine) < 1;
+          const turn = fork + (straight ? 0 : group.v < spine ? off : -off);
+          const branchV = straight ? spine + off : group.v + offIn;
+          const above = member.vc < branchV;
+          const stubU = Math.max(fork, group.uSub + (above ? offIn : -offIn));
+          const end = { u: member.box.u0, v: member.vc };
+          const own = [{ u: stubU, v: branchV }, { u: stubU, v: end.v }, end];
+          const full = [
+            ...prefix(off),
+            { u: turn, v: spine + off },
+            { u: turn, v: branchV },
+            ...own,
+          ];
+          place(member, full, full.length - own.length);
+        });
+        if (shared) {
           trunks.push({
             points: uv([
               { u: fork, v: spine },
               { u: fork, v: group.v },
-              { u: group.uSub, v: group.v },
+              { u: Math.max(fork, group.uSub), v: group.v },
             ]),
+            ...width(m),
           });
         }
+      });
+      // Across: a run off the trunk to each block (a bus straight when clear,
+      // else along a rail outside the group; a metro's lanes always by the
+      // rail, the first to leave outermost and deepest).
+      for (const { group, entryOf, rail, direct, drops } of plans) {
+        if (direct) {
+          group.members.forEach((member, i) => {
+            const u = drops[i] as number;
+            const own = [
+              { u, v: spine },
+              { u, v: entryOf(member) },
+            ];
+            place(member, [...prefix(0), ...own], prefix(0).length);
+          });
+          continue;
+        }
+        if (shared) {
+          const from = leave(group);
+          trunks.push({
+            points: uv([
+              { u: from, v: spine },
+              { u: from, v: rail },
+              { u: Math.max(from, ...drops), v: rail },
+            ]),
+            ...width(group.members.length),
+          });
+          group.members.forEach((member, i) => {
+            const u = drops[i] as number;
+            const own = [
+              { u, v: rail },
+              { u, v: entryOf(member) },
+            ];
+            const full = [...prefix(0), { u: from, v: spine }, { u: from, v: rail }, ...own];
+            place(member, full, full.length - own.length);
+          });
+          continue;
+        }
+        const m = group.members.length;
+        const base = Math.max(exit.u + STUB, leave(group) - (m - 1) * LANE);
+        group.members.forEach((member, i) => {
+          const off = laneOf.get(member) ?? 0;
+          const turn = base + i * LANE;
+          const depth = rail - group.side * i * LANE;
+          const u = Math.max(turn, dropAt(member, depth, entryOf(member)));
+          const full = [
+            ...prefix(off),
+            { u: turn, v: spine + off },
+            { u: turn, v: depth },
+            { u, v: depth },
+            { u, v: entryOf(member) },
+          ];
+          place(member, full, 0);
+        });
       }
     }
-    const { style } = lines[0] as Line;
     result.bundles.set(blockId, {
       block: blockId,
       settings,
       members: lines.map((line) => line.id),
-      bus: metro ? null : { trunks, color: style.strokeColor, width: style.strokeWidth, radius },
+      containers: containers.size,
+      bus: shared
+        ? {
+            trunks: trunks.filter((trunk) => trunk.points.length > 1),
+            color: style.strokeColor,
+            width: style.strokeWidth,
+            radius,
+          }
+        : null,
       handle: handle ?? sc,
-      extent: pathsBox([...drawn, ...trunks.map((trunk) => trunk.points)]),
+      extent:
+        drawn.length + trunks.length > 0
+          ? pathsBox([...drawn, ...trunks.map((trunk) => trunk.points)])
+          : s,
     });
   }
   return result;

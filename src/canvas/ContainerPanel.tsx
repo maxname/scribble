@@ -1,8 +1,18 @@
 // The container's panel (the design's 4.1, 4.3, 4.4): «Контейнер» (name,
 // layout, its place in the layout it is in), «Ряды», «Безопасность»,
 // «Цвет», «Граница», «Тримап»; and «Новый контейнер» while one is drawn.
-import { CONTAINER_COLORS, ZONE_NAMES } from "@shared/containers";
-import { IconArrowDown, IconArrowUp, IconSquarePlus } from "@tabler/icons-react";
+import { CONTAINER_COLORS, ZONE_COLORS, ZONE_NAMES } from "@shared/containers";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconBoxOff,
+  IconContainer,
+  IconLayoutBoardSplit,
+  IconLayoutRows,
+  IconShield,
+  IconSquarePlus,
+  type TablerIcon,
+} from "@tabler/icons-react";
 import { useEffect, useId, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -13,7 +23,6 @@ import {
   type ContainerPatch,
   type ContainerSettings,
   containerCaption,
-  zoneChipLabel,
 } from "./container";
 import { ChoiceSelect, FieldRow, Section, Segmented, Stepper, SwitchRow } from "./StylePanel";
 
@@ -64,6 +73,17 @@ const WEIGHT_ITEMS = [
 
 const segments = <T extends string>(items: readonly { value: T; label: string }[]) =>
   items.map((item) => ({ ...item, content: <span className="text-xs">{item.label}</span> }));
+
+// «Нет» zone's dot (a print colour, like the zones').
+const NO_ZONE = "#c9c1bc";
+
+// The panel heading's sign for a container: a shield for a zone, the
+// layout's otherwise.
+export function containerIcon(settings: ContainerSettings): TablerIcon {
+  if (settings.zone !== "none") return IconShield;
+  if (settings.layout === "rows") return IconLayoutRows;
+  return settings.layout === "treemap" ? IconLayoutBoardSplit : IconContainer;
+}
 
 // «Синий», or «Свой» for a colour not among the seven.
 const colorName = (color: string) =>
@@ -128,15 +148,6 @@ export function ContainerSections({
             />
           </FieldRow>
         )}
-        <Button
-          variant="secondary"
-          className="w-full justify-start"
-          disabled={disabled || !panel.canNest}
-          onClick={panel.onAddChild}
-        >
-          <Icon icon={IconSquarePlus} data-icon="inline-start" />
-          Вложенный контейнер
-        </Button>
       </Section>
       {settings.layout === "rows" && panel.rows.length > 0 && (
         <Section title="Ряды" aside={String(panel.rows.length)}>
@@ -204,16 +215,6 @@ export function ContainerSections({
             />
           </>
         )}
-        {zone && (
-          <FieldRow label="Пересечения">
-            <span
-              className="min-w-0 flex-1 truncate text-[13px]"
-              title={zoneChipLabel(zone, panel.crossings)}
-            >
-              {zoneChipLabel(zone, panel.crossings)}
-            </span>
-          </FieldRow>
-        )}
       </Section>
       <ColorSection settings={settings} disabled={disabled} onChange={onChange} />
       <Section title="Граница">
@@ -257,11 +258,27 @@ export function ContainerSections({
           />
         </Section>
       )}
-      <div className="border-sidebar-border border-t p-3">
-        <Button variant="outline" className="w-full" disabled={disabled} onClick={panel.onRelease}>
+      {/* What is done less often: a container inside, or none at all. */}
+      <Section title="Ещё">
+        <Button
+          variant="ghost"
+          className="w-full justify-start"
+          disabled={disabled || !panel.canNest}
+          onClick={panel.onAddChild}
+        >
+          <Icon icon={IconSquarePlus} data-icon="inline-start" />
+          Вложенный контейнер
+        </Button>
+        <Button
+          variant="ghost"
+          className="w-full justify-start"
+          disabled={disabled}
+          onClick={panel.onRelease}
+        >
+          <Icon icon={IconBoxOff} data-icon="inline-start" />
           Убрать контейнер, оставить блоки
         </Button>
-      </div>
+      </Section>
     </>
   );
 }
@@ -327,6 +344,13 @@ function ZoneField({ settings, disabled, onChange }: FieldProps) {
       value={settings.zone}
       disabled={disabled}
       items={ZONE_ITEMS}
+      renderIcon={(zone) => (
+        <span
+          aria-hidden
+          className="size-2 flex-none rounded-[2px]"
+          style={{ background: zone === "none" ? NO_ZONE : ZONE_COLORS[zone] }}
+        />
+      )}
       onChange={(zone) => onChange({ zone })}
     />
   );
@@ -336,7 +360,11 @@ function ZoneField({ settings, disabled, onChange }: FieldProps) {
 function ColorSection({ settings, disabled, onChange }: FieldProps) {
   return (
     <Section title="Цвет" aside={colorName(settings.color)}>
-      <div role="radiogroup" aria-label="Цвет контейнера" className="flex items-center gap-1.5">
+      <div
+        role="radiogroup"
+        aria-label="Цвет контейнера"
+        className="flex items-center gap-1.75 py-0.5"
+      >
         {CONTAINER_COLORS.map((swatch) => {
           const checked = swatch.value === settings.color;
           return (
@@ -351,10 +379,14 @@ function ColorSection({ settings, disabled, onChange }: FieldProps) {
               disabled={disabled}
               onClick={() => onChange({ color: swatch.value })}
               className={cn(
-                "size-6 flex-none rounded-full border border-foreground/15 outline-none ring-offset-2 ring-offset-sidebar transition-shadow focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45",
-                checked && "ring-2 ring-ring",
+                "size-6 flex-none rounded-md border-[1.5px] outline-none ring-offset-2 ring-offset-sidebar transition-shadow focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45",
+                checked && "ring-[1.5px] ring-ring",
               )}
-              style={{ background: swatch.value }}
+              // The container's own print colours: its edge and its tint.
+              style={{
+                borderColor: swatch.value,
+                background: `color-mix(in srgb, ${swatch.value} 9%, white)`,
+              }}
             />
           );
         })}

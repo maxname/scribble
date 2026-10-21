@@ -9,6 +9,7 @@ import { plural } from "@/lib/plural";
 import { ExportDialog } from "@/project/ExportDialog";
 import { type CanvasBackground, useCanvasPrefs } from "./canvas-prefs";
 import { formatShort, type Orientation, type SheetFormat } from "./frames";
+import { GRID } from "./geometry";
 import { Section, Segmented, SwitchRow } from "./StylePanel";
 
 // A top-level frame of the page, as the panel lists it.
@@ -89,7 +90,7 @@ export function PagePanel({
           />
           <SwitchRow
             label="Привязка к сетке"
-            hint="шаг 16 px"
+            hint={`шаг ${GRID} px`}
             checked={prefs.snap}
             disabled={false}
             onChange={(snap) => prefs.set({ snap })}

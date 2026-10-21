@@ -15,6 +15,7 @@ import type { Page } from "@playwright/test";
 import { AgentWindow } from "./support/agent.ts";
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
+import { BASE_URL } from "./support/env.ts";
 import { expect, type TestProject, test } from "./support/fixtures.ts";
 import {
   type BundleMode,
@@ -36,6 +37,11 @@ const OUT = resolve(process.env.MOCKUP_OUT ?? "output/compare");
 const NOTES = resolve(OUT, "notes");
 const COMPARE = process.env.MOCKUP_COMPARE === "1";
 const COMPOSE = process.env.MOCKUP_COMPOSE === "1";
+// MOCKUP_WEB: the SPA's files from another dev server (a worktree's, e.g.
+// http://localhost:5174) under the stack's origin, so sign-in and CORS hold.
+const WEB = process.env.MOCKUP_WEB?.replace(/\/+$/, "");
+// A fulfilled page counts as public: let it reach the local API.
+test.use(WEB ? { launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } } : {});
 
 test.describe.configure({ mode: "parallel" });
 test.setTimeout(120_000);
@@ -213,6 +219,13 @@ if (!COMPOSE) {
 
 test.describe("screens", () => {
   test.skip(COMPOSE, "composing only");
+  test.beforeEach(async ({ page }) => {
+    if (!WEB) return;
+    await page.route(`${BASE_URL}/**`, async (route) => {
+      const response = await route.fetch({ url: route.request().url().replace(BASE_URL, WEB) });
+      await route.fulfill({ response });
+    });
+  });
 
   test("1.1 page of frames", async ({ page, createProject, api }) => {
     await openMockup(page, createProject, api, { camera: OVERVIEW, open: OVERVIEW_OPEN });
@@ -605,12 +618,8 @@ test.describe("screens", () => {
     const frame = FRAMES.parts;
     const legend = await screen(m, frame.x + 120, frame.y + frame.height - 120);
     await page.mouse.click(legend.x, legend.y);
-    await m.canvas.panel.getByText("Легенда", { exact: true }).first().scrollIntoViewIfNeeded();
-    await shoot(
-      page,
-      "5.4",
-      "Приближение: легенда — поле фрейма, нажатие на неё выбирает фрейм (в макете легенда — свой выделяемый элемент).",
-    );
+    await expect(m.canvas.panel.getByRole("heading", { name: "Легенда", level: 2 })).toBeVisible();
+    await shoot(page, "5.4");
   });
 
   test("5.5 a block's port", async ({ page, createProject, api }) => {
@@ -646,14 +655,14 @@ test.describe("screens", () => {
     await shoot(page, "5.8");
   });
 
-  // The ten links, by their rows in «Структура страницы» (only the Kafka
-  // frame is unfolded; the rows are unnamed «Линия»).
+  // The ten links, by their folder in «Структура страницы» («Связи 10»: all
+  // from Kafka; only the Kafka frame is unfolded): a click selects them all.
   async function selectKafkaLinks(m: Mockup) {
-    const rows = m.canvas.layers.getByRole("button", { name: "Линия", exact: true });
-    await expect(rows).toHaveCount(KAFKA_LINKS.length);
-    for (let i = 0; i < KAFKA_LINKS.length; i++) {
-      await rows.nth(i).click(i > 0 ? { modifiers: ["Shift"] } : undefined);
-    }
+    const folder = m.canvas.layers
+      .getByRole("listitem")
+      .filter({ has: m.page.getByRole("button", { name: "Связи", exact: true }) });
+    await expect(folder).toContainText(String(KAFKA_LINKS.length));
+    await folder.getByRole("button", { name: "Связи", exact: true }).click();
   }
 
   test("5.9 dark: gather links into a bundle", async ({ page, createProject, api }) => {

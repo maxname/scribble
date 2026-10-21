@@ -27,7 +27,7 @@ export function BundleHint({
     const host = pill?.offsetParent;
     if (!at || !pill || !(host instanceof HTMLElement)) return;
     const { x, y } = constrainOverlay(
-      { x: at.x, y: at.y - pill.offsetHeight / 2 },
+      { x: at.x, y: at.y },
       { width: pill.offsetWidth, height: pill.offsetHeight },
       { width: host.clientWidth, height: host.clientHeight },
     );
@@ -43,19 +43,26 @@ export function BundleHint({
     <div
       ref={ref}
       role="status"
-      className="absolute top-0 left-0 z-20 flex max-w-96 items-center gap-1.5 rounded-full border bg-popover py-1 pr-1 pl-3 text-popover-foreground text-xs shadow-float"
+      className="absolute top-0 left-0 z-20 flex h-7 max-w-120 items-center gap-1.75 whitespace-nowrap rounded-full border border-ring bg-card pr-1 pl-2 text-foreground text-xs shadow-control ring-3 ring-ring/14"
     >
-      <Icon icon={IconArrowsSplit2} className="size-3.5 flex-none text-primary" />
+      <Icon icon={IconArrowsSplit2} className="size-3.75 flex-none text-ring" />
       <span className="min-w-0 truncate">
-        {hint.links} {plural(hint.links, ["связь", "связи", "связей"])} из «{hint.name}» — собрать в
-        пучок?
+        <b className="font-semibold">
+          {hint.links} {plural(hint.links, ["связь", "связи", "связей"])} из {hint.name}
+        </b>{" "}
+        <span className="text-muted-foreground">— собрать в пучок?</span>
       </span>
-      <Button size="xs" variant="secondary" onClick={() => editor.gatherAt(hint.id)}>
+      <Button
+        size="xs"
+        className="ml-0.5 h-5 rounded-[5px] px-1.75 text-[11.5px]"
+        onClick={() => editor.gatherAt(hint.id)}
+      >
         Собрать
       </Button>
       <Button
         variant="ghost"
         size="icon-xs"
+        className="size-5 rounded-full text-muted-foreground"
         aria-label="Больше не предлагать для этого блока"
         onClick={() => editor.closeBundleHint(hint.id)}
       >

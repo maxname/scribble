@@ -2,6 +2,7 @@ import type { ProjectPageBlocks } from "@shared/page-blocks";
 import { describe, expect, it } from "vitest";
 import {
   blockIndex,
+  blockSheets,
   crossLink,
   crossPage,
   linkElsewhere,
@@ -160,5 +161,26 @@ describe("pickers", () => {
     expect(found.pages[0]?.blocks.map((block) => block.id)).toEqual(["db", "odd"]);
     expect(pickerGroups(here, index, "шлюз", new Set(["local"])).here).toEqual([]);
     expect(pickerGroups(here, index, "вход").here.map((block) => block.id)).toEqual(["local"]);
+  });
+});
+
+describe("blockSheets", () => {
+  it("counts the sheets showing a block, its own first", () => {
+    const sheet: Record<string, string> = { pg: "A", seq: "B", copy: "A", other: "C" };
+    const nodes: Parameters<typeof blockSheets>[1] = [
+      { id: "pg" },
+      { id: "copy", ref: "pg" },
+      {
+        id: "seq",
+        sequence: {
+          participants: [
+            { id: "p", name: "PG", kind: "database" as const, tone: "blue" as const, ref: "pg" },
+          ],
+        },
+      },
+      { id: "other" },
+    ];
+    expect(blockSheets("pg", nodes, (id) => sheet[id])).toBe(2);
+    expect(blockSheets("other", nodes, (id) => sheet[id])).toBe(1);
   });
 });

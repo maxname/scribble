@@ -50,6 +50,7 @@ export function leaveBundle(doc: Y.Doc, lines: readonly string[]): Set<string> {
       if (!before || !(map instanceof Y.Map)) continue;
       left.add(before);
       map.delete("bundle");
+      if (map.has("bundleFree")) map.delete("bundleFree");
     }
   });
   return left;
@@ -63,6 +64,7 @@ export function dissolveBundle(doc: Y.Doc, block: string): void {
     for (const map of nodes.values()) {
       if (map instanceof Y.Map && map.get("type") === "line" && map.get("bundle") === block) {
         map.delete("bundle");
+        if (map.has("bundleFree")) map.delete("bundleFree");
       }
     }
     // With no links left, tidying takes the settings.
@@ -86,5 +88,22 @@ export function closeBundleHint(doc: Y.Doc, block: string): void {
     bundle: settings
       ? { ...(stored as Record<string, unknown>), hintOff: true }
       : { hintOff: true },
+  });
+}
+
+// «Вести по пучку»: the links follow their bundle's shared route again
+// (`follow`), or keep their own route while staying in it.
+export function followBundle(doc: Y.Doc, lines: readonly string[], follow: boolean): void {
+  const nodes = nodesOf(doc);
+  doc.transact(() => {
+    for (const id of lines) {
+      const map = nodes.get(id);
+      if (!(map instanceof Y.Map) || !parseBundleRef(map.get("bundle"))) continue;
+      if (follow) {
+        if (map.has("bundleFree")) map.delete("bundleFree");
+      } else if (map.get("bundleFree") !== true) {
+        map.set("bundleFree", true);
+      }
+    }
   });
 }

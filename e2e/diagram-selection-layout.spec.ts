@@ -88,7 +88,8 @@ test(
     await canvas.showSidebar();
     await canvas.layer("1 · pay()").click();
     await expect(canvas.panel.getByRole("heading", { level: 2, name: "Сообщение" })).toBeVisible();
-    await canvas.panel.getByRole("button", { name: "Необязательно", exact: true }).click();
+    await canvas.panel.getByRole("button", { name: "В фрагмент alt / loop" }).click();
+    await page.getByRole("menuitem", { name: /^Необязательно/ }).click();
     const type = canvas.panel.getByRole("combobox", { name: "Вид фрагмента", exact: true });
     await expect(type).toContainText("Необязательно");
     await page.mouse.move(8, 8);
@@ -122,7 +123,7 @@ test(
     const input = page.getByRole("textbox", { name: "Имя участника", exact: true });
     await expect(input).toBeVisible();
     await page.screenshot({ path: info.outputPath("sequence-scaled-label.png") });
-    expect((await input.boundingBox())?.height).toBeCloseTo(24 * scale, 0);
+    expect((await input.boundingBox())?.height).toBeCloseTo(30 * scale, 0);
     const panelBox = await canvas.panel.boundingBox();
     expect(panelBox).not.toBeNull();
     for (const color of ["Оранжевый", "Синий", "Фиолетовый", "Зелёный", "Жёлтый", "Серый"]) {
@@ -247,16 +248,19 @@ test(
     await page.getByRole("option", { name: "Логическая схема", exact: true }).click();
     const label = structure.locator('span[title="Логическая схема"]');
     expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-    const progress = canvas.panel.getByRole("group", { name: "Прогресс", exact: true });
-    const widths = await progress
+    // «Приоритет» beside its label, equal segments; «Прогресс» a slider.
+    const priority = canvas.panel.getByRole("group", { name: "Приоритет", exact: true });
+    const widths = await priority
       .getByRole("button")
       .evaluateAll((items) => items.map((item) => item.getBoundingClientRect().width));
     expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
-    await progress.getByRole("button", { name: "75%", exact: true }).click();
-    await expect(progress.getByRole("button", { name: "75%", exact: true })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await priority.getByRole("button", { name: "Приоритет 2", exact: true }).click();
+    await expect(
+      priority.getByRole("button", { name: "Приоритет 2", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await canvas.panel.getByRole("slider", { name: "Прогресс" }).focus();
+    await page.keyboard.press("End");
+    await expect(canvas.panel.getByText("100%", { exact: true })).toBeVisible();
     await page.mouse.move(8, 8);
     await page.screenshot({ path: info.outputPath("mindmap-selected-node.png") });
   },

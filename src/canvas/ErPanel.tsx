@@ -6,10 +6,12 @@ import {
   IconPlus,
   IconTrash,
 } from "@tabler/icons-react";
+import { useId, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { cn } from "@/lib/utils";
+import { ComboField } from "./ComboField";
 import { DiagramEditAction } from "./DiagramOverlay";
 import { DEFAULT_SHOWN } from "./er";
 import {
@@ -18,6 +20,7 @@ import {
   type ErSettings,
   type ErTablePatch,
   erRows,
+  erSchemaOptions,
   erTableRelations,
 } from "./er-diagram";
 import {
@@ -48,6 +51,49 @@ export interface ErPanelProps {
   onRemoveTable(table: string): void;
   onRemoveColumn(table: string, column: string): void;
   onLayout?(): void;
+}
+
+const COLUMNS = ["колонка", "колонки", "колонок"] as const;
+
+// «Схема»: typed, or one of the model's (and «public») from the list;
+// written when the field is left, on Enter or on a pick.
+function SchemaField({
+  value,
+  options,
+  disabled,
+  onCommit,
+}: {
+  value: string;
+  options: readonly string[];
+  disabled: boolean;
+  onCommit(value: string): void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const id = useId();
+  return (
+    <div className="flex items-center gap-2">
+      <span id={id} className="w-18 shrink-0 text-muted-foreground text-xs">
+        Схема
+      </span>
+      <ComboField
+        label="Схема"
+        value={draft}
+        items={options}
+        placeholder="public"
+        disabled={disabled}
+        className="h-8 flex-1 rounded-lg border border-input bg-background pl-2 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"
+        inputClassName="h-full bg-transparent font-mono text-[12.5px]"
+        onValueChange={(next, picked) => {
+          setDraft(next);
+          if (picked && next !== value) onCommit(next);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+        onBlur={() => draft !== value && onCommit(draft)}
+      />
+    </div>
+  );
 }
 
 // A column's key badges in the panel: PK, FK.
@@ -149,9 +195,33 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
       </>
     );
   }
+  return <TableSections panel={panel} disabled={disabled} table={table} />;
+}
+
+// A picked table's sections (the design's 2.9): «Таблица» (name, schema
+// from a list or typed, folding), «Колонки N из M» — the columns the table
+// shows, key badges on the left; «ещё N колонок» unfolds the rest here, with
+// how many the table shows —, «+ Колонка», «Колонка» for the picked one and
+// «Связи». A table goes with Delete on the canvas.
+function TableSections({
+  panel,
+  disabled,
+  table,
+}: {
+  panel: ErPanelProps;
+  disabled: boolean;
+  table: ErSettings["tables"][number];
+}) {
+  const { settings, picked } = panel;
+  const [all, setAll] = useState(false);
   const { columns } = table.table;
   const column = picked?.relation ? undefined : columns.find((c) => c.id === picked?.column);
-  const shown = erRows(settings, table.table).columns.length;
+  // The columns the table shows (keys only when the model shows only keys)
+  // and the rest, listed only when unfolded here.
+  const shown = erRows(settings, table.table).columns;
+  const drawn = new Set(shown.map((c) => c.id));
+  const hidden = columns.length - shown.length;
+  const listed = all ? [...shown, ...columns.filter((c) => !drawn.has(c.id))] : shown;
   const relations = erTableRelations(settings, table.id);
   const targets = settings.tables
     .filter((t) => t.id !== table.id)
@@ -173,12 +243,10 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           disabled={disabled}
           onCommit={(name) => panel.onTable(table.id, { name })}
         />
-        <TextField
+        <SchemaField
           key={`${table.id}-schema`}
-          label="Схема"
           value={table.table.schema ?? ""}
-          placeholder="public"
-          mono
+          options={erSchemaOptions(settings)}
           disabled={disabled}
           onCommit={(schema) => panel.onTable(table.id, { schema })}
         />
@@ -188,65 +256,68 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
           disabled={disabled}
           onChange={(collapsed) => panel.onTable(table.id, { collapsed })}
         />
-        {!table.table.collapsed && columns.length > 1 && (
-          <FieldRow label="Видно">
-            <Stepper
-              label="Сколько колонок видно"
-              className="min-w-0 flex-1"
-              value={Math.min(table.table.shown ?? DEFAULT_SHOWN, columns.length)}
-              min={1}
-              max={columns.length}
-              disabled={disabled}
-              onChange={(value) => panel.onTable(table.id, { shown: value })}
-            />
-          </FieldRow>
-        )}
-        <Button
-          variant="outline"
-          className="w-full"
-          disabled={disabled}
-          onClick={() => panel.onRemoveTable(table.id)}
-        >
-          <Icon icon={IconTrash} data-icon="inline-start" />
-          Удалить таблицу
-        </Button>
       </Section>
-      <Section title="Колонки" aside={`${shown} из ${columns.length}`}>
+      <Section title="Колонки" aside={`${shown.length} из ${columns.length}`}>
         <div className="flex flex-col gap-1">
-          {columns.map((item) => (
+          {listed.map((item) => (
             <button
               key={item.id}
               type="button"
               aria-pressed={item.id === column?.id}
               onClick={() => panel.onSelect(table.id, item.id === column?.id ? null : item.id)}
-              className="flex h-7 items-center gap-1.5 rounded-md border bg-card px-2 text-left font-mono text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
+              className={cn(
+                "flex h-7 flex-none items-center gap-2 rounded-md border bg-background px-2 text-left font-medium font-mono text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20",
+                !drawn.has(item.id) && "text-muted-foreground",
+              )}
             >
-              <span
-                title={item.name}
-                className={cn("min-w-0 flex-1 truncate", item.pk && "font-bold")}
-              >
+              <span className="flex w-6 flex-none">
+                <Keys pk={item.pk} fk={!!item.fk} />
+              </span>
+              <span title={item.name} className="min-w-0 flex-1 truncate">
                 {item.name || "—"}
               </span>
-              <Keys pk={item.pk} fk={!!item.fk} />
               <span
                 title={item.type}
-                className="max-w-1/3 truncate text-[11px] text-muted-foreground"
+                className="max-w-2/5 truncate font-normal text-muted-foreground"
               >
                 {item.type}
               </span>
             </button>
           ))}
-          <Button
-            variant="outline"
-            className="w-full justify-start border-dashed"
-            disabled={disabled || !panel.editing}
-            onClick={() => panel.onAddColumn(table.id)}
-          >
-            <Icon icon={IconPlus} data-icon="inline-start" />
-            <span className="flex-1 text-left">Колонка</span>
-            <span className="font-mono text-[11px] text-muted-foreground">Enter</span>
-          </Button>
+          {hidden > 0 && (
+            <button
+              type="button"
+              aria-expanded={all}
+              onClick={() => setAll(!all)}
+              className="flex h-6 items-center rounded-sm px-1 text-left text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              {all ? "Только показанные" : `ещё ${hidden} ${plural(hidden, COLUMNS)}`}
+            </button>
+          )}
+          {all && !table.table.collapsed && columns.length > 1 && (
+            <FieldRow label="В таблице">
+              <Stepper
+                label="Сколько колонок видно в таблице"
+                className="min-w-0 flex-1"
+                value={Math.min(table.table.shown ?? DEFAULT_SHOWN, columns.length)}
+                min={1}
+                max={columns.length}
+                disabled={disabled}
+                onChange={(value) => panel.onTable(table.id, { shown: value })}
+              />
+            </FieldRow>
+          )}
         </div>
+        {panel.editing && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => panel.onAddColumn(table.id)}
+            className="self-start rounded-sm font-medium text-[12px] text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+          >
+            + Колонка
+          </button>
+        )}
       </Section>
       {column && (
         <Section title="Колонка" aside={column.name}>
@@ -330,7 +401,7 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
                 onClick={() =>
                   panel.onRelation(picked?.relation === relation.id ? null : relation.id)
                 }
-                className="flex h-7 items-center gap-1.5 rounded-md border bg-card px-2 text-left font-mono text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-ring aria-pressed:ring-2 aria-pressed:ring-ring/20"
+                className="-mx-1 flex h-6 items-center gap-1.5 rounded-sm px-1 text-left font-medium font-mono text-[12px] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground"
               >
                 <span title={relation.from} className="min-w-0 truncate">
                   {relation.from}
@@ -339,7 +410,7 @@ export function ErSections({ panel, disabled }: { panel: ErPanelProps; disabled:
                 <span title={relation.to} className="min-w-0 flex-1 truncate">
                   {relation.to}
                 </span>
-                <span className="flex-none text-[10.5px] text-muted-foreground">
+                <span className="flex-none font-normal text-[11px] text-muted-foreground">
                   {relation.cardinality}
                 </span>
               </button>

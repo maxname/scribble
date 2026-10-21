@@ -1,5 +1,4 @@
 import {
-  IconArrowsSplit2,
   IconArrowUpRight,
   IconChevronDown,
   IconDots,
@@ -21,6 +20,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
   DropdownMenuTrigger,
@@ -30,6 +31,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { plural } from "@/lib/plural";
 import type { AlignOp } from "./align";
+import { LINE_ROUTES } from "./BundlePanel";
 import type { BundleMode } from "./bundle";
 import { type ConvertKind, convertBlocked, isConvertBlockType, unitsLabel } from "./convert";
 import type { CanvasEditor, Selection } from "./editor";
@@ -37,7 +39,7 @@ import { AssetImage, IconPicker, useUploadPicker } from "./IconLibrary";
 import { constrainOverlay } from "./overlay-placement";
 import { ShapeFormField } from "./ShapeFormField";
 import { matchesPreset, PresetGrid } from "./StylePanel";
-import { BUILT_IN_PRESETS, resolveColor, toCss } from "./style";
+import { BUILT_IN_PRESETS, type Routing, resolveColor, toCss } from "./style";
 
 // An open menu marks its button (the spec's «активная кнопка с открытым меню»).
 const button =
@@ -369,22 +371,58 @@ export function SelectionMiniBar({
   );
 }
 
+// A small stroked glyph from the design's own paths (24 × 24).
+function Glyph({ d, className }: { d: string; className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={cn("size-3.75 flex-none", className)}
+    >
+      <path d={d} />
+    </svg>
+  );
+}
+
+const GATHER_GLYPH = "M3 12h8M11 12c4 0 5-6 10-6M11 12h10M11 12c4 0 5 6 10 6";
+const LINE_GLYPH = "M4 18 L10 8 L14 14 L20 5";
+const TAKE_OUT_GLYPH = "M3 12h9M12 12l6-6M15 6h3v3";
+
 // «Собрать в пучок ▾»'s choices (the design's 6.2).
-const BUNDLE_VIEWS: { mode: BundleMode; name: string; hint: string }[] = [
-  { mode: "bus", name: "Шина", hint: "одна линия, от неё отводы под прямым углом к каждой цели" },
-  { mode: "metro", name: "Метро", hint: "все связи идут параллельно, ответвления у контейнеров" },
+const BUNDLE_VIEWS: { mode: BundleMode; name: string; hint: string; glyph: string }[] = [
+  {
+    mode: "bus",
+    name: "Шина",
+    hint: "одна линия, от неё отводы под прямым углом к каждой цели",
+    glyph: "M3 12h18M8 12v6M14 12v6M19 12V5",
+  },
+  {
+    mode: "metro",
+    name: "Метро",
+    hint: "все связи идут параллельно, ответвления у контейнеров",
+    glyph: "M3 12h10M13 12V6h8M13 12h8M13 12v6h8",
+  },
 ];
 
-// The mini bar over several selected lines (the design's 6.2): how many,
-// «Собрать в пучок ▾» — Шина or Метро, «Собирать автоматически» — (or why
-// not, when they share no block) and «⋯». Placed and hidden as the block's
-// bar.
+// The mini bar over several selected lines (the design's 5.9, 6.2): how
+// many, «Собрать в пучок ▾» — Шина or Метро, «Собирать автоматически» — (or
+// why not, when they share no block), «Линия ▾» — how they run — and «⋯».
+// Placed and hidden as the block's bar.
 export function LinesMiniBar({
   editor,
   bundle,
+  routing,
+  onRouting,
 }: {
   editor: CanvasEditor;
   bundle: Extract<NonNullable<Selection["bundle"]>, { kind: "lines" }>;
+  routing: Routing;
+  onRouting(routing: Routing): void;
 }) {
   const barRef = useOverSelection(editor);
   const [open, setOpen] = useState(false);
@@ -410,7 +448,7 @@ export function LinesMiniBar({
               />
             }
           >
-            <Icon icon={IconArrowsSplit2} className="size-3.75" />
+            <Glyph d={GATHER_GLYPH} />
             Собрать в пучок
             <Chevron />
           </TooltipTrigger>
@@ -418,39 +456,62 @@ export function LinesMiniBar({
             {bundle.reason ? `Нельзя: ${bundle.reason}` : "Собрать в пучок · B"}
           </TooltipContent>
         </Tooltip>
-        <PopoverContent side="bottom" align="start" sideOffset={8} className="w-76 gap-1 p-1.5">
-          <span className="px-1.5 pt-1 font-semibold text-xs">Линия</span>
-          {BUNDLE_VIEWS.map(({ mode, name, hint }) => (
+        <PopoverContent side="bottom" align="start" sideOffset={8} className="w-80 gap-0 p-1.5">
+          {BUNDLE_VIEWS.map(({ mode, name, hint, glyph }) => (
             <button
               key={mode}
               type="button"
-              className="flex flex-col items-start rounded-md px-1.5 py-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground"
+              className="flex min-h-12 items-center gap-2.5 rounded-lg px-2 py-1 text-left outline-none hover:bg-accent focus-visible:bg-accent aria-pressed:bg-accent"
               aria-pressed={bundle.mode === mode}
               onClick={() => gather(mode)}
             >
-              <span className="text-[13px]">{name}</span>
-              <span className="text-muted-foreground text-xs">{hint}</span>
+              <span className="flex size-7 flex-none items-center justify-center rounded-[7px] bg-primary-soft text-primary-soft-foreground">
+                <Glyph d={glyph} />
+              </span>
+              <span className="flex min-w-0 flex-col">
+                <span className="font-medium text-[13px]">{name}</span>
+                <span className="text-[11.5px] text-muted-foreground leading-snug">{hint}</span>
+              </span>
             </button>
           ))}
-          <div className="flex items-center justify-between gap-2 border-t px-1.5 pt-1.5">
+          <div className="mx-0.5 my-1.5 h-px bg-border" />
+          <div className="flex items-center justify-between gap-2.5 px-2 py-1">
             <label htmlFor={autoId} className="flex min-w-0 flex-col">
-              <span className="text-[13px]">Собирать автоматически</span>
-              <span className="truncate text-muted-foreground text-xs">
-                новые связи «{bundle.name}» попадут в пучок
+              <span className="font-medium text-[12.5px]">Собирать автоматически</span>
+              <span className="truncate text-[11px] text-muted-foreground">
+                новые связи {bundle.name} попадут в пучок
               </span>
             </label>
             <Switch id={autoId} checked={autoCollect} onCheckedChange={setAutoCollect} />
           </div>
         </PopoverContent>
       </Popover>
-      <Divider />
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<button type="button" className={button} />}>
+          <Glyph d={LINE_GLYPH} />
+          Линия
+          <Chevron />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" sideOffset={8} className="min-w-40">
+          <DropdownMenuRadioGroup
+            value={routing}
+            onValueChange={(value) => onRouting(value as Routing)}
+          >
+            {LINE_ROUTES.map((item) => (
+              <DropdownMenuRadioItem key={item.value} value={item.value} closeOnClick>
+                {item.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <MoreMenu editor={editor} />
     </div>
   );
 }
 
-// The mini bar over a link picked in its bundle (the design's 6.5): «A → B»
-// and «Вынуть из пучка».
+// The mini bar over a link picked in its bundle (the design's 6.5): «A → B»,
+// «Вынуть из пучка» and «⋯».
 export function BundleLinkMiniBar({ editor, route }: { editor: CanvasEditor; route: string }) {
   const barRef = useOverSelection(editor);
   return (
@@ -459,9 +520,15 @@ export function BundleLinkMiniBar({ editor, route }: { editor: CanvasEditor; rou
         {route}
       </span>
       <Divider />
-      <button type="button" className={button} onClick={() => editor.takeOutOfBundle()}>
+      <button
+        type="button"
+        className={cn(button, "bg-primary/13 font-medium text-primary hover:bg-primary/18")}
+        onClick={() => editor.takeOutOfBundle()}
+      >
+        <Glyph d={TAKE_OUT_GLYPH} />
         Вынуть из пучка
       </button>
+      <MoreMenu editor={editor} />
     </div>
   );
 }
