@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { addNode, readNodes, type StyledNode } from "@/canvas/doc";
 import { type Box, nodeBounds, type Point } from "@/canvas/geometry";
 import { unionBounds } from "@/canvas/selection";
-import { type AgentEdit, agentEditSchema, writeEdits } from "./edits";
+import { type AgentEdit, agentEditSchema, editKey, writeEdits } from "./edits";
 
 // What the agent is working on while it writes edits and while they wait for
 // a decision: the area (top-level frames, or loose elements) others may not
@@ -77,8 +77,8 @@ export function agentWork(
   // their content and a new result frame may move clear of existing sheets.
   const effectiveIds = { ...ids };
   for (const [i, edit] of edits.entries()) {
-    if ((edit.op === "add" || edit.op === "connect") && edit.key && !effectiveIds[edit.key])
-      effectiveIds[edit.key] = `agent-preview:${i}`;
+    const key = editKey(edit);
+    if (key && !effectiveIds[key]) effectiveIds[key] = `agent-preview:${i}`;
   }
   const preview = new Y.Doc();
   let after: StyledNode[];
@@ -94,7 +94,7 @@ export function agentWork(
   const all = [...byId.keys()];
   const added = new Map<string, Box>();
   for (const edit of edits) {
-    if (edit.op === "add") {
+    if (edit.op === "add" || edit.op === "wrap") {
       const made = byId.get(effectiveIds[edit.key] ?? "");
       if (made) added.set(edit.key, nodeBounds(made));
     }
@@ -165,6 +165,15 @@ export function agentWork(
         take(resolve(edit.from));
         take(resolve(edit.to));
         cursor = at(edit.to) ?? at(edit.from) ?? cursor;
+        break;
+      case "wrap":
+        for (const id of edit.ids) take(resolve(id));
+        cursor = at(edit.key) ?? cursor;
+        break;
+      case "bundle":
+        take(resolve(edit.block));
+        for (const link of edit.links ?? []) take(resolve(link));
+        cursor = at(edit.block) ?? cursor;
         break;
     }
   }

@@ -145,6 +145,27 @@ export function bundleMembers(
   return members;
 }
 
+// The bundles as stored, without their routes (what gathering and new
+// lines need away from the canvas: the agent's edits, src/agent/edits.ts):
+// by block, its links in z-order and its settings — the block's own, else a
+// new bundle's, as `bundleRoutes` draws it; fewer than two links is none.
+export function storedBundles(
+  nodes: readonly StyledNode[],
+  byId: ReadonlyMap<string, StyledNode> = new Map(nodes.map((node) => [node.id, node])),
+): Map<string, Pick<Bundle, "block" | "settings" | "members">> {
+  const bundles = new Map<string, Pick<Bundle, "block" | "settings" | "members">>();
+  for (const [block, lines] of bundleMembers(nodes, byId)) {
+    const source = byId.get(block);
+    if (lines.length < 2 || !source || source.type === "line") continue;
+    bundles.set(block, {
+      block,
+      settings: source.bundle ?? NEW_BUNDLE,
+      members: lines.map((line) => line.id),
+    });
+  }
+  return bundles;
+}
+
 // The links of a block that are in no bundle drawn (`owners`: the links of
 // bundles, bundleRoutes): lines with one end on it and the other on another
 // node, by block, for the blocks a bundle can gather at (one pass).
@@ -206,7 +227,7 @@ export function gatherTarget(
 // one (the view picked in the mini bar over them), else a new bundle's —
 // whether the hint was closed kept.
 export function gatherSettings(
-  bundle: Bundle | undefined,
+  bundle: Pick<Bundle, "settings"> | undefined,
   stored: BundleSettings | undefined,
   patch: Partial<BundleSettings> = {},
 ): BundleSettings {
@@ -231,7 +252,7 @@ export function bundleWay(
 export function autoBundle(
   from: string | null | undefined,
   to: string | null | undefined,
-  bundles: ReadonlyMap<string, Bundle>,
+  bundles: ReadonlyMap<string, Pick<Bundle, "settings">>,
   typeOf: (id: string) => string | undefined,
 ): string | null {
   for (const block of [from, to]) {

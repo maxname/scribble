@@ -1,6 +1,8 @@
 import {
   IconArrowRight,
+  IconArrowsSplit,
   IconCheck,
+  IconContainer,
   IconLock,
   IconMinus,
   IconPencil,
@@ -37,6 +39,8 @@ const OP_ICONS = {
   add: IconPlus,
   connect: IconArrowRight,
   delete: IconMinus,
+  wrap: IconContainer,
+  bundle: IconArrowsSplit,
 } as const;
 
 const MAX_ROWS = 8;
