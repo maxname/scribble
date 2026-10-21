@@ -17,12 +17,16 @@ import {
   useAssets,
   useComponents,
   useCreatePage,
+  useDeleteComponent,
   useDeletePage,
+  useRenameComponent,
   useRenamePage,
   useReorderPages,
 } from "@/api/queries";
-import type { Page } from "@/api/types";
+import type { Component, Page } from "@/api/types";
+import { useActivePage } from "@/canvas/active-page";
 import { IconLibrarySection, PROJECT_ICONS_ID } from "@/canvas/IconLibrary";
+import { INSERT_DRAG_TYPE } from "@/canvas/palette";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
 import { LoadErrorInline } from "@/components/load-error";
@@ -179,11 +183,11 @@ export function PagesSidebar({
         <Collapsible {...layersSection}>
           <SectionTrigger>Структура страницы</SectionTrigger>
           <CollapsibleContent>
-            <LayersList />
+            <LayersList projectId={projectId} />
           </CollapsibleContent>
         </Collapsible>
         <SectionDivider />
-        <ComponentsSection projectId={projectId} />
+        <ComponentsSection projectId={projectId} canEdit={canEdit} />
         <SectionDivider />
 
         <Collapsible {...iconsSection} id={PROJECT_ICONS_ID}>
@@ -359,9 +363,15 @@ function PageMenuItems({
   );
 }
 
-// Read-only for now: components are created from canvas elements later.
-function ComponentsSection({ projectId }: { projectId: string }) {
+// The project's components (src/canvas/components.ts): made from a block
+// («Сохранить как компонент»); a row dragged onto the canvas puts in an
+// instance; editors rename and delete them (instances keep what they show).
+function ComponentsSection({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
   const components = useComponents(projectId);
+  const rename = useRenameComponent(projectId);
+  const remove = useDeleteComponent(projectId);
+  const [renaming, setRenaming] = useState<Component | null>(null);
+  const [deleting, setDeleting] = useState<Component | null>(null);
   const section = useSection("components");
   return (
     <Collapsible {...section}>
@@ -370,24 +380,96 @@ function ComponentsSection({ projectId }: { projectId: string }) {
         {components.isPending ? (
           <Skeleton className="h-7.5" />
         ) : components.data?.length ? (
-          <ul className="flex flex-col gap-px">
+          <ul aria-label="Компоненты проекта" className="flex flex-col gap-px">
             {components.data.map((component) => (
               <li
                 key={component.id}
-                className="flex h-7.5 items-center gap-2 rounded-[7px] pr-2.5 pl-5 text-[13px] text-muted-foreground"
+                draggable={canEdit}
+                title={canEdit ? "Перетащите на холст, чтобы вставить экземпляр" : undefined}
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(INSERT_DRAG_TYPE, `component:${component.id}`);
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
+                className="group/component flex h-7.5 items-center gap-2 rounded-[7px] pr-1 pl-5 text-[13px] text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
               >
                 <Icon icon={IconComponents} className="size-3.5 shrink-0" />
-                <span className="truncate">{component.name}</span>
+                <span className="min-w-0 flex-1 truncate">{component.name}</span>
+                {canEdit && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Действия с компонентом ${component.name}`}
+                          className="rounded-md text-muted-foreground opacity-0 group-hover/component:opacity-100 hover:bg-card focus-visible:opacity-100 aria-expanded:bg-card aria-expanded:opacity-100 aria-expanded:shadow-control [&_svg]:size-3.5"
+                        />
+                      }
+                    >
+                      <Icon icon={IconDots} />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem onClick={() => setRenaming(component)}>
+                        <Icon icon={IconPencil} />
+                        Переименовать
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onClick={() => setDeleting(component)}
+                      >
+                        <Icon icon={IconTrash} />
+                        Удалить компонент
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
               </li>
             ))}
           </ul>
         ) : (
           <p className="px-1 py-1 text-[13px] text-muted-foreground">
-            Компонентов пока нет. Элементы холста можно превратить в компоненты для повторного
-            использования.
+            Компонентов пока нет — выделите блок и сохраните его как компонент.
           </p>
         )}
       </CollapsibleContent>
+      <NameDialog
+        open={renaming !== null}
+        onOpenChange={(open) => !open && setRenaming(null)}
+        title="Переименовать компонент"
+        label="Название компонента"
+        submitLabel="Переименовать"
+        initialName={renaming?.name}
+        pending={rename.isPending}
+        onSubmit={(name) =>
+          renaming &&
+          rename.mutate(
+            { id: renaming.id, name },
+            {
+              onSuccess: () => setRenaming(null),
+              onError: (error) => toastError(error, "Не удалось переименовать компонент"),
+            },
+          )
+        }
+      />
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title={`Удалить компонент «${deleting?.name ?? ""}»?`}
+        description="Экземпляры на схемах проекта останутся блоками с тем, что показывают сейчас."
+        confirmLabel="Удалить компонент"
+        destructive
+        onConfirm={() => {
+          const component = deleting;
+          if (!component) return;
+          // The open page's instances keep what they show now.
+          useActivePage.getState().editor?.keepInstanceCopies(component.id);
+          remove.mutate(component.id, {
+            onSuccess: () => toast.success(`Компонент «${component.name}» удалён`),
+            onError: (error) => toastError(error, "Не удалось удалить компонент"),
+          });
+        }}
+      />
     </Collapsible>
   );
 }

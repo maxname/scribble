@@ -22,6 +22,7 @@ import { cn } from "cn";
 import { Fragment, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useActivePage } from "@/canvas/active-page";
+import { type ComponentIndex, resolveComponents } from "@/canvas/components";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { chainOf } from "@/canvas/groups";
 import {
@@ -34,6 +35,7 @@ import {
 } from "@/canvas/layers";
 import { resolveRefs } from "@/canvas/refs";
 import { ShapeGlyph } from "@/canvas/ShapeGlyph";
+import { useProjectComponents } from "@/canvas/use-components";
 import { IconGroup } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { useOpenLayers, useOutline } from "./outline-store";
@@ -63,6 +65,7 @@ function useLayerRows(
   doc: Y.Doc | null,
   open: ReadonlySet<string>,
   diagram: string | null,
+  components: ComponentIndex,
 ): { rows: LayerRow[]; parts: DiagramRow[] } | null {
   const [rows, setRows] = useState<{ rows: LayerRow[]; parts: DiagramRow[]; key: string } | null>(
     null,
@@ -73,7 +76,7 @@ function useLayerRows(
       return;
     }
     const update = () => {
-      const nodes = resolveRefs(readNodes(doc));
+      const nodes = resolveRefs(resolveComponents(readNodes(doc), components));
       const next = layerRows(nodes, pageTree(nodes), open);
       const edited = diagram ? nodes.find((node) => node.id === diagram) : undefined;
       const parts = edited ? diagramRows(edited, nodes) : [];
@@ -82,7 +85,7 @@ function useLayerRows(
     };
     update();
     return observeNodes(doc, update);
-  }, [doc, open, diagram]);
+  }, [doc, open, diagram, components]);
   return rows;
 }
 
@@ -104,7 +107,9 @@ const partIcon = (part: DiagramRow) =>
 // remembered per page. Selecting on the canvas unfolds what holds the
 // selection and scrolls its row into view. A diagram is one row, but while
 // it is edited its structure shows under it (a click picks a part).
-export function LayersList() {
+// Instances of the project's components are named by their masters.
+export function LayersList({ projectId }: { projectId: string }) {
+  const components = useProjectComponents(projectId).index;
   const pageId = useActivePage((state) => state.pageId);
   const doc = useActivePage((state) => state.doc);
   const editor = useActivePage((state) => state.editor);
@@ -116,7 +121,7 @@ export function LayersList() {
   const list = useRef<HTMLUListElement>(null);
   const scrollTo = useRef<string | null>(null);
 
-  const layers = useLayerRows(doc, open, diagram?.id ?? null);
+  const layers = useLayerRows(doc, open, diagram?.id ?? null, components);
   const rows = layers?.rows;
   const parts = layers?.parts ?? [];
   // What is picked in the diagram being edited: its row in view (once it is
