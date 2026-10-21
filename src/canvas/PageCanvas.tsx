@@ -1197,7 +1197,8 @@ export function PageCanvas({
                     editorRef.current?.selectIds([id]);
                     editorRef.current?.reveal([id]);
                   },
-                  onMakeBlock: (id) => editorRef.current?.makeParticipantBlock(id),
+                  onMakeBlock: (id) =>
+                    editorRef.current?.makeParticipantBlock(state.selection?.ids[0] ?? "", id),
                 }
               : undefined
           }

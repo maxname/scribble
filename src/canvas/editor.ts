@@ -4833,10 +4833,12 @@ export class CanvasEditor {
     this.pickSeq(node.id, null);
   }
 
-  // Make a local participant a real block beside its diagram, as one undo step.
-  makeParticipantBlock(participantId: string): void {
-    const node = this.ensureSequence();
-    if (!node || this.agentLocked(node.id)) return;
+  // Make a local participant of a sequence a real block beside the diagram,
+  // linked to it, as one undo step (the participant panel's button, and the
+  // agent's «Добавить на схему» — the participant need not be picked).
+  makeParticipantBlock(sequenceId: string, participantId: string): void {
+    const node = this.byId.get(sequenceId);
+    if (this.locked || node?.type !== "sequence" || this.agentLocked(node.id)) return;
     // As stored (it stands for no block here, so it shows its own name).
     const settings = node.sequence ?? parseSequence(null);
     const participant = settings.participants.find((item) => item.id === participantId);
