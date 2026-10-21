@@ -632,6 +632,8 @@ export interface Selection {
     settings: ErSettings;
     picked: ErPick | null;
     edit: { table: string; column: string } | null;
+    // «Связь колонок» armed from this column (`linkErColumn`).
+    link: { table: string; column: string } | null;
   } | null;
   // Edge bundles the selection is or can make (bundle.ts bundleSelection).
   bundle: BundleSelection | null;
@@ -1486,6 +1488,9 @@ export class CanvasEditor {
     if (this.locked && tool !== "select") {
       return;
     }
+    // Another tool picked inside a diagram (the toolbar's «Фрейм» there):
+    // the diagram is left first, then the tool is armed on the page.
+    if (this.diagramEditing && tool !== "select" && tool !== "sticker") this.exitDiagram();
     this.tool = tool;
     if (kind) {
       this.shapeKind = kind;
@@ -2721,9 +2726,16 @@ export class CanvasEditor {
 
   // --- callouts ---
 
+  // What a callout may point at: a block, or a data model (its «Заметка»).
+  private calloutHost(id: string | undefined): (StyledNode & ShapeNode) | null {
+    const node = id ? this.nodes.find((candidate) => candidate.id === id) : undefined;
+    if (node?.type === "datamodel") return this.agentLocked(node.id) ? null : node;
+    return node ? this.asBlock(node) : null;
+  }
+
   private calloutTarget(node: StyledNode): { id: string; name: string } | null {
     const id = node.type === "callout" ? node.callout?.target : undefined;
-    const target = id ? this.plusBlock(id) : null;
+    const target = this.calloutHost(id);
     return target ? { id: target.id, name: layerName(target) } : null;
   }
 
@@ -2731,7 +2743,7 @@ export class CanvasEditor {
   // the block is gone).
   private leaderOf(node: StyledNode): { dot: Point; path: Point[] } | null {
     if (node.type !== "callout" || node.callout?.footnote) return null;
-    const target = node.callout?.target ? this.plusBlock(node.callout.target) : null;
+    const target = this.calloutHost(node.callout?.target);
     if (!target) return null;
     return leaderPath(nodeBounds(target), nodeBounds(node), (side) => sidePoint(target, side, 0.5));
   }
@@ -2772,10 +2784,10 @@ export class CanvasEditor {
     });
   }
 
-  // «Добавить выноску» for a block: a note to its right, its words typed
-  // straight away.
+  // «Добавить выноску» for a block (or the data model's «Заметка»): a note to
+  // its right, its words typed straight away.
   addCallout(blockId: string): void {
-    const block = this.plusBlock(blockId);
+    const block = this.calloutHost(blockId);
     if (!block || this.locked) return;
     const id = crypto.randomUUID();
     const parent = this.tree.parent.get(block.id);
@@ -3146,6 +3158,9 @@ export class CanvasEditor {
   // (drawn there, written once when it is let go).
   private selectedEr: ErPick | null = null;
   private erEdit: { table: string; column: string } | null = null;
+  // «Связь колонок» armed from this column: the next column picked in
+  // another table gets a foreign key to it (Esc or any other pick drops it).
+  private erLink: { table: string; column: string } | null = null;
   private erDrag: {
     nodeId: string;
     table: string;
@@ -3250,10 +3265,12 @@ export class CanvasEditor {
     const node = this.editedEr();
     const found = node?.er?.tables.find((t) => t.id === table);
     if (!found) return;
-    this.selectedEr = {
+    const pick = {
       table,
       column: found.table.columns.some((c) => c.id === column) ? column : null,
     };
+    if (this.finishErLink(pick)) return;
+    this.selectedEr = pick;
     if (this.erEdit && this.erEdit.column !== this.selectedEr.column) this.erEdit = null;
     this.render();
     this.emit();
@@ -3438,6 +3455,43 @@ export class CanvasEditor {
     if (!node || !next) return;
     this.selectedEr = { table: from.table, column: from.column };
     this.writeEr(node, next);
+  }
+
+  // The data model's «Заметка» on the toolbar: a note callout attached to
+  // the model being edited (the mode is left for its words).
+  addErNote(): void {
+    const node = this.editedEr();
+    if (node) this.addCallout(node.id);
+  }
+
+  // «Связь колонок» on the toolbar: armed from the picked column (the next
+  // column picked in another table gets the foreign key), pressed again it
+  // is dropped. Nothing without a picked column.
+  linkErColumn(): void {
+    const pick = this.selectedEr;
+    if (this.erLink) this.erLink = null;
+    else if (this.editedEr() && pick?.column && !pick.relation) {
+      this.erLink = { table: pick.table, column: pick.column };
+    }
+    this.erEdit = null;
+    this.render();
+    this.emit();
+  }
+
+  // A pick while «Связь колонок» is armed: a column of another table gets
+  // the link (er-diagram.ts `connectEr`, one undo step); any other pick
+  // drops it and is taken as usual. True when linked.
+  private finishErLink(pick: ErPick | null): boolean {
+    const from = this.erLink;
+    if (!from) return false;
+    this.erLink = null;
+    const node = this.editedEr();
+    const next = node && pick && connectEr(node.er ?? parseEr(null), from, pick);
+    if (!node || !next) return false;
+    this.selectedEr = { table: from.table, column: from.column };
+    this.erEdit = null;
+    this.writeEr(node, next);
+    return true;
   }
 
   // Where the edited model's tables are (ErOverlay places its fields by them
@@ -5251,6 +5305,7 @@ export class CanvasEditor {
         ? erHit(node.er ?? parseEr(null), node, this.diagramLocal(node, at))
         : null;
     this.erEdit = null;
+    this.erLink = null;
     this.erDrag = null;
     this.selectedSeq = null;
     this.selectedMind = null;
@@ -5284,6 +5339,7 @@ export class CanvasEditor {
     this.diagramEditing = null;
     this.selectedEr = null;
     this.erEdit = null;
+    this.erLink = null;
     this.erDrag = null;
     this.selectedSeq = null;
     this.selectedMind = null;
@@ -5325,6 +5381,11 @@ export class CanvasEditor {
           .find((t) => t.id === edit?.table)
           ?.table.columns.some((c) => c.id === edit?.column);
         if (edit && !there) this.erEdit = null;
+        const link = this.erLink;
+        const linked = settings.tables
+          .find((t) => t.id === link?.table)
+          ?.table.columns.some((c) => c.id === link?.column);
+        if (link && !linked) this.erLink = null;
       }
       const mind = this.selectedMind;
       if (mind && !findNode((node.mindmap ?? parseMindmap(null)).root, mind.item)) {
@@ -5335,6 +5396,7 @@ export class CanvasEditor {
     this.diagramEditing = null;
     this.selectedEr = null;
     this.erEdit = null;
+    this.erLink = null;
     this.erDrag = null;
     this.selectedSeq = null;
     this.selectedMind = null;
@@ -5390,6 +5452,13 @@ export class CanvasEditor {
           ]?.pick;
         if (next && ("item" in next || "participant" in next)) this.selectSeq(next);
       }
+      return true;
+    }
+    if (event.key === "Escape" && this.erLink) {
+      // «Связь колонок» dropped; the column stays picked.
+      this.erLink = null;
+      this.render();
+      this.emit();
       return true;
     }
     if (event.key === "Escape" && (this.seqDraft || this.seqInsert)) {
@@ -7366,6 +7435,7 @@ export class CanvasEditor {
                     settings: top.er ?? parseEr(null),
                     picked: this.diagramEditing === top.id ? this.selectedEr : null,
                     edit: this.diagramEditing === top.id ? this.erEdit : null,
+                    link: this.diagramEditing === top.id ? this.erLink : null,
                   }
                 : null,
             bundle: this.bundleInfo(),
@@ -10050,12 +10120,13 @@ export class CanvasEditor {
         return;
       }
       if (edited.type === "datamodel") {
-        this.selectedEr = erHit(
+        const hit = erHit(
           edited.er ?? parseEr(null),
           edited,
           this.diagramLocal(edited, world),
           erDrawnColumn(this.selectedEr),
         );
+        if (!this.finishErLink(hit)) this.selectedEr = hit;
         this.erEdit = null;
         this.app.canvas.releasePointerCapture(event.pointerId);
         this.render();

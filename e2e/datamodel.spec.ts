@@ -130,9 +130,10 @@ test("ER edits one diagram, changes a column in place and creates a foreign key 
   await palette.getByRole("button", { name: "Модель данных", exact: true }).click();
   await expect(canvas.crumbs).toContainText("Модель данных");
   const overlay = overlayOf(page);
-  const columnTool = canvas.toolbar.getByRole("button", { name: "Колонка", exact: true });
-  // Nothing picked: no column to add.
-  await expect(columnTool).toBeDisabled();
+  // No «Колонка» on the bar (Enter on a picked table adds one); nothing
+  // picked: no column to link from.
+  await expect(canvas.toolbar.getByRole("button", { name: "Колонка", exact: true })).toHaveCount(0);
+  await expect(canvas.diagramTool("Связь колонок")).toBeDisabled();
   await overlay.getByRole("button", { name: "Колонка table_1.id", exact: true }).dblclick();
   const name = overlay.getByRole("textbox", { name: "Имя колонки на схеме" });
   await expect(name).toBeFocused();
@@ -469,4 +470,68 @@ test("old table nodes come as one data model, their line bound to it", async ({
   await expect(
     overlayOf(page).getByRole("button", { name: "Колонка orders.user_id", exact: true }),
   ).toBeVisible();
+});
+
+test("«Связь колонок» links the picked column to the next one clicked in another table", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ pages: [modelPage()] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await editModel(page, canvas, { x: 120, y: 96 });
+  const overlay = overlayOf(page);
+  const link = canvas.diagramTool("Связь колонок");
+  const hint = overlay.getByText(/Щёлкните колонку другой таблицы/);
+  // A table picked, no column: nothing to link from.
+  await expect(link).toBeDisabled();
+  await overlay.getByRole("button", { name: "Колонка users.id", exact: true }).click();
+  await expect(link).toBeEnabled();
+  // Armed, then dropped by Esc: still in the model, the column still picked.
+  await link.click();
+  await expect(link).toHaveAttribute("aria-pressed", "true");
+  await expect(hint).toBeVisible();
+  // Esc goes to the canvas (not to the button's tooltip).
+  await link.blur();
+  await page.keyboard.press("Escape");
+  await expect(link).toHaveAttribute("aria-pressed", "false");
+  await expect(hint).toHaveCount(0);
+  await expect(canvas.crumbs).toBeVisible();
+  await expect(link).toBeEnabled();
+  // Armed again: the next column clicked in another table gets the key.
+  await link.click();
+  await overlay.getByRole("button", { name: "Колонка orders.order_id", exact: true }).click();
+  await expect(link).toHaveAttribute("aria-pressed", "false");
+  await expect
+    .poll(
+      async () =>
+        (await modelOf(api, project))?.er?.tables
+          .find((t) => t.id === "users")
+          ?.table.columns.find((c) => c.id === "id")?.fk,
+      STORED,
+    )
+    .toEqual({ table: "orders", column: "order_id" });
+});
+
+test("the data model's «Заметка» adds a note callout attached to it", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ pages: [modelPage()] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await editModel(page, canvas, { x: 120, y: 96 });
+  await canvas.diagramTool("Заметка").click();
+  // Its words are typed straight away (the model's mode is left for them).
+  await page.keyboard.type("Ключи по ГОСТ");
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => {
+      const nodes = (await api.storedNodes(project.id, project.pageId)) as (StoredNode & {
+        callout?: { kind?: string; target?: string };
+      })[];
+      const note = nodes.find((node) => node.type === "callout");
+      return note && { kind: note.callout?.kind, target: note.callout?.target, text: note.text };
+    }, STORED)
+    .toEqual({ kind: "note", target: "model", text: "Ключи по ГОСТ" });
 });
