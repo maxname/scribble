@@ -662,3 +662,26 @@ export function observeNodes(
   doc.on("afterTransaction", onTransaction);
   return () => doc.off("afterTransaction", onTransaction);
 }
+
+// The ids of the nodes a transaction added, removed or changed (a field at
+// any depth). The editor sizes diagrams only after such local changes, never
+// just because a page was opened (editor.ts `fitDue`).
+export function changedNodeIds(
+  doc: Y.Doc,
+  transaction: Pick<Y.Transaction, "changed">,
+): Set<string> {
+  const nodes: YType = nodesMap(doc);
+  const ids = new Set<string>();
+  for (const [type, keys] of transaction.changed as ReadonlyMap<YType, Set<string | null>>) {
+    if (type === nodes) {
+      for (const key of keys) if (key !== null) ids.add(key);
+      continue;
+    }
+    // Up to the node's own map: its key in the nodes map is its id.
+    let at: YType | null = type;
+    while (at?.parent && at.parent !== nodes) at = at.parent;
+    const key = (at as { _item?: { parentSub?: string | null } } | null)?._item?.parentSub;
+    if (at?.parent === nodes && key) ids.add(key);
+  }
+  return ids;
+}

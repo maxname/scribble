@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   addNode,
+  changedNodeIds,
   deleteNode,
   geometryOf,
   MAX_TEXT_LENGTH,
@@ -120,6 +121,26 @@ describe("canvas document", () => {
     stop();
     updateNode(doc, "a", { x: 32 });
     expect(listener).toHaveBeenCalledTimes(calls);
+  });
+
+  it("names the nodes a transaction changed, at any depth", () => {
+    const doc = new Y.Doc();
+    const seen: string[][] = [];
+    const stop = observeNodes(doc, (transaction) =>
+      seen.push([...changedNodeIds(doc, transaction)].sort()),
+    );
+    addNode(doc, square, "a");
+    addNode(doc, square, "b");
+    updateNode(doc, "a", { x: 16 });
+    updateNodeStyle(doc, "b", { fillStyle: "hatch" });
+    doc.transact(() => {
+      updateNode(doc, "a", { y: 32 });
+      deleteNode(doc, "b");
+    });
+    // The z-order alone changes no node.
+    setOrder(doc, ["a"]);
+    stop();
+    expect(seen).toEqual([["a"], ["b"], ["a"], ["b"], ["a", "b"], []]);
   });
 
   it("notifies observers once per transaction, after it", () => {

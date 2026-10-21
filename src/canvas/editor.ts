@@ -173,6 +173,7 @@ import {
 import { type DiagramPeer, diagramPeers } from "./diagram-presence";
 import {
   addNode,
+  changedNodeIds,
   deleteNode,
   deleteNodes,
   type GeometryPatch,
@@ -1159,6 +1160,11 @@ export class CanvasEditor {
   // The dot grid painted behind the (transparent) canvas: last CSS applied.
   private backgroundCss = "";
   private frameLabelRects = new Map<string, Box>();
+  // Nodes my own transactions changed since they were last drawn: only
+  // these are sized to their content (a diagram's layout, a callout's words),
+  // so opening a page never writes to it (the «Сохранено» pill stays away)
+  // and clients measuring text slightly differently don't take turns.
+  private readonly fitDue = new Set<string>();
 
   private camera: Camera = { x: 64, y: 64, zoom: 1 };
   private reportedCamera: Camera | null = null;
@@ -1351,6 +1357,11 @@ export class CanvasEditor {
     // the nodes are fresh when it announces a new step.
     this.stopObserving = observeNodes(this.doc, (transaction) => {
       this.reader.forget(transaction);
+      // Only my own changes size diagrams, callouts and step lists again:
+      // opening a page, or another client's change, writes nothing.
+      if (transaction.local) {
+        for (const id of changedNodeIds(this.doc, transaction)) this.fitDue.add(id);
+      }
       this.sync();
       if (this.settles(transaction)) this.settleLayouts();
     });
@@ -7678,12 +7689,16 @@ export class CanvasEditor {
           },
         }),
       });
-      if (node.type === "callout") this.fitCallout(node, view);
-      if (node.type === "sequence") this.fitSequence(node);
-      if (node.type === "mindmap") this.fitMindmap(node);
-      if (node.type === "datamodel") this.fitEr(node);
-      if (node.type === "steps") this.fitStepList(node, view);
+      // Sized to their content after my changes only (`fitDue`).
+      if (this.fitDue.delete(node.id)) {
+        if (node.type === "callout") this.fitCallout(node, view);
+        if (node.type === "sequence") this.fitSequence(node);
+        if (node.type === "mindmap") this.fitMindmap(node);
+        if (node.type === "datamodel") this.fitEr(node);
+        if (node.type === "steps") this.fitStepList(node, view);
+      }
     }
+    for (const id of this.fitDue) if (!alive.has(id)) this.fitDue.delete(id);
     placeViews(this.nodes, this.tree, this.shapes, this.shapeLayer, this.frameGroups);
     for (const [id, view] of this.shapes) {
       if (!alive.has(id)) {
