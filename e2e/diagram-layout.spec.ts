@@ -133,12 +133,8 @@ for (const theme of ["light", "dark"] as const) {
             await expect(toggle).not.toBeChecked();
           }
         } else {
-          await expect(
-            canvas.panel.getByRole("switch", { name: "Показывать типы", exact: true }),
-          ).toBeVisible();
-          await expect(
-            canvas.panel.getByRole("switch", { name: "Только ключи", exact: true }),
-          ).toBeVisible();
+          await expect(canvas.panel.getByRole("switch", { name: /^Типы колонок/ })).toBeVisible();
+          await expect(canvas.panel.getByRole("switch", { name: /^Только ключи/ })).toBeVisible();
         }
         await page.mouse.move(8, 8);
         await page.screenshot({ path: info.outputPath(`diagram-${theme}.png`) });

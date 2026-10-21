@@ -1,10 +1,11 @@
 // Fixtures for tests (not used by the app): random pages with what lines
 // meet on them — blocks of every form, frames, ports, zones, straight,
 // right-angled and curved lines bound to sides, ports and nothing, hand
-// order, bends and placed runs — on the grid, so routes share tracks and
-// cross exactly.
+// order, bends and placed runs, data models (lines bound to the object) — on
+// the grid, so routes share tracks and cross exactly.
 import type { StyledShape } from "./connectors";
 import type { StyledNode } from "./doc";
+import { addErTable, starterEr } from "./er-diagram";
 import { GRID, SIDES, type Side } from "./geometry";
 import type { ShapeKind } from "./shapes";
 import { DEFAULT_STYLE } from "./style";
@@ -22,8 +23,16 @@ export function randomScene(
   for (let i = 0; i < shapes; i++) {
     const roll = next();
     const type =
-      roll < 0.05 ? "frame" : roll < 0.08 ? "zone" : pick(["rect", "ellipse", "triangle", "shape"]);
-    const big = type === "frame" || type === "zone";
+      roll < 0.05
+        ? "frame"
+        : roll < 0.08
+          ? "zone"
+          : roll < 0.16
+            ? "datamodel"
+            : pick(["rect", "ellipse", "triangle", "shape"]);
+    const big = type === "frame" || type === "zone" || type === "datamodel";
+    let serial = 0;
+    const newId = () => `s${i}:er:${++serial}`;
     blocks.push({
       id: `s${i}`,
       type,
@@ -35,6 +44,7 @@ export function randomScene(
       text: "",
       ...(type === "shape" && { kind: pick(KINDS) }),
       ...(type === "zone" && { zone: { kind: "dmz" } }),
+      ...(type === "datamodel" && { er: addErTable(starterEr(newId), newId)?.settings }),
       ...(next() < 0.15 && {
         ports: [
           { id: "p1", side: pick(SIDES), t: 0.25 },
