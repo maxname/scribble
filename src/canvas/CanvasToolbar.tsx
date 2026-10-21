@@ -1,10 +1,4 @@
-import {
-  IconDots,
-  IconFileZip,
-  IconPhoto,
-  IconZoomReset,
-  type TablerIcon,
-} from "@tabler/icons-react";
+import { IconDots, IconZoomReset, type TablerIcon } from "@tabler/icons-react";
 import { cn } from "cn";
 import {
   type ComponentProps,
@@ -37,11 +31,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { DiagramKind } from "./diagram";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor, EditorState, Tool } from "./editor";
-import { useExportPrefs } from "./export-prefs";
-import type { Box } from "./geometry";
 import { InsertPalette, type InsertPaletteProps } from "./InsertPalette";
 import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
-import { PngExportForm } from "./PngExport";
 import type { PaletteTab } from "./palette";
 import {
   fitToolbar,
@@ -279,11 +270,9 @@ export function CanvasToolbar({
   locked,
   viewOnly = false,
   canExport,
-  exportWhat,
-  measureExport,
+  exporting,
   insert,
-  onSavePng,
-  onExportProject,
+  onExport,
   onCorner,
 }: {
   editor(): CanvasEditor | null;
@@ -292,32 +281,23 @@ export function CanvasToolbar({
   // A viewer's page: the editing controls (disabled) go to «⋯» first, so
   // zoom and «Экспорт» stay.
   viewOnly?: boolean;
-  // «Экспорт» works once the page is synced (viewers too).
+  // «Экспорт» works once the page is synced (viewers too); `exporting`:
+  // its dialog is open (the button is shown pressed).
   canExport: boolean;
-  // What «Картинка PNG…» saves («Вся страница», «Фрейм «PROD»»…) and how big
-  // it is drawn (world px; null: nothing).
-  exportWhat: string;
-  measureExport(): Promise<Box | null>;
+  exporting: boolean;
   // «+ Вставить»: the section its palette is open on (null: closed); what
   // is chosen in it the page puts in.
   insert: Omit<InsertPaletteProps, "tab"> & {
     open: PaletteTab | null;
     onOpenChange(tab: PaletteTab | null): void;
   };
-  // Saves at the remembered scale (export-prefs.ts).
-  onSavePng(): void;
-  // «Экспорт» → «Проект целиком…»: the project's export dialog.
-  onExportProject?(): void;
+  // «Экспорт»: the export dialog (the project file or the frames' PNGs).
+  onExport(): void;
   onCorner?(taken: boolean): void;
 }) {
-  // «Экспорт» → «Картинка PNG…»: its scale and size, then «Сохранить».
-  const [exportOpen, setExportOpen] = useState(false);
   const [structureMenu, setStructureMenu] = useState(false);
-  const scale = useExportPrefs((prefs) => prefs.scale);
-  const setScale = useExportPrefs((prefs) => prefs.setScale);
   const bar = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
-  const exportButton = useRef<HTMLButtonElement>(null);
   const paletteSearch = useRef<HTMLInputElement>(null);
   // The palette's section, kept while it closes.
   const paletteTab = useRef<PaletteTab>("all");
@@ -463,21 +443,6 @@ export function CanvasToolbar({
     </Tooltip>
   );
 
-  // «Экспорт»: a picture of the page (or the selection) or the whole project.
-  const exportItems = (
-    <DropdownMenuGroup>
-      <DropdownMenuItem disabled={!canExport} onClick={() => setExportOpen(true)}>
-        <Icon icon={IconPhoto} />
-        Картинка PNG…
-        <DropdownMenuShortcut>⇧⌘E</DropdownMenuShortcut>
-      </DropdownMenuItem>
-      <DropdownMenuItem disabled={!canExport || !onExportProject} onClick={onExportProject}>
-        <Icon icon={IconFileZip} />
-        Проект целиком…
-      </DropdownMenuItem>
-    </DropdownMenuGroup>
-  );
-
   // «⋯»: what did not fit, in the bar's order and groups.
   const menuGroups = groupsOf(slots.filter((slot) => hidden.has(slot.id)));
   const menuItem = (id: string): ReactNode => {
@@ -593,13 +558,10 @@ export function CanvasToolbar({
         );
       case "export":
         return (
-          <DropdownMenuSub key={id}>
-            <DropdownMenuSubTrigger disabled={!canExport}>
-              <Icon icon={ToolbarExport} stroke={STROKE} />
-              Экспорт
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>{exportItems}</DropdownMenuSubContent>
-          </DropdownMenuSub>
+          <DropdownMenuItem key={id} disabled={!canExport} onClick={onExport}>
+            <Icon icon={ToolbarExport} stroke={STROKE} />
+            Экспорт…
+          </DropdownMenuItem>
         );
       default:
         return null;
@@ -856,60 +818,26 @@ export function CanvasToolbar({
       {shown("export") && (
         <>
           {between("export")}
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <DropdownMenuTrigger
-                    render={
-                      <MenuButton
-                        ref={exportButton}
-                        icon={ToolbarExport}
-                        aria-label="Экспорт"
-                        active={exportOpen}
-                        data-toolbar-slot="export"
-                        disabled={!canExport}
-                      />
-                    }
-                  />
-                }
-              />
-              <TooltipContent side="top">Экспорт · PNG, файл проекта</TooltipContent>
-            </Tooltip>
-            {/* Its items open a popover or a dialog that takes the focus. */}
-            <DropdownMenuContent
-              side="top"
-              align="end"
-              sideOffset={10}
-              finalFocus={false}
-              className="min-w-52"
-            >
-              {exportItems}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {/* The dialog straight away: the project file or the frames'
+              PNGs (⇧⌘E still saves the selection or the page at once). */}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <MenuButton
+                  icon={ToolbarExport}
+                  aria-label="Экспорт"
+                  aria-haspopup="dialog"
+                  active={exporting}
+                  data-toolbar-slot="export"
+                  disabled={!canExport}
+                  onClick={onExport}
+                />
+              }
+            />
+            <TooltipContent side="top">Экспорт · PNG, файл проекта</TooltipContent>
+          </Tooltip>
         </>
       )}
-      {/* «Картинка PNG…»: by «Экспорт», or by «⋯» while that is in its menu. */}
-      <Popover open={exportOpen} onOpenChange={setExportOpen}>
-        <PopoverContent
-          anchor={shown("export") ? exportButton : more}
-          side="top"
-          align="end"
-          sideOffset={10}
-          className="w-66 p-3"
-        >
-          <PngExportForm
-            what={exportWhat}
-            measure={measureExport}
-            scale={scale}
-            onScale={setScale}
-            onSave={() => {
-              setExportOpen(false);
-              onSavePng();
-            }}
-          />
-        </PopoverContent>
-      </Popover>
 
       {hidden.size > 0 && (
         <>

@@ -25,6 +25,9 @@ export interface ExportSummary {
 export interface SummaryFrame {
   id: string;
   name: string;
+  // Its place (thumbnails stored before format 3 have none).
+  x?: number;
+  y?: number;
   width?: number;
   height?: number;
   // The sheet's format and orientation (shared/preview.ts; absent: «Свой
@@ -37,12 +40,17 @@ const summaryFrames = (value: unknown): SummaryFrame[] =>
   Array.isArray(value)
     ? value.flatMap((frame) => {
         if (typeof frame !== "object" || frame === null) return [];
-        const { id, name, width, height, format, orientation } = frame as Record<string, unknown>;
+        const { id, name, x, y, width, height, format, orientation } = frame as Record<
+          string,
+          unknown
+        >;
         if (typeof id !== "string") return [];
         return [
           {
             id,
             name: typeof name === "string" ? name : "",
+            ...(typeof x === "number" && { x }),
+            ...(typeof y === "number" && { y }),
             ...(typeof width === "number" && { width }),
             ...(typeof height === "number" && { height }),
             ...(typeof format === "string" && { format }),

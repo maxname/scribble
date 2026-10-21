@@ -83,20 +83,20 @@ async function inkIn(page: Page, path: string, box: [number, number, number, num
   );
 }
 
+// The page as a PNG at 1×: the scale picked in the export dialog, then ⇧⌘E.
 async function savePng(page: Page) {
   await page
     .getByRole("toolbar", { name: "Панель холста" })
-    .getByRole("button", {
-      name: "Экспорт",
-      exact: true,
-    })
+    .getByRole("button", { name: "Экспорт", exact: true })
     .click();
-  await page.getByRole("menuitem", { name: "Картинка PNG…" }).click();
-  const popover = page.getByRole("dialog").filter({ hasText: "Сохранить в PNG" });
-  await popover.getByRole("button", { name: "1×", exact: true }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Экспорт «" });
+  await dialog.getByRole("button", { name: /Изображения PNG/ }).click();
+  await dialog.getByRole("button", { name: "1×", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    popover.getByRole("button", { name: /^Сохранить/ }).click(),
+    page.keyboard.press("ControlOrMeta+Shift+E"),
   ]);
   return download.path();
 }
