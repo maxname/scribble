@@ -235,7 +235,7 @@ describe("rollbackEdits", () => {
         x: 0,
         y: 0,
         width: 640,
-        height: 320,
+        height: 296,
         container: parseContainer({ layout: "rows" }),
         text: "Ряды",
       },
@@ -245,9 +245,9 @@ describe("rollbackEdits", () => {
       doc,
       {
         type: "container",
-        x: 16,
-        y: 40,
-        width: 608,
+        x: 0,
+        y: 32,
+        width: 640,
         height: 264,
         parent: "rows",
         container: parseContainer(null),
@@ -274,7 +274,7 @@ describe("rollbackEdits", () => {
     );
     expect(skipped).toEqual([]);
     // Written where the rows put it, under the first one.
-    expect(byId(doc).get("row2")).toMatchObject({ x: 16, width: 608, y: 40 + 264 + 8 });
+    expect(byId(doc).get("row2")).toMatchObject({ x: 0, width: 640, y: 32 + 264 });
     const result = rollbackEdits(doc, records);
     expect(result.conflicts).toEqual([]);
     expect(byId(doc).has("row2")).toBe(false);

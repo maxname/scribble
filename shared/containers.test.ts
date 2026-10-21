@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
-  CONTAINER_GAP,
   CONTAINER_HEADER,
   CONTAINER_PADDING,
   containerColor,
   legacyIntoContainers,
   MIN_ROW_HEIGHT,
+  ROWS_HEADER,
   ZONE_COLORS,
 } from "./containers.ts";
 import { pageDoc, pageNodes } from "./page-doc.ts";
@@ -394,17 +394,17 @@ describe("lanes", () => {
       type: "container",
       text: "Дорожки",
       parent: "sheet",
-      x: 100 - CONTAINER_PADDING,
-      y: 100 - CONTAINER_HEADER,
-      width: 800 + 2 * CONTAINER_PADDING,
-      height: CONTAINER_HEADER + 400 + 2 * CONTAINER_GAP + CONTAINER_PADDING,
+      x: 100,
+      y: 100 - ROWS_HEADER,
+      width: 800,
+      height: ROWS_HEADER + 400,
     });
     expect(container).not.toHaveProperty("lanes");
     expect(settingsOf(container)).toMatchObject({ layout: "rows", zone: "none" });
     let y = 100;
     rows.forEach((row, i) => {
       expect(row).toMatchObject({ x: 100, y, width: 800, height: heights[i] });
-      y += (heights[i] as number) + CONTAINER_GAP;
+      y += heights[i] as number;
     });
     expect(rows.map((row) => row.text)).toEqual([
       "Клиент",
@@ -446,7 +446,7 @@ describe("lanes", () => {
     ]);
     const rows = pageNodes(doc).filter((node) => node.parent === "lanes");
     expect(rows.map((row) => row.height)).toEqual([MIN_ROW_HEIGHT, 75]);
-    expect(rows[1]?.y).toBe(100 + MIN_ROW_HEIGHT + CONTAINER_GAP);
+    expect(rows[1]?.y).toBe(100 + MIN_ROW_HEIGHT);
   });
 
   it("as columns become a free container with the columns in place", () => {

@@ -8,8 +8,14 @@ import type { MigrationContext } from "./page-schema.ts";
 // Room for the name above the content, and round it.
 export const CONTAINER_HEADER = 40;
 export const CONTAINER_PADDING = 16;
-// Between the child containers of «Ряды» and «Тримап».
+// Between the child containers of «Тримап».
 export const CONTAINER_GAP = 8;
+// «Ряды» is a table of lanes (the design's 3.6): a title band on top (the
+// container's name; pressed, it picks the container), then the rows edge to
+// edge across its whole width, each with its name in a header column on
+// the left.
+export const ROWS_HEADER = 32;
+export const ROW_LABEL_WIDTH = 120;
 // A row (and a treemap tile) keeps room for its name.
 export const MIN_ROW_HEIGHT = 56;
 export const MIN_CONTAINER_WIDTH = 128;
@@ -26,6 +32,8 @@ export const ZONE_NAMES: Record<ContainerZone, string> = {
   internal: "Внутренний контур",
 };
 
+const HEX = /^#[\da-f]{6}$/i;
+
 // The seven colours a container takes (print colours, the panel's swatches).
 export const CONTAINER_COLORS = [
   { value: "#7fa0da", name: "Синий" },
@@ -39,6 +47,34 @@ export const CONTAINER_COLORS = [
 
 export const DEFAULT_CONTAINER_COLOR = "#7fa0da";
 
+// Each colour's deep tone, for words in it (a container's caption, a zone's
+// tag); the design's 4.1 and 4.4.
+const CONTAINER_INKS: Record<string, string> = {
+  "#7fa0da": "#1e3a8a",
+  "#de8a84": "#7f1d1d",
+  "#6fb08c": "#14532d",
+  "#a28ae0": "#4c1d95",
+  "#e39a62": "#7c2d12",
+  "#d2ae3c": "#5c4500",
+  "#a8a09b": "#3b3430",
+};
+
+// The deep tone of a container's colour: the design's for the seven, else
+// the colour taken two thirds of the way to ink.
+export function containerInk(color: string): string {
+  const known = CONTAINER_INKS[color.toLowerCase()];
+  if (known) return known;
+  if (!HEX.test(color)) return "#3b3430";
+  const ink = [0x28, 0x21, 0x1d];
+  const channel = (i: number) =>
+    Math.round(
+      Number.parseInt(color.slice(1 + 2 * i, 3 + 2 * i), 16) / 3 + ((ink[i] as number) * 2) / 3,
+    )
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(0)}${channel(1)}${channel(2)}`;
+}
+
 // A zone's colour while its container has none of its own.
 export const ZONE_COLORS: Record<ContainerZone, string> = {
   internet: "#a8a09b",
@@ -48,8 +84,6 @@ export const ZONE_COLORS: Record<ContainerZone, string> = {
 
 export const isContainerZone = (value: unknown): value is ContainerZone =>
   (CONTAINER_ZONES as readonly unknown[]).includes(value);
-
-const HEX = /^#[\da-f]{6}$/i;
 
 // A container's colour as drawn, from its stored settings (untrusted): the
 // one picked for it (`ownColor`), else its zone's, else blue.
@@ -399,17 +433,20 @@ export function legacyIntoContainers(ctx: MigrationContext): void {
         container: containerSettings({ layout: "free" }),
       });
     } else {
-      // Stacked as the canvas lays rows out, so they are stored as shown.
+      // A table of lanes, as the canvas lays rows out (edge to edge under
+      // the title band), so they are stored as shown.
       let y = box.y;
       rows = boxes.map((laneBox) => {
         const height = Math.max(MIN_ROW_HEIGHT, Math.round(laneBox.height));
         const row = { x: box.x, y, width: box.width, height };
-        y += height + CONTAINER_GAP;
+        y += height;
         return row;
       });
       write(id, {
-        ...outer,
-        height: CONTAINER_HEADER + (y - CONTAINER_GAP - box.y) + CONTAINER_PADDING,
+        x: box.x,
+        y: box.y - ROWS_HEADER,
+        width: box.width,
+        height: ROWS_HEADER + (y - box.y),
         container: containerSettings({ layout: "rows" }),
       });
     }
