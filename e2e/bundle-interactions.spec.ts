@@ -143,6 +143,7 @@ test("a link's end pulled off leaves the bundle and attaches where it is dropped
   const stored = () => api.storedNodes(project.id, project.pageId);
   const a = async () => (await stored()).find((node) => node.id === "a");
   // Onto «Цель 2»: out of the bundle, attached there.
+  await canvas.unfoldLines();
   await canvas.layer("Связь a").click();
   await canvas.dragWorld({ x: 600, y: 112 }, { x: 680, y: 272 });
   await expect.poll(async () => memberIds(await stored()), STORED).toEqual(["b", "c"]);
@@ -200,6 +201,7 @@ test("«Вынуть из пучка» takes one link out; one left, the bundle 
   const project = await createProject({ pages: [{ name: "Два", nodes }] });
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
+  await canvas.unfoldLines();
   await canvas.layer("Связь a").click();
   await expect(canvas.panel.getByText("1 из 2")).toBeVisible();
   // From the mini bar over the link.
@@ -280,6 +282,7 @@ test("B gathers lines sharing their target into an incoming bundle", async ({
   });
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
+  await canvas.unfoldLines();
   await canvas.layer("Связь p").click();
   await canvas.layer("Связь q").click({ modifiers: ["Shift"] });
   await expect(canvas.panel.getByText("2 связи · «Хранилище»")).toBeVisible();
@@ -325,6 +328,7 @@ test("lines that share no block are not gathered, and say why", async ({
   const project = await createProject({ pages: [{ name: "Врозь", nodes }] });
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
+  await canvas.unfoldLines();
   await canvas.layer("Связь c").click();
   await canvas.layer("Связь x").click({ modifiers: ["Shift"] });
   await expect(canvas.panel.getByText("Нельзя: у связей нет общего блока")).toBeVisible();

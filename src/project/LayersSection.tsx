@@ -319,6 +319,7 @@ export function LayersList({ projectId }: { projectId: string }) {
           <Fragment key={row.id}>
             <OutlineRow
               layer={row.id}
+              kind={row.type}
               depth={row.depth}
               active={active}
               strong={row.type === "frame" && row.depth === 0}
@@ -369,6 +370,7 @@ export function LayersList({ projectId }: { projectId: string }) {
 // 20px, the fold chevron in a 12px slot, the content, its count on the right.
 function OutlineRow({
   layer,
+  kind,
   depth,
   active,
   strong = false,
@@ -378,6 +380,8 @@ function OutlineRow({
   children,
 }: {
   layer: string;
+  // The row's type (tests find folders of lines by it).
+  kind?: string;
   depth: number;
   active: boolean;
   strong?: boolean;
@@ -389,6 +393,7 @@ function OutlineRow({
   return (
     <li
       data-layer={layer}
+      data-kind={kind}
       className={cn(
         "flex h-6.5 items-center gap-1.5 rounded-md pr-2 text-[12.5px]",
         active
