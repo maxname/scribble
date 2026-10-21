@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import type { StoredPageBlocks } from "../shared/page-blocks.ts";
+import type { StoredPageDiagrams } from "../shared/page-diagrams.ts";
 import type { PagePreview, RawNode } from "../shared/preview.ts";
 import { saveComponentMaster } from "./db/components.ts";
 import { parseDocumentName } from "./documents.ts";
@@ -7,13 +8,18 @@ import { parseDocumentName } from "./documents.ts";
 export interface DocumentStore {
   fetch(name: string): Promise<Uint8Array | null>;
   // `preview`: a page's thumbnail, saved with it (pages only); `derived`: a
-  // page's referable blocks (shared/page-blocks.ts) or a component's master
-  // block (component-master.ts), likewise.
+  // page's referable blocks (shared/page-blocks.ts) and diagrams
+  // (shared/page-diagrams.ts), or a component's master block
+  // (component-master.ts), likewise.
   store(
     name: string,
     state: Uint8Array,
     preview?: PagePreview | null,
-    derived?: { blocks?: StoredPageBlocks; master?: RawNode | null },
+    derived?: {
+      blocks?: StoredPageBlocks;
+      diagrams?: StoredPageDiagrams;
+      master?: RawNode | null;
+    },
   ): Promise<void>;
 }
 
@@ -58,6 +64,12 @@ export function createDocumentStore(pool: Pick<Pool, "query">): DocumentStore {
         await pool.query("update pages set blocks = $2::jsonb where id = $1", [
           ref.id,
           JSON.stringify(derived.blocks),
+        ]);
+      }
+      if (ref.kind === "page" && derived?.diagrams !== undefined) {
+        await pool.query("update pages set diagrams = $2::jsonb where id = $1", [
+          ref.id,
+          JSON.stringify(derived.diagrams),
         ]);
       }
       if (ref.kind === "component" && derived?.master !== undefined) {

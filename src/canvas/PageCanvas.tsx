@@ -221,7 +221,9 @@ export function PageCanvas({
   const [pasted, setPasted] = useState<{ text: string; format: DiagramFormat } | null>(null);
   // The paragraphs under the caret while a block's text is edited.
   const paragraph = useParagraphState((state) => state.paragraph);
-  // At the scale picked in «PNG» (⇧⌘E too), remembered in this browser.
+  // ⇧⌘E: the selection (a single frame: its content) or the page as a PNG at
+  // once, at the scale last picked for pictures (the export dialog's),
+  // remembered in this browser.
   const savePng = async () => {
     try {
       const frame = editorRef.current?.soleFrame();
@@ -981,8 +983,7 @@ export function PageCanvas({
             locked={locked}
             viewOnly={readOnly}
             canExport={status === "synced"}
-            exportWhat={exportWhat(state, editorRef.current)}
-            measureExport={async () => (await editorRef.current?.exportBounds()) ?? null}
+            exporting={projectExport}
             insert={{
               // Not on a page that takes no edits, not inside a diagram.
               open: locked || state.diagram ? null : palette,
@@ -995,8 +996,8 @@ export function PageCanvas({
                 inserting.insert(item);
               },
             }}
-            onSavePng={() => void savePng()}
-            onExportProject={project ? () => setProjectExport(true) : undefined}
+            // The export dialog; before the project is known, the page's PNG.
+            onExport={() => (project ? setProjectExport(true) : void savePng())}
             onCorner={setCornerTaken}
           />
           {/* Above the toolbar when that reaches the corner (a line with no
@@ -1507,16 +1508,6 @@ function diagramHeading(selection: Selection): { title: string; caption: string 
       : { title: "Узел", caption: `${words} · ветка карты` };
   }
   return { title: kind, caption: "Режим редактирования" };
-}
-
-// What the canvas' PNG export saves: «Вся страница», «Фрейм «PROD»» or
-// «Выделенное · 3 элемента».
-function exportWhat({ selection }: EditorState, editor: CanvasEditor | null): string {
-  const count = selection?.ids.length ?? 0;
-  if (count === 0) return "Вся страница";
-  const frame = editor?.soleFrame();
-  if (frame) return `Фрейм «${frame.name}»`;
-  return `Выделенное · ${count} ${plural(count, ["элемент", "элемента", "элементов"])}`;
 }
 
 // A linked sheet's thumbnail by its tag (sheet-links.ts): its name, page and

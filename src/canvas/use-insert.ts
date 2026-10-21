@@ -1,18 +1,27 @@
 // What the «+ Вставить» palette puts in (its `onChoose`, a tile dropped on
-// the canvas): the project's components as instances, catalog blocks with their icons — saved to the project's
-// library once (iconify.ts), fetched after the block is in —, diagrams, a
-// block for an icon; the agent and the diagram import it opens; the user's
-// recent inserts (this browser, palette.ts `pushRecent`).
+// the canvas): the project's components as instances, catalog blocks with
+// their icons — saved to the project's library once (iconify.ts), fetched
+// after the block is in —, diagrams, copies of the project's diagrams
+// (templates: this page's read from its document, another page's fetched
+// from the server's index), a block for an icon; the agent and the diagram
+// import it opens; the user's recent inserts (this browser, palette.ts
+// `pushRecent`).
+import { pageNodes } from "@shared/page-doc";
+import type { RawNode } from "@shared/preview";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
-import { useAssets, useUploadAssets } from "@/api/queries";
+import { useApi } from "@/api/ApiProvider";
+import { fetchTemplateNode, useAssets, useUploadAssets } from "@/api/queries";
+import { toastError } from "@/lib/notify";
+import { useActivePage } from "./active-page";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
 import type { Point } from "./geometry";
 import { useUploadPicker } from "./IconLibrary";
 import { iconifyEnabled, savedIcon, saveIconifyIcon } from "./iconify";
 import { iconKind, itemKey, type PaletteItem, parseRecent, pushRecent } from "./palette";
+import { templateCopy } from "./templates";
 
 const recentKey = (userId: string) => `scribble-insert-recent:${userId}`;
 
@@ -47,6 +56,7 @@ export function useInsert({
   // «Из текста», «из текста Mermaid →».
   onImport(): void;
 }) {
+  const api = useApi();
   const assets = useAssets(projectId).data;
   const assetsRef = useRef(assets ?? []);
   assetsRef.current = assets ?? [];
@@ -111,6 +121,23 @@ export function useInsert({
       case "component":
         if (target.insertComponent(item.component.id, drop)) remember(itemKey(item));
         return;
+      case "template": {
+        const { page, id } = item.template;
+        const here = useActivePage.getState();
+        const put = (node: RawNode | undefined) => {
+          const copy = node && here.pageId ? templateCopy(node, page, here.pageId) : null;
+          if (copy) editor()?.insertTemplate(copy, drop);
+        };
+        // This page's: as its document holds it now.
+        if (page === here.pageId && here.doc) {
+          put(pageNodes(here.doc).find((node) => node.id === id));
+          return;
+        }
+        fetchTemplateNode(api, projectId, page, id).then(put, (error: unknown) =>
+          toastError(error, "Не удалось вставить шаблон"),
+        );
+        return;
+      }
       case "container":
         target.setTool("container");
         remember(itemKey(item));
