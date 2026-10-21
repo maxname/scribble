@@ -62,6 +62,8 @@ async function openMap(
   const project = await createProject({ pages: [{ name: "Карта", nodes: NODES }] });
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.showSidebar();
+  // Frames start folded in «Структура страницы».
+  await canvas.unfoldLayer("Карта работ");
   return { project, canvas };
 }
 
@@ -93,13 +95,15 @@ test("«Цвет по веткам» and «Скруглённые ветки» a
   await rounded.click();
   await expect.poll(async () => (await map())?.roundedBranches, STORED).toBe(false);
   // The tree itself stays as it was.
-  expect((await map())?.root).toEqual(parseMindmap(MIND).root);
+  expect(parseMindmap(await map()).root).toEqual(parseMindmap(MIND).root);
 
-  // One undo step each: back to rounded, then to colours.
+  // One undo step each: back to rounded, then to colours (the defaults are
+  // not stored).
   await page.keyboard.press("ControlOrMeta+z");
-  await expect.poll(async () => (await map())?.roundedBranches, STORED).toBe(true);
+  await expect.poll(async () => (await map())?.roundedBranches, STORED).not.toBe(false);
+  expect((await map())?.colorByBranch).toBe(false);
   await page.keyboard.press("ControlOrMeta+z");
-  await expect.poll(async () => (await map())?.colorByBranch, STORED).toBe(true);
+  await expect.poll(async () => (await map())?.colorByBranch, STORED).not.toBe(false);
 });
 
 test("a picked branch becomes blocks and lines beside the map, one undo step", async ({
@@ -142,7 +146,7 @@ test("a picked branch becomes blocks and lines beside the map, one undo step", a
   }
   // The map is unchanged, and the new blocks are selected.
   const map = nodes.find((node) => node.id === "map");
-  expect(map?.mindmap?.root).toEqual(parseMindmap(MIND).root);
+  expect(parseMindmap(map?.mindmap).root).toEqual(parseMindmap(MIND).root);
   await expect(canvas.crumbs).toHaveCount(0);
   await expect(canvas.layer("Загрузка")).toHaveAttribute("aria-pressed", "true");
 
