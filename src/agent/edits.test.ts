@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { parseContainer } from "@/canvas/container";
 import {
   addNode,
   readNodes,
@@ -224,6 +225,60 @@ describe("describeProposal", () => {
 });
 
 describe("rollbackEdits", () => {
+  it("lays out a row the agent adds, and rolls it back as laid out", () => {
+    const doc = new Y.Doc();
+    addNode(
+      doc,
+      {
+        type: "container",
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 320,
+        container: parseContainer({ layout: "rows" }),
+        text: "Ряды",
+      },
+      "rows",
+    );
+    addNode(
+      doc,
+      {
+        type: "container",
+        x: 16,
+        y: 40,
+        width: 608,
+        height: 264,
+        parent: "rows",
+        container: parseContainer(null),
+        text: "Ряд 1",
+      },
+      "row1",
+    );
+    const { records, skipped } = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "n",
+          type: "container",
+          x: 100,
+          y: 400,
+          width: 200,
+          height: 96,
+          parent: "rows",
+          text: "Ряд 2",
+        },
+      ],
+      { n: "row2" },
+    );
+    expect(skipped).toEqual([]);
+    // Written where the rows put it, under the first one.
+    expect(byId(doc).get("row2")).toMatchObject({ x: 16, width: 608, y: 40 + 264 + 8 });
+    const result = rollbackEdits(doc, records);
+    expect(result.conflicts).toEqual([]);
+    expect(byId(doc).has("row2")).toBe(false);
+  });
+
   it("undoes chosen edits only, restoring deleted elements in place", () => {
     const doc = page();
     const before = readNodes(doc);
