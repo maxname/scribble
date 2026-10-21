@@ -69,6 +69,8 @@
   --color-desk: var(--desk);
   --color-desk-foreground: var(--desk-foreground);
   --color-desk-muted-foreground: var(--desk-muted-foreground);
+  /* What a search matched (the «+ Вставить» palette). */
+  --color-mark: var(--mark);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -103,6 +105,7 @@
   --border: #e3dedc;
   --input: #d6d1ce;
   --ring: #6d28d9;
+  --mark: color-mix(in oklab, #f2c811 30%, transparent);
   --chart-1: #6d28d9;
   --chart-2: #2c8c86;
   --chart-3: #2fa757;
@@ -165,6 +168,7 @@
   --border: #3b3430;
   --input: #463f3b;
   --ring: #8b5cf6;
+  --mark: color-mix(in oklab, #f2c811 26%, transparent);
   --chart-1: #8b5cf6;
   --chart-2: #57c4b4;
   --chart-3: #49c46b;

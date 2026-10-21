@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { MAX_DOCUMENT_BYTES } from "../../shared/collab-limits.ts";
 import { componentMaster } from "../../shared/component-master.ts";
 import { storedPageBlocks } from "../../shared/page-blocks.ts";
+import { storedPageDiagrams } from "../../shared/page-diagrams.ts";
 import { pageDoc, pageNodes } from "../../shared/page-doc.ts";
 import { migratePage } from "../../shared/page-schema.ts";
 import { buildPagePreview, type RawNode } from "../../shared/preview.ts";
@@ -155,8 +156,8 @@ export function importProject(
         );
       }
       const inserted = await client.query<{ id: string }>(
-        `insert into pages (project_id, name, position, created_by, preview, id, blocks)
-         values ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb) returning id`,
+        `insert into pages (project_id, name, position, created_by, preview, id, blocks, diagrams)
+         values ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::jsonb) returning id`,
         [
           projectId,
           file.manifest.pages[index]?.name ?? `Страница ${index + 1}`,
@@ -167,6 +168,8 @@ export function importProject(
           // Its referable blocks, so participants linked across the imported
           // pages show their blocks before any page is opened.
           JSON.stringify(storedPageBlocks(converted)),
+          // Its diagrams: the project's templates.
+          JSON.stringify(storedPageDiagrams(converted)),
         ],
       );
       const pageId = inserted.rows[0]?.id as string;

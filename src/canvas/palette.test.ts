@@ -3,10 +3,12 @@ import { CATALOG, catalogBlock } from "./catalog";
 import {
   blockSubtitle,
   blockTint,
+  chipSubtitle,
   chooseOrder,
   cycleTab,
   describeItem,
   emptyActions,
+  ICONIFY_BESIDE,
   iconKind,
   iconTitle,
   itemFromKey,
@@ -20,6 +22,7 @@ import {
   RECENT_KEPT,
   recentItems,
   searchPalette,
+  TEMPLATES_SHOWN,
   TINTS,
   tabSections,
 } from "./palette";
@@ -45,12 +48,17 @@ describe("the sections", () => {
     expect(cycleTab("all", -1)).toBe("icons");
   });
 
-  it("«Всё»: the recent inserts, the eight main blocks with «все N →», the diagrams", () => {
+  it("«Всё»: the recent inserts, the eight main blocks with «все N →», the diagrams, the container", () => {
     const recent = recentItems(["diagram:mindmap", "block:kafka"], []);
     const sections = tabSections("all", { recent, assets: [], agent: false });
-    expect(sections.map((s) => s.title)).toEqual(["Недавние", "Блоки", "Диаграммы"]);
+    expect(sections.map((s) => [s.title, s.layout, s.columns])).toEqual([
+      ["Недавние", "chips", 4],
+      ["Блоки", "tiles", 4],
+      ["Диаграммы", "chips", 3],
+      ["Контейнер", "chips", 1],
+    ]);
     const blocks = sections[1];
-    expect(blocks?.items).toHaveLength(MAIN_BLOCKS.length + 1);
+    expect(blocks?.items).toHaveLength(MAIN_BLOCKS.length);
     expect(blocks?.items.map((item) => describeItem(item).title)).toEqual([
       "Сервис",
       "База данных",
@@ -60,7 +68,6 @@ describe("the sections", () => {
       "Сервер",
       "Пользователь",
       "Внешняя система",
-      "Контейнер",
     ]);
     expect(blocks?.link).toEqual({ label: `все ${CATALOG.length} →`, tab: "blocks" });
     expect(sections[2]?.items.map((item) => describeItem(item).title)).toEqual([
@@ -69,6 +76,17 @@ describe("the sections", () => {
       "Модель данных",
     ]);
     expect(sections[2]?.link?.item).toEqual({ kind: "import" });
+    // Under a chip: a recent insert's kind, a diagram's hint, the container's settings.
+    expect(sections[0]?.items.map((item) => chipSubtitle(item, "recent"))).toEqual([
+      "диаграмма",
+      "блок",
+    ]);
+    expect(chipSubtitle({ kind: "diagram", diagram: "sequence" }, "diagrams")).toBe(
+      "участники и сообщения",
+    );
+    expect(sections[3]?.items.map((item) => chipSubtitle(item, "container"))).toEqual([
+      "для блоков; зона, шифрование, ряды и тримап — в свойствах",
+    ]);
     // No recent inserts: no section for them.
     expect(tabSections("all", { recent: [], assets: [], agent: false })[0]?.title).toBe("Блоки");
   });
@@ -90,6 +108,27 @@ describe("the sections", () => {
       ["rows", ["Из текста", "Из выделения", "Попросить агента"]],
     ]);
     expect(words(false)[1]?.[1]).toEqual(["Из текста", "Из выделения"]);
+  });
+
+  it("«Диаграммы»: the project's templates after them, the first six, by their kind", () => {
+    const templates = Array.from({ length: 8 }, (_, i) => ({
+      ...PAYMENT,
+      id: `t${i}`,
+      name: `Сценарий ${i}`,
+    }));
+    const sections = tabSections("diagrams", { recent: [], assets: [], agent: false, templates });
+    const last = sections.at(-1);
+    expect([last?.title, last?.layout, last?.columns]).toEqual(["Шаблоны проекта", "chips", 3]);
+    expect(last?.items).toHaveLength(TEMPLATES_SHOWN);
+    expect(last?.items[0] && chipSubtitle(last.items[0], "templates")).toBe("последовательность");
+    expect(last?.items[0] && describeItem(last.items[0])).toEqual({
+      title: "Сценарий 0",
+      subtitle: "последовательность · 4 участника",
+      tag: "шаблон",
+    });
+    expect(tabSections("diagrams", { recent: [], assets: [], agent: false }).at(-1)?.title).toBe(
+      "Ещё способы",
+    );
   });
 
   it("«Иконки»: the project's icons and an upload; «Компоненты»: none yet", () => {
@@ -119,8 +158,62 @@ describe("the sections", () => {
   });
 });
 
+const PAYMENT = {
+  page: "p1",
+  id: "seq",
+  kind: "sequence" as const,
+  name: "Репликация Postgres",
+  count: 4,
+};
+
 describe("the search", () => {
-  it("groups blocks, then icons, then diagrams", () => {
+  it("groups components, blocks, icons, then templates (spec 1.3)", () => {
+    const found = searchPalette("postgres", {
+      components: [
+        { id: "c1", name: "Postgres Pro · payments", form: "database", tint: "#336791" },
+      ],
+      assets: [{ id: "a1", name: "Postgres.svg" }],
+      iconify: ["logos:postgresql"],
+      templates: [PAYMENT, { ...PAYMENT, id: "map", kind: "mindmap", name: "Карта работ" }],
+    });
+    expect(found.map((group) => group.title)).toEqual([
+      "Компоненты проекта",
+      "Блоки",
+      "Иконки",
+      "Шаблоны",
+    ]);
+    const template = found[3]?.rows[0];
+    expect([template?.title, template?.subtitle, template?.tag, template?.marks]).toEqual([
+      "Репликация Postgres",
+      "последовательность · 4 участника",
+      "шаблон",
+      [[11, 19]],
+    ]);
+    expect(found[3]?.rows).toHaveLength(1);
+  });
+
+  it("lists a few of Iconify's icons beside other results, one per name", () => {
+    const iconify = [
+      "logos:postgresql",
+      "devicon:postgresql",
+      "skill-icons:postgresql-dark",
+      "devicon:postgresql-wordmark",
+      "simple-icons:postgresql",
+    ];
+    const beside = searchPalette("postgres", { assets: [], iconify });
+    const icons = beside.find((group) => group.title === "Иконки");
+    expect(icons?.rows.map((row) => row.item)).toEqual([
+      { kind: "iconify", icon: "logos:postgresql" },
+      { kind: "iconify", icon: "skill-icons:postgresql-dark" },
+    ]);
+    expect(icons?.rows).toHaveLength(ICONIFY_BESIDE);
+    expect(icons?.rows[0]?.marks).toEqual([[0, 8]]);
+    // Alone (nothing else found): up to a group's rows.
+    const alone = searchPalette("postgresql-d", { assets: [], iconify }, "icons");
+    expect(alone[0]?.rows.length).toBeGreaterThan(ICONIFY_BESIDE);
+  });
+
+  it("groups blocks, then icons, then templates", () => {
     const assets = [
       { id: "a1", name: "logos:postgresql.svg" },
       { id: "a2", name: "nginx.png" },
@@ -142,10 +235,10 @@ describe("the search", () => {
   });
 
   it("finds diagrams by name and by alias", () => {
-    expect(titles("карта")).toContainEqual(["Диаграммы", ["Карта мыслей"]]);
-    expect(titles("sequence")).toContainEqual(["Диаграммы", ["Последовательность"]]);
-    expect(titles("ddl")).toContainEqual(["Диаграммы", ["Модель данных"]]);
-    const [diagram] = searchPalette("модель", NONE).filter((g) => g.title === "Диаграммы");
+    expect(titles("карта")).toContainEqual(["Шаблоны", ["Карта мыслей"]]);
+    expect(titles("sequence")).toContainEqual(["Шаблоны", ["Последовательность"]]);
+    expect(titles("ddl")).toContainEqual(["Шаблоны", ["Модель данных"]]);
+    const [diagram] = searchPalette("модель", NONE).filter((g) => g.title === "Шаблоны");
     expect(diagram?.rows[0]?.marks).toEqual([[0, 6]]);
     expect(diagram?.rows[0]?.tag).toBe("диаграмма");
   });
@@ -155,7 +248,7 @@ describe("the search", () => {
     const row = blocks?.rows[0];
     expect(row?.marks).toEqual([[0, 5]]);
     expect(row?.subtitle).toBe("база данных · иконка и стиль из каталога");
-    expect(row?.tint).toBe("#7fa0da");
+    expect(row?.tint).toBe(TINTS.blue);
     // Found by an alias: it is named.
     const [byAlias] = searchPalette("бд", NONE);
     expect(byAlias?.rows[0]?.title).toBe("База данных");
@@ -208,8 +301,11 @@ describe("items", () => {
   });
 
   it("are badged in their style preset's tone, a neutral one by default", () => {
-    expect(blockTint(postgres as NonNullable<typeof postgres>)).toBe("#7fa0da");
-    expect(blockTint(catalogBlock("service") as NonNullable<typeof postgres>)).toBe(TINTS.gray);
+    expect(blockTint(postgres as NonNullable<typeof postgres>)).toBe(TINTS.blue);
+    // Generic blocks: infrastructure blue, people and «Внешняя система» neutral.
+    expect(blockTint(catalogBlock("service") as NonNullable<typeof postgres>)).toBe(TINTS.blue);
+    expect(blockTint(catalogBlock("user") as NonNullable<typeof postgres>)).toBe(TINTS.gray);
+    expect(blockTint(catalogBlock("external") as NonNullable<typeof postgres>)).toBe(TINTS.gray);
     expect(blockSubtitle(catalogBlock("router") as NonNullable<typeof postgres>)).toBe(
       "сеть и шлюзы",
     );
