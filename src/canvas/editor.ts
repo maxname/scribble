@@ -158,6 +158,7 @@ import {
   EDIT_TAG_HEIGHT,
   editFrame,
   editRevealBox,
+  editTagPlace,
   escapeAction,
   freeSpot,
   inEditFrame,
@@ -5568,7 +5569,7 @@ export class CanvasEditor {
   // with its kind on a tag over the frame's top edge.
   private renderEditFrame(node: StyledNode & ShapeNode): void {
     const kind = node.type as DiagramKind;
-    const { frame, tag } = editFrame(this.screenBox(nodeBounds(node)));
+    const { frame } = editFrame(this.screenBox(nodeBounds(node)));
     const corners = [
       { x: frame.x, y: frame.y },
       { x: frame.x + frame.width, y: frame.y },
@@ -5600,10 +5601,10 @@ export class CanvasEditor {
     text.resolution = window.devicePixelRatio || 1;
     const pad = 7;
     const gap = 5;
-    this.diagramTagBg
-      .clear()
-      .roundRect(0, 0, pad + icon + gap + text.width + pad, EDIT_TAG_HEIGHT, 5)
-      .fill({ color: this.ring });
+    const width = pad + icon + gap + text.width + pad;
+    this.diagramTagBg.clear().roundRect(0, 0, width, EDIT_TAG_HEIGHT, 5).fill({ color: this.ring });
+    // Clear of the frames' names (drawn first, renderFrameLabels).
+    const tag = editTagPlace(frame, width, [...this.frameLabelRects.values()]);
     this.diagramTagIcon.position.set(pad, (EDIT_TAG_HEIGHT - icon) / 2);
     text.position.set(pad + icon + gap, (EDIT_TAG_HEIGHT - text.height) / 2);
     this.diagramTag.position.set(Math.round(tag.x), Math.round(tag.y));

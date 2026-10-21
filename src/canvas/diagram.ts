@@ -153,6 +153,38 @@ export function editFrame(screen: Box): { frame: Box; tag: Point } {
   return { frame, tag: { x: frame.x + EDIT_TAG_INSET, y: frame.y - EDIT_TAG_HEIGHT / 2 } };
 }
 
+// The gap kept between the type tag and a frame's name it would cover.
+export const EDIT_TAG_GAP = 8;
+
+// Where the type tag (`width` wide) goes on the edit frame's top edge so it
+// covers none of `avoid` (frames' names on screen, which sit just above a
+// frame — so on the tag's place when a diagram starts at its frame's top):
+// past their right ends along the edge; when that leaves the frame's top
+// edge, under them instead.
+export function editTagPlace(frame: Box, width: number, avoid: readonly Box[]): Point {
+  const y = frame.y - EDIT_TAG_HEIGHT / 2;
+  const hits = (x: number, top: number) =>
+    avoid.filter(
+      (box) =>
+        box.x < x + width &&
+        x < box.x + box.width &&
+        box.y < top + EDIT_TAG_HEIGHT &&
+        top < box.y + box.height,
+    );
+  let x = frame.x + EDIT_TAG_INSET;
+  for (let tries = 0; tries <= avoid.length; tries += 1) {
+    const covered = hits(x, y);
+    if (covered.length === 0) break;
+    x = Math.max(...covered.map((box) => box.x + box.width)) + EDIT_TAG_GAP;
+  }
+  if (x + width <= frame.x + frame.width - EDIT_TAG_INSET && hits(x, y).length === 0) {
+    return { x, y };
+  }
+  const left = frame.x + EDIT_TAG_INSET;
+  const below = Math.max(y, ...hits(left, y).map((box) => box.y + box.height + EDIT_TAG_GAP / 2));
+  return { x: left, y: below };
+}
+
 // What entering a diagram brings into view (world px): its box with the
 // dashed frame and the tag over it, at `zoom`. Kept clear of what covers the
 // canvas' edges then (screen px): the breadcrumbs above, the toolbar below.

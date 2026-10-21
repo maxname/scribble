@@ -5,9 +5,12 @@ import {
   diagramChip,
   diagramScale,
   EDIT_FRAME_PAD,
+  EDIT_TAG_GAP,
   EDIT_TAG_HEIGHT,
+  EDIT_TAG_INSET,
   editFrame,
   editRevealBox,
+  editTagPlace,
   escapeAction,
   freeSpot,
   inEditFrame,
@@ -141,6 +144,21 @@ describe("edit mode", () => {
     });
     expect(tag.y + EDIT_TAG_HEIGHT / 2).toBe(frame.y);
     expect(tag.x).toBeGreaterThan(frame.x);
+  });
+
+  it("moves the tag off a frame's name it would cover", () => {
+    const frame = { x: 90, y: 70, width: 400, height: 220 };
+    const free = editTagPlace(frame, 120, [{ x: 0, y: 0, width: 40, height: 12 }]);
+    expect(free).toEqual({ x: frame.x + EDIT_TAG_INSET, y: frame.y - EDIT_TAG_HEIGHT / 2 });
+    // The frame's name sits on the tag's place: past its end, on the edge.
+    const name = { x: 95, y: 55, width: 90, height: 15 };
+    const moved = editTagPlace(frame, 120, [name]);
+    expect(moved).toEqual({ x: 185 + EDIT_TAG_GAP, y: frame.y - EDIT_TAG_HEIGHT / 2 });
+    // No room along the edge: under the name instead.
+    const long = { x: 95, y: 55, width: 330, height: 15 };
+    const under = editTagPlace(frame, 120, [long]);
+    expect(under.x).toBe(frame.x + EDIT_TAG_INSET);
+    expect(under.y).toBeGreaterThanOrEqual(long.y + long.height);
   });
 
   it("keeps a press within the frame inside the diagram", () => {
