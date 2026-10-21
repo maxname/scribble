@@ -1095,6 +1095,13 @@ export class CanvasEditor {
   private readonly plusHint = new Container();
   // «Добавить порт» by the selected block's edge.
   private readonly addPortHint = new Container();
+  // «В контейнер» under the pointer (the mini bar's or the panel's button):
+  // the container it would make is previewed (`renderWrapPreview`).
+  private wrapPreview = false;
+  private readonly wrapTag = new Text({
+    text: "Новый контейнер · ⌥⌘G",
+    style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 10.5, fontWeight: "600" }),
+  });
   // The two hints' pills: white, tinted with the desk's hint tone.
   private readonly hintPills: Graphics[] = [];
   private readonly sizeChip = new Container();
@@ -1331,6 +1338,7 @@ export class CanvasEditor {
       this.guideChips,
       this.plusHint,
       this.addPortHint,
+      this.wrapTag,
       this.sizeChip,
       this.groupChip,
       this.diagramTag,
@@ -6049,11 +6057,41 @@ export class CanvasEditor {
     });
   }
 
+  // Shows (or hides) what «В контейнер» would make, while the pointer is
+  // over its button (the design's 4.2).
+  previewWrap(on: boolean): void {
+    if (this.wrapPreview === on) return;
+    this.wrapPreview = on;
+    this.render();
+  }
+
+  // The container «В контейнер» would make: its box dashed with «Новый
+  // контейнер» in its corner, the blocks it would take veiled.
+  private renderWrapPreview(): void {
+    this.wrapTag.visible = false;
+    if (!this.wrapPreview || this.locked || this.interaction.kind !== "idle") return;
+    const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
+    if (!plan || "notice" in plan) return;
+    for (const id of plan.members) {
+      const node = this.nodes.find((other) => other.id === id);
+      if (!node) continue;
+      const b = this.screenBox(nodeBounds(node));
+      this.overlay.roundRect(b.x, b.y, b.width, b.height, 4).fill({ color: 0xffffff, alpha: 0.55 });
+    }
+    this.dashScreenBox(plan.box, 0, 8, this.ring, SELECTION_WIDTH);
+    const box = this.screenBox(plan.box);
+    this.wrapTag.style.fill = this.ring;
+    this.wrapTag.resolution = window.devicePixelRatio || 1;
+    this.wrapTag.position.set(Math.round(box.x + 8), Math.round(box.y + 6));
+    this.wrapTag.visible = true;
+  }
+
   // «В контейнер» (⌘/Ctrl+Alt+G): the selected blocks — a group's too — in
   // a new container round them, in the holder they share (inside their
   // container when they are in one), right under the first of them; they
   // leave their groups. False (with a notice) when they cannot go together.
   wrapInContainer(): boolean {
+    this.wrapPreview = false;
     if (this.locked) return false;
     const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
     if (!plan) return false;
@@ -9129,6 +9167,7 @@ export class CanvasEditor {
   private renderSelection(): void {
     this.overlay.clear();
     this.diagramTag.visible = false;
+    this.wrapTag.visible = false;
     const dragging = this.interaction;
     if (dragging.kind === "mindDrag") {
       const node = this.nodes.find((other) => other.id === dragging.id);
@@ -9288,6 +9327,7 @@ export class CanvasEditor {
         }
       }
     }
+    this.renderWrapPreview();
     this.renderGroupChip(group && many ? { box: many, name: groupName(this.nodes, group) } : null);
     // While a block's text is edited its hint sits there instead; a diagram
     // being edited has its tag.

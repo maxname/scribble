@@ -1368,6 +1368,7 @@ export function PageCanvas({
               ? () => editorRef.current?.wrapInContainer()
               : undefined
           }
+          onWrapPreview={(on) => editorRef.current?.previewWrap(on)}
           group={
             state.selection?.group
               ? {

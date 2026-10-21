@@ -294,7 +294,16 @@ export function SelectionMiniBar({
         {unitsLabel(selection.shapes, selection.kinds)}
       </span>
       <Divider />
-      <button type="button" className={button} onClick={() => editor.wrapInContainer()}>
+      {/* Hovered or focused, the canvas previews the container (4.2). */}
+      <button
+        type="button"
+        className={button}
+        onClick={() => editor.wrapInContainer()}
+        onPointerEnter={() => editor.previewWrap(true)}
+        onPointerLeave={() => editor.previewWrap(false)}
+        onFocus={() => editor.previewWrap(true)}
+        onBlur={() => editor.previewWrap(false)}
+      >
         В контейнер
       </button>
       <DropdownMenu>
