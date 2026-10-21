@@ -79,15 +79,22 @@ test("a format resizes the sheet from its corner, and its stamp keeps to its cor
     .poll(async () => await stored(api, project, "sheet"))
     .toMatchObject({ x: 0, y: 0, width: 794, height: 559, format: "a5", orientation: "landscape" });
 
-  // The stamp went with the bottom-right corner: a press on it there picks
-  // the sheet (it is part of it), and where it stood before is the sheet's
-  // inside now — a press there picks nothing.
+  // The stamp went with the bottom-right corner (48 px in from the side,
+  // 40 px from the bottom): a press on it there picks it — its sheet
+  // selected, the panel the stamp's —, and where it stood before is the
+  // sheet's inside now — a press there picks nothing.
   await press(canvas, { x: -40, y: -40 });
   await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "false");
-  await press(canvas, { x: 600, y: 360 });
+  await press(canvas, { x: 250, y: 250 });
   await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "false");
-  await press(canvas, { x: 780, y: 545 });
+  await press(canvas, { x: 770, y: 540 });
+  await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "false");
+  await press(canvas, { x: 700, y: 500 });
   await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "true");
+  await expect(heading(canvas, "Штамп")).toBeVisible();
+  // Esc: back to the sheet.
+  await page.keyboard.press("Escape");
+  await expect(heading(canvas, "Фрейм")).toBeVisible();
 
   // Turned, the sheet is A5 portrait; dragged by its edge, «Свой размер».
   await canvas.panel.getByRole("button", { name: "Книжная" }).click();
@@ -266,9 +273,89 @@ test("a stamp node of an imported old page becomes its frame's stamp", async ({
   await canvas.showSidebar();
   await canvas.layer("Схема").click();
   await expect(canvas.panel.getByRole("switch", { name: /^Штамп/ })).toBeChecked();
-  await expect(canvas.panel.getByRole("textbox", { name: "Схема" })).toHaveValue("Платежи");
   await expect(canvas.panel.getByRole("button", { name: "В правом нижнем углу" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  // Its fields are in its own panel: a press on it.
+  await press(canvas, { x: 400, y: 300 });
+  await expect(heading(canvas, "Штамп")).toBeVisible();
+  await expect(canvas.panel.getByRole("textbox", { name: "Схема" })).toHaveValue("Платежи");
+});
+
+test("the stamp and the legend are picked on their own, with their panels", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [
+      {
+        name: "Лист",
+        nodes: [
+          {
+            ...SHEET,
+            width: 720,
+            height: 480,
+            stamp: { corner: "right", date: "2026-10-13" },
+            legend: { corner: "left" },
+          },
+          BLOCK,
+          { ...BLOCK, id: "block2", text: "Второй", x: 256 },
+          {
+            id: "link",
+            type: "line",
+            x1: 128,
+            y1: 64,
+            x2: 256,
+            y2: 64,
+            strokeStyle: "dashed",
+            strokeWidth: 1.5,
+            startArrow: "none",
+            endArrow: "arrow",
+            startBinding: { nodeId: "block", side: "right" },
+            endBinding: { nodeId: "block2", side: "left" },
+          },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await canvas.showSidebar();
+
+  // The legend (bottom-left, 48 px in, its foot 40 px up): its panel lists
+  // its rows and «Печать».
+  await press(canvas, { x: 60, y: 420 });
+  await expect(heading(canvas, "Легенда")).toBeVisible();
+  await expect(canvas.panel.getByText("Собрана автоматически · 1 строка")).toBeVisible();
+  await expect(canvas.panel.getByRole("checkbox", { name: /^Событие/ })).toBeChecked();
+  await canvas.panel.getByRole("switch", { name: /^На каждом листе/ }).click();
+  await expect
+    .poll(async () => (await stored(api, project, "sheet"))?.legend)
+    .toEqual({ corner: "left", repeat: true });
+
+  // The stamp: its fields, the date typed the Russian way.
+  await press(canvas, { x: 600, y: 420 });
+  await expect(heading(canvas, "Штамп")).toBeVisible();
+  const date = canvas.panel.getByRole("textbox", { name: "Дата" });
+  await expect(date).toHaveValue("13.10.2026");
+  await date.fill("1.11.2026");
+  await date.press("Enter");
+  await expect
+    .poll(async () => (await stored(api, project, "sheet"))?.stamp)
+    .toMatchObject({ date: "2026-11-01" });
+
+  // Delete switches the picked part off; the sheet stays selected, its own
+  // panel without lanes or a zone (they are in the right-click menu) and
+  // without the stamp's fields.
+  await press(canvas, { x: 600, y: 420 });
+  await canvas.page.keyboard.press("Delete");
+  await expect(heading(canvas, "Фрейм")).toBeVisible();
+  await expect.poll(async () => (await stored(api, project, "sheet"))?.stamp ?? null).toBeNull();
+  await expect(canvas.panel.getByRole("switch", { name: /^Штамп/ })).not.toBeChecked();
+  await expect(canvas.panel.getByRole("switch", { name: /^Легенда/ })).toBeChecked();
+  await expect(canvas.panel.getByRole("button", { name: "Добавить дорожки" })).toHaveCount(0);
+  await expect(canvas.panel.getByRole("button", { name: /зону безопасности/ })).toHaveCount(0);
+  await expect(canvas.panel.getByRole("textbox", { name: "Схема" })).toHaveCount(0);
+  await expect(canvas.panel.getByText("Свой размер · 10 мм")).toBeVisible();
 });

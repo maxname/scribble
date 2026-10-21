@@ -406,11 +406,26 @@ export function sheetCaption(
 
 export type SheetCorner = "left" | "right";
 
-// Without print margins the legend stands this far in from the sheet's
-// edges (the stamp sits right in its corner: the edges close its table);
-// a legend in the stamp's way stands this far above it.
-export const LEGEND_INSET = 32;
+// The two parts of a sheet's decoration: picked on the canvas on their own
+// (each with its panel), though both are fields of the frame.
+export type SheetPart = "stamp" | "legend";
+
+// Without print margins the stamp and the legend stand this far in from the
+// sheet's sides and bottom (the design's 5.1: both feet on one line); with
+// margins they stand on the margins' line. A legend in the stamp's way
+// stands `DECOR_GAP` above it.
+export const DECOR_INSET = { x: 48, y: 40 } as const;
 export const DECOR_GAP = 16;
+
+// How far in the decoration stands: the print margins (px), else
+// `DECOR_INSET`.
+export function decorInset(margins: number): { x: number; y: number } {
+  return margins > 0 ? { x: margins, y: margins } : DECOR_INSET;
+}
+
+// A one-line stamp's width: across the sheet, between the decoration's insets.
+export const lineStampWidth = (sheetWidth: number, margins: number): number =>
+  Math.max(0, sheetWidth - 2 * decorInset(margins).x);
 
 interface DecorSize {
   corner: SheetCorner;
@@ -419,20 +434,26 @@ interface DecorSize {
 }
 
 // Where the stamp and the legend go on a sheet: in their bottom corner,
-// inside the print margins (`inset`, px) — a stamp drawn as one line across
-// the bottom —, a legend in the stamp's way above it.
+// `decorInset(inset)` in (`inset`: the print margins, px) — a stamp drawn
+// as one line across the bottom —, a legend in the stamp's way above it.
 export function sheetDecorBoxes(
   sheet: Box,
   inset: number,
   stamp: (DecorSize & { line: boolean }) | null,
   legend: DecorSize | null,
 ): { stamp: Box | null; legend: Box | null } {
-  const left = sheet.x + inset;
-  const right = sheet.x + sheet.width - inset;
-  const bottom = sheet.y + sheet.height - inset;
+  const off = decorInset(inset);
+  const left = sheet.x + off.x;
+  const right = sheet.x + sheet.width - off.x;
+  const bottom = sheet.y + sheet.height - off.y;
   const stampBox = stamp
     ? stamp.line
-      ? { x: left, y: bottom - stamp.height, width: right - left, height: stamp.height }
+      ? {
+          x: left,
+          y: bottom - stamp.height,
+          width: Math.max(0, right - left),
+          height: stamp.height,
+        }
       : {
           x: stamp.corner === "right" ? right - stamp.width : left,
           y: bottom - stamp.height,
@@ -441,9 +462,8 @@ export function sheetDecorBoxes(
         }
     : null;
   if (!legend) return { stamp: stampBox, legend: null };
-  const off = inset > 0 ? 0 : LEGEND_INSET;
-  const x = legend.corner === "right" ? right - off - legend.width : left + off;
-  let foot = bottom - off;
+  const x = legend.corner === "right" ? right - legend.width : left;
+  let foot = bottom;
   if (stampBox && x < stampBox.x + stampBox.width && x + legend.width > stampBox.x) {
     foot = Math.min(foot, stampBox.y - DECOR_GAP);
   }
@@ -451,4 +471,21 @@ export function sheetDecorBoxes(
     stamp: stampBox,
     legend: { x, y: foot - legend.height, width: legend.width, height: legend.height },
   };
+}
+
+// The chip under a selected part (the design's 5.4: «легенда · авто»): a
+// stamp's view, a legend's gathering (frozen rows: «вручную»).
+export function sheetPartChip(
+  part: SheetPart,
+  state: { line?: boolean; frozen?: boolean },
+): string {
+  if (part === "stamp") return `штамп · ${state.line ? "строка" : "полный"}`;
+  return `легенда · ${state.frozen ? "вручную" : "авто"}`;
+}
+
+// The print margins' hint in the frame panel: «A3 · 10 мм» (the margins it
+// has, or would get).
+export function marginsHint(format: SheetFormat, margins: number | null): string {
+  const name = format === "custom" ? "Свой размер" : FORMAT_INFO[format].name;
+  return `${name} · ${margins ?? PRINT_MARGINS.default} мм`;
 }

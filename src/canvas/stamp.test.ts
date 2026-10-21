@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { parseFrameStamp, parseStamp, sheetNumber, stampDate, stampValues } from "./stamp";
+import {
+  parseFrameStamp,
+  parseStamp,
+  parseStampDate,
+  sheetNumber,
+  stampCaption,
+  stampDate,
+  stampValues,
+} from "./stamp";
 
 describe("stamp", () => {
   it("keeps known fields, a date only as yyyy-mm-dd", () => {
@@ -42,5 +50,21 @@ describe("stamp", () => {
       line: true,
       version: "2",
     });
+  });
+
+  it("reads a date typed the Russian way (or ISO), refusing what is not a day", () => {
+    expect(parseStampDate("13.10.2026")).toBe("2026-10-13");
+    expect(parseStampDate(" 1.2.26 ")).toBe("2026-02-01");
+    expect(parseStampDate("2026-10-13")).toBe("2026-10-13");
+    expect(parseStampDate("")).toBe("");
+    expect(parseStampDate("31.02.2026")).toBeNull();
+    expect(parseStampDate("завтра")).toBeNull();
+    expect(stampDate(parseStampDate("13.10.2026") || undefined)).toBe("13.10.2026");
+  });
+
+  it("captions a picked stamp with its view and the sheet's number", () => {
+    const values = stampValues({}, { title: "", project: "", sheet: { n: 1, of: 3 } });
+    expect(stampCaption({}, values)).toBe("Полный · лист 1 из 3");
+    expect(stampCaption({ line: true }, { ...values, sheet: null })).toBe("Строка");
   });
 });
