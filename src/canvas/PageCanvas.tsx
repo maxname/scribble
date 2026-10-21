@@ -554,7 +554,8 @@ export function PageCanvas({
   // nothing selected it is the page's, unless a shape tool is on (then the
   // style new shapes get).
   const showProperties = canEdit && !readOnly && properties !== null;
-  const pagePanel = !state.selection && !SHAPE_TOOLS.has(state.tool);
+  // The container tool shows what the next container drawn gets.
+  const pagePanel = !state.selection && !SHAPE_TOOLS.has(state.tool) && state.tool !== "container";
   const overlay = showProperties && properties === "overlay";
   // The toolbar reaches the bottom-right corner (the agent's bubble moves up).
   const [cornerTaken, setCornerTaken] = useState(false);
