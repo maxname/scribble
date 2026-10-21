@@ -2,6 +2,7 @@
 
 import type { APIRequestContext } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
+import type { ComponentRecord } from "../../server/db/components.ts";
 import type { MemberRecord } from "../../server/db/members.ts";
 import type { PageRecord } from "../../server/db/pages.ts";
 import type { ProjectRecord } from "../../server/db/projects.ts";
@@ -10,7 +11,7 @@ import { accessToken } from "./auth.ts";
 import { API_URL, USERS, type UserName } from "./env.ts";
 import { type FilePage, projectFile } from "./project-file.ts";
 
-export type { MemberRecord, PageRecord, ProjectRecord, Role };
+export type { ComponentRecord, MemberRecord, PageRecord, ProjectRecord, Role };
 
 // How often a busy export or import is tried again (50 ms more each time: ~10 s).
 const BUSY_RETRIES = 20;
@@ -177,6 +178,12 @@ export class ApiClient {
     return this.request.get(`${API_URL}${path}`, {
       headers: { Authorization: `Bearer ${await accessToken(this.user)}` },
     });
+  }
+
+  // The project's live components with their masters (the server derives a
+  // master when it stores the component's document: poll for it).
+  listComponents(projectId: string): Promise<ComponentRecord[]> {
+    return this.call("GET", `/projects/${projectId}/components`);
   }
 
   listMembers(projectId: string): Promise<MemberRecord[]> {
