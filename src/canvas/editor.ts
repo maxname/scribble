@@ -361,6 +361,7 @@ import {
   subtractBox,
 } from "./polyline";
 import { extractCanvas } from "./readback";
+import { readingOrder } from "./reading-order";
 import {
   canRefer,
   detachReferrers,
@@ -7474,7 +7475,8 @@ export class CanvasEditor {
         : null,
       canUndo: !this.locked && (this.history?.canUndo ?? false),
       canRedo: !this.locked && (this.history?.canRedo ?? false),
-      frames: this.sheetFrames().map((frame) => ({
+      // In reading order, as the outline and the export list them.
+      frames: readingOrder(this.sheetFrames(), nodeBounds).map((frame) => ({
         id: frame.id,
         name: layerName(frame),
         format: frame.format ?? "custom",
