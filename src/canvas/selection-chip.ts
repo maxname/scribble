@@ -21,8 +21,6 @@ export function nodeTypeName(node: StyledNode): string | null {
       return shapeInfo(isShapeKind(node.kind) ? node.kind : "process").name;
     case "frame":
       return "Фрейм";
-    case "table":
-      return "Таблица";
     case "sticker":
       return "Стикер";
     case "zone":

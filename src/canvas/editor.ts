@@ -146,33 +146,30 @@ import {
   writeNodeFields,
 } from "./doc";
 import {
-  DEFAULT_SHOWN,
-  layoutTables,
-  MAX_COLUMNS,
-  newColumnName,
-  parseTable,
-  type Relation,
-  TABLE_WIDTH,
-  type TableColumn,
-  type TableSettings,
-  tableHeight,
-  tableRelations,
-} from "./er";
-import {
+  addErColumn,
+  addErTable,
   arrangeEr,
+  connectEr,
   type ErColumnPatch,
   type ErPick,
   type ErSettings,
-  type ErTable,
-  erColumns,
-  erFromTables,
+  type ErTablePatch,
+  erDrawnColumn,
   erHit,
+  erKeepPick,
+  erTabPick,
+  erWrite,
   layoutEr,
-  MAX_ER_TABLES,
+  moveErColumn,
   parseEr,
+  placeErTable,
+  removeErColumn,
+  removeErTable,
+  setErColumn,
+  setErTable,
   starterEr,
 } from "./er-diagram";
-import { parseErDdl, toErDdl } from "./er-text";
+import { parseErDdl } from "./er-text";
 import { DEFAULT_EXPORT_SCALE, exportOutput } from "./export-size";
 import { decisionLabel, FLOW_INFO, flowStyle, isFlowKind } from "./flow";
 import {
@@ -540,17 +537,6 @@ export interface Selection {
   // The topmost selected swimlanes: their lanes, the one picked on the
   // canvas and how many blocks each holds.
   lanes: { settings: LanesSettings; selected: number | null; counts: number[] } | null;
-  // The topmost selected table: its settings, its relations and the tables
-  // its foreign keys may point at.
-  table: {
-    settings: TableSettings;
-    relations: { column: string; target: { id: string; name: string; column: string } }[];
-    selected: string | null;
-    targets: { id: string; name: string; columns: { id: string; name: string }[] }[];
-  } | null;
-  // The topmost selected frame, or a table in one, holds two tables or more:
-  // they can be laid out by their relations.
-  canLayoutTables: boolean;
   // The topmost selected sequence diagram: its scenario (names from the
   // participants' blocks), what is picked in it, the blocks a participant
   // may stand for and the scenario as Mermaid with each item's line.
@@ -600,11 +586,13 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
+  // The topmost selected data model: its tables and relations, what is
+  // picked in it and the column being renamed in place (its edit mode). Its
+  // DDL is written only while the card shows it (er-text.ts).
   er: {
     settings: ErSettings;
     picked: ErPick | null;
-    text: string;
-    lines: Record<string, number>;
+    edit: { table: string; column: string } | null;
   } | null;
   // The links the selection can bundle — a selected block's, or those of
   // the block every selected line is on (`block`: its name; `viaLines`) —:
@@ -3090,28 +3078,58 @@ export class CanvasEditor {
     return true;
   }
 
-  // --- data model diagrams ---
+  // --- data models (er-diagram.ts: the model and its edits) ---
 
+  // What is picked in the data model being edited; the column renamed in
+  // place (ErOverlay's fields); a table being dragged and where it would go
+  // (drawn there, written once when it is let go).
   private selectedEr: ErPick | null = null;
-  private erTableDragging: string | null = null;
+  private erEdit: { table: string; column: string } | null = null;
+  private erDrag: {
+    nodeId: string;
+    table: string;
+    placed: ReturnType<typeof placeErTable> | null;
+  } | null = null;
+
+  // The selected data model, when it can change.
   private erNode(): (StyledNode & ShapeNode) | null {
     const node = this.selectedNodes().find((n) => n.type === "datamodel");
     return node?.type === "datamodel" && !this.locked ? node : null;
   }
+
+  // The data model being edited (its items picked and changed), when it can
+  // change.
+  private editedEr(): (StyledNode & ShapeNode) | null {
+    const node = this.erNode();
+    return node && node.id === this.diagramEditing ? node : null;
+  }
+
+  // A data model as drawn: where a table being dragged would put it.
+  private erShown(node: StyledNode & ShapeNode): StyledNode & ShapeNode {
+    const placed = this.erDrag?.nodeId === node.id ? this.erDrag.placed : null;
+    return placed ? { ...node, ...placed } : node;
+  }
+
+  // Writes a data model with its box (er-diagram.ts `erWrite`: the corner
+  // follows the tables — from `at`, where it was meant to be —, the size the
+  // layout's) and grows its frame: one undo step (`mergeKey` merges repeated
+  // changes of one thing; null: part of the step already begun).
   private writeEr(
     node: StyledNode & ShapeNode,
     settings: ErSettings,
     mergeKey?: string | null,
+    at: Point = node,
   ): void {
-    const er = parseEr(settings),
-      laid = layoutEr(er);
-    const size = scaledSize(laid, diagramScale(node));
+    const written = erWrite(settings, at, diagramScale(node));
     if (mergeKey !== null) this.history?.step(mergeKey);
     this.doc.transact(() => {
-      updateNode(this.doc, node.id, { er, ...size });
-      this.growFrame(node, size);
+      updateNode(this.doc, node.id, written);
+      this.growFrame({ ...node, x: written.x, y: written.y }, written);
     });
   }
+
+  // A data model's box follows its layout (another client's change, a model
+  // made elsewhere): written after this render, never by a viewer.
   private fitEr(node: StyledNode & ShapeNode): void {
     if (this.locked) return;
     const size = scaledSize(layoutEr(node.er ?? parseEr(null)), diagramScale(node));
@@ -3124,195 +3142,279 @@ export class CanvasEditor {
       });
     });
   }
-  setErText(text: string): TextError[] {
+
+  // The DDL card's text read into the selected model (er-text.ts): written
+  // when it reads and says something; its errors and what the limits left
+  // out are told back.
+  setErText(text: string): { errors: TextError[]; notice: string | null } {
     const node = this.erNode();
-    if (!node) return [];
-    const parsed = parseErDdl(text, node.er ?? parseEr(null));
-    if (parsed.errors.length) return parsed.errors;
-    this.writeEr(node, parsed.settings, "er:text");
-    return [];
+    if (!node) return { errors: [], notice: null };
+    const before = node.er ?? parseEr(null);
+    const parsed = parseErDdl(text, before);
+    if (parsed.errors.length === 0 && parsed.settings !== before) {
+      this.writeEr(node, parsed.settings, "er:text");
+    }
+    return { errors: parsed.errors, notice: parsed.notice };
   }
+
+  // The card's caret on a table's, a column's or a relation's line: it is
+  // picked (the model opened for it).
   selectErText(id: string | null): void {
     const node = this.erNode();
     if (!node) return;
     if (this.diagramEditing !== node.id) this.enterDiagram(node.id);
-    const table = node.er?.tables.find(
+    const settings = node.er ?? parseEr(null);
+    const relation = settings.relations.find((r) => r.id === id);
+    const table = settings.tables.find(
       (t) => t.id === id || t.table.columns.some((c) => c.id === id),
     );
-    this.selectedEr = table ? { table: table.id, column: table.id === id ? null : id } : null;
+    this.selectedEr = relation
+      ? { table: relation.from.table, column: relation.from.column ?? null, relation: relation.id }
+      : table
+        ? { table: table.id, column: table.id === id ? null : id }
+        : null;
     this.render();
     this.emit();
   }
-  beginErTableDrag(table: string): void {
-    if (!this.erNode()) return;
-    this.erTableDragging = table;
-    this.history?.step();
-  }
-  endErTableDrag(): void {
-    this.erTableDragging = null;
-  }
+
+  // The selected model's notation, types shown, keys only.
   setEr(patch: Partial<Pick<ErSettings, "notation" | "showTypes" | "keysOnly">>): void {
     const node = this.erNode();
     if (!node) return;
-    this.writeEr(node, { ...(node.er ?? parseEr(null)), ...patch });
+    this.writeEr(node, { ...(node.er ?? parseEr(null)), ...patch }, `er:${Object.keys(patch)}`);
   }
+
+  // Picks a table of the model being edited, or a column of it.
   pickEr(table: string, column: string | null = null): void {
-    const node = this.erNode();
-    if (!node || node.id !== this.diagramEditing) return;
-    const found = node.er?.tables.find((t) => t.id === table);
+    const node = this.editedEr();
+    const found = node?.er?.tables.find((t) => t.id === table);
     if (!found) return;
     this.selectedEr = {
       table,
       column: found.table.columns.some((c) => c.id === column) ? column : null,
     };
+    if (this.erEdit && this.erEdit.column !== this.selectedEr.column) this.erEdit = null;
     this.render();
     this.emit();
   }
-  setErTable(table: string, patch: { name?: string; schema?: string }): void {
+
+  // Picks a relation of the model being edited (null: none): it is drawn in
+  // the ring's violet, the columns at its ends lit in both tables.
+  pickErRelation(id: string | null): void {
+    const node = this.editedEr();
+    const relation = id ? node?.er?.relations.find((r) => r.id === id) : undefined;
+    if (!node || (id && !relation)) return;
+    this.selectedEr = relation
+      ? { table: relation.from.table, column: relation.from.column ?? null, relation: relation.id }
+      : this.selectedEr && { table: this.selectedEr.table, column: null };
+    this.erEdit = null;
+    this.render();
+    this.emit();
+  }
+
+  // Renames the picked column in place (Enter, F2, a double-click): its name
+  // and type in fields over its row (ErOverlay).
+  editErColumn(table?: string, column?: string): void {
+    const node = this.editedEr();
+    const pick = table && column ? { table, column } : this.selectedEr;
+    const found = node?.er?.tables.find((t) => t.id === pick?.table);
+    if (!found || !pick?.column || !found.table.columns.some((c) => c.id === pick.column)) return;
+    this.selectedEr = { table: found.id, column: pick.column };
+    this.erEdit = { table: found.id, column: pick.column };
+    this.render();
+    this.emit();
+  }
+
+  // The fields over `column` are gone (written or dropped by ErOverlay);
+  // another column's, opened meanwhile, stay.
+  finishErEdit(column: string): void {
+    if (this.erEdit?.column !== column) return;
+    this.erEdit = null;
+    this.emit();
+  }
+
+  // A table's name, schema, folding or how many of its columns show.
+  setErTable(table: string, patch: ErTablePatch): void {
     const node = this.erNode();
     if (!node) return;
-    const er = node.er ?? parseEr(null);
     this.writeEr(
       node,
-      {
-        ...er,
-        tables: er.tables.map((t) =>
-          t.id === table ? { ...t, table: parseTable({ ...t.table, ...patch }) } : t,
-        ),
-      },
+      setErTable(node.er ?? parseEr(null), table, patch),
       `er-table:${table}:${Object.keys(patch).join(",")}`,
     );
   }
+
+  // A column's name, type, primary key or foreign key.
   setErColumn(table: string, column: string, patch: ErColumnPatch): void {
     const node = this.erNode();
     if (!node) return;
-    const er = node.er ?? parseEr(null);
-    const relations =
-      patch.fk !== undefined
-        ? er.relations.filter((r) => !(r.from.table === table && r.from.column === column))
-        : er.relations;
     this.writeEr(
       node,
-      {
-        ...er,
-        relations,
-        tables: er.tables.map((t) =>
-          t.id === table
-            ? {
-                ...t,
-                table: parseTable({
-                  ...t.table,
-                  columns: t.table.columns.map((c) => (c.id === column ? { ...c, ...patch } : c)),
-                }),
-              }
-            : t,
-        ),
-      },
+      setErColumn(node.er ?? parseEr(null), table, column, patch),
       `er-column:${column}:${Object.keys(patch).join(",")}`,
     );
   }
+
+  // «Таблица» (T): a new table right of the others, picked and in view.
   addErTable(): void {
-    const node = this.erNode();
-    if (!node) return;
-    const er = node.er ?? parseEr(null);
-    if (er.tables.length >= MAX_ER_TABLES) return;
-    const table = starterEr().tables[0] as ErTable;
-    const names = new Set(er.tables.map((t) => t.table.name));
-    let index = 1;
-    while (names.has(`table_${index}`)) index++;
-    table.table.name = `table_${index}`;
-    table.x = er.tables.length ? Math.max(...er.tables.map((t) => t.x + t.width)) + 80 : 0;
-    this.selectedEr = { table: table.id, column: null };
-    this.writeEr(node, { ...er, tables: [...er.tables, table] });
+    const node = this.editedEr();
+    const added = node && addErTable(node.er ?? parseEr(null));
+    if (!node || !added) return;
+    this.selectedEr = { table: added.table, column: null };
+    this.erEdit = null;
+    this.writeEr(node, added.settings);
     const updated = this.nodes.find((n) => n.id === node.id);
     if (updated && updated.type !== "line") this.revealDiagram(updated);
   }
+
+  // «+ Колонка» (Enter on a picked table): a column at the end of `table`
+  // (the picked one; nothing without), picked and renamed in place so the
+  // words typed next are its name.
   addErColumn(table?: string): void {
-    const node = this.erNode();
-    if (!node) return;
-    const er = node.er ?? parseEr(null),
-      target = table ?? this.selectedEr?.table ?? er.tables[0]?.id;
-    const found = er.tables.find((t) => t.id === target);
-    if (!found || found.table.columns.length >= MAX_COLUMNS) return;
-    const column: TableColumn = {
-      id: crypto.randomUUID(),
-      name: newColumnName(found.table),
-      type: "text",
-    };
-    this.selectedEr = { table: found.id, column: column.id };
-    this.writeEr(node, {
-      ...er,
-      keysOnly: false,
-      tables: er.tables.map((t) =>
-        t.id === target
-          ? { ...t, table: { ...t.table, columns: [...t.table.columns, column] } }
-          : t,
-      ),
-    });
+    const node = this.editedEr();
+    const target = table ?? this.selectedEr?.table;
+    const added = node && target ? addErColumn(node.er ?? parseEr(null), target) : null;
+    if (!node || !target || !added) return;
+    this.selectedEr = { table: target, column: added.column };
+    this.erEdit = { table: target, column: added.column };
+    this.writeEr(node, added.settings);
   }
+
   removeErTable(table: string): void {
     const node = this.erNode();
     if (!node) return;
-    const er = node.er ?? parseEr(null);
     this.selectedEr = null;
-    this.writeEr(node, { ...er, tables: er.tables.filter((t) => t.id !== table) });
+    this.erEdit = null;
+    this.writeEr(node, removeErTable(node.er ?? parseEr(null), table));
   }
+
   removeErColumn(table: string, column: string): void {
     const node = this.erNode();
     if (!node) return;
-    const er = node.er ?? parseEr(null);
     this.selectedEr = { table, column: null };
-    this.writeEr(node, {
-      ...er,
-      tables: er.tables.map((t) =>
-        t.id === table
-          ? { ...t, table: { ...t.table, columns: t.table.columns.filter((c) => c.id !== column) } }
-          : t,
-      ),
-    });
+    this.erEdit = null;
+    this.writeEr(node, removeErColumn(node.er ?? parseEr(null), table, column));
   }
-  moveErTable(table: string, x: number, y: number): void {
+
+  // A relation gone (with the foreign key it comes from).
+  removeErRelation(id: string): void {
     const node = this.erNode();
-    if (!node) return;
-    const er = node.er ?? parseEr(null);
+    const settings = node?.er ?? parseEr(null);
+    const relation = settings.relations.find((r) => r.id === id);
+    if (!node || !relation) return;
+    const { from, to } = relation;
+    const column = settings.tables
+      .find((t) => t.id === from.table)
+      ?.table.columns.find((c) => c.id === from.column);
+    const keyed = column?.fk?.table === to.table && column.fk.column === to.column;
+    this.selectedEr = { table: from.table, column: null };
     this.writeEr(
       node,
-      {
-        ...er,
-        tables: er.tables.map((t) =>
-          t.id === table ? { ...t, x: Math.max(0, snap(x)), y: Math.max(0, snap(y)) } : t,
-        ),
-      },
-      this.erTableDragging === table ? null : `er-move:${table}`,
+      keyed && from.column
+        ? setErColumn(settings, from.table, from.column, { fk: null })
+        : { ...settings, relations: settings.relations.filter((r) => r.id !== id) },
     );
   }
+
+  // A column one place up or down in its table (the panel's ↑↓).
+  moveErColumn(table: string, column: string, by: -1 | 1): void {
+    const node = this.erNode();
+    if (!node) return;
+    this.writeEr(node, moveErColumn(node.er ?? parseEr(null), table, column, by));
+  }
+
+  // A table's header pulled (ErOverlay): the table drawn with its top-left
+  // corner at `world` (on the grid), the object's box following it; nothing
+  // is written until it is let go (`dropErTable`).
+  previewErTable(table: string, world: Point): void {
+    const node = this.editedEr();
+    if (!node) return;
+    this.erDrag = {
+      nodeId: node.id,
+      table,
+      placed: placeErTable(
+        node.er ?? parseEr(null),
+        node,
+        diagramScale(node),
+        table,
+        world,
+        this.grid,
+      ),
+    };
+    this.render();
+  }
+
+  // The dragged table let go: the model written once where it was drawn,
+  // one undo step.
+  dropErTable(): void {
+    const drag = this.erDrag;
+    this.erDrag = null;
+    const node = this.editedEr();
+    if (drag?.placed && node?.id === drag.nodeId) {
+      this.writeEr(node, drag.placed.er, undefined, drag.placed);
+    } else {
+      this.render();
+    }
+  }
+
+  // The drag ended without a drop (cancelled, the model gone): as it was.
+  cancelErTableDrag(): void {
+    if (!this.erDrag) return;
+    this.erDrag = null;
+    this.render();
+  }
+
+  // «Разложить по связям».
   arrangeErTables(): void {
     const node = this.erNode();
     if (node) this.writeEr(node, arrangeEr(node.er ?? parseEr(null)));
   }
+
+  // A column's dot dragged onto another table's column: a foreign key.
   connectEr(from: ErPick, to: ErPick): void {
-    if (from.table === to.table || !from.column || !to.column) return;
-    this.setErColumn(from.table, from.column, { fk: { table: to.table, column: to.column } });
+    const node = this.editedEr();
+    const next = node && connectEr(node.er ?? parseEr(null), from, to);
+    if (!node || !next) return;
+    this.selectedEr = { table: from.table, column: from.column };
+    this.writeEr(node, next);
   }
-  // Screen coordinates for the in-place inputs, drag targets and FK ports.
-  erOverlay(): {
+
+  // Where the edited model's tables are (ErOverlay places its fields by them
+  // every frame): on screen, and their top-left corners in the world; the
+  // scale from the model's own units to the screen, the camera's zoom.
+  erPlaces(): {
     zoom: number;
-    tables: (ErTable & { box: Box; columns: TableColumn[] })[];
-    picked: ErPick | null;
+    camera: number;
+    tables: ReadonlyMap<string, { screen: Box; world: Point }>;
   } | null {
-    const node = this.editedDiagram();
-    if (node?.type !== "datamodel") return null;
-    const settings = node.er ?? parseEr(null),
-      scale = diagramScale(node);
-    return {
-      zoom: scale * this.camera.zoom,
-      picked: this.selectedEr,
-      tables: layoutEr(settings, node).tables.map((t) => ({
-        ...t,
-        box: this.screenBox(toWorldBox(node, scale, t.box)),
-        columns: erColumns(settings, t),
-      })),
-    };
+    const edited = this.editedDiagram();
+    if (edited?.type !== "datamodel") return null;
+    const node = this.erShown(edited);
+    const scale = diagramScale(node);
+    const laid = layoutEr(node.er ?? parseEr(null), undefined, erDrawnColumn(this.selectedEr));
+    const tables = new Map<string, { screen: Box; world: Point }>();
+    for (const t of laid.tables) {
+      const world = toWorldBox(node, scale, { ...t.box, x: node.x + t.box.x, y: node.y + t.box.y });
+      tables.set(t.id, { screen: this.screenBox(world), world: { x: world.x, y: world.y } });
+    }
+    return { zoom: scale * this.camera.zoom, camera: this.camera.zoom, tables };
+  }
+
+  // The pointer over the edited model's fields: the wheel and pinch zoom
+  // and pan the canvas, a middle press or one with Space held pans it.
+  wheel(event: WheelEvent): void {
+    this.onWheel(event);
+  }
+
+  // Whether a press starts panning (middle button, Space held): ErOverlay
+  // hands such a press to the canvas (`panFrom`).
+  pansOn(event: PointerEvent): boolean {
+    return event.button === 1 || this.spaceDown;
+  }
+
+  panFrom(event: PointerEvent): void {
+    if (this.interaction.kind !== "idle") return;
+    this.onPointerDown(event);
   }
 
   // --- mind maps ---
@@ -4971,6 +5073,8 @@ export class CanvasEditor {
       at && node.type === "datamodel"
         ? erHit(node.er ?? parseEr(null), node, this.diagramLocal(node, at))
         : null;
+    this.erEdit = null;
+    this.erDrag = null;
     this.selectedSeq = null;
     this.selectedMind = null;
     this.seqGap = null;
@@ -5002,6 +5106,8 @@ export class CanvasEditor {
     this.cancelInteraction();
     this.diagramEditing = null;
     this.selectedEr = null;
+    this.erEdit = null;
+    this.erDrag = null;
     this.selectedSeq = null;
     this.selectedMind = null;
     this.tool = "select";
@@ -5034,14 +5140,14 @@ export class CanvasEditor {
           : settings.participants.some((p) => p.id === seq.participant);
         if (!there) this.selectedSeq = null;
       }
-      if (node.type === "datamodel" && this.selectedEr) {
-        const table = node.er?.tables.find((t) => t.id === this.selectedEr?.table);
-        if (!table) this.selectedEr = null;
-        else if (
-          this.selectedEr.column &&
-          !table.table.columns.some((c) => c.id === this.selectedEr?.column)
-        )
-          this.selectedEr = { table: table.id, column: null };
+      if (node.type === "datamodel") {
+        const settings = node.er ?? parseEr(null);
+        this.selectedEr = erKeepPick(settings, this.selectedEr);
+        const edit = this.erEdit;
+        const there = settings.tables
+          .find((t) => t.id === edit?.table)
+          ?.table.columns.some((c) => c.id === edit?.column);
+        if (edit && !there) this.erEdit = null;
       }
       const mind = this.selectedMind;
       if (mind && !findNode((node.mindmap ?? parseMindmap(null)).root, mind.item)) {
@@ -5051,6 +5157,8 @@ export class CanvasEditor {
     }
     this.diagramEditing = null;
     this.selectedEr = null;
+    this.erEdit = null;
+    this.erDrag = null;
     this.selectedSeq = null;
     this.selectedMind = null;
     if (this.mindEditing?.nodeId === id) this.mindEditing = null;
@@ -5082,15 +5190,18 @@ export class CanvasEditor {
   private diagramKey(event: KeyboardEvent, letter: string | null): boolean {
     const node = this.editedDiagram();
     if (!node) return false;
-    if (event.key === "Tab" && node.type !== "mindmap") {
+    if (event.key === "Tab" && node.type === "datamodel") {
+      // Through its tables and the columns each draws.
+      event.preventDefault();
+      const next = erTabPick(node.er ?? parseEr(null), this.selectedEr, event.shiftKey);
+      if (next) this.pickEr(next.table, next.column);
+      return true;
+    }
+    if (event.key === "Tab" && node.type === "sequence") {
       event.preventDefault();
       const rows = diagramRows(node, this.nodes).filter((row) => row.pick !== null);
       if (rows.length) {
-        const key =
-          this.selectedEr?.column ??
-          this.selectedEr?.table ??
-          this.selectedSeq?.item ??
-          this.selectedSeq?.participant;
+        const key = this.selectedSeq?.item ?? this.selectedSeq?.participant;
         const index = rows.findIndex((row) => row.key === key);
         const next =
           rows[
@@ -5100,8 +5211,7 @@ export class CanvasEditor {
                 : 0
               : (index + (event.shiftKey ? -1 : 1) + rows.length) % rows.length
           ]?.pick;
-        if (next && "table" in next) this.pickEr(next.table, next.column ?? null);
-        else if (next && !("node" in next)) this.selectSeq(next);
+        if (next && ("item" in next || "participant" in next)) this.selectSeq(next);
       }
       return true;
     }
@@ -5135,9 +5245,13 @@ export class CanvasEditor {
       return true;
     }
     if (node.type === "datamodel") {
-      if (event.key === "Enter") {
+      // Enter on a picked table: a new column, renamed in place; Enter or F2
+      // on a picked column: it is renamed in place. Nothing picked: nothing.
+      const pick = this.selectedEr;
+      if (event.key === "Enter" || event.key === "F2") {
         event.preventDefault();
-        this.addErColumn();
+        if (pick && !pick.relation && pick.column) this.editErColumn();
+        else if (pick && !pick.relation && event.key === "Enter") this.addErColumn();
         return true;
       }
       if (letter === "t") {
@@ -5147,9 +5261,9 @@ export class CanvasEditor {
       }
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
-        const p = this.selectedEr;
-        if (p?.column) this.removeErColumn(p.table, p.column);
-        else if (p) this.removeErTable(p.table);
+        if (pick?.relation) this.removeErRelation(pick.relation);
+        else if (pick?.column) this.removeErColumn(pick.table, pick.column);
+        else if (pick) this.removeErTable(pick.table);
         return true;
       }
     }
@@ -5249,203 +5363,6 @@ export class CanvasEditor {
     text.position.set(pad + icon + gap, (EDIT_TAG_HEIGHT - text.height) / 2);
     this.diagramTag.position.set(Math.round(tag.x), Math.round(tag.y));
     this.diagramTag.visible = true;
-  }
-
-  // --- data models ---
-
-  private selectedRelation: { table: string; column: string } | null = null;
-
-  private tablesOf(nodes: readonly StyledNode[] = this.nodes) {
-    return nodes.flatMap((node) =>
-      node.type === "table"
-        ? [{ id: node.id, box: nodeBounds(node), table: node.table ?? parseTable(null) }]
-        : [],
-    );
-  }
-
-  private tableInfo(node: StyledNode & ShapeNode): Selection["table"] {
-    const settings = node.table ?? parseTable(null);
-    const tables = this.tablesOf();
-    const byId = new Map(tables.map((table) => [table.id, table]));
-    return {
-      settings,
-      relations: settings.columns.flatMap((column) => {
-        const target = column.fk && byId.get(column.fk.table);
-        const to = target?.table.columns.find((other) => other.id === column.fk?.column);
-        return target && to
-          ? [
-              {
-                column: column.id,
-                target: { id: target.id, name: target.table.name, column: to.name },
-              },
-            ]
-          : [];
-      }),
-      selected: this.selectedRelation?.table === node.id ? this.selectedRelation.column : null,
-      targets: tables.map((table) => ({
-        id: table.id,
-        name: table.table.name,
-        columns: table.table.columns.map((column) => ({ id: column.id, name: column.name })),
-      })),
-    };
-  }
-
-  // A table's height follows its rows.
-  private fitTable(node: StyledNode & ShapeNode): void {
-    if (this.locked) return;
-    const height = tableHeight(node.table ?? parseTable(null));
-    if (Math.abs(height - node.height) < 1) return;
-    queueMicrotask(() => {
-      if (this.nodes.some((other) => other.id === node.id))
-        updateNode(this.doc, node.id, { height });
-    });
-  }
-
-  private selectedTable(): (StyledNode & ShapeNode) | null {
-    const node = this.selectedNodes().find((candidate) => candidate.type === "table");
-    return node?.type === "table" && !this.locked ? node : null;
-  }
-
-  private writeTable(node: StyledNode & ShapeNode, table: TableSettings, mergeKey?: string): void {
-    this.history?.step(mergeKey);
-    updateNode(this.doc, node.id, { table, height: tableHeight(table) });
-    if (table.name !== node.text) updateNodeText(this.doc, node.id, table.name);
-  }
-
-  // The selected table's name, schema, folding or how many columns show.
-  setTable(patch: { name?: string; schema?: string; collapsed?: boolean; shown?: number }): void {
-    const node = this.selectedTable();
-    if (!node) return;
-    const table = parseTable({
-      ...(node.table ?? parseTable(null)),
-      ...(patch.name !== undefined && { name: patch.name }),
-      ...(patch.schema !== undefined && { schema: patch.schema }),
-      ...(patch.collapsed !== undefined && { collapsed: patch.collapsed }),
-      ...(patch.shown !== undefined && { shown: patch.shown }),
-    });
-    this.writeTable(node, table, `table:${Object.keys(patch).join(",")}`);
-  }
-
-  // A column's name, type, primary key or foreign key changed.
-  setColumn(
-    id: string,
-    patch: {
-      name?: string;
-      type?: string;
-      pk?: boolean;
-      fk?: { table: string; column: string } | null;
-    },
-  ): void {
-    const node = this.selectedTable();
-    const table = node?.table ?? parseTable(null);
-    if (!node || !table.columns.some((column) => column.id === id)) return;
-    const columns = table.columns.map((column) => {
-      if (column.id !== id) return column;
-      const next: TableColumn = { ...column };
-      if (patch.name !== undefined) next.name = patch.name.trim().slice(0, 80);
-      if (patch.type !== undefined) next.type = patch.type.trim().slice(0, 40);
-      if (patch.pk !== undefined) {
-        if (patch.pk) next.pk = true;
-        else delete next.pk;
-      }
-      if (patch.fk !== undefined) {
-        if (patch.fk) next.fk = patch.fk;
-        else delete next.fk;
-      }
-      return next;
-    });
-    this.writeTable(node, { ...table, columns }, `column:${id}:${Object.keys(patch).join(",")}`);
-  }
-
-  // «+ Колонка»: at the end, shown (the table unfolds to it).
-  addColumn(): void {
-    const node = this.selectedTable();
-    const table = node?.table ?? parseTable(null);
-    if (!node || table.columns.length >= MAX_COLUMNS) return;
-    const columns = [
-      ...table.columns,
-      { id: crypto.randomUUID(), name: newColumnName(table), type: "text" },
-    ];
-    const shown = Math.max(table.shown ?? DEFAULT_SHOWN, columns.length);
-    const { collapsed: _collapsed, ...open } = table;
-    this.writeTable(node, { ...open, columns, shown });
-  }
-
-  removeColumn(id: string): void {
-    const node = this.selectedTable();
-    const table = node?.table ?? parseTable(null);
-    if (!node) return;
-    this.writeTable(node, {
-      ...table,
-      columns: table.columns.filter((column) => column.id !== id),
-    });
-    if (this.selectedRelation?.column === id) this.selectedRelation = null;
-  }
-
-  moveColumn(id: string, by: -1 | 1): void {
-    const node = this.selectedTable();
-    const table = node?.table ?? parseTable(null);
-    const index = table.columns.findIndex((column) => column.id === id);
-    const other = index + by;
-    if (!node || index === -1 || other < 0 || other >= table.columns.length) return;
-    const columns = [...table.columns];
-    [columns[index], columns[other]] = [
-      columns[other] as TableColumn,
-      columns[index] as TableColumn,
-    ];
-    this.writeTable(node, { ...table, columns });
-  }
-
-  // The panel picks a relation of the selected table (its column), or none:
-  // the column is highlighted in both tables.
-  selectRelation(column: string | null): void {
-    const node = this.selectedTable();
-    if (!node) return;
-    this.selectedRelation = column ? { table: node.id, column } : null;
-    this.render();
-    this.emit();
-  }
-
-  // The frame the selection is about (selected, or holding a selected
-  // table) when it holds two tables or more.
-  private tablesFrame(): (StyledNode & ShapeNode) | null {
-    const top = this.selectedNodes().at(-1);
-    if (!top) return null;
-    const id = top.type === "frame" ? top.id : ancestors(this.tree, top.id).at(-1);
-    const frame = id ? this.nodes.find((node) => node.id === id) : undefined;
-    if (frame?.type !== "frame") return null;
-    const inside = descendants(this.tree, [frame.id]);
-    const tables = this.nodes.filter((node) => node.type === "table" && inside.has(node.id));
-    return tables.length >= 2 ? frame : null;
-  }
-
-  // «Разложить по связям»: the frame's tables in layers by their relations,
-  // from the frame's top-left corner.
-  layoutTables(): void {
-    const frame = this.tablesFrame();
-    if (!frame || this.locked) return;
-    const inside = descendants(this.tree, [frame.id]);
-    const tables = this.tablesOf().filter((table) => inside.has(table.id));
-    const placed = layoutTables(
-      tables.map((table) => ({
-        id: table.id,
-        width: table.box.width,
-        height: table.box.height,
-        refs: table.table.columns.flatMap((column) => (column.fk ? [column.fk.table] : [])),
-      })),
-    );
-    this.history?.step();
-    this.doc.transact(() => {
-      for (const table of tables) {
-        const at = placed.get(table.id);
-        if (!at) continue;
-        updateNode(
-          this.doc,
-          table.id,
-          snapPoint({ x: frame.x + 48 + at.x, y: frame.y + 64 + at.y }),
-        );
-      }
-    });
   }
 
   // --- inserting diagrams, tables and blocks (the «+ Вставить» palette) ---
@@ -5564,68 +5481,22 @@ export class CanvasEditor {
     this.enterDiagram(id);
   }
 
-  // «Таблица»: a table with its key, as the table tool puts one.
-  insertTable(drop?: Point): void {
-    if (!this.ready || this.locked) return;
-    const count = this.nodes.filter((node) => node.type === "table").length;
-    const table: TableSettings = {
-      name: `table_${count + 1}`,
-      columns: [{ id: crypto.randomUUID(), name: "id", type: "bigint", pk: true }],
-    };
-    const size = { width: TABLE_WIDTH, height: tableHeight(table) };
-    const { at, frame } = this.placeNew(size, drop);
-    this.history?.step();
-    const id = crypto.randomUUID();
-    this.doc.transact(() => {
-      addNode(
-        this.doc,
-        {
-          type: "table",
-          ...at,
-          ...size,
-          ...(frame && { parent: frame.id }),
-          table,
-          style: this.options.defaultStyle,
-          text: table.name,
-        },
-        id,
-      );
-      if (frame) this.growFrame({ ...frame, id, x: at.x, y: at.y, parent: frame.id }, size);
-    });
-    this.tool = "select";
-    this.context = [];
-    this.selectedIds = [id];
-    this.reveal([id]);
-    this.render();
-    this.emit();
-  }
-
   // «Превратить» (convert.ts): the selected blocks as a sequence diagram or a
   // mind map, on the frame holding them right of (else below) them; the
-  // blocks stay. The diagram is selected, not opened; one undo step.
+  // blocks stay. The diagram is selected, not opened; one undo step. (A data
+  // model is made of table blocks only, and there are none any more.)
   convertSelection(kind: DiagramKind): void {
-    if (!this.ready || this.locked || this.diagramEditing) return;
-    const blocks =
-      kind === "datamodel"
-        ? this.selectedNodes().filter((node) => node.type === "table")
-        : convertibleBlocks(this.selectedNodes());
-    if (convertBlocked(kind, blocks.length, kind === "datamodel" ? blocks.length : 0)) return;
+    if (!this.ready || this.locked || this.diagramEditing || kind === "datamodel") return;
+    const blocks = convertibleBlocks(this.selectedNodes());
+    if (convertBlocked(kind, blocks.length)) return;
     const lines = this.nodes.filter((node) => node.type === "line");
     const content =
       kind === "sequence"
         ? { sequence: blocksToSequence(blocks, lines) }
-        : kind === "datamodel"
-          ? {
-              er: erFromTables(
-                blocks.filter((node): node is StyledNode & ShapeNode => node.type === "table"),
-              ),
-            }
-          : { mindmap: blocksToMindmap(blocks, lines) };
+        : { mindmap: blocksToMindmap(blocks, lines) };
     const laid = content.sequence
       ? layoutSequence(content.sequence, { x: 0, y: 0 })
-      : content.er
-        ? layoutEr(content.er)
-        : layoutMindmap(content.mindmap as MindmapSettings, { x: 0, y: 0 });
+      : layoutMindmap(content.mindmap as MindmapSettings, { x: 0, y: 0 });
     const size = { width: laid.width, height: laid.height };
     const level = sharedFrame(
       blocks.map((block) => block.id),
@@ -7270,7 +7141,6 @@ export class CanvasEditor {
                   }
                 : null,
             zone: top.type === "zone" ? this.zoneInfo(top) : null,
-            table: top.type === "table" ? this.tableInfo(top) : null,
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
             er:
@@ -7278,11 +7148,10 @@ export class CanvasEditor {
                 ? {
                     settings: top.er ?? parseEr(null),
                     picked: this.diagramEditing === top.id ? this.selectedEr : null,
-                    ...toErDdl(top.er ?? parseEr(null)),
+                    edit: this.diagramEditing === top.id ? this.erEdit : null,
                   }
                 : null,
             bundle: this.bundleInfo(),
-            canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
                 ? {
@@ -7408,18 +7277,6 @@ export class CanvasEditor {
     };
     const locks = this.zoneLocks();
     const containerWeights = containerCaptionWeights(this.nodes, this.tree);
-    // Relations between tables, drawn by the table holding the key.
-    const relations = new Map<string, Relation[]>();
-    for (const relation of tableRelations(this.tablesOf())) {
-      relations.set(relation.from.table, [...(relations.get(relation.from.table) ?? []), relation]);
-    }
-    const picked = this.selectedRelation;
-    const pickedRelation =
-      picked && this.selectedIds.includes(picked.table)
-        ? [...(relations.get(picked.table) ?? [])].find(
-            (relation) => relation.from.column === picked.column,
-          )
-        : undefined;
     // Ports with a line on them (drawn filled), their numbers on the lines.
     const { used: usedPorts, tags: portTags } = this.portDecor(this.nodes);
     for (const node of this.nodes) {
@@ -7442,7 +7299,8 @@ export class CanvasEditor {
         view.overlay.visible = true;
         this.hiddenViews.delete(node.id);
       }
-      view.draw(node, dark, {
+      // A data model as drawn while a table of it is dragged.
+      view.draw(node.type === "datamodel" ? this.erShown(node) : node, dark, {
         containerWeight: containerWeights.get(node.id),
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
@@ -7479,17 +7337,6 @@ export class CanvasEditor {
             width: bundleStrokeWidth(this.nodes, node.id),
           },
         }),
-        ...(node.type === "table" && {
-          table: {
-            relations: relations.get(node.id) ?? [],
-            highlight: pickedRelation
-              ? [
-                  ...(pickedRelation.from.table === node.id ? [pickedRelation.from.column] : []),
-                  ...(pickedRelation.to.table === node.id ? [pickedRelation.to.column] : []),
-                ]
-              : [],
-          },
-        }),
         ...(node.type === "datamodel" && {
           er: this.diagramEditing === node.id ? this.selectedEr : null,
         }),
@@ -7520,7 +7367,6 @@ export class CanvasEditor {
         }),
       });
       if (node.type === "callout") this.fitCallout(node, view);
-      if (node.type === "table") this.fitTable(node);
       if (node.type === "sequence") this.fitSequence(node);
       if (node.type === "mindmap") this.fitMindmap(node);
       if (node.type === "datamodel") this.fitEr(node);
@@ -7696,6 +7542,7 @@ export class CanvasEditor {
   private pasteText(text: string, pasted: Exclude<Pasted, { kind: "blocks" }>): void {
     const pointer =
       this.pointerInside && this.lastPointer ? screenToWorld(this.camera, this.lastPointer) : null;
+    if (pasted.kind === "datamodel" && pasted.notice) this.options.onNotice?.(pasted.notice);
     if (pasted.kind === "text") {
       if (pasted.failed !== null) {
         this.options.onNotice?.(`Не удалось разобрать, строка ${pasted.failed}`);
@@ -7852,7 +7699,6 @@ export class CanvasEditor {
       node.type === "zone" ||
       node.type === "container" ||
       node.type === "lanes" ||
-      node.type === "table" ||
       node.type === "sequence" ||
       node.type === "mindmap" ||
       node.type === "datamodel"
@@ -9022,7 +8868,7 @@ export class CanvasEditor {
     const group = this.selectedGroupId();
     for (const node of group ? [] : nodes) {
       if (node.id === this.diagramEditing && node.type !== "line") {
-        this.renderEditFrame(node);
+        this.renderEditFrame(node.type === "datamodel" ? this.erShown(node) : node);
         continue;
       }
       if (node.id === this.editingId && this.textarea instanceof HTMLDivElement) {
@@ -9665,27 +9511,6 @@ export class CanvasEditor {
     if (draw.tool === "sticker") {
       return this.draftSticker(draw.start);
     }
-    if (draw.tool === "table") {
-      // A click puts a table with its key; a drag sets its width.
-      const a = snapPoint(draw.start, this.grid);
-      const b = snapPoint(draw.current, this.grid);
-      const count = this.nodes.filter((node) => node.type === "table").length;
-      const table: TableSettings = {
-        name: `table_${count + 1}`,
-        columns: [{ id: crypto.randomUUID(), name: "id", type: "bigint", pk: true }],
-      };
-      return {
-        id: "draft",
-        type: "table",
-        x: Math.min(a.x, b.x),
-        y: Math.min(a.y, b.y),
-        width: Math.abs(b.x - a.x) >= GRID * 8 ? Math.abs(b.x - a.x) : TABLE_WIDTH,
-        height: tableHeight(table),
-        table,
-        style,
-        text: table.name,
-      };
-    }
     if (draw.tool === "shape") {
       // A click puts the shape at its usual size; a drag draws its box. A
       // flowchart's step comes in its kind's tone.
@@ -9953,7 +9778,9 @@ export class CanvasEditor {
           edited.er ?? parseEr(null),
           edited,
           this.diagramLocal(edited, world),
+          erDrawnColumn(this.selectedEr),
         );
+        this.erEdit = null;
         this.app.canvas.releasePointerCapture(event.pointerId);
         this.render();
         this.emit();

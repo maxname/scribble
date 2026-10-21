@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StyledNode } from "./doc";
+import { parseEr } from "./er-diagram";
 import { diagramRows, layerName, layerRows, pageTree, revealSelection } from "./layers";
 import { DEFAULT_STYLE } from "./style";
 
@@ -201,6 +202,37 @@ describe("diagramRows", () => {
       ["Цели", 1, 1, { node: "a" }],
       ["Рост", 2, 0, { node: "a1" }],
       ["Без названия", 1, 1, { node: "b" }],
+    ]);
+  });
+
+  it("lists a data model's tables with their column counts, then «Связи»", () => {
+    const er = parseEr({
+      tables: [
+        {
+          id: "fact",
+          table: {
+            name: "fact_sales",
+            columns: [
+              { id: "s", name: "sale_id" },
+              { id: "c", name: "client_id", fk: { table: "dim", column: "id" } },
+            ],
+          },
+        },
+        { id: "dim", table: { name: "dim_client", columns: [{ id: "id", name: "client_id" }] } },
+      ],
+      relations: [
+        { id: "loose", from: { table: "dim" }, to: { table: "fact" }, cardinality: "n:n" },
+      ],
+    });
+    const diagram = { ...shape("m", "rect", 0, 0, 300), type: "datamodel", er } as StyledNode;
+    expect(
+      diagramRows(diagram, [diagram]).map((row) => [row.name, row.depth, row.count, row.pick]),
+    ).toEqual([
+      ["fact_sales", 0, 2, { table: "fact" }],
+      ["dim_client", 0, 1, { table: "dim" }],
+      ["Связи", 0, 2, null],
+      ["dim_client → fact_sales", 1, 0, { relation: "loose" }],
+      ["client_id → dim_client", 1, 0, { relation: "fk:fact:c" }],
     ]);
   });
 });

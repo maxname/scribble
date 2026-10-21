@@ -17,6 +17,7 @@ export function SequenceText({
   text,
   lines,
   picked,
+  notice = null,
   readOnly,
   onChange,
   onImport,
@@ -26,6 +27,8 @@ export function SequenceText({
   text: string;
   lines: Readonly<Record<string, number>>;
   picked: string | null;
+  // What the last text read lost (a data model's limits), told under it.
+  notice?: string | null;
   readOnly: boolean;
   title?: string;
   format?: "mermaid" | "markdown" | "ddl";
@@ -114,11 +117,16 @@ export function SequenceText({
           Заменить сценарий
         </Button>
       ) : (
-        !footer.error && (
+        !footer.error &&
+        (notice ? (
+          <span role="status" className="text-[11.5px] text-warning">
+            {notice}
+          </span>
+        ) : (
           <span className="text-[11.5px] text-muted-foreground">
             {active ? `Синхронизировано · строка ${active}` : "Правка в тексте сразу меняет схему"}
           </span>
-        )
+        ))
       )}
     </section>
   );

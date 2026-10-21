@@ -53,7 +53,6 @@ const TYPE_ICONS: Record<StyledNode["type"] | "group", typeof IconSquare> = {
   zone: IconShield,
   container: IconSquare,
   lanes: IconLayoutRows,
-  table: IconTableColumn,
   datamodel: IconTableColumn,
   sequence: IconArrowsLeftRight,
   mindmap: IconBinaryTree2,
@@ -96,9 +95,11 @@ const partIcon = (part: DiagramRow) =>
     ? null
     : "participant" in part.pick
       ? IconUser
-      : "item" in part.pick
+      : "item" in part.pick || "relation" in part.pick
         ? IconArrowRight
-        : IconPoint;
+        : "table" in part.pick
+          ? IconTableColumn
+          : IconPoint;
 
 // «Структура страницы»: the open page's nodes by frame, topmost first.
 // Click selects (Shift adds) and brings the node into view; hovering a row
@@ -208,7 +209,8 @@ export function LayersList() {
     const target = part.pick;
     if (!editor || !target) return;
     if ("node" in target) editor.selectMind(target.node);
-    else if ("table" in target) editor.pickEr(target.table, target.column ?? null);
+    else if ("table" in target) editor.pickEr(target.table);
+    else if ("relation" in target) editor.pickErRelation(target.relation);
     else editor.selectSeq(target);
   };
   const partRows = (row: LayerRow) =>

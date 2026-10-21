@@ -20,7 +20,6 @@ export function textBox(node: ShapeNode): Box {
     case "callout":
       return calloutTextBox(node, node.callout ?? parseCallout(null));
     case "steps":
-    case "table":
     case "sequence":
     case "mindmap":
     case "datamodel":

@@ -441,7 +441,7 @@ describe("canvas document", () => {
   it("takes only the box of shapes and the ends and bends of lines", () => {
     const doc = new Y.Doc();
     const box = { x: 0, y: 0, width: 160, height: 96 };
-    for (const type of ["sequence", "mindmap", "table", "sticker", "lanes", "steps"] as const) {
+    for (const type of ["sequence", "mindmap", "datamodel", "sticker", "lanes", "steps"] as const) {
       addNode(doc, { type, ...box, parent: "f" }, type);
     }
     addNode(
@@ -482,7 +482,7 @@ describe("canvas document", () => {
     expect(keys).toEqual({
       sequence: boxKeys,
       mindmap: boxKeys,
-      table: boxKeys,
+      datamodel: boxKeys,
       sticker: boxKeys,
       lanes: boxKeys,
       steps: boxKeys,
