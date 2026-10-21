@@ -8,10 +8,12 @@ import {
   bundledLine,
   bundleMembers,
   bundleRoutes,
+  bundleSelection,
   bundleWay,
   gatherSettings,
   gatherTarget,
   LANE,
+  linkBundle,
   looseLinks,
   memberOf,
   movedOffset,
@@ -19,6 +21,7 @@ import {
   parseBundle,
   parseBundleRef,
   pickLink,
+  wholeBundle,
 } from "./bundle";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
@@ -461,6 +464,60 @@ describe("the hint", () => {
         [at(0, 0), at(10, 0)],
       ]),
     ).toBe(false);
+  });
+});
+
+describe("the selection", () => {
+  const list = [...nodes("bus"), line("l4", "billing", "notify"), line("l5", "billing", "loader")];
+  const result = routesOf(list);
+  const byId = byIdOf(list);
+  const select = (ids: string[]) =>
+    bundleSelection(
+      result,
+      ids.map((id) => byId.get(id) as StyledNode),
+      byId,
+      (block) => looseLinks(list, byId, result.owners).get(block)?.length ?? 0,
+    );
+
+  it("is the bundle whole only while exactly its links are selected", () => {
+    expect(wholeBundle(result, ["l1", "l2", "l3"])?.block).toBe("kafka");
+    expect(wholeBundle(result, ["l3", "l1", "l2"])?.block).toBe("kafka");
+    expect(wholeBundle(result, ["l1", "l2"])).toBeNull();
+    expect(wholeBundle(result, ["l1", "l2", "l3", "l4"])).toBeNull();
+    expect(linkBundle(result, ["l2"])?.block).toBe("kafka");
+    expect(linkBundle(result, ["l4"])).toBeNull();
+    expect(select(["l1", "l2", "l3"])).toMatchObject({
+      kind: "bundle",
+      name: "kafka",
+      links: 3,
+      way: "both",
+      settings: { mode: "bus" },
+    });
+  });
+
+  it("is one link of it, k of N, from where to where", () => {
+    expect(select(["l2"])).toEqual({
+      kind: "link",
+      block: "kafka",
+      name: "kafka",
+      index: 2,
+      links: 3,
+      route: "kafka → notify",
+    });
+  });
+
+  it("offers lines to gather at the block they share, or says why not", () => {
+    expect(select(["l4", "l5"])).toMatchObject({ kind: "lines", lines: 2, name: "billing" });
+    expect(select(["l1", "l4"])).toMatchObject({ kind: "lines", name: "billing", mode: null });
+    expect(select(["l4", "l3"])).toMatchObject({ reason: "у связей нет общего блока" });
+    // One line alone, with no bundle at its ends: nothing.
+    expect(select(["l4"])).toBeNull();
+  });
+
+  it("tells a block's links in no bundle and its bundle's size", () => {
+    expect(select(["billing"])).toEqual({ kind: "block", loose: 2, links: 0 });
+    expect(select(["kafka"])).toEqual({ kind: "block", loose: 0, links: 3 });
+    expect(select(["loader"])).toBeNull();
   });
 });
 

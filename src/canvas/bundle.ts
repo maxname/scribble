@@ -28,6 +28,7 @@ import {
   nodeBounds,
   type Point,
 } from "./geometry";
+import { layerName } from "./layers";
 import { roundedPolyline } from "./outline";
 import type { ArrowHead, NodeStyle } from "./style";
 
@@ -239,6 +240,105 @@ export function autoBundle(
     }
   }
   return null;
+}
+
+// --- the selection ---
+
+// The bundle selected whole: the selection is exactly its links (so any
+// change of the selection — Esc, ⌘A, the outline — lets go of it).
+export function wholeBundle(result: BundleResult, ids: readonly string[]): Bundle | null {
+  const block = result.owners.get(ids[0] ?? "");
+  const bundle = block ? result.bundles.get(block) : undefined;
+  return bundle &&
+    ids.length === bundle.members.length &&
+    ids.every((id) => result.owners.get(id) === block)
+    ? bundle
+    : null;
+}
+
+// The bundle of the one selected link.
+export function linkBundle(result: BundleResult, ids: readonly string[]): Bundle | null {
+  const block = ids.length === 1 ? result.owners.get(ids[0] ?? "") : undefined;
+  return (block && result.bundles.get(block)) || null;
+}
+
+// What the selection is or can make of bundles (the panel, the menu, the
+// mini bars): a bundle selected whole (its block's name, settings, links and
+// which way they run); one of its links (k of N, «A → B»); lines to gather
+// (at the block they share, or why not; the bundle there); a block (its
+// links in no bundle — `loose` — and its bundle's size).
+export type BundleSelection =
+  | {
+      kind: "bundle";
+      block: string;
+      name: string;
+      settings: BundleSettings;
+      links: number;
+      way: "out" | "in" | "both";
+    }
+  | { kind: "link"; block: string; name: string; index: number; links: number; route: string }
+  | {
+      kind: "lines";
+      lines: number;
+      name: string | null;
+      reason: string | null;
+      mode: BundleMode | null;
+      autoCollect: boolean;
+    }
+  | { kind: "block"; loose: number; links: number };
+
+export function bundleSelection(
+  result: BundleResult,
+  selected: readonly StyledNode[],
+  byId: ReadonlyMap<string, StyledNode>,
+  loose: (block: string) => number,
+): BundleSelection | null {
+  const ids = selected.map((node) => node.id);
+  const nameOf = (id: string | null | undefined) => {
+    const node = id ? byId.get(id) : undefined;
+    return node ? layerName(node) : "";
+  };
+  const whole = wholeBundle(result, ids);
+  if (whole) {
+    return {
+      kind: "bundle",
+      block: whole.block,
+      name: nameOf(whole.block),
+      settings: whole.settings,
+      links: whole.members.length,
+      way: bundleWay(whole, byId),
+    };
+  }
+  const link = linkBundle(result, ids);
+  const [first] = selected;
+  if (link && first?.type === "line") {
+    return {
+      kind: "link",
+      block: link.block,
+      name: nameOf(link.block),
+      index: link.members.indexOf(first.id) + 1,
+      links: link.members.length,
+      route: `${nameOf(first.startBinding?.nodeId)} → ${nameOf(first.endBinding?.nodeId)}`,
+    };
+  }
+  if (selected.length === 1 && first && first.type !== "line") {
+    const links = result.bundles.get(first.id)?.members.length ?? 0;
+    const free = loose(first.id);
+    return free >= 2 || links > 0 ? { kind: "block", loose: free, links } : null;
+  }
+  if (selected.length === 0 || selected.some((node) => node.type !== "line")) return null;
+  const target = gatherTarget(selected, result.bundles, byId);
+  // One line alone is offered only a bundle at its end.
+  if (selected.length === 1 && "reason" in target) return null;
+  const bundle = "block" in target ? result.bundles.get(target.block) : undefined;
+  return {
+    kind: "lines",
+    lines: selected.length,
+    name: "block" in target ? nameOf(target.block) : null,
+    reason: "reason" in target ? target.reason : null,
+    mode: bundle?.settings.mode ?? null,
+    autoCollect: bundle?.settings.autoCollect ?? false,
+  };
 }
 
 // The chip on a selected bundle: «Пучок · 10 связей · шина».

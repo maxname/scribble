@@ -49,16 +49,19 @@ import {
   type BundleHint,
   BundleHints,
   type BundleResult,
+  type BundleSelection,
   type BundleSettings,
   bundleAt,
   bundleChip,
-  bundleWay,
+  bundleSelection,
   emptyBundles,
   gatherSettings,
   gatherTarget,
+  linkBundle,
   looseLinks,
   movedOffset,
   pickLink,
+  wholeBundle,
 } from "./bundle";
 import {
   closeBundleHint,
@@ -626,31 +629,8 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
-  // Edge bundles (bundle.ts) the selection is or can make: a bundle selected
-  // whole (its block's name, settings, links and which way they run); one
-  // of its links (k of N, «A → B»); lines to gather (at the block they
-  // share, or why not; `mode`: the bundle there); a block (its links in no
-  // bundle, its bundle's size).
-  bundle:
-    | {
-        kind: "bundle";
-        block: string;
-        name: string;
-        settings: BundleSettings;
-        links: number;
-        way: "out" | "in" | "both";
-      }
-    | { kind: "link"; block: string; name: string; index: number; links: number; route: string }
-    | {
-        kind: "lines";
-        lines: number;
-        name: string | null;
-        reason: string | null;
-        mode: BundleSettings["mode"] | null;
-        autoCollect: boolean;
-      }
-    | { kind: "block"; loose: number; links: number }
-    | null;
+  // Edge bundles the selection is or can make (bundle.ts bundleSelection).
+  bundle: BundleSelection | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // A port of the selected block, picked on the canvas, and its lines.
@@ -2863,22 +2843,12 @@ export class CanvasEditor {
     return this.looseMemo;
   }
 
-  // The bundle selected whole: the selection is exactly its links.
+  // The bundle selected whole; the bundle of the one selected link.
   private wholeBundle(): Bundle | null {
-    const block = this.bundles.owners.get(this.selectedIds[0] ?? "");
-    const bundle = block ? this.bundles.bundles.get(block) : undefined;
-    return bundle &&
-      this.selectedIds.length === bundle.members.length &&
-      this.selectedIds.every((id) => this.bundles.owners.get(id) === block)
-      ? bundle
-      : null;
+    return wholeBundle(this.bundles, this.selectedIds);
   }
-
-  // The bundle of the one selected link.
   private linkBundle(): Bundle | null {
-    const block =
-      this.selectedIds.length === 1 ? this.bundles.owners.get(this.selectedIds[0] ?? "") : null;
-    return (block && this.bundles.bundles.get(block)) || null;
+    return linkBundle(this.bundles, this.selectedIds);
   }
 
   // The bundle the panel's settings change: the one selected whole, the
@@ -2892,58 +2862,13 @@ export class CanvasEditor {
     );
   }
 
-  private nameOf = (id: string | null | undefined): string => {
-    const node = id ? this.byId.get(id) : undefined;
-    return node ? layerName(node) : "";
-  };
-
   private bundleInfo(): Selection["bundle"] {
-    const whole = this.wholeBundle();
-    if (whole) {
-      return {
-        kind: "bundle",
-        block: whole.block,
-        name: this.nameOf(whole.block),
-        settings: whole.settings,
-        links: whole.members.length,
-        way: bundleWay(whole, this.byId),
-      };
-    }
-    const link = this.linkBundle();
-    if (link) {
-      const line = this.byId.get(this.selectedIds[0] ?? "");
-      return {
-        kind: "link",
-        block: link.block,
-        name: this.nameOf(link.block),
-        index: link.members.indexOf(line?.id ?? "") + 1,
-        links: link.members.length,
-        route:
-          line?.type === "line"
-            ? `${this.nameOf(line.startBinding?.nodeId)} → ${this.nameOf(line.endBinding?.nodeId)}`
-            : "",
-      };
-    }
-    const nodes = this.selectedNodes();
-    const [first] = nodes;
-    if (nodes.length === 1 && first && first.type !== "line") {
-      const loose = this.loose().loose.get(first.id)?.length ?? 0;
-      const links = this.bundles.bundles.get(first.id)?.members.length ?? 0;
-      return loose >= 2 || links > 0 ? { kind: "block", loose, links } : null;
-    }
-    if (nodes.length === 0 || nodes.some((node) => node.type !== "line")) return null;
-    const target = gatherTarget(nodes, this.bundles.bundles, this.byId);
-    // One line alone is offered only a bundle at its end.
-    if (nodes.length === 1 && "reason" in target) return null;
-    const bundle = "block" in target ? this.bundles.bundles.get(target.block) : undefined;
-    return {
-      kind: "lines",
-      lines: nodes.length,
-      name: "block" in target ? this.nameOf(target.block) : null,
-      reason: "reason" in target ? target.reason : null,
-      mode: bundle?.settings.mode ?? null,
-      autoCollect: bundle?.settings.autoCollect ?? false,
-    };
+    return bundleSelection(
+      this.bundles,
+      this.selectedNodes(),
+      this.byId,
+      (block) => this.loose().loose.get(block)?.length ?? 0,
+    );
   }
 
   // The links gathered at `block` (bundle-doc.ts) and the bundle selected
@@ -7386,7 +7311,10 @@ export class CanvasEditor {
       sheetHover: this.sheetHover,
       bundleHints: this.locked
         ? []
-        : this.loose().hints.map((hint) => ({ ...hint, name: this.nameOf(hint.id) })),
+        : this.loose().hints.flatMap((hint) => {
+            const block = this.byId.get(hint.id);
+            return block ? [{ ...hint, name: layerName(block) }] : [];
+          }),
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
       seqEdit: this.seqEditState(),
