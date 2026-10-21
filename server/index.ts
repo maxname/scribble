@@ -18,11 +18,12 @@ import { redisBudgetStore } from "./collab-budget.ts";
 import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
+import { backfillPageBlocks } from "./db/page-blocks.ts";
 import { backfillPreviews } from "./db/previews.ts";
 import type { DocumentRef } from "./documents.ts";
 import { runMigrations } from "./migrate.ts";
 import { documentNodes, migratedNodes } from "./page-doc.ts";
-import { documentPreview } from "./preview.ts";
+import { documentBlocks, documentPreview } from "./preview.ts";
 import { createDocumentStore } from "./storage.ts";
 
 // One process, two listeners: the Hocuspocus collab server (WebSocket) and the
@@ -39,6 +40,10 @@ if (applied.length > 0) {
 void backfillPreviews(pool).then(
   (count) => count > 0 && console.log(`page previews computed: ${count}`),
   (error: unknown) => console.error("page previews backfill failed", error),
+);
+void backfillPageBlocks(pool).then(
+  (count) => count > 0 && console.log(`page block indexes computed: ${count}`),
+  (error: unknown) => console.error("page blocks backfill failed", error),
 );
 
 const verifyToken = createTokenVerifier(config.oidc);
@@ -76,10 +81,14 @@ const collabServer = new Server<CollabContext>({
       store: ({ documentName, state, document }) => {
         // The exact size for the document limit; big ones are logged.
         collab.documentStored(document, documentName, state.byteLength);
+        // A page's thumbnail and referable blocks are derived here, as it is
+        // stored (never from a client's render or sync path).
+        const page = documentName.startsWith("page:");
         return documents.store(
           documentName,
           state,
-          documentName.startsWith("page:") ? documentPreview(document) : undefined,
+          page ? documentPreview(document) : undefined,
+          page ? documentBlocks(document) : undefined,
         );
       },
     }),

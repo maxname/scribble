@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { resultFrameId } from "../../src/agent/result-frame.ts";
-import { dataModelText, describePage, MAX_MODEL_LINES, shortIds } from "./page-text.ts";
+import {
+  blockElsewhere,
+  dataModelText,
+  describePage,
+  MAX_MODEL_LINES,
+  shortIds,
+} from "./page-text.ts";
 
 describe("describePage", () => {
   it("says when the page is empty", () => {
@@ -124,6 +130,35 @@ describe("diagrams laid out from text", () => {
     expect(text).toContain("|   Клиент->>OA: pay");
     expect(text).toContain("| # Цели");
     expect(text).toContain("| - [x] Рост");
+  });
+
+  it("names the blocks of other pages participants stand for", () => {
+    const sequence = {
+      participants: [
+        { id: "a", name: "API", ref: "api", refPage: "p2" },
+        { id: "b", name: "Кэш", ref: "gone", refPage: "p2" },
+        { id: "c", name: "Местный", ref: "here" },
+      ],
+      items: [],
+    };
+    const nodes = [{ id: "q", type: "sequence", x: 0, y: 0, width: 400, height: 300, sequence }];
+    const text = describePage(
+      "P",
+      nodes,
+      [],
+      blockElsewhere([
+        {
+          id: "p2",
+          name: "Сервисы",
+          blocks: [{ id: "api", name: "Order API", form: "rect", frame: null }],
+        },
+      ]),
+    );
+    expect(text).toContain("участник «API» → блок «Order API» на странице «Сервисы»");
+    expect(text).toContain("участник «Кэш» → блок другой страницы (связь потеряна)");
+    expect(text).not.toContain("Местный» →");
+    // Without the index nothing is said.
+    expect(describePage("P", nodes)).not.toContain("→ блок");
   });
 });
 

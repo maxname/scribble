@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { ProjectPageBlocks } from "../../shared/page-blocks.ts";
 import type { NodeStyleInput } from "../../shared/schemas.ts";
 import type { AssetMime } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
@@ -41,6 +42,7 @@ import {
 } from "../db/export.ts";
 import { type ImportEvent, type ImportResult, importProject } from "../db/import.ts";
 import { changeMember, getProjectRole, listMembers, type MemberRecord } from "../db/members.ts";
+import { listProjectBlocks } from "../db/page-blocks.ts";
 import {
   createPage,
   deletePage,
@@ -106,6 +108,8 @@ export interface ApiStore {
   renamePage(projectId: string, pageId: string, name: string): Promise<PageRecord | null>;
   reorderPages(projectId: string, ids: readonly string[]): Promise<PageRecord[]>;
   deletePage(projectId: string, pageId: string): Promise<string>;
+  // Every page's referable blocks (shared/page-blocks.ts), in page order.
+  listProjectBlocks(projectId: string): Promise<ProjectPageBlocks[]>;
 
   listComponents(projectId: string): Promise<ComponentRecord[]>;
   createComponent(projectId: string, name: string, userId: string): Promise<ComponentRecord>;
@@ -183,6 +187,7 @@ export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore 
     renamePage: (projectId, pageId, name) => renamePage(pool, projectId, pageId, name),
     reorderPages: (projectId, ids) => reorderPages(pool, projectId, ids),
     deletePage: (projectId, pageId) => deletePage(pool, projectId, pageId),
+    listProjectBlocks: (projectId) => listProjectBlocks(pool, projectId),
 
     listComponents: (projectId) => listComponents(pool, projectId),
     createComponent: (projectId, name, userId) => createComponent(pool, projectId, name, userId),

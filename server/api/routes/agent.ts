@@ -22,7 +22,7 @@ import {
   LlmError,
   MAX_OUTPUT_TOKENS,
 } from "../../agent/llm.ts";
-import { describePage } from "../../agent/page-text.ts";
+import { blockElsewhere, describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
 import { can } from "../../permissions.ts";
@@ -128,8 +128,16 @@ export function registerAgentRoutes(
     }
     // Editors get proposals (applied in the browser, through their own
     // connection, so the collab permissions still hold).
+    const nodes = await agent.readPage(pageId);
+    // Participants standing for blocks of other pages are named from the
+    // project's block index (read only when the page has any).
+    const crossPage = nodes.some(
+      (node) =>
+        node.type === "sequence" && JSON.stringify(node.sequence ?? null).includes('"refPage"'),
+    );
+    const index = crossPage ? await store.listProjectBlocks(projectId) : [];
     const system = agentSystem(
-      describePage(page.name, await agent.readPage(pageId), selection),
+      describePage(page.name, nodes, selection, blockElsewhere(index)),
       can(role, "page:edit"),
     );
     const sent = messages.map(({ role, text, attachments = [] }) => {

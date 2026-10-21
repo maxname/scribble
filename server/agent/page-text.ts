@@ -1,5 +1,6 @@
 import { CONTAINER_COLORS, isContainerZone, ZONE_NAMES } from "../../shared/containers.ts";
 import { parseErModel, toErDdl } from "../../shared/er-model.ts";
+import type { ProjectPageBlocks } from "../../shared/page-blocks.ts";
 import type { RawNode } from "../../shared/preview.ts";
 
 // The open page as text for the agent: frames (sheets, always on the page)
@@ -88,6 +89,40 @@ function sequenceText(value: unknown): string[] {
     }
   }
   return out;
+}
+
+// A block of another page, looked up in the project's block index
+// (shared/page-blocks.ts): its name and its page's (null: not there).
+export type BlockElsewhere = (page: string, block: string) => { name: string; page: string } | null;
+
+// The lookup over a project's block index (none when it lists no page).
+export function blockElsewhere(index: readonly ProjectPageBlocks[]): BlockElsewhere | undefined {
+  if (index.length === 0) return undefined;
+  const pages = new Map(index.map((page) => [page.id, page]));
+  return (pageId, blockId) => {
+    const page = pages.get(pageId);
+    const block = page?.blocks.find((candidate) => candidate.id === blockId);
+    return page && block ? { name: block.name || "без имени", page: page.name } : null;
+  };
+}
+
+// The participants standing for blocks of other pages: «участник «A» → блок
+// «X» на странице «Y»», or that the link is lost.
+function crossPageParticipants(value: unknown, elsewhere?: BlockElsewhere): string[] {
+  const raw = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const people = (Array.isArray(raw.participants) ? raw.participants : []) as Record<
+    string,
+    unknown
+  >[];
+  return people.flatMap((p) => {
+    const page = str(p.refPage);
+    const block = str(p.ref);
+    if (!page || !block || !elsewhere) return [];
+    const found = elsewhere(page, block);
+    return found
+      ? [`участник «${str(p.name)}» → блок «${found.name}» на странице «${found.page}»`]
+      : [`участник «${str(p.name)}» → блок другой страницы (связь потеряна)`];
+  });
 }
 
 // A mind map as its outline.
@@ -359,6 +394,8 @@ export function describePage(
   pageName: string,
   nodes: readonly RawNode[],
   selection: readonly string[] = [],
+  // Blocks of the project's other pages participants may stand for.
+  elsewhere?: BlockElsewhere,
 ): string {
   const byId = new Map(nodes.map((node) => [String(node.id), node]));
   const short = shortIds([...byId.keys()]);
@@ -448,6 +485,12 @@ export function describePage(
             `${pad}${node.type === "sequence" ? "Mermaid:" : node.type === "datamodel" ? "DDL:" : "Конспект:"}`,
           );
           for (const line of content) out.push(`${pad}|${line ? ` ${line}` : ""}`);
+        }
+        if (node.type === "sequence") {
+          const pad = "  ".repeat(depth + 1);
+          for (const line of crossPageParticipants(node.sequence, elsewhere)) {
+            out.push(`${pad}${line}`);
+          }
         }
       }
       walk(children.get(String(node.id)) ?? [], depth + 1);

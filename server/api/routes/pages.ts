@@ -11,6 +11,14 @@ export function registerPageRoutes(app: Hono<Env>, { store, notifier }: RouteDep
     return c.json(await store.listPages(projectId));
   });
 
+  // The referable blocks of every page (shared/page-blocks.ts): what a
+  // participant on one page may stand for on another. Every member reads it.
+  app.get("/api/projects/:pid/blocks", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "page:read");
+    return c.json({ pages: await store.listProjectBlocks(projectId) });
+  });
+
   app.post("/api/projects/:pid/pages", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "page:create");
