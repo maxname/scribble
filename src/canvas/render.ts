@@ -39,7 +39,7 @@ import { diagramInk } from "./desk-diagrams";
 import { diagramScale } from "./diagram";
 import type { StyledNode } from "./doc";
 import { type ErPick, type ErSettings, erDrawnColumn, layoutEr, parseEr } from "./er-diagram";
-import { type SheetCorner, sheetDecorBoxes } from "./frames";
+import { lineStampWidth, type SheetCorner, type SheetPart, sheetDecorBoxes } from "./frames";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
@@ -493,6 +493,28 @@ const STAMP_WIDTH = 400;
 // tint of the paper, the same in both themes (the sheet keeps its print
 // colours).
 const SHEET_MARGIN_TINT = 0xfdf8f5;
+// The margins' dashed line over that band (the frame names' muted tone).
+const SHEET_MARGIN_LINE = 0xc9c1bc;
+
+// A box's outline as dashes (`dash` on, `gap` off along each side), added
+// to `g`'s path for one stroke.
+function dashedRect(g: Graphics, box: Box, dash: number, gap: number): void {
+  const side = (x1: number, y1: number, x2: number, y2: number) => {
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    for (let at = 0; at < length; at += dash + gap) {
+      const to = Math.min(length, at + dash);
+      g.moveTo(x1 + ((x2 - x1) * at) / length, y1 + ((y2 - y1) * at) / length).lineTo(
+        x1 + ((x2 - x1) * to) / length,
+        y1 + ((y2 - y1) * to) / length,
+      );
+    }
+  };
+  const { x, y, width, height } = box;
+  side(x, y, x + width, y);
+  side(x + width, y, x + width, y + height);
+  side(x + width, y + height, x, y + height);
+  side(x, y + height, x, y);
+}
 // Replicas: how far each copy behind a block steps down and right.
 const STACK_STEP = 6;
 // A port's dot (about 7px across), and its colour when selected (the
@@ -624,6 +646,8 @@ export class NodeView {
   readonly overlay = new Container();
   // Where the stamp and the legend are (world), for picking the frame by them.
   sheetBoxes: Box[] = [];
+  // The same by part, for picking (and outlining) the stamp or the legend.
+  sheetParts: Partial<Record<SheetPart, Box>> = {};
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
   // The shared gradients (their keys) its shape and its decor (sequence
@@ -1853,25 +1877,38 @@ export class NodeView {
     this.sheetTint.clear();
     for (const child of this.overlay.removeChildren()) child.destroy();
     this.sheetBoxes = [];
+    this.sheetParts = {};
     if (node.type !== "frame" || !sheet) return;
     const { inset } = sheet;
     if (sheet.tint && inset > 0 && node.width > 2 * inset && node.height > 2 * inset) {
+      const inner = {
+        x: node.x + inset,
+        y: node.y + inset,
+        width: node.width - 2 * inset,
+        height: node.height - 2 * inset,
+      };
       this.sheetTint
         .roundRect(node.x, node.y, node.width, node.height, FRAME_RADIUS)
         .fill(SHEET_MARGIN_TINT)
-        .rect(node.x + inset, node.y + inset, node.width - 2 * inset, node.height - 2 * inset)
+        .rect(inner.x, inner.y, inner.width, inner.height)
         .cut();
+      // The margins' line dashed (the design's 5.3): what is outside it is
+      // not printed.
+      dashedRect(this.sheetTint, inner, 4, 3);
+      this.sheetTint.stroke({ width: 1, color: SHEET_MARGIN_LINE });
     }
     const stamp = sheet.stamp && new Container();
     const legend = sheet.legend && new Container();
-    const stampWidth = sheet.stamp?.line ? Math.max(0, node.width - 2 * inset) : STAMP_WIDTH;
+    const stampWidth = sheet.stamp?.line ? lineStampWidth(node.width, inset) : STAMP_WIDTH;
+    // The stamp stands in from the sheet's edges (frames.ts decorInset): a
+    // heavy rule along its top and left side, hairlines closing the others
+    // (the design's 5.1).
     const stampSize =
       stamp && sheet.stamp
         ? drawStampTable(stamp, stampWidth, resolution, sheet.stamp, {
-            // The sides on the sheet's edge are closed by it.
-            left: !(inset === 0 && sheet.stamp.corner === "left"),
-            right: !(inset === 0 && sheet.stamp.corner === "right"),
-            bottom: inset > 0,
+            left: true,
+            right: false,
+            bottom: false,
           })
         : null;
     const legendSize =
@@ -1886,14 +1923,15 @@ export class NodeView {
         : null,
       sheet.legend && legendSize ? { corner: sheet.legend.corner, ...legendSize } : null,
     );
-    for (const [view, box] of [
-      [stamp, boxes.stamp],
-      [legend, boxes.legend],
+    for (const [part, view, box] of [
+      ["stamp", stamp, boxes.stamp],
+      ["legend", legend, boxes.legend],
     ] as const) {
       if (!view || !box) continue;
       view.position.set(box.x, box.y);
       this.overlay.addChild(view);
       this.sheetBoxes.push(box);
+      this.sheetParts[part] = box;
     }
   }
 
@@ -2132,10 +2170,10 @@ export class NodeView {
   }
 }
 
-// A stamp at (0, 0), `width` wide: the full table (heavy rules along its
-// top and the sides not on the sheet's edge — the edges close it —,
-// hairlines between the cells, small-caps labels over the values, the
-// status as a chip) or one line under a heavy rule. Returns its size.
+// A stamp at (0, 0), `width` wide: the full table (a heavy rule along its
+// top and the sides in `rules`, hairlines closing the rest and between the
+// cells, small-caps labels over the values, the status as a chip) or one
+// line under a heavy rule. Returns its size.
 function drawStampTable(
   target: Container,
   width: number,
@@ -2264,6 +2302,8 @@ function drawStampTable(
     }
     y += height;
   }
+  if (!rules.right) hairlines.moveTo(width - 0.5, 0).lineTo(width - 0.5, y);
+  if (!rules.bottom) hairlines.moveTo(0, y - 0.5).lineTo(width, y - 0.5);
   hairlines.stroke({ width: 1, color: LEGEND_BORDER });
   paper.rect(0, 0, width, y).fill(0xffffff);
   lines.moveTo(0, 0).lineTo(width, 0);

@@ -3,6 +3,7 @@ import type { StyledLine, StyledShape } from "./connectors";
 import {
   ancestors,
   DECOR_GAP,
+  DECOR_INSET,
   descendants,
   drawOrder,
   dropGroup,
@@ -15,7 +16,8 @@ import {
   frameOrientation,
   frameTree,
   grownFrame,
-  LEGEND_INSET,
+  lineStampWidth,
+  marginsHint,
   mmToPx,
   newFrameName,
   orientationPatch,
@@ -26,6 +28,7 @@ import {
   resizedFormat,
   sheetCaption,
   sheetDecorBoxes,
+  sheetPartChip,
   sheetSize,
   toFront,
   visibleAt,
@@ -274,13 +277,15 @@ describe("the stamp and the legend on the sheet", () => {
   const stamp = { corner: "right" as const, line: false, width: 400, height: 176 };
   const legend = { corner: "left" as const, width: 480, height: 112 };
 
-  it("pins them to their bottom corners: the stamp in it, the legend a little in", () => {
+  const { x: IN, y: FOOT } = DECOR_INSET;
+
+  it("pins them to their bottom corners, equally far in, their feet on one line", () => {
     expect(sheetDecorBoxes(a3, 0, stamp, legend)).toEqual({
-      stamp: { x: 1187, y: 947, width: 400, height: 176 },
-      legend: { x: LEGEND_INSET, y: 1123 - LEGEND_INSET - 112, width: 480, height: 112 },
+      stamp: { x: 1587 - IN - 400, y: 1123 - FOOT - 176, width: 400, height: 176 },
+      legend: { x: IN, y: 1123 - FOOT - 112, width: 480, height: 112 },
     });
     const left = sheetDecorBoxes(a3, 0, { ...stamp, corner: "left" }, null);
-    expect(left.stamp).toEqual({ x: 0, y: 947, width: 400, height: 176 });
+    expect(left.stamp).toEqual({ x: IN, y: 1123 - FOOT - 176, width: 400, height: 176 });
     expect(left.legend).toBeNull();
   });
 
@@ -295,29 +300,51 @@ describe("the stamp and the legend on the sheet", () => {
 
   it("puts the legend above a stamp in its way, and a one-line stamp across the bottom", () => {
     const same = sheetDecorBoxes(a3, 0, stamp, { ...legend, corner: "right" });
+    const stampTop = 1123 - FOOT - 176;
     expect(same.legend).toEqual({
-      x: 1587 - LEGEND_INSET - 480,
-      y: 947 - DECOR_GAP - 112,
+      x: 1587 - IN - 480,
+      y: stampTop - DECOR_GAP - 112,
       width: 480,
       height: 112,
     });
     const line = sheetDecorBoxes(a3, 0, { ...stamp, line: true, height: 30 }, legend);
-    expect(line.stamp).toEqual({ x: 0, y: 1093, width: 1587, height: 30 });
-    expect(line.legend?.y).toBe(1093 - DECOR_GAP - 112);
+    expect(line.stamp).toEqual({
+      x: IN,
+      y: 1123 - FOOT - 30,
+      width: lineStampWidth(1587, 0),
+      height: 30,
+    });
+    expect(lineStampWidth(1587, 0)).toBe(1587 - 2 * IN);
+    expect(lineStampWidth(1587, 38)).toBe(1587 - 76);
+    expect(line.legend?.y).toBe(1123 - FOOT - 30 - DECOR_GAP - 112);
   });
 
   it("follows the sheet when its format changes: still in its corners", () => {
     const turned = { x: 0, y: 0, ...sheetSize("a3", "portrait") } as typeof a3;
     const boxes = sheetDecorBoxes(turned, 0, stamp, legend);
-    expect(boxes.stamp).toEqual({ x: 1123 - 400, y: 1587 - 176, width: 400, height: 176 });
-    expect(boxes.legend?.y).toBe(1587 - LEGEND_INSET - 112);
-    const a4 = { x: 0, y: 0, ...sheetSize("a4", "landscape") } as typeof a3;
-    expect(sheetDecorBoxes(a4, 0, stamp, null).stamp).toEqual({
-      x: 1123 - 400,
-      y: 794 - 176,
+    expect(boxes.stamp).toEqual({
+      x: 1123 - IN - 400,
+      y: 1587 - FOOT - 176,
       width: 400,
       height: 176,
     });
+    expect(boxes.legend?.y).toBe(1587 - FOOT - 112);
+    const a4 = { x: 0, y: 0, ...sheetSize("a4", "landscape") } as typeof a3;
+    expect(sheetDecorBoxes(a4, 0, stamp, null).stamp).toEqual({
+      x: 1123 - IN - 400,
+      y: 794 - FOOT - 176,
+      width: 400,
+      height: 176,
+    });
+  });
+
+  it("names a selected part on its chip, and the margins in the panel's hint", () => {
+    expect(sheetPartChip("legend", {})).toBe("легенда · авто");
+    expect(sheetPartChip("legend", { frozen: true })).toBe("легенда · вручную");
+    expect(sheetPartChip("stamp", {})).toBe("штамп · полный");
+    expect(sheetPartChip("stamp", { line: true })).toBe("штамп · строка");
+    expect(marginsHint("a3", null)).toBe("A3 · 10 мм");
+    expect(marginsHint("custom", 15)).toBe("Свой размер · 15 мм");
   });
 });
 
