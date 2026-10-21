@@ -4,11 +4,67 @@
 // grid would put them —, and to the spot that makes the gaps on both sides
 // equal. What lined up is shown: a dashed line through both with the
 // neighbour's name, and the equal gaps with their size (the design's 17.8).
+// Blocks in a container also line up with the blocks of the containers beside
+// it («= PROD», the mockup's 3.4) and with their own container's middle
+// («центр колонки»).
 import type { Box, Point } from "./geometry";
 
 export interface GuideTarget {
   box: Box;
   name: string;
+  // The frame or container holding the dragged blocks: its middle is called
+  // «центр колонки» / «середина ряда», its name goes by the line's far end.
+  holds?: boolean;
+}
+
+// A node the guides may look at (editor.ts gathers those on screen).
+export interface GuideCandidate {
+  id: string;
+  box: Box;
+  name: string;
+  container: boolean;
+}
+
+// A container's short name on a guide: its first part («PROD» of «PROD ·
+// Продуктивный контур»).
+export function shortName(name: string): string {
+  return (name.split("\n")[0] ?? "").split(" · ")[0]?.trim() || name;
+}
+
+// What blocks moved inside `parent` line up with: their siblings, the parent
+// itself (first, so its middle wins a tie), and when the parent is a
+// container the blocks of the containers beside it, named by their container.
+export function guideTargets(
+  candidates: readonly GuideCandidate[],
+  parentOf: (id: string) => string | null,
+  moving: ReadonlySet<string>,
+  parent: string | null,
+): GuideTarget[] {
+  const byId = new Map(candidates.map((node) => [node.id, node]));
+  const holder = parent === null ? undefined : byId.get(parent);
+  const beside = new Set(
+    holder?.container
+      ? candidates
+          .filter(
+            (node) =>
+              node.container && node.id !== holder.id && parentOf(node.id) === parentOf(holder.id),
+          )
+          .map((node) => node.id)
+      : [],
+  );
+  const targets: GuideTarget[] = holder
+    ? [{ box: holder.box, name: holder.name, holds: true }]
+    : [];
+  for (const node of candidates) {
+    if (moving.has(node.id) || node.id === parent) continue;
+    const up = parentOf(node.id);
+    if (up === parent) {
+      targets.push({ box: node.box, name: node.name });
+    } else if (up !== null && beside.has(up)) {
+      targets.push({ box: node.box, name: shortName(byId.get(up)?.name ?? node.name) });
+    }
+  }
+  return targets;
 }
 
 export interface GuideLine {
@@ -17,6 +73,7 @@ export interface GuideLine {
   at: number;
   from: number;
   to: number;
+  // What its chip says: «= PROD», «центр колонки».
   label: string;
   // Which end lies by the neighbour (its name goes there).
   near: "from" | "to";
@@ -114,14 +171,17 @@ export function snapToGuides(
     const o = other(axis);
     // Every stop of the placed box lying on one of the target's.
     for (const a of stops(placed, axis)) {
-      if (!stops(target.box, axis).some((b) => Math.abs(b - a) < 0.5)) continue;
+      const hit = stops(target.box, axis).findIndex((b) => Math.abs(b - a) < 0.5);
+      if (hit < 0) continue;
+      const middle = target.holds && hit === 1;
       lines.push({
         axis,
         at: a,
         from: Math.min(placed[o], target.box[o]),
         to: Math.max(placed[o] + placed[SIZE[o]], target.box[o] + target.box[SIZE[o]]),
-        label: target.name,
-        near: target.box[o] < placed[o] ? "from" : "to",
+        label: middle ? (axis === "x" ? "центр колонки" : "середина ряда") : `= ${target.name}`,
+        // The holder's chip goes past the dragged blocks, at its far end.
+        near: target.holds ? "to" : target.box[o] < placed[o] ? "from" : "to",
       });
       break;
     }

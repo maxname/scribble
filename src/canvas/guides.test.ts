@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { snapToGuides } from "./guides";
+import { guideTargets, shortName, snapToGuides } from "./guides";
 
 const box = (x: number, y: number, width = 100, height = 40) => ({ x, y, width, height });
 
@@ -11,7 +11,7 @@ describe("snapToGuides", () => {
     const snap = snapToGuides(moving, [target], { x: 228, y: 0 }, { x: 224, y: 0 }, 6);
     expect(snap.delta.x).toBe(230);
     expect(snap.lines).toEqual([
-      { axis: "x", at: 260, from: 0, to: 240, label: "PROD", near: "from" },
+      { axis: "x", at: 260, from: 0, to: 240, label: "= PROD", near: "from" },
     ]);
   });
 
@@ -40,5 +40,55 @@ describe("snapToGuides", () => {
     );
     expect(snap.delta).toEqual({ x: -300, y: 3 });
     expect(snap.gaps.map((gap) => gap.size)).toEqual([60, 60]);
+  });
+});
+
+describe("guideTargets", () => {
+  // The mockup's 3.4: DEV and PROD contours side by side, a ClickHouse in each.
+  const nodes = [
+    { id: "dev", box: box(296, 148, 268, 472), name: "DEV · Контур разработки", container: true },
+    {
+      id: "prod",
+      box: box(584, 148, 268, 472),
+      name: "PROD · Продуктивный контур",
+      container: true,
+    },
+    { id: "dev-pg", box: box(312, 348, 236, 52), name: "Postgres Pro", container: false },
+    { id: "dev-ch", box: box(312, 430, 236, 52), name: "ClickHouse", container: false },
+    { id: "prod-ch", box: box(600, 430, 236, 52), name: "ClickHouse", container: false },
+    { id: "far", box: box(0, 900, 100, 40), name: "Где-то", container: false },
+  ];
+  const parents: Record<string, string> = {
+    "dev-pg": "dev",
+    "dev-ch": "dev",
+    "prod-ch": "prod",
+    dev: "frame",
+    prod: "frame",
+  };
+  const parentOf = (id: string) => parents[id] ?? null;
+
+  it("takes the holder first, the siblings, and the blocks beside named by their container", () => {
+    const targets = guideTargets(nodes, parentOf, new Set(["dev-ch"]), "dev");
+    expect(targets.map((target) => [target.name, target.holds ?? false])).toEqual([
+      ["DEV · Контур разработки", true],
+      ["Postgres Pro", false],
+      ["PROD", false],
+    ]);
+  });
+
+  it("says «= PROD» across and «центр колонки» for the holder's middle", () => {
+    const targets = guideTargets(nodes, parentOf, new Set(["dev-ch"]), "dev");
+    // Dragged 3px down and kept in its column.
+    const snap = snapToGuides(box(312, 430, 236, 52), targets, { x: 0, y: 3 }, { x: 0, y: 0 }, 6);
+    expect(snap.delta).toEqual({ x: 0, y: 0 });
+    expect(snap.lines.map((line) => [line.axis, line.label, line.near])).toEqual([
+      ["x", "центр колонки", "to"],
+      ["y", "= PROD", "to"],
+    ]);
+  });
+
+  it("shortens a container's name to its first part", () => {
+    expect(shortName("PROD · Продуктивный контур")).toBe("PROD");
+    expect(shortName("Ядро")).toBe("Ядро");
   });
 });

@@ -288,7 +288,7 @@ import {
   unitGroup,
   unitIds,
 } from "./groups";
-import { type GuideSnap, type GuideTarget, snapToGuides } from "./guides";
+import { type GuideSnap, guideTargets, snapToGuides } from "./guides";
 import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
@@ -9024,14 +9024,25 @@ export class CanvasEditor {
     const moving = new Set(originals.map((node) => node.id));
     const parent = this.tree.parent.get(first.id) ?? null;
     const view = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
-    const targets: GuideTarget[] = this.nodes.flatMap((node) =>
-      node.type !== "line" &&
-      node.type !== "sticker" &&
-      !moving.has(node.id) &&
-      ((this.tree.parent.get(node.id) ?? null) === parent || node.id === parent) &&
-      overlaps(nodeBounds(node), view)
-        ? [{ box: nodeBounds(node), name: layerName(node) }]
+    // Blocks on screen; guides.ts picks the siblings, the holder and the
+    // blocks of the containers beside it.
+    const candidates = this.nodes.flatMap((node) =>
+      node.type !== "line" && node.type !== "sticker" && overlaps(nodeBounds(node), view)
+        ? [
+            {
+              id: node.id,
+              box: nodeBounds(node),
+              name: layerName(node),
+              container: node.type === "container",
+            },
+          ]
         : [],
+    );
+    const targets = guideTargets(
+      candidates,
+      (id) => this.tree.parent.get(id) ?? null,
+      moving,
+      parent,
     );
     if (targets.length === 0) return null;
     return snapToGuides(box, targets, raw, grid, GUIDE_REACH / this.camera.zoom);
@@ -9091,7 +9102,7 @@ export class CanvasEditor {
       const end = line.near === "from" ? from : to;
       const out = line.near === "from" ? -10 : 10;
       chip(
-        `= ${line.label}`,
+        line.label,
         line.axis === "x" ? { x: end.x, y: end.y + out } : { x: end.x + out, y: end.y },
       );
     }
@@ -9264,6 +9275,8 @@ export class CanvasEditor {
     // While a block's text is edited its hint sits there instead; a diagram
     // being edited has its tag.
     const editingBlock = this.editingId !== null && this.textarea instanceof HTMLDivElement;
+    // Blocks dragged with guides show those (the gaps, the names) instead.
+    const guiding = this.interaction.kind === "move" && Boolean(this.interaction.guides);
     // A container being drawn has its size; a selected container with a
     // zone says how many lines cross its boundary instead, and a bundle
     // selected whole what it is («Пучок · 10 связей · шина»).
@@ -9277,7 +9290,7 @@ export class CanvasEditor {
       this.renderSizeChip(nodeBounds(draft), 1, "Контейнер");
     } else {
       this.renderSizeChip(
-        editingBlock || this.diagramEditing
+        editingBlock || this.diagramEditing || guiding
           ? null
           : whole
             ? whole.extent
