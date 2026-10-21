@@ -87,6 +87,23 @@ describe("guideTargets", () => {
     ]);
   });
 
+  it("prefers the column's centre to a closer edge of a block elsewhere", () => {
+    const holder = { box: box(0, 0, 300, 400), name: "DEV", holds: true };
+    // A block above whose left edge is 1px off; the centre is 3px off.
+    const above = { box: box(48, -200, 200, 40), name: "JSON" };
+    const snap = snapToGuides(
+      box(50, 200, 206, 40),
+      [above, holder],
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+      6,
+    );
+    expect(snap.delta.x).toBe(-3);
+    expect(snap.lines.filter((line) => line.axis === "x").map((line) => line.label)).toEqual([
+      "центр колонки",
+    ]);
+  });
+
   it("shortens a container's name to its first part", () => {
     expect(shortName("PROD · Продуктивный контур")).toBe("PROD");
     expect(shortName("Ядро")).toBe("Ядро");

@@ -103,6 +103,13 @@ function stops(box: Box, axis: Axis): number[] {
   return [start, start + size / 2, start + size];
 }
 
+// How far apart two boxes are (0 when they meet).
+function distance(a: Box, b: Box): number {
+  const dx = Math.max(0, a.x - (b.x + b.width), b.x - (a.x + a.width));
+  const dy = Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height));
+  return Math.hypot(dx, dy);
+}
+
 const moved = (box: Box, delta: Point): Box => ({ ...box, x: box.x + delta.x, y: box.y + delta.y });
 
 // Whether two boxes overlap across `axis` (they sit in one row for "x").
@@ -137,17 +144,21 @@ export function snapToGuides(
   const delta = { ...grid };
   const matched: Partial<Record<Axis, GuideTarget>> = {};
   for (const axis of ["x", "y"] as const) {
-    let best: { diff: number; target: GuideTarget } | null = null;
-    const own = stops(moved(box, raw), axis);
+    let best: { diff: number; target: GuideTarget; rank: number } | null = null;
+    const at = moved(box, raw);
+    const own = stops(at, axis);
     for (const target of targets) {
-      for (const a of own) {
-        for (const b of stops(target.box, axis)) {
+      // The holder's middle (the column's centre) wins whenever it is in
+      // reach; otherwise the closest stop, ties to the nearest neighbour.
+      own.forEach((a, j) => {
+        stops(target.box, axis).forEach((b, i) => {
           const diff = b - a;
-          if (Math.abs(diff) <= reach && (!best || Math.abs(diff) < Math.abs(best.diff))) {
-            best = { diff, target };
-          }
-        }
-      }
+          if (Math.abs(diff) > reach) return;
+          const level = target.holds ? (i === 1 && j === 1 ? 0 : 2) : 1;
+          const rank = level * 1000 + Math.abs(diff) * 10 + distance(at, target.box) / 1e6;
+          if (!best || rank < best.rank) best = { diff, target, rank };
+        });
+      });
     }
     if (best) {
       delta[axis] = raw[axis] + best.diff;
@@ -173,7 +184,8 @@ export function snapToGuides(
     for (const a of stops(placed, axis)) {
       const hit = stops(target.box, axis).findIndex((b) => Math.abs(b - a) < 0.5);
       if (hit < 0) continue;
-      const middle = target.holds && hit === 1;
+      // The holder's middle on the blocks' middle: «центр колонки».
+      const middle = target.holds && hit === 1 && Math.abs(a - (stops(placed, axis)[1] ?? a)) < 0.5;
       lines.push({
         axis,
         at: a,
