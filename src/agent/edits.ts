@@ -358,11 +358,12 @@ export interface WriteResult {
 // elements' keys their ids (shared by all of an answer's blocks); `first` is
 // the index the first written edit gets among the answer's written edits.
 // Each edit sees what the ones before it did (a block added, then renamed).
-// After each one, laid-out containers are settled where their layout puts
-// their children (src/canvas/container.ts), and a frame grows to keep what
-// it put in it — a diagram's frame, as on the canvas, and the answer's own
-// frames (`grownFrame`: a sheet of a format keeps its size); what that moved
-// is part of the edit's record, so rolling it back puts it back.
+// After each one touching a container or what is in one, laid-out
+// containers are settled where their layout puts their children
+// (src/canvas/container.ts), and a frame grows to keep what it put in it —
+// a diagram's frame, as on the canvas, and the answer's own frames
+// (`grownFrame`: a sheet of a format keeps its size); what that moved is
+// part of the edit's record, so rolling it back puts it back.
 export function writeEdits(
   doc: Y.Doc,
   edits: readonly AgentEdit[],
@@ -491,7 +492,6 @@ export function writeEdits(
   };
   // Laid-out containers written where their layout puts their children.
   const settle = (changes: NodeChange[]) => {
-    if (!settling) return;
     const now = readNodes(doc);
     for (const [id, patch] of containerLayoutPatches(now, frameTree(now))) {
       const was = fieldsOf(map, id) ?? {};
@@ -499,8 +499,13 @@ export function writeEdits(
       for (const key of Object.keys(patch)) noteField(changes, id, key, was[key]);
     }
   };
-  const record = (index: number, changes: NodeChange[]) => {
-    settle(changes);
+  // Whether an element is a container or in one (what may move a layout:
+  // its rows, its tiles, a treemap's weights).
+  const contained = (id: string | null | undefined) => !!id && depthOf(id) > 0;
+  // The edit's record; `layout`: it touched a container or what is in one,
+  // so the layouts are settled first (only then: it reads the whole page).
+  const record = (index: number, changes: NodeChange[], layout = false) => {
+    if (settling && layout) settle(changes);
     records.push({ index: first + index, changes });
   };
   // Whether a new element of `type` may go into `holder`: a frame takes any
@@ -553,6 +558,8 @@ export function writeEdits(
         id,
         ...(node.type === "line" && edit.bundle !== undefined ? bundled() : []),
       ]);
+      // In a container before, or after (moved into one).
+      const laidIn = contained(id);
       if (node.type !== "line") {
         const geometry: Record<string, unknown> = {};
         if (edit.x !== undefined) geometry.x = snap(edit.x);
@@ -615,7 +622,7 @@ export function writeEdits(
       const changes = changesSince(watched);
       if (changes.length === 0) changes.push({ kind: "set", id, fields: {} });
       grow(id, changes);
-      record(index, changes);
+      record(index, changes, laidIn || contained(id));
       touched.add(id);
       return null;
     }
@@ -650,7 +657,12 @@ export function writeEdits(
         id,
       );
       if (bundle) bundleCache = null;
-      record(index, [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }]);
+      // (A treemap may be measured by its links.)
+      record(
+        index,
+        [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }],
+        contained(from) || contained(to),
+      );
       touched.add(id);
       return null;
     }
@@ -668,10 +680,19 @@ export function writeEdits(
         fields: fieldsOf(map, victim) ?? {},
         index: places.indexOf(victim),
       }));
+      // Whether it takes something out of a container (or a link a
+      // treemap may be measured by), read before it goes.
+      const laidIn = [...doomed].some(
+        (victim) =>
+          contained(victim) ||
+          ["startBinding", "endBinding"].some((end) =>
+            contained(field(map.get(victim)?.get(end), "nodeId") as string | undefined),
+          ),
+      );
       deleteNodes(doc, doomed);
       for (const victim of doomed) gone.add(victim);
       bundleCache = null;
-      record(index, [...changes, ...changesSince(watched)]);
+      record(index, [...changes, ...changesSince(watched)], laidIn);
       return null;
     }
     if (edit.op === "wrap") return wrap(edit, index);
@@ -805,7 +826,7 @@ export function writeEdits(
     if (edit.type === "container") settling ||= laidOut();
     const changes: NodeChange[] = [{ kind: "add", id, fields: fieldsOf(map, id) ?? {} }];
     grow(id, changes);
-    record(index, changes);
+    record(index, changes, contained(id));
     touched.add(id);
     return null;
   };
@@ -854,7 +875,7 @@ export function writeEdits(
       { kind: "add" as const, id, fields: fieldsOf(map, id) ?? {} },
     ];
     grow(id, changes);
-    record(index, changes);
+    record(index, changes, true);
     touched.add(id);
     for (const member of plan.members) touched.add(member);
     return null;
