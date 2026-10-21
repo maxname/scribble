@@ -3,7 +3,6 @@ import {
   IconAlertTriangle,
   IconDownload,
   IconFile,
-  IconFileZip,
   IconFrame,
   IconInfoCircle,
   IconPhoto,
@@ -72,8 +71,8 @@ const isAbortError = (error: unknown) =>
 // «Экспорт» (the canvas toolbar's button, the project menu, the page panel;
 // the design's pop-export and 1.9): the .scribble project file (to import
 // here or elsewhere) or a ZIP of PNGs, one per frame. `pageId`: the page open
-// in the project — the file offers it alone («Только …»), the pictures start
-// with its frames checked (every page's frames are listed).
+// in the project — the file offers it alone («Только …»), the pictures list
+// its frames first (every page's frames are listed, all ticked).
 export function ExportDialog({
   project,
   pageId,
@@ -97,8 +96,7 @@ export function ExportDialog({
   // Stickers are working notes: left out of the pictures unless asked.
   const [stickers, setStickers] = useState(false);
   // What the pictures take: frame ids, and `page:<id>` for a page without
-  // frames (drawn whole). null until something is ticked: the open page's
-  // (every page's when none is open).
+  // frames (drawn whole). null until something is unticked: everything.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
   // The pictures' scale, remembered in this browser (the canvas' «PNG» too).
   const scale = useExportPrefs((prefs) => prefs.scale);
@@ -138,13 +136,12 @@ export function ExportDialog({
     const frames = framesOf(page);
     return frames.length > 0 ? frames.map((frame) => frame.id) : [`page:${page.id}`];
   };
-  const isPicked = (page: (typeof pages)[number], key: string) =>
-    picked ? picked.has(key) : !current || page.id === current.id;
+  const isPicked = (key: string) => !picked || picked.has(key);
   // The file: every page or the open one; the pictures: the pages with
   // something ticked.
   const chosen =
     kind === "png"
-      ? pages.filter((page) => keysOf(page).some((key) => isPicked(page, key)))
+      ? pages.filter((page) => keysOf(page).some((key) => isPicked(key)))
       : scope === "page" && current
         ? [current]
         : pages;
@@ -152,7 +149,7 @@ export function ExportDialog({
     id: page.id,
     name: page.name,
     preview: {
-      frames: framesOf(page).filter((frame) => isPicked(page, frame.id)),
+      frames: framesOf(page).filter((frame) => isPicked(frame.id)),
     },
   }));
   // The pictures' list: the open page first.
@@ -181,7 +178,7 @@ export function ExportDialog({
   const toggle = (keys: readonly string[], on: boolean) =>
     setPicked((before) => {
       const next = new Set(
-        before ?? pages.flatMap((page) => keysOf(page).filter((key) => isPicked(page, key))),
+        before ?? pages.flatMap((page) => keysOf(page).filter((key) => isPicked(key))),
       );
       for (const key of keys) {
         if (on) next.add(key);
@@ -359,7 +356,7 @@ export function ExportDialog({
             <KindCard
               selected={kind === "file"}
               onSelect={() => setKind("file")}
-              icon={<Icon icon={IconFileZip} />}
+              icon={<Icon icon={IconFile} />}
               title="Файл проекта"
               description=".scribble — страницы, фреймы, стили и иконки. Можно редактировать после импорта."
             />
@@ -396,7 +393,7 @@ export function ExportDialog({
             listed.map((page) => {
               const frames = framesOf(page);
               const keys = keysOf(page);
-              const all = keys.every((key) => isPicked(page, key));
+              const all = keys.every((key) => isPicked(key));
               return (
                 <div key={page.id} className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
@@ -417,7 +414,7 @@ export function ExportDialog({
                     frames.map((frame) => (
                       <PictureRow
                         key={frame.id}
-                        checked={isPicked(page, frame.id)}
+                        checked={isPicked(frame.id)}
                         onChange={(on) => toggle([frame.id], on)}
                         icon={IconFrame}
                         name={frame.name}
@@ -427,7 +424,7 @@ export function ExportDialog({
                     ))
                   ) : (
                     <PictureRow
-                      checked={isPicked(page, `page:${page.id}`)}
+                      checked={isPicked(`page:${page.id}`)}
                       onChange={(on) => toggle([`page:${page.id}`], on)}
                       icon={IconFile}
                       name="Вся страница"

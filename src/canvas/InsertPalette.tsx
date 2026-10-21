@@ -205,7 +205,13 @@ export function InsertPalette({
 
   return (
     <div className="flex min-h-0 flex-col gap-3 text-[13px]">
-      <label className="flex h-9 flex-none items-center gap-2 rounded-lg border border-input bg-background px-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/18">
+      {/* Ringed once something is typed (the design: the empty field opens plain). */}
+      <label
+        className={cn(
+          "flex h-9 flex-none items-center gap-2 rounded-lg border border-input bg-background px-2.5 inset-shadow-field",
+          searching && "border-ring ring-3 ring-ring/18",
+        )}
+      >
         <Icon icon={IconSearch} className="size-[15px] flex-none text-muted-foreground" />
         <input
           ref={search}

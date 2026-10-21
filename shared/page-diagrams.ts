@@ -31,7 +31,8 @@ export const MAX_TEMPLATE_BYTES = 256 * 1024;
 export interface PageDiagram {
   id: string;
   kind: TemplateKind;
-  // Its own name, else its map's centre, else its frame's, else the kind's.
+  // Its own name, else its frame's (what a sheet is about), else its map's
+  // centre, else the kind's.
   name: string;
   // Participants / a map's nodes (the centre too) / tables.
   count: number;
@@ -116,8 +117,8 @@ export function pageDiagrams(nodes: readonly RawNode[]): StoredPageDiagram[] {
     const centre = type === "mindmap" ? firstLine(str(record(record(node.mindmap).root).text)) : "";
     const name =
       (own && own !== TEMPLATE_KIND_NAMES[type] ? own : "") ||
-      (centre && centre !== "Тема" ? centre : "") ||
       firstLine(str(frames[0]?.text)) ||
+      (centre && centre !== "Тема" ? centre : "") ||
       TEMPLATE_KIND_NAMES[type];
     diagrams.push({
       id,
