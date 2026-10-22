@@ -216,6 +216,8 @@ export function orthogonalRoute(
   const inflated = (boxes: readonly Box[]) => boxes.map((box) => inflate(box, CLEARANCE - 0.5));
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
+  const close = closeFacingRoute(start, startSide, end, endSide, shapes, channel, preferred);
+  if (close) return close;
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
   const p2 = endSide ? { x: end.x + ed.x * STUB, y: end.y + ed.y * STUB } : end;
   let middle = elbow(p1, sd, p2, ed, channel, preferred);
@@ -248,6 +250,36 @@ export function orthogonalRoute(
     }
   }
   return simplify(start, [p1, ...middle, p2], end);
+}
+
+// Ends facing each other closer than two stubs (blocks stacked less than
+// 2 × STUB apart): full stubs would overshoot each other, sit in the other
+// block's clearance and send the route round a shape in a loop. Each stub
+// takes half the gap instead, so the route stays in the gap — straight when
+// the ends line up, one step across its middle otherwise. Null when the ends
+// do not face each other that closely, or the step would cut through a shape.
+function closeFacingRoute(
+  start: Point,
+  startSide: Side | null,
+  end: Point,
+  endSide: Side | null,
+  shapes: Obstacles,
+  channel?: { index: number; count: number },
+  preferred: Preferred = {},
+): Point[] | null {
+  if (!startSide || !endSide) return null;
+  const sd = SIDE_DIRECTION[startSide];
+  const ed = SIDE_DIRECTION[endSide];
+  if (sd.x !== -ed.x || sd.y !== -ed.y) return null;
+  const gap = dot({ x: end.x - start.x, y: end.y - start.y }, sd);
+  if (gap <= 0 || gap >= 2 * STUB) return null;
+  const half = gap / 2;
+  const q1 = { x: start.x + sd.x * half, y: start.y + sd.y * half };
+  const q2 = { x: end.x + ed.x * half, y: end.y + ed.y * half };
+  const middle = elbow(q1, sd, q2, ed, channel, preferred);
+  const run = [q1, ...middle, q2];
+  if (pathCrosses(run, shapes.near(run))) return null;
+  return simplify(start, run, end);
 }
 
 // Whether a point lies strictly inside a box.
