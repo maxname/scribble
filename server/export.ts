@@ -35,21 +35,87 @@ export interface ExportPlan extends ExportStyles {
   assets: { id: string; name: string; mime: AssetMime; bytes: number }[];
 }
 
-// The stored bytes an export reads: its pages' documents and its icons
-// (checked against MAX_EXPORT_MB before any of them is read).
+// The stored bytes an export reads, as planned: its pages' documents and its
+// icons (checked against MAX_EXPORT_MB before any of them is read; what is
+// read is held to it again — ExportLimits).
 export const exportBytes = (plan: ExportPlan): number =>
   plan.pages.reduce((sum, page) => sum + page.bytes, 0) +
   plan.assets.reduce((sum, asset) => sum + asset.bytes, 0);
 
+// What one export may take, in bytes, whatever its plan said: `read`, the
+// stored page documents and icons it reads (counted as they are read); `file`,
+// the .scribble file it builds and holds until it is sent.
+export interface ExportLimits {
+  read: number;
+  file: number;
+}
+
+// The file's own bytes beyond what it holds (pages compress, icons are stored
+// as they are): ZIP headers, ~200 bytes an entry (≤ 200 pages, ≤ 500 icons),
+// and the manifest (names, presets, colours), compressed.
+export const EXPORT_FILE_SLACK = 1024 * 1024;
+
+// MAX_EXPORT_MB as the limits of one export.
+export const exportLimits = (maxExportMb: number): ExportLimits => ({
+  read: maxExportMb * 1024 * 1024,
+  file: maxExportMb * 1024 * 1024 + EXPORT_FILE_SLACK,
+});
+
+// An export that would read (`part` "read") or build ("file") more than its
+// limit: found while it ran, so `bytes` is at least what it would take (what
+// it had taken and the piece it refused).
+export class ExportLimitError extends Error {
+  readonly part: keyof ExportLimits;
+  readonly limit: number;
+  readonly bytes: number;
+
+  constructor(part: keyof ExportLimits, limit: number, bytes: number) {
+    super(
+      `the export would ${part === "read" ? "read" : "build a file of"} more than ${limit} bytes`,
+    );
+    this.name = "ExportLimitError";
+    this.part = part;
+    this.limit = limit;
+    this.bytes = bytes;
+  }
+}
+
+// Bytes counted against one of the limits, each piece before it is taken
+// (read, handed over, made room for): one past the limit is refused
+// (ExportLimitError) and not counted.
+export function exportBudget(part: keyof ExportLimits, limit: number) {
+  let used = 0;
+  return {
+    get room() {
+      return limit - used;
+    },
+    take(bytes: number) {
+      if (bytes > limit - used) throw new ExportLimitError(part, limit, used + bytes);
+      used += bytes;
+    },
+  };
+}
+
 // Where an export reads its big parts, a bounded piece at a time
 // (server/db/export.ts).
 export interface ExportSource {
-  // The page's stored document in slices of at most EXPORT_SLICE_BYTES, all
-  // from one snapshot (`size`: the whole document's); none when there is no
-  // document. Each is handed to `each`, awaited before the next is read.
-  page(pageId: string, each: (slice: Uint8Array, size: number) => Promise<void>): Promise<void>;
-  // These icons' files (those still there).
-  assets(ids: readonly string[]): Promise<Map<string, Uint8Array>>;
+  // The page's stored document, when it is at most `room` bytes, in slices of
+  // at most EXPORT_SLICE_BYTES, all from one snapshot (`size`: the whole
+  // document's), each handed to `each`, awaited before the next is read.
+  // Resolves with the document's size in that snapshot (0: none): when it is
+  // over `room`, nothing of it was read.
+  page(
+    pageId: string,
+    room: number,
+    each: (slice: Uint8Array, size: number) => Promise<void>,
+  ): Promise<number>;
+  // These icons' files (those still there) and their stored size together,
+  // from one snapshot; when that is over `room`, none of them was read (no
+  // files).
+  assets(
+    ids: readonly string[],
+    room: number,
+  ): Promise<{ bytes: number; files: Map<string, Uint8Array> }>;
 }
 
 // A slice of a page document read at a time, and the icons read at once.
@@ -163,6 +229,8 @@ export function buildProjectFile(data: ExportData, now = new Date()): Uint8Array
 export interface ExportJob extends ExportStyles {
   name: string;
   now: string;
+  // What it may be handed and write, held to them on its own too.
+  limits: ExportLimits;
 }
 export type ExportPart =
   // A piece of the next page's stored document (`size`: the whole one's).
@@ -178,7 +246,10 @@ export type ExportReply =
   // The part was dealt with: the next one, please.
   | { ready: true }
   // The file is complete.
-  | { done: true };
+  | { done: true }
+  // The part, or the file it made, would pass a limit (ExportLimitError):
+  // nothing more is done.
+  | { refused: { part: keyof ExportLimits; limit: number; bytes: number } };
 
 export const EXPORT_TIMEOUT_MS = 60_000;
 
@@ -208,23 +279,37 @@ function assetBatches(assets: ExportPlan["assets"]): ExportPlan["assets"][] {
 // the next only once the worker has dealt with the last: this thread holds
 // one slice of a page document or one batch of icons at a time (≤ 4 MB),
 // the worker one page; what comes back is the file, in pieces of ~1 MB.
-// `signal` (the request's): once aborted, the worker is ended at once
-// (WorkerCancelled) and nothing more is read.
+// `limits`: the plan's sizes are not trusted (the project may have been
+// saved since it was planned, and grown): what is read is counted as it is
+// read — a page by its size in the snapshot its slices come from, before any
+// of them is read and before the worker makes room for it; icons by what
+// was read — and what comes back as it comes; past either limit,
+// ExportLimitError, the worker ended and nothing more read. The worker holds
+// itself to the same limits. `signal` (the request's): once aborted, the
+// worker is ended at once (WorkerCancelled) and nothing more is read.
 export async function packProjectFile(
   plan: ExportPlan,
   source: ExportSource,
   {
+    limits,
     now = new Date(),
     timeoutMs = EXPORT_TIMEOUT_MS,
     heapMb = DEFAULT_WORKERS.heapMb,
     signal,
-  }: { now?: Date; timeoutMs?: number; heapMb?: number; signal?: AbortSignal } = {},
+  }: {
+    limits: ExportLimits;
+    now?: Date;
+    timeoutMs?: number;
+    heapMb?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<Uint8Array[]> {
   const job: ExportJob = {
     name: plan.name,
     presets: plan.presets,
     colors: plan.colors,
     now: now.toISOString(),
+    limits,
   };
   return runWorker(
     new URL("./export-worker.ts", import.meta.url),
@@ -232,6 +317,8 @@ export async function packProjectFile(
     [],
     { timeoutMs, heapMb, signal },
     async (channel) => {
+      const read = exportBudget("read", limits.read);
+      const written = exportBudget("file", limits.file);
       const file: Uint8Array[] = [];
       // Hands a part over and waits until the worker has dealt with it,
       // keeping what it wrote of the file meanwhile.
@@ -239,24 +326,58 @@ export async function packProjectFile(
         channel.post(part, transfer);
         for (;;) {
           const reply = (await channel.next()) as ExportReply;
+          if ("refused" in reply) {
+            const { part, limit, bytes } = reply.refused;
+            throw new ExportLimitError(part, limit, bytes);
+          }
           if (!("chunk" in reply)) return;
+          written.take(reply.chunk.length);
           file.push(reply.chunk);
         }
       };
       for (const page of plan.pages) {
-        await source.page(page.id, (slice, size) => {
+        // The size of the document being read, taken whole with its first
+        // slice: the worker makes room for all of it then.
+        let size: number | null = null;
+        let got = 0;
+        const stored = await source.page(page.id, read.room, (slice, whole) => {
+          if (size === null) {
+            read.take(whole);
+            size = whole;
+          }
+          got += slice.length;
+          if (whole !== size || got > size) {
+            throw new Error(`page ${page.id}: its document changed while it was read`);
+          }
           const transfer = transferList();
           return send({ slice: transfer.own(slice), size }, transfer.buffers);
         });
+        if (size === null && stored > 0) {
+          // Not read: past the room left (refused here), or else lost.
+          read.take(stored);
+          throw new Error(`page ${page.id}: its document was not read`);
+        }
         await send({ page: page.name });
       }
       for (const batch of assetBatches(plan.assets)) {
-        const found = await source.assets(batch.map((asset) => asset.id));
-        const transfer = transferList();
-        const assets = batch.flatMap(({ id, name, mime }) => {
-          const data = found.get(id);
-          return data ? [{ id, name, mime, data: transfer.own(data) }] : [];
+        const found = await source.assets(
+          batch.map((asset) => asset.id),
+          read.room,
+        );
+        const files = batch.flatMap(({ id, name, mime }) => {
+          const data = found.files.get(id);
+          return data ? [{ id, name, mime, data }] : [];
         });
+        // By what was read, and by the size the source gave (which refuses
+        // a batch it did not read).
+        read.take(
+          Math.max(
+            found.bytes,
+            files.reduce((sum, asset) => sum + asset.data.length, 0),
+          ),
+        );
+        const transfer = transferList();
+        const assets = files.map((asset) => ({ ...asset, data: transfer.own(asset.data) }));
         await send({ assets }, transfer.buffers);
       }
       await send({ end: true });

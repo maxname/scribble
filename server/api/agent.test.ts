@@ -805,7 +805,7 @@ describe("agent routes", () => {
         { done: true },
       ]);
       expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining("agent usage not settled"),
+        expect.stringContaining("agent usage settlement unconfirmed"),
         expect.any(Error),
       );
       expect(await refusal(await request("POST", PATH, ask))).toMatchObject({

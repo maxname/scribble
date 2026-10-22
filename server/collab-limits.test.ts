@@ -3,15 +3,25 @@
 // too large, is refused; a client that keeps its copy would send it again
 // on every reconnect, so the client starts over from the server's copy
 // (src/collab/refusal.ts, as useCollabDoc does) and is not refused again.
+// A change whose size cannot be checked for now (the shared budget does not
+// answer) is not refused for good: the client keeps it and sends it again
+// (src/collab/budget-retry.ts).
 
 import { Database } from "@hocuspocus/extension-database";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { IncomingMessage, MessageReceiver, Server } from "@hocuspocus/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { DOCUMENT_TOO_LARGE, MESSAGE_TOO_BIG, UPDATE_TOO_LARGE } from "../shared/collab-limits.ts";
+import {
+  BUDGET_UNAVAILABLE,
+  DOCUMENT_TOO_LARGE,
+  MESSAGE_TOO_BIG,
+  UPDATE_TOO_LARGE,
+} from "../shared/collab-limits.ts";
+import { type BudgetRetry, budgetRetry } from "../src/collab/budget-retry.ts";
 import { type CollabRefusal, collabRefusal } from "../src/collab/refusal.ts";
 import { COLLAB_WEBSOCKET_OPTIONS, type CollabContext, createCollabHooks } from "./collab.ts";
+import { BUDGET_RETRY_MS, type BudgetStore, memoryBudgetStore } from "./collab-budget.ts";
 import { DocumentSizes, pendingBytes } from "./document-size.ts";
 
 const PROJECT = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -91,6 +101,8 @@ async function server({
   websocketOptions,
   content = 0,
   page,
+  budget,
+  now,
 }: {
   limits?: Pick<
     Parameters<typeof createCollabHooks>[0],
@@ -101,6 +113,9 @@ async function server({
   content?: number;
   // Or what it holds, made so.
   page?: (doc: Y.Doc) => void;
+  // The size budget shared with other replicas (Redis in production).
+  budget?: BudgetStore;
+  now?: () => number;
 }) {
   // Hocuspocus logs every refused message; the tests check the outcome.
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -116,6 +131,8 @@ async function server({
     // Measured again as soon as the estimate says full.
     sizes: new DocumentSizes({ remeasureMs: 0 }),
     ...limits,
+    ...(budget && { budget }),
+    ...(now && { now }),
   });
   // The page as stored (the document is unloaded when nobody has it open).
   let stored: Uint8Array | null = null;
@@ -128,6 +145,8 @@ async function server({
   // What the server holds after each message it handled: its copy of the
   // page as it would store it, changes waiting for missing ones included.
   const held: number[] = [];
+  // How many times a client connected.
+  let connections = 0;
   const instance = new Server<CollabContext>({
     address: "127.0.0.1",
     port: 0,
@@ -142,6 +161,9 @@ async function server({
         },
       }),
     ],
+    onConnect: async () => {
+      connections++;
+    },
     onAuthenticate: collab.onAuthenticate,
     afterLoadDocument: collab.afterLoadDocument,
     beforeHandleMessage: collab.beforeHandleMessage,
@@ -186,18 +208,36 @@ async function server({
     waits: () => pendingBytes(open()),
     fromRedis,
     warnings,
+    connections: () => connections,
   };
 }
 
 // A client of the page. `startOver`: what useCollabDoc does after a refusal
 // — drop this copy (with the refused change) and open the page anew from
 // the server's copy; else the provider keeps its copy and reconnects.
-function client(url: string, { startOver }: { startOver: boolean }) {
+// `retry`: what useCollabDoc does when the server could not check a change's
+// size — keep the copy and connect again by budgetRetry, after the delay
+// given for each attempt. `owned`: the provider makes its own socket from
+// the URL, as useCollabDoc has it (it then hears each close twice: as the
+// socket's options and as its own).
+function client(
+  url: string,
+  {
+    startOver,
+    retry,
+    owned = false,
+  }: { startOver: boolean; retry?: (attempt: number) => number; owned?: boolean },
+) {
   const refusals: CollabRefusal[] = [];
+  // The codes the socket closed with, and the attempts the retry planned.
+  const closes: number[] = [];
+  const attempts: number[] = [];
   let current: {
     doc: Y.Doc;
     socket: HocuspocusProviderWebsocket;
+    provider: HocuspocusProvider;
     synced: boolean;
+    heard: object | null;
     close: () => void;
   } | null = null;
   // How many times the page was opened (a refusal opens it anew a task later).
@@ -205,19 +245,28 @@ function client(url: string, { startOver }: { startOver: boolean }) {
   const open = () => {
     opens++;
     const doc = new Y.Doc();
-    const socket = new HocuspocusProviderWebsocket({ url, delay: 50, minDelay: 50 });
-    const opened = { doc, socket, synced: false, close: () => {} };
-    const provider = new HocuspocusProvider({
-      websocketProvider: socket,
+    let again: BudgetRetry | undefined;
+    const provider: HocuspocusProvider = new HocuspocusProvider({
+      ...(owned
+        ? { url }
+        : { websocketProvider: new HocuspocusProviderWebsocket({ url, delay: 50, minDelay: 50 }) }),
       name: PAGE,
       document: doc,
       token: "t",
       onSynced: () => {
         opened.synced = true;
       },
+      onDisconnect: ({ event }) => {
+        again?.disconnected(event.code);
+      },
+      onUnsyncedChanges: ({ number }) => {
+        if (number === 0) again?.saved();
+      },
       onClose: ({ event }) => {
         const refusal = collabRefusal(event.code);
-        if (!refusal || current !== opened) return;
+        // A close heard twice (its own socket) is one refusal.
+        if (!refusal || current !== opened || opened.heard === event) return;
+        opened.heard = event;
         refusals.push(refusal);
         if (startOver) {
           // After this event, as React's re-render runs the hook's cleanup.
@@ -228,8 +277,31 @@ function client(url: string, { startOver }: { startOver: boolean }) {
         }
       },
     });
+    const socket = provider.configuration.websocketProvider;
+    // Reconnects quickly (the retry library wants delay >= minDelay).
+    socket.setConfiguration({ delay: 50, minDelay: 50 });
+    socket.on("close", ({ event }: { event: { code: number } }) => {
+      if (current === opened) closes.push(event.code);
+    });
+    const opened = {
+      doc,
+      socket,
+      provider,
+      synced: false,
+      heard: null as object | null,
+      close: () => {},
+    };
+    if (retry) {
+      again = budgetRetry(socket, {
+        delay: (attempt) => {
+          attempts.push(attempt);
+          return retry(attempt);
+        },
+      });
+    }
     provider.attach();
     opened.close = () => {
+      again?.stop();
       provider.destroy();
       socket.destroy();
       doc.destroy();
@@ -240,6 +312,10 @@ function client(url: string, { startOver }: { startOver: boolean }) {
   cleanup.push(() => current?.close());
   return {
     refusals,
+    closes,
+    attempts,
+    // My changes the server has not acknowledged yet.
+    unsynced: () => current?.provider.unsyncedChanges ?? 0,
     opens: () => opens,
     synced: () => current?.synced === true,
     nodes: () => (current as { doc: Y.Doc }).doc.getMap("nodes"),
@@ -500,5 +576,111 @@ describe("changes that wait for missing ones, with the real provider", () => {
     editor.nodes().set("after", 1);
     await waitFor(() => nodes().has("after"), "an ordinary change");
     expect(editor.refusals).toEqual([]);
+  });
+});
+
+// While the size total the replicas share (Redis) does not answer, a replica
+// that may accept no growth without it — here one started during the
+// outage, which never reached it — cannot tell whether a growing change
+// fits. It refuses it for now (BUDGET_UNAVAILABLE), not as too large: the
+// client keeps its copy with the change and connects again, later each time
+// (budget-retry.ts, as useCollabDoc does); its sync sends the change again,
+// taken once the total answers. Changes past the limit still make it start
+// over.
+describe("the shared size budget unavailable, with the real provider", () => {
+  // A budget store that fails while `down` is set.
+  function outage() {
+    const inner = memoryBudgetStore();
+    const state = { down: true };
+    const fail = () => Promise.reject(new Error("redis is down"));
+    const store: BudgetStore = {
+      reserve: (name, reservation) => (state.down ? fail() : inner.reserve(name, reservation)),
+      rebase: (name, bytes, stateVector) =>
+        state.down ? fail() : inner.rebase(name, bytes, stateVector),
+      ping: () => (state.down ? fail() : Promise.resolve()),
+    };
+    return { inner, store, state };
+  }
+
+  it.each([
+    ["a socket of its own making", true],
+    ["a socket it is given", false],
+  ])(
+    "keeps a change it could not check and saves it once the budget answers, without starting over (%s)",
+    async (_, owned) => {
+      const { store, state } = outage();
+      // The hooks' clock: moved on to when the replica asks the budget again.
+      const clock = { offset: 0 };
+      const { url, nodes, connections } = await server({
+        limits: { maxDocumentBytes: LIMIT },
+        budget: store,
+        now: () => Date.now() + clock.offset,
+        content: 1024,
+      });
+      // The first attempt a while later: the socket stays down until then.
+      const page = client(url, {
+        startOver: true,
+        retry: (attempt) => (attempt === 0 ? 400 : 50),
+        owned,
+      });
+      await waitFor(() => page.synced() && page.nodes().has("old"), "the first sync");
+
+      // A deletion passes, whatever the budget.
+      page.nodes().delete("old");
+      await waitFor(() => !nodes().has("old"), "the deletion");
+      await waitFor(() => page.unsynced() === 0, "the deletion saved");
+
+      const value = "x".repeat(4096);
+      page.nodes().set("a", value);
+      await waitFor(() => page.closes.length > 0, "the change refused");
+      expect(page.closes).toEqual([BUDGET_UNAVAILABLE.code]);
+      // Not the provider's own reconnect (50 ms here): the retry's, later.
+      await pause(200);
+      expect(connections()).toBe(1);
+      await waitFor(() => page.closes.length >= 3, "the change refused on every attempt");
+      expect(page.attempts.slice(0, 3)).toEqual([0, 1, 2]);
+      expect(new Set(page.closes)).toEqual(new Set([BUDGET_UNAVAILABLE.code]));
+      expect(nodes().has("a")).toBe(false);
+      // Kept: the same copy, the change waiting to be saved.
+      expect(page.refusals).toEqual([]);
+      expect(page.opens()).toBe(1);
+      expect(page.nodes().get("a")).toBe(value);
+      expect(page.unsynced()).toBeGreaterThan(0);
+
+      // The budget answers again (asked once the replica's retry period is
+      // over): the next attempt's sync brings the change in.
+      state.down = false;
+      clock.offset += BUDGET_RETRY_MS;
+      await waitFor(() => nodes().get("a") === value, "the change saved");
+      await waitFor(() => page.unsynced() === 0, "everything acknowledged");
+      expect(page.refusals).toEqual([]);
+      expect(page.opens()).toBe(1);
+      // Edited on, as usual.
+      page.nodes().set("b", 1);
+      await waitFor(() => nodes().get("b") === 1, "the next change");
+    },
+  );
+
+  it("still starts over after a change past the limit as the replicas merge the page", async () => {
+    const { inner, store, state } = outage();
+    state.down = false;
+    const { url, nodes } = await server({ limits: { maxDocumentBytes: LIMIT }, budget: store });
+    // Another replica's changes take nearly all of the page's total.
+    await inner.reserve(PAGE, {
+      bytes: LIMIT - 2048,
+      clocks: new Map([[424_242, 1]]),
+      base: 0,
+      limit: LIMIT,
+      id: "elsewhere",
+    });
+    const page = client(url, { startOver: true, retry: () => 50, owned: true });
+    await waitFor(page.synced, "the first sync");
+    page.nodes().set("a", "x".repeat(4096));
+    await waitFor(() => page.refusals.length > 0, "the refusal");
+    expect(page.refusals).toEqual(["document"]);
+    expect(page.attempts).toEqual([]);
+    await waitFor(() => page.opens() > 1 && page.synced(), "the page anew");
+    expect(page.nodes().has("a")).toBe(false);
+    expect(nodes().has("a")).toBe(false);
   });
 });

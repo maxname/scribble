@@ -27,13 +27,24 @@ const stored = (): StoredProject => ({
 
 // A store that holds `load(options)` (null: no such project or page) and
 // reads its pages once `gate` (if any) opens.
+// `planned`: called once the export is planned, before anything is read.
 function setup(
   load: (options: ExportOptions) => StoredProject | null,
   workers?: WorkerConfig,
-  { gate, importProject }: { gate?: Promise<void>; importProject?: ApiStore["importProject"] } = {},
+  {
+    gate,
+    importProject,
+    planned,
+  }: {
+    gate?: Promise<void>;
+    importProject?: ApiStore["importProject"];
+    planned?: () => void;
+  } = {},
 ) {
   const sources = new Map<string, ExportSource>();
+  // Pages and icons asked for, and the slices of page documents read.
   const reads = vi.fn();
+  const slices = vi.fn();
   const store = {
     upsertUser: async () => {},
     getProjectRole: async () => "viewer",
@@ -42,17 +53,25 @@ function setup(
       if (!project) return null;
       const { plan, source } = memoryExport(project);
       for (const { id } of [...plan.pages, ...plan.assets]) sources.set(id, source);
+      planned?.();
       return plan;
     }),
     exportSource: (): ExportSource => ({
-      async page(id, each) {
+      async page(id, room, each) {
         await gate;
         reads(id);
-        await sources.get(id)?.page(id, each);
+        const source = sources.get(id);
+        if (!source) return 0;
+        return source.page(id, room, (slice, size) => {
+          slices(id);
+          return each(slice, size);
+        });
       },
-      async assets(ids) {
+      async assets(ids, room) {
         reads(...ids);
-        return (await sources.get(ids[0] ?? "")?.assets(ids)) ?? new Map();
+        return (
+          (await sources.get(ids[0] ?? "")?.assets(ids, room)) ?? { bytes: 0, files: new Map() }
+        );
       },
     }),
     importProject:
@@ -80,7 +99,7 @@ function setup(
       headers: { Authorization: "Bearer good", "Content-Type": "application/zip" },
       body: body as Uint8Array<ArrayBuffer>,
     });
-  return { get, post, store, reads };
+  return { get, post, store, reads, slices };
 }
 
 function opened() {
@@ -136,6 +155,55 @@ describe("GET /api/projects/:pid/export", () => {
     });
     expect(reads).not.toHaveBeenCalled();
     expect(liveWorkers()).toBe(0);
+  });
+
+  it("refuses an export whose pages grew past MAX_EXPORT_MB after it was planned, ending its worker and freeing its place", async () => {
+    // The audit's probe: planned as two near-empty pages, ~1.8 MB when read,
+    // against 1 MB. Before, the file was built and sent (200).
+    const grown = nodesState(
+      Array.from({ length: 800 }, (_, i) => ({
+        id: `n${i}`,
+        type: "rect",
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+        text: `${i} ${"x".repeat(1000)}`,
+      })),
+    );
+    let project: StoredProject = {
+      ...stored(),
+      pages: [
+        { name: "A", state: nodesState([]) },
+        { name: "B", state: nodesState([]) },
+      ],
+    };
+    let grow = true;
+    const { get, slices } = setup(
+      () => project,
+      { ...DEFAULT_WORKERS, maxExportMb: 1 },
+      {
+        // Saved again in between.
+        planned: () => {
+          if (grow) for (const page of project.pages) page.state = grown;
+        },
+      },
+    );
+    const response = await get();
+    expect(response.status).toBe(409);
+    expect(await errorOf(response)).toMatchObject({
+      code: "export_limit",
+      details: { limit: MB, bytes: 2 * grown.length },
+    });
+    // The first page fit and was read (one slice); nothing of the second.
+    expect(slices).toHaveBeenCalledTimes(1);
+    expect(liveWorkers()).toBe(0);
+    // Its place is free again.
+    grow = false;
+    project = stored();
+    const next = await get();
+    expect(next.status).toBe(200);
+    await next.arrayBuffer();
   });
 
   it("runs as many exports at a time as configured, each keeping its place until its file is sent", async () => {

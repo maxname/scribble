@@ -3,13 +3,15 @@
 // page stays responsive and the work can be stopped: the event loop gets a
 // turn before each page and each frame, the pictures are stored as they come
 // (StoredZip — PNG is compressed already, so nothing is deflated again) into
-// a sink — a file being written (Chromium) or memory, within a limit — and
-// an abort ends the archive at once, dropping what was written, while the
-// step in flight finishes and closes what it opened.
+// a sink — a file being written (Chromium) or memory, within a limit. A stop
+// drops what was written at once and the step in flight (a picture being
+// drawn; a page being opened stops with it) finishes and closes what it
+// opened; once the archive is being saved (the sink's close: a file put in
+// place) it is too late to stop.
 
 import { pngFileName } from "@/canvas/export-name";
 import { type ArchiveTooLarge, StoredZip, ZIP_MAX_BYTES, type ZipSink } from "@/lib/stored-zip";
-import { nextTask, untilAborted } from "@/lib/tasks";
+import { nextTask } from "@/lib/tasks";
 
 export interface ArchivePage {
   id: string;
@@ -38,7 +40,8 @@ export interface ArchiveSteps<T> {
   pages: readonly ArchivePage[];
   // Only these frames (by id; pages without frames are drawn whole).
   frames?: ReadonlySet<string>;
-  open(page: ArchivePage): Promise<OpenedPage>;
+  // Opens a page; `signal` (the archive's) stops a page still opening.
+  open(page: ArchivePage, signal?: AbortSignal): Promise<OpenedPage>;
   // Where the archive goes (stored-zip.ts `memorySink`, download.ts
   // `fileSink`): what the archive resolves to.
   sink: ZipSink<T>;
@@ -46,6 +49,9 @@ export interface ArchiveSteps<T> {
   // 4 GB at most): past it the archive rejects with ArchiveTooLarge.
   limit?: number;
   onProgress?(progress: ArchiveProgress): void;
+  // Every picture is in and the archive is being saved (the sink's close):
+  // from here a stop can no longer undo it.
+  onSaving?(): void;
   signal?: AbortSignal;
 }
 
@@ -156,32 +162,35 @@ export function uniqueName(used: Set<string>, name: string): string {
 
 // A ZIP with one PNG per top-level frame (in a folder per page when there
 // are several pages), or the whole page when it has no frames, written to
-// `sink` picture by picture. Rejects with the signal's reason as soon as it
-// aborts: what was written is dropped at once (a file being written is
-// removed), the drawing stops before the next step, closing the page it has
-// open. A failure drops it too.
-export function archivePages<T>(steps: ArchiveSteps<T>): Promise<T> {
-  return untilAborted(gather(steps), steps.signal);
-}
-
-async function gather<T>({
+// `sink` picture by picture. Settles once the work is over. Stopped (the
+// signal aborts) before the archive is being saved: what was written is
+// dropped at once (a file picked to be replaced keeps what it had), the
+// drawing stops after the step in flight, closing the page it has open, and
+// it rejects with the signal's reason. Stopped while it is being saved: too
+// late — it resolves as if not stopped (or rejects with the close's
+// failure). A failure drops it too.
+export async function archivePages<T>({
   pages,
   frames: only,
   open,
   sink,
   limit,
   onProgress,
+  onSaving,
   signal,
 }: ArchiveSteps<T>): Promise<T> {
   const zip = new StoredZip(sink, { limit });
-  const drop = () => void zip.abort().catch(() => {});
+  let saving = false;
+  const drop = () => {
+    if (!saving) void zip.abort().catch(() => {});
+  };
   signal?.addEventListener("abort", drop, { once: true });
   const used = new Set<string>();
   const folders = pages.length > 1;
   try {
     for (const [pageIndex, page] of pages.entries()) {
       await nextTask(signal);
-      const opened = await open(page);
+      const opened = await open(page, signal);
       try {
         signal?.throwIfAborted();
         const frames = only ? opened.frames.filter((frame) => only.has(frame.id)) : opened.frames;
@@ -210,10 +219,16 @@ async function gather<T>({
         opened.close();
       }
     }
-    return await zip.finish();
+    return await zip.finish(signal, () => {
+      saving = true;
+      onSaving?.();
+    });
   } catch (error) {
+    // Being saved, it cannot be dropped any more (this waits for the close).
     await zip.abort().catch(() => {});
-    throw error;
+    // Stopped before it was saved: whichever step noticed (a refused write
+    // too), that is why.
+    throw signal?.aborted && !saving ? signal.reason : error;
   } finally {
     signal?.removeEventListener("abort", drop);
   }

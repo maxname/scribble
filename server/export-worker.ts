@@ -3,13 +3,19 @@
 // workerData; pages (their stored documents, in slices) and icons as
 // messages, each answered with `ready` once written; the file goes back in
 // pieces of ~1 MB (their buffers moved, not copied), and `done` after the
-// last. Only the page at hand is held. Anything going wrong crashes the
-// worker and reaches the caller as an "error" event.
+// last. Only the page at hand is held. It holds itself to the job's limits
+// too, whatever it is handed: a page document is counted whole before room
+// is made for it, icons as they come, the file as it is written; past one,
+// it answers `refused` and does nothing more (the caller ends it). Anything
+// else going wrong crashes the worker and reaches the caller as an "error"
+// event.
 import { parentPort, workerData } from "node:worker_threads";
 import {
   type ExportJob,
+  ExportLimitError,
   type ExportPart,
   type ExportReply,
+  exportBudget,
   joinChunks,
   projectFileWriter,
 } from "./export.ts";
@@ -24,29 +30,36 @@ const job = workerData as ExportJob;
 const reply = (message: ExportReply, transfer: ArrayBuffer[] = []) =>
   port.postMessage(message, transfer);
 
+const read = exportBudget("read", job.limits.read);
+const written = exportBudget("file", job.limits.file);
+
 // What was written of the file and not sent yet.
-let written: Uint8Array[] = [];
-let writtenBytes = 0;
+let unsent: Uint8Array[] = [];
+let unsentBytes = 0;
 const send = () => {
-  if (writtenBytes === 0) return;
-  const chunk = joinChunks(written);
-  written = [];
-  writtenBytes = 0;
+  if (unsentBytes === 0) return;
+  const chunk = joinChunks(unsent);
+  unsent = [];
+  unsentBytes = 0;
   reply({ chunk }, [chunk.buffer as ArrayBuffer]);
 };
 const writer = projectFileWriter(job, new Date(job.now), (chunk) => {
-  written.push(chunk);
-  writtenBytes += chunk.length;
-  if (writtenBytes >= PIECE_BYTES) send();
+  written.take(chunk.length);
+  unsent.push(chunk);
+  unsentBytes += chunk.length;
+  if (unsentBytes >= PIECE_BYTES) send();
 });
 
 // The page being read: its stored document, filled slice by slice.
 let state: Uint8Array | null = null;
 let filled = 0;
 
-port.on("message", (part: ExportPart) => {
+function take(part: ExportPart) {
   if ("slice" in part) {
-    state ??= new Uint8Array(part.size);
+    if (!state) {
+      read.take(part.size);
+      state = new Uint8Array(part.size);
+    }
     if (filled + part.slice.length > state.length) throw new Error("page document slices overflow");
     state.set(part.slice, filled);
     filled += part.slice.length;
@@ -57,9 +70,25 @@ port.on("message", (part: ExportPart) => {
     filled = 0;
     writer.page(part.page, nodes);
   } else if ("assets" in part) {
+    read.take(part.assets.reduce((sum, asset) => sum + asset.data.length, 0));
     for (const asset of part.assets) writer.asset(asset);
   } else {
     writer.end();
+  }
+}
+
+let refused = false;
+port.on("message", (part: ExportPart) => {
+  if (refused) return;
+  try {
+    take(part);
+  } catch (error) {
+    if (!(error instanceof ExportLimitError)) throw error;
+    refused = true;
+    state = null;
+    unsent = [];
+    reply({ refused: { part: error.part, limit: error.limit, bytes: error.bytes } });
+    return;
   }
   send();
   reply("end" in part ? { done: true } : { ready: true });

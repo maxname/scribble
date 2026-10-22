@@ -1,6 +1,7 @@
 import type * as Y from "yjs";
 import { ACCESS_CHANGED, ACCESS_UNVERIFIED, TOKEN_EXPIRED } from "../shared/collab-access.ts";
 import {
+  BUDGET_UNAVAILABLE,
   DOCUMENT_TOO_LARGE,
   DOCUMENT_WARN_BYTES,
   MAX_COLLAB_MESSAGE_BYTES,
@@ -10,7 +11,7 @@ import {
   UPDATE_TOO_LARGE,
 } from "../shared/collab-limits.ts";
 import type { AuthUser, VerifiedToken } from "./auth.ts";
-import { type BudgetStore, sharedBudget } from "./collab-budget.ts";
+import { type BudgetStore, type BudgetVerdict, sharedBudget } from "./collab-budget.ts";
 import type { DocumentAccess } from "./db/access.ts";
 import { DocumentSizes, dropPending, pendingBytes } from "./document-size.ts";
 import { type DocumentRef, parseDocumentName } from "./documents.ts";
@@ -126,6 +127,15 @@ interface LoadData {
 export { ACCESS_CHANGED, ACCESS_UNVERIFIED, TOKEN_EXPIRED };
 
 type CloseEvent = { readonly code: number; readonly reason: string };
+
+// How a growing change the shared budget did not grant is turned away: past
+// the limit as the replicas merge the document (the client starts over), or
+// not checked for now (the client keeps it and sends it again later).
+const BUDGET_REFUSALS: Record<BudgetVerdict, CloseEvent | null> = {
+  granted: null,
+  over: DOCUMENT_TOO_LARGE,
+  unavailable: BUDGET_UNAVAILABLE,
+};
 
 // Clients only learn "permission denied" (or that their change was too
 // large); the details stay in the server log. `code`/`reason` are what
@@ -475,7 +485,9 @@ export function createCollabHooks({
   // what it holds (applied and waiting) by the estimate, then measured again
   // (at most every few seconds) in case deletions made room, plus what the
   // message may add less what it frees. A message that frees more than it
-  // adds always passes, so a full document can be cleaned up; so does one
+  // adds always passes here, on this copy (outgrowsMerged then counts what
+  // it adds unless it only deletes), so a full document can be cleaned up;
+  // so does one
   // that adds nothing (a fresh client's sync step 2, deletions of what is
   // deleted already). What waits for changes the server does not have may
   // never be applied: when the message fits without it, it is dropped to
@@ -499,28 +511,40 @@ export function createCollabHooks({
 
   // Whether the message would grow the document past its limit as the
   // replicas merge it: what a change may add is reserved in the total they
-  // share first (collab-budget.ts) — what it frees left out, another
-  // replica may free the same meanwhile. A change that frees more than it
-  // adds on this copy is not refused (see outgrows); what it adds is added
-  // to the total whatever the limit. When the total says no, it may still
-  // count what deletions here removed since it was last re-based (at the
-  // last store): this copy is measured again (at most every few seconds),
-  // the total re-based on it, and the change asked for once more.
-  async function outgrowsMerged(data: MessageData, growth: UpdateGrowth): Promise<boolean> {
-    if (!shared || growth.adds <= 0) return false;
+  // share first (collab-budget.ts), whatever it frees — other replicas may
+  // free the same meanwhile, each counting it as room for what they add,
+  // while merged it is freed once. What is freed lowers the total when a
+  // store (or the re-base below) measures a state that has it. A deletion
+  // alone (no structs: what it adds is runs in the delete set and the splits
+  // they cause) that frees more than it adds on this copy is not refused
+  // (see outgrows), so a full document can be cleaned up; what it adds is
+  // added to the total whatever the limit. When the total says no, it may
+  // still count what deletions here removed since it was last re-based (at
+  // the last store): this copy is measured again (at most every few
+  // seconds), the total re-based on it, and the change asked for once more.
+  // Returns how the message is refused, null when it may be applied: a
+  // change the budget cannot be asked about now, and that this replica may
+  // not accept without it, is refused for now (BUDGET_UNAVAILABLE), not as
+  // too large — it may well fit, and its client sends it again.
+  async function outgrowsMerged(
+    data: MessageData,
+    growth: UpdateGrowth,
+  ): Promise<CloseEvent | null> {
+    if (!shared || growth.adds <= 0) return null;
     const { document, documentName } = data;
     const change = { bytes: growth.adds, clocks: growth.clocks };
-    if (growth.adds <= growth.frees) {
-      shared.grew(document, documentName, change.bytes, change.clocks, sizes.estimate(document));
-      return false;
+    // Structs reach clocks; a deletion alone reaches none.
+    const deletionOnly = growth.clocks.size === 0;
+    if (deletionOnly && growth.adds <= growth.frees) {
+      shared.grew(documentName, change.bytes, change.clocks, sizes.estimate(document));
+      return null;
     }
-    if (await shared.reserve(document, documentName, change, sizes.estimate(document))) {
-      return false;
-    }
+    const first = await shared.reserve(documentName, change, sizes.estimate(document));
+    if (first !== "over") return BUDGET_REFUSALS[first];
     const held = sizes.settle(document);
-    if (held + change.bytes > maxDocumentBytes) return true;
+    if (held + change.bytes > maxDocumentBytes) return DOCUMENT_TOO_LARGE;
     await shared.rebase(document, documentName, held);
-    return !(await shared.reserve(document, documentName, change, held));
+    return BUDGET_REFUSALS[await shared.reserve(documentName, change, held)];
   }
 
   // Why the document holds too much without having applied it: more than
@@ -637,6 +661,10 @@ export function createCollabHooks({
     //   provider would send the same change again on reconnect (in its sync
     //   step 2) and be refused again: the client recognizes these codes and
     //   starts over from the server's copy instead (src/collab/refusal.ts);
+    // - for now (BUDGET_UNAVAILABLE), when the shared budget does not answer
+    //   and this replica may accept no more growth without it: the client
+    //   keeps the change and connects again later (src/collab/budget-retry.ts),
+    //   sending it once more with its sync;
     // - when afterHandleMessage closed its connection after an earlier one.
     async beforeHandleMessage(data: MessageData): Promise<void> {
       const shut = closed.get(data.connection);
@@ -659,11 +687,14 @@ export function createCollabHooks({
       if (growth && outgrows(data, growth)) {
         refuse(data, DOCUMENT_TOO_LARGE, `document would grow past ${megabytes(maxDocumentBytes)}`);
       }
-      if (growth && (await outgrowsMerged(data, growth))) {
+      const merged = growth && (await outgrowsMerged(data, growth));
+      if (merged) {
         refuse(
           data,
-          DOCUMENT_TOO_LARGE,
-          `document would grow past ${megabytes(maxDocumentBytes)} with changes on other replicas`,
+          merged,
+          merged === BUDGET_UNAVAILABLE
+            ? "a growing change could not be checked against the shared size budget (for now)"
+            : `document would grow past ${megabytes(maxDocumentBytes)} with changes on other replicas`,
         );
       }
       // What its update event will not show (the runs it splits, what it
@@ -723,7 +754,7 @@ export function createCollabHooks({
           for (const [client, clock] of transaction.afterState) {
             if (transaction.beforeState.get(client) !== clock) clocks.set(client, clock);
           }
-          shared.grew(document, documentName, before - waiting, clocks, sizes.estimate(document));
+          shared.grew(documentName, before - waiting, clocks, sizes.estimate(document));
         }
         if (!fromConnection(transaction.origin)) bound();
       });

@@ -57,20 +57,22 @@ export function portLabel(port: BlockPort, used: boolean): string {
 }
 
 // The side and spot of a point on a block's box (for «Добавить порт»): the
-// nearest side, and how far along it.
+// nearest side, and how far along it. The distance is to the side itself (a
+// point past its end is measured to that end), not to its line drawn on.
 export function nearestSide(
   box: { x: number; y: number; width: number; height: number },
   p: { x: number; y: number },
 ): { side: Side; t: number; distance: number } {
+  const right = box.x + box.width;
+  const bottom = box.y + box.height;
+  // How far past a side's ends the point lies, along it.
+  const pastX = Math.max(box.x - p.x, 0, p.x - right);
+  const pastY = Math.max(box.y - p.y, 0, p.y - bottom);
   const options: { side: Side; t: number; distance: number }[] = [
-    { side: "top", t: (p.x - box.x) / box.width, distance: Math.abs(p.y - box.y) },
-    {
-      side: "bottom",
-      t: (p.x - box.x) / box.width,
-      distance: Math.abs(p.y - (box.y + box.height)),
-    },
-    { side: "left", t: (p.y - box.y) / box.height, distance: Math.abs(p.x - box.x) },
-    { side: "right", t: (p.y - box.y) / box.height, distance: Math.abs(p.x - (box.x + box.width)) },
+    { side: "top", t: (p.x - box.x) / box.width, distance: Math.hypot(pastX, p.y - box.y) },
+    { side: "bottom", t: (p.x - box.x) / box.width, distance: Math.hypot(pastX, p.y - bottom) },
+    { side: "left", t: (p.y - box.y) / box.height, distance: Math.hypot(pastY, p.x - box.x) },
+    { side: "right", t: (p.y - box.y) / box.height, distance: Math.hypot(pastY, p.x - right) },
   ];
   const best = options.reduce((a, b) => (b.distance < a.distance ? b : a));
   return { ...best, t: Math.max(0.05, Math.min(0.95, best.t)) };

@@ -27,6 +27,7 @@ import {
   activeMarks,
   cssColorToHex,
   fontSizeAt,
+  highlightAt,
   linkAt,
   paragraphAfter,
   paragraphElements,
@@ -175,11 +176,12 @@ export function TextToolbar({
         return null;
       }
     };
+    // A clear text colour (alpha 0) is the words' own.
     const text = query("foreColor");
-    // Chrome answers the highlight as backColor.
     setColors({
       text: text && !sameColor(text, base) ? text : null,
-      highlight: query("hiliteColor") ?? query("backColor"),
+      // From the editable only: none is «Нет», not the canvas behind it.
+      highlight: highlightAt(root),
     });
     const all = paragraphElements(root);
     const selected = selectedParagraphs(root);
@@ -438,13 +440,13 @@ export function TextToolbar({
               }
               onPick={(value) =>
                 run(() => {
-                  document.execCommand("styleWithCSS", false, "false");
                   // The label's own colour is no mark (read back as none).
-                  document.execCommand(
-                    "foreColor",
-                    false,
-                    value ?? textColorCss(editor.editingStyle()),
-                  );
+                  const color = value ?? textColorCss(editor.editingStyle());
+                  // A translucent colour goes in a span's style: Chrome's
+                  // <font color> reads no alpha and shows something else.
+                  const translucent = /^#[0-9a-f]{8}$/i.test(color) || color.startsWith("rgba");
+                  document.execCommand("styleWithCSS", false, String(translucent));
+                  document.execCommand("foreColor", false, color);
                 })
               }
             />

@@ -43,23 +43,49 @@ async function openPngExport(page: Page) {
 
 // How the PNG archive is saved: «file» — Chromium's «Save as» answered here
 // with a file in the origin's private file system, made (empty) when it is
-// picked, as the picker does; the archive is written into it as it is made;
-// «download» — no picker (as in Firefox and Safari): built in memory and
-// downloaded. Call it before the page opens.
+// picked, as the picker does (one already there is picked to be replaced);
+// the archive is written into it as it is made; «download» — no picker (as
+// in Firefox and Safari): built in memory and downloaded. `holdSave`: the
+// file is not put in place (its writable's close) until the test calls
+// `window.saveFile()` — the archive waits there, being saved. Call it before
+// the page opens.
 type Saving = "file" | "download";
 
-async function saving(page: Page, via: Saving) {
-  await page.addInitScript((toFile) => {
-    const host = window as { showSaveFilePicker?: unknown };
-    if (!toFile) {
-      delete host.showSaveFilePicker;
-      return;
-    }
-    host.showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => {
-      const root = await navigator.storage.getDirectory();
-      return root.getFileHandle(suggestedName, { create: true });
-    };
-  }, via === "file");
+interface SaveHold {
+  saveFile?: () => void;
+}
+
+async function saving(page: Page, via: Saving, { holdSave = false } = {}) {
+  await page.addInitScript(
+    ({ toFile, hold }) => {
+      const host = window as { showSaveFilePicker?: unknown } & SaveHold;
+      if (!toFile) {
+        delete host.showSaveFilePicker;
+        return;
+      }
+      host.showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => {
+        const root = await navigator.storage.getDirectory();
+        const file = await root.getFileHandle(suggestedName, { create: true });
+        if (!hold) return file;
+        const createWritable = file.createWritable.bind(file);
+        return Object.assign(file, {
+          createWritable: async () => {
+            const writable = await createWritable();
+            const close = writable.close.bind(writable);
+            return Object.assign(writable, {
+              close: async () => {
+                await new Promise<void>((resolve) => {
+                  host.saveFile = resolve;
+                });
+                return close();
+              },
+            });
+          },
+        });
+      };
+    },
+    { toFile: via === "file", hold: holdSave },
+  );
 }
 
 // The files in the origin's private file system (the saved archives, a swap
@@ -201,7 +227,10 @@ for (const via of ["file", "download"] as const) {
     const { name, files } = await exportArchive(page, dialog, via);
     expect(name).toMatch(/-png\.zip$/);
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(`Готово: ${name}`)).toBeVisible();
+    // Into the picked file: saved; downloaded: handed to the browser.
+    await expect(
+      page.getByText(via === "file" ? `Сохранено: ${name}` : `Готово: ${name}`),
+    ).toBeVisible();
     // A frame's picture is its content (the blocks), cropped; a page without
     // frames is drawn whole.
     expect(files.map(([file, bytes]) => [file, pngSize(bytes)])).toEqual([
@@ -254,21 +283,27 @@ for (const via of ["file", "download"] as const) {
     const stop = dialog.getByRole("button", { name: "Остановить" });
     await stop.click();
 
-    // At once: the dialog as before the export.
+    // «Отменяется…» while the picture in flight is finished and what was
+    // written dropped; then the dialog as before the export.
     await expect(stop).toBeHidden();
     await expect(progress).toBeHidden();
     await expect(dialog.getByRole("button", { name: "Отмена" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Экспортировать" })).toBeEnabled();
     await expect(dialog.getByText("· 12 PNG · 2×")).toBeVisible();
-    // Nothing saved: no file left where it was being written (the swap file
-    // dropped, the empty file the picker made removed).
-    await expect.poll(async () => Object.keys(await savedFiles(page))).toEqual([]);
+    // Nothing saved: the swap file dropped. The empty file the picker made
+    // stays — a picked file is never removed (it may have been there).
+    await expect
+      .poll(async () =>
+        Object.entries(await savedFiles(page)).map(([name, bytes]) => [name, bytes.length]),
+      )
+      .toEqual(via === "file" ? [[expect.stringMatching(/-png\.zip$/), 0]] : []);
 
-    // The page that was opening is closed once it opens: no hidden editor, no
-    // document left open, nothing downloaded.
-    network.online();
-    await expect.poll(() => network.connections, { timeout: 20_000 }).toBe(idle);
+    // The page that was opening stopped with it (its document's connection
+    // closed while the network still holds), the one drawn is closed: no
+    // hidden editor, no document left open, nothing downloaded.
+    await expect.poll(() => network.connections).toBe(idle);
     await expect(page.locator("[data-png-archive]")).toHaveCount(0);
+    network.online();
     expect(downloads).toHaveLength(0);
 
     // It runs again, to the end.
@@ -277,6 +312,54 @@ for (const via of ["file", "download"] as const) {
     expect(downloads).toHaveLength(via === "download" ? 1 : 0);
   });
 }
+
+test("too late to stop once the archive's file is being saved: the file picked to be replaced has the archive, and it says so", async ({
+  page,
+  createProject,
+}) => {
+  await saving(page, "file", { holdSave: true });
+  const project = await createProject({
+    pages: [framesPage("Схема", ["Контекст", "Контейнеры"], 4)],
+  });
+  await openPage(page, project.id, project.pageId);
+  const dialog = await openPngExport(page);
+  await expect(dialog.getByText("· 2 PNG · 2×")).toBeVisible();
+  // A file of that name is there already: picked, it is to be replaced.
+  const name = await dialog.getByText(/-png\.zip$/).innerText();
+  await page.evaluate(async (name) => {
+    const root = await navigator.storage.getDirectory();
+    const writable = await (await root.getFileHandle(name, { create: true })).createWritable();
+    await writable.write("an older archive");
+    await writable.close();
+  }, name);
+
+  await dialog.getByRole("button", { name: "Экспортировать" }).click();
+  // Every picture is in, the file is being put in place (held here).
+  await page.waitForFunction(() => typeof (window as SaveHold).saveFile === "function");
+  await expect(dialog.getByText("Сохраняю файл…")).toBeVisible();
+  await expect(dialog.getByRole("progressbar", { name: "Готовность архива" })).toHaveJSProperty(
+    "value",
+    1,
+  );
+  const stop = dialog.getByRole("button", { name: "Остановить" });
+  await expect(stop).toBeDisabled();
+  await expect(stop).toHaveAccessibleDescription(
+    "Архив собран и сохраняется в файл — остановить уже нельзя.",
+  );
+  // Closed meanwhile, which stops an export — too late for this one.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => (window as SaveHold).saveFile?.());
+
+  await expect(page.getByText(`Сохранено: ${name}`)).toBeVisible();
+  const saved = await savedFiles(page);
+  expect(Object.keys(saved), "the file, no swap file left").toEqual([name]);
+  const files = unzipSync(saved[name] as Uint8Array);
+  expect(Object.entries(files).map(([file, bytes]) => [file, pngSize(bytes)])).toEqual([
+    ["Контекст.png", atTwice(4)],
+    ["Контейнеры.png", atTwice(4)],
+  ]);
+});
 
 // `count` empty frames of `size` world px in a row (their pictures' sizes
 // come from the page's thumbnail).

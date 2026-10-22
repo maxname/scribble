@@ -63,7 +63,10 @@ afterEach(async () => {
 function deployment({ shared }: { shared: boolean }) {
   const run = randomBytes(4).toString("hex");
   const database: { state: Uint8Array | null } = { state: null };
-  return async function replica() {
+  // The size of the page as last stored, by any replica.
+  const stored = () => database.state?.byteLength ?? 0;
+  return Object.assign(replica, { stored });
+  async function replica() {
     // Hocuspocus logs every refused message; the tests check the outcome.
     vi.spyOn(console, "error").mockImplementation(() => {});
     cleanup.push(() => vi.restoreAllMocks());
@@ -144,7 +147,7 @@ function deployment({ shared }: { shared: boolean }) {
         for (const args of held.splice(0)) deliver(...args);
       },
     };
-  };
+  }
 }
 
 // A client of the page that starts over after a refusal, as useCollabDoc.
@@ -233,6 +236,33 @@ describe("two collab servers relaying a page over Redis", () => {
     await waitFor(() => b.nodes().has("a"), "B's page anew");
     b.nodes().set("small", 1);
     await waitFor(() => one.has("small"), "B's next change");
+  });
+
+  // Round 4 (R4-S1): A's change is stored before B's arrives, so its
+  // reservation is gone; B's replica, which has not merged it, re-bases the
+  // total on its own copy before asking again.
+  it("keeps a stored change counted when the replica that has not merged it re-bases", async () => {
+    const replica = deployment({ shared: true });
+    const [one, two] = [await replica(), await replica()];
+    const [a, b] = [client(one.url), client(two.url)];
+    await waitFor(() => a.synced() && b.synced(), "both clients synced");
+    two.hold();
+    a.nodes().set("a", "x".repeat(40 * 1024));
+    await waitFor(() => replica.stored() > 40 * 1024, "A's change stored");
+    // The store's re-base reaches Redis.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    b.nodes().set("b", "y".repeat(40 * 1024));
+    await waitFor(() => two.has("b") || b.refusals.length > 0, "B's change handled");
+    two.release();
+    await waitFor(() => b.synced(), "B connected");
+    await waitFor(
+      () => two.has("a") && sameState(one.page(), two.page()),
+      "the replicas to converge",
+    );
+    expect(b.refusals).toEqual(["document"]);
+    expect(two.has("b")).toBe(false);
+    expect(one.size()).toBeLessThanOrEqual(LIMIT);
+    expect(two.size()).toBeLessThanOrEqual(LIMIT);
   });
 
   it("shares the room a deletion makes once the page is stored", async () => {

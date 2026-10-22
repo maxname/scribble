@@ -15,9 +15,12 @@
 // settled at what the vendor reported, or — when that is unknown (cut short,
 // failed) — at its reservation (routes/agent.ts). A request whose server died
 // never settles: its reservation stays counted; only its slot is freed, when
-// its lease ends. So what the requests of a day are charged never passes a
-// budget as long as what the vendor bills stays within the reservation —
-// which `agent/cost.ts` bounds — and Redis keeps its counts.
+// its lease ends. A request is settled once: a second call, or the same
+// command sent again by the Redis client after a reconnect, changes nothing
+// (the request's record, below), and one settled after its lease ended is
+// charged all the same. So what the requests of a day are charged never
+// passes a budget as long as what the vendor bills stays within the
+// reservation — which `agent/cost.ts` bounds — and Redis keeps its counts.
 
 export interface AgentLimits {
   // Requests per user in any 60 seconds.
@@ -60,8 +63,9 @@ export interface Slot {
   ok: true;
   // The request is over and is charged `tokens` (input + output): they
   // replace its reservation on the day it was made, in each budget (the rest
-  // is given back; more is charged as it is) and the slot is freed. Only the
-  // first call counts.
+  // is given back; more is charged as it is) and the slot is freed (when its
+  // lease has not ended already: the charge counts all the same). Only the
+  // first call counts, also when the transport sends it twice.
   settle(tokens: number): Promise<void>;
 }
 
@@ -177,6 +181,8 @@ export function memoryLimiter(
       const slot = Symbol();
       open.set(slot, time + leaseMs);
       for (const { key } of budgets) counted.set(key, (counted.get(key) ?? 0) + reserve);
+      // The request's record (in one process nothing is sent twice): settled
+      // once, whether its slot's lease has ended or not.
       let settled = false;
       return {
         ok: true,
@@ -202,15 +208,31 @@ export interface RedisScripts {
   eval(script: string, numKeys: number, ...args: (string | number)[]): Promise<unknown>;
 }
 
+// A script may run twice for one call: ioredis keeps the commands that got
+// no answer and sends them again when it reconnects. So each request has a
+// record of its own (a hash: `state` reserved | settled, `reserved`,
+// `charged`), written with its reservation and kept as long as the day's
+// tokens are (the day and a day more) — longer than its slot's lease, which
+// is something else: a request may settle after its lease ended (its slot
+// already given to another), and is charged all the same. The record makes
+// both scripts idempotent: ACQUIRE does nothing when the record is there,
+// SETTLE only applies a change when it turns the record from reserved to
+// settled — sent again, it answers what it answered the first time; when
+// the record is gone (more than a day after its day), it changes nothing.
+
 // One script checks every limit, takes the slot and reserves the tokens of
 // all three budgets, so replicas never both take the last of any. KEYS: the
 // user's requests (sorted set: request id by time), the user's streams
 // (request id by lease end), today's tokens (spent and reserved) of the
 // whole deployment, of the user and of the project — in the order they are
-// checked. ARGV: now, request id, per minute, at once, lease (ms), ms until
-// tomorrow, tokens to reserve, then the three budgets' limits in the KEYS'
-// order and their codes. Answers {code, retry after ms, limit}.
+// checked —, the request's record. ARGV: now, request id, per minute, at
+// once, lease (ms), ms until tomorrow, tokens to reserve, then the three
+// budgets' limits in the KEYS' order and their codes. Answers {code, retry
+// after ms, limit}.
 const ACQUIRE = `
+if redis.call('EXISTS', KEYS[6]) == 1 then
+  return {'ok', 0, 0}
+end
 local now = tonumber(ARGV[1])
 local perMinute = tonumber(ARGV[3])
 local maxConcurrent = tonumber(ARGV[4])
@@ -246,18 +268,31 @@ for i = 3, 5 do
   redis.call('INCRBY', KEYS[i], reserve)
   redis.call('PEXPIRE', KEYS[i], ${TOKENS_TTL_MS})
 end
+redis.call('HSET', KEYS[6], 'state', 'reserved', 'reserved', reserve)
+redis.call('PEXPIRE', KEYS[6], ${TOKENS_TTL_MS})
 return {'ok', 0, 0}
 `;
 
-// Frees the slot and replaces the reservation by what was charged, in each
-// budget, on the day it was made (a day already gone from Redis is left
-// alone). KEYS: the user's streams, then the three budgets' tokens that day.
-// ARGV: request id, charged − reserved.
+// Frees the slot (when its lease has not ended already) and, once, replaces
+// the reservation by what was charged, in each budget, on the day it was
+// made (a day already gone from Redis is left alone). KEYS: the user's
+// streams, the request's record, then the three budgets' tokens that day.
+// ARGV: request id, tokens charged. Answers {'settled', tokens charged the
+// first time} — or {'unknown', 0}: no record (none left), nothing changed.
 const SETTLE = `
 redis.call('ZREM', KEYS[1], ARGV[1])
-local change = tonumber(ARGV[2])
+local state = redis.call('HGET', KEYS[2], 'state')
+if state == 'settled' then
+  return {'settled', tonumber(redis.call('HGET', KEYS[2], 'charged'))}
+end
+if state ~= 'reserved' then
+  return {'unknown', 0}
+end
+local charged = tonumber(ARGV[2])
+local change = charged - tonumber(redis.call('HGET', KEYS[2], 'reserved'))
+redis.call('HSET', KEYS[2], 'state', 'settled', 'charged', charged)
 if change ~= 0 then
-  for i = 2, 4 do
+  for i = 3, 5 do
     if redis.call('EXISTS', KEYS[i]) == 1 then
       if redis.call('INCRBY', KEYS[i], change) < 0 then
         redis.call('SET', KEYS[i], 0, 'PX', ${TOKENS_TTL_MS})
@@ -265,7 +300,7 @@ if change ~= 0 then
     end
   end
 end
-return 1
+return {'settled', charged}
 `;
 
 // `prefix` keeps every key in one hash slot ({agent}), as a Lua script's keys
@@ -293,12 +328,14 @@ export function redisLimiter(
         `${prefix}user-tokens:${userId}:${day}`,
         `${prefix}tokens:${projectId}:${day}`,
       ];
+      const recordKey = `${prefix}reservation:${id}`;
       const [code, retryMs, limit] = (await redis.eval(
         ACQUIRE,
-        5,
+        6,
         `${prefix}requests:${userId}`,
         streamsKey,
         ...tokenKeys,
+        recordKey,
         time,
         id,
         limits.perMinute,
@@ -315,13 +352,15 @@ export function redisLimiter(
       if (code !== "ok") {
         return { ok: false, code: code as LimitCode, retryAfter: seconds(retryMs), limit };
       }
+      // A second call is not even sent; one sent again by the client is
+      // turned away by the request's record.
       let settled = false;
       return {
         ok: true,
         settle: async (spent) => {
           if (settled) return;
           settled = true;
-          await redis.eval(SETTLE, 4, streamsKey, ...tokenKeys, id, whole(spent) - reserve);
+          await redis.eval(SETTLE, 5, streamsKey, recordKey, ...tokenKeys, id, whole(spent));
         },
       };
     },

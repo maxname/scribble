@@ -23,10 +23,15 @@ interface ArchiveOptions<T> {
   sink: ZipSink<T>;
   limit?: number;
   token(): string;
+  // An icon's image (give it the signal too: a stop drops what is loading).
   loadAsset(id: string): Promise<Blob>;
   onProgress?(progress: ArchiveProgress): void;
-  // Stops the drawing: the archive rejects at once, the page open at the
-  // time is closed after the picture in flight (archive-pages.ts).
+  // The archive is being saved: too late to stop (archive-pages.ts).
+  onSaving?(): void;
+  // Stops the drawing: a page still opening at once, a picture being drawn
+  // once it is done; then its page is closed, what was written dropped and
+  // the archive rejects — unless it is being saved already
+  // (archive-pages.ts).
   signal?: AbortSignal;
 }
 
@@ -43,6 +48,7 @@ export function buildPngArchive<T>({
   token,
   loadAsset,
   onProgress,
+  onSaving,
   signal,
 }: ArchiveOptions<T>): Promise<T> {
   return archivePages({
@@ -51,19 +57,21 @@ export function buildPngArchive<T>({
     sink,
     limit,
     onProgress,
+    onSaving,
     signal,
-    open: (page) => openHidden(page, { stickers, scale, token, loadAsset }),
+    open: (page, stop) => openHidden(page, { stickers, scale, token, loadAsset }, stop),
   });
 }
 
 // The page's document in a read-only editor off screen (marked
-// `data-png-archive` while it is open).
+// `data-png-archive` while it is open); `signal` stops it while it opens.
 async function openHidden(
   page: ArchivePage,
   options: Pick<ArchiveOptions<unknown>, "stickers" | "scale" | "token" | "loadAsset">,
+  signal?: AbortSignal,
 ): Promise<OpenedPage> {
   const { CanvasEditor } = await import("@/canvas/editor");
-  const { doc, close } = await openPageDoc(page.id, options.token);
+  const { doc, close } = await openPageDoc(page.id, options.token, signal);
   const host = document.createElement("div");
   host.dataset.pngArchive = "";
   Object.assign(host.style, {
@@ -89,6 +97,7 @@ async function openHidden(
   };
   try {
     await editor.mount();
+    signal?.throwIfAborted();
   } catch (error) {
     done();
     throw error;
