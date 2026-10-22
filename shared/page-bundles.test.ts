@@ -99,7 +99,6 @@ describe("bundlesOntoLines", () => {
       radius: 12,
       autoCollect: false,
       offset: { x: 16, y: -32 },
-      hintOff: true,
     });
   });
 
@@ -119,17 +118,22 @@ describe("bundlesOntoLines", () => {
     ]);
     expect(page.get("shared")?.bundle).toBe("first");
     expect(page.get("own")?.bundle).toBe("first");
-    // «second» kept one link: no bundle; its closed hint stays.
+    // «second» kept one link: no bundle; its closed hint goes (the hint is gone).
     expect(page.get("second-own")).not.toHaveProperty("bundle");
-    expect(page.get("second")?.bundle).toEqual({ hintOff: true });
+    expect(page.get("second")).toEqual(block("second"));
     expect(page.get("third")).not.toHaveProperty("bundle");
     expect(page.get("lonely")).not.toHaveProperty("bundle");
   });
 
-  it("keeps a closed hint on a block without a bundle", () => {
-    const page = converted([block("a", { bundleSuggestionDismissed: true }), block("b")]);
-    expect(page.get("a")).toEqual(block("a", { bundle: { hintOff: true } }));
+  it("drops a closed hint's flag (the hint is gone)", () => {
+    const page = converted([
+      block("a", { bundleSuggestionDismissed: true }),
+      block("b"),
+      block("c", { bundle: { hintOff: true } }),
+    ]);
+    expect(page.get("a")).toEqual(block("a"));
     expect(page.get("b")).toEqual(block("b"));
+    expect(page.get("c")).toEqual(block("c"));
   });
 
   it("leaves a converted page as it is, and finds nothing to do a second time", () => {
@@ -189,7 +193,8 @@ describe("bundlesOntoLines", () => {
     Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
     expect(pageNodes(a)).toEqual(pageNodes(b));
     const kafka = pageNodes(a).find((node) => node.id === "kafka");
-    expect(kafka?.bundle).toMatchObject({ mode: "bus", hintOff: true });
+    expect(kafka?.bundle).toMatchObject({ mode: "bus" });
+    expect(kafka?.bundle).not.toHaveProperty("hintOff");
     expect(
       pageNodes(a)
         .filter((node) => node.bundle === "kafka")

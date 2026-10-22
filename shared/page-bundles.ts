@@ -19,13 +19,10 @@ const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
 // A block's stored settings as the model has them: «tree» is the bus, the
-// lists go, a closed hint (`bundleSuggestionDismissed` of the reviewed
-// version) is `hintOff`; what is missing reads as older pages drew it.
-function settingsOf(
-  raw: Record<string, unknown>,
-  autoCollect: boolean,
-  hintOff: boolean,
-): Record<string, unknown> {
+// lists go, so does a closed hint (`bundleSuggestionDismissed` of the
+// reviewed version, `hintOff`: the hint is gone); what is missing reads as
+// older pages drew it.
+function settingsOf(raw: Record<string, unknown>, autoCollect: boolean): Record<string, unknown> {
   const offset = record(raw.offset) ? raw.offset : null;
   return {
     mode: raw.mode === "metro" ? "metro" : "bus",
@@ -34,7 +31,6 @@ function settingsOf(
     radius: finite(raw.radius) ? Math.max(0, Math.min(80, raw.radius)) : 10,
     autoCollect,
     ...(offset && finite(offset.x) && finite(offset.y) && { offset: { x: offset.x, y: offset.y } }),
-    ...(hintOff && { hintOff: true }),
   };
 }
 
@@ -43,7 +39,7 @@ function settingsOf(
 // a membership list (pages before the lists) take every line with an end on
 // the block, and collect new ones automatically; with `edgeIds`, those lines
 // still on the block. A block left with fewer than two is no bundle (its
-// settings go; a closed hint stays). Pages converted already — some line
+// settings go, as does a closed hint's flag). Pages converted already — some line
 // names the block — keep their links. Deterministic and idempotent: the
 // same page gives the same writes on every replica, and a second run finds
 // nothing to do.
@@ -63,23 +59,19 @@ export function bundlesOntoLines({ list, write }: MigrationContext): void {
   for (const [id, node] of nodes) {
     if (!BLOCK_TYPES.has(node.get("type"))) continue;
     const raw = node.get("bundle");
-    const dismissed = node.get("bundleSuggestionDismissed") === true;
     if (!record(raw)) {
-      if (dismissed) write(id, { bundle: { hintOff: true }, bundleSuggestionDismissed: undefined });
+      if (node.has("bundleSuggestionDismissed"))
+        write(id, { bundleSuggestionDismissed: undefined });
       continue;
     }
-    const hintOff = dismissed || raw.hintOff === true;
     // Only flags (a bundle taken apart, a hint closed): no bundle.
     if (raw.mode === undefined) {
-      write(id, {
-        bundle: hintOff ? { hintOff: true } : undefined,
-        bundleSuggestionDismissed: undefined,
-      });
+      write(id, { bundle: undefined, bundleSuggestionDismissed: undefined });
       continue;
     }
     if (named.has(id)) {
       write(id, {
-        bundle: settingsOf(raw, raw.autoCollect === true, hintOff),
+        bundle: settingsOf(raw, raw.autoCollect === true),
         bundleSuggestionDismissed: undefined,
       });
       continue;
@@ -94,10 +86,7 @@ export function bundlesOntoLines({ list, write }: MigrationContext): void {
       return on && !claimed.has(lineId) && (!listed || listed.has(lineId)) ? [lineId] : [];
     });
     if (links.length < 2) {
-      write(id, {
-        bundle: hintOff ? { hintOff: true } : undefined,
-        bundleSuggestionDismissed: undefined,
-      });
+      write(id, { bundle: undefined, bundleSuggestionDismissed: undefined });
       continue;
     }
     for (const lineId of links) {
@@ -105,7 +94,7 @@ export function bundlesOntoLines({ list, write }: MigrationContext): void {
       write(lineId, { bundle: id });
     }
     write(id, {
-      bundle: settingsOf(raw, listed ? raw.autoCollect === true : true, hintOff),
+      bundle: settingsOf(raw, listed ? raw.autoCollect === true : true),
       bundleSuggestionDismissed: undefined,
     });
   }

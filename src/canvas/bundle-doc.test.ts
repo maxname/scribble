@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { bundleMembers, NEW_BUNDLE } from "./bundle";
 import {
-  closeBundleHint,
   dissolveBundle,
   gatherBundle,
   leaveBundle,
@@ -130,13 +129,14 @@ describe("gathering and taking out", () => {
 });
 
 describe("«Разобрать пучок»", () => {
-  it("gives every link its own route back, the hint stays closed, one undo step", () => {
-    const doc = page(["a", "b", "c"], { ...NEW_BUNDLE, hintOff: true, mode: "metro" });
+  it("gives every link its own route back, the settings go, one undo step", () => {
+    // An older page's closed-hint flag goes with them.
+    const doc = page(["a", "b", "c"], { ...NEW_BUNDLE, hintOff: true, mode: "metro" } as never);
     const stored = readNodes(doc).filter((one) => one.type === "line");
     const undo = undoOf(doc);
     dissolveBundle(doc, "hub");
     expect(members(doc)).toEqual([]);
-    expect(settingsOf(doc)).toEqual({ ...parseDefaults(), hintOff: true });
+    expect(settingsOf(doc)).toBeUndefined();
     for (const line of stored) {
       expect(node(doc, line.id)).toEqual({ ...line, bundle: undefined } as StyledNode);
     }
@@ -144,16 +144,6 @@ describe("«Разобрать пучок»", () => {
     expect(members(doc)).toEqual(["to-a", "to-b", "to-c"]);
     expect(settingsOf(doc)?.mode).toBe("metro");
   });
-});
-
-// What `{hintOff: true}` reads as.
-const parseDefaults = () => ({
-  mode: "bus",
-  groupBy: "contour",
-  elbow: "sharp",
-  radius: 10,
-  autoCollect: false,
-  weighted: false,
 });
 
 describe("deleting", () => {
@@ -166,14 +156,14 @@ describe("deleting", () => {
   });
 
   it("takes apart a bundle left with one link, in the same transaction", () => {
-    const doc = page(["a", "b"], { ...NEW_BUNDLE, hintOff: true });
+    const doc = page(["a", "b"]);
     const undo = undoOf(doc);
     let transactions = 0;
     doc.on("afterTransaction", () => transactions++);
     deleteNodes(doc, ["to-b", "b"]);
     expect(transactions).toBe(1);
     expect(node(doc, "to-a")).not.toHaveProperty("bundle");
-    expect(settingsOf(doc)).toEqual({ ...parseDefaults(), hintOff: true });
+    expect(settingsOf(doc)).toBeUndefined();
     undo.undo();
     expect(members(doc)).toEqual(["to-a", "to-b"]);
   });
@@ -194,13 +184,9 @@ describe("deleting", () => {
 });
 
 describe("settings", () => {
-  it("are written whole, and the hint's × keeps the rest", () => {
+  it("are written whole", () => {
     const doc = page(["a", "b"]);
     updateBundle(doc, "hub", { ...NEW_BUNDLE, offset: { x: 16, y: 32 } });
-    expect(settingsOf(doc)?.offset).toEqual({ x: 16, y: 32 });
-    closeBundleHint(doc, "hub");
-    expect(settingsOf(doc)).toMatchObject({ offset: { x: 16, y: 32 }, hintOff: true });
-    closeBundleHint(doc, "a");
-    expect(settingsOf(doc, "a")).toEqual({ ...parseDefaults(), hintOff: true });
+    expect(settingsOf(doc)).toEqual({ ...NEW_BUNDLE, offset: { x: 16, y: 32 } });
   });
 });

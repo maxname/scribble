@@ -3,9 +3,9 @@
 // page: a line joins by naming the block in its own `bundle` field (the
 // block may be either of its ends — links in and out, R5), and the block
 // keeps only the settings (`bundle` on it: the view, the elbows, the
-// grouping, «Собирать автоматически», where the trunk was moved, whether the
-// hint was closed), never a list — adding or taking out a link edits that
-// line alone, so concurrent edits merge. The links are derived: the lines
+// grouping, «Собирать автоматически», where the trunk was moved), never a
+// list — adding or taking out a link edits that line alone, so concurrent
+// edits merge. The links are derived: the lines
 // naming a block that is still at one of their ends, the other end on
 // another node; fewer than two is no bundle. Stored lines never change: the
 // route is derived here, and dropping the field gives each its own back.
@@ -58,8 +58,6 @@ export interface BundleSettings {
   weighted: boolean;
   // Where the trunk was moved (world px, on the grid); the ends stay.
   offset?: Point;
-  // The hint «собрать в пучок?» was closed for this block.
-  hintOff?: true;
 }
 
 // What a new bundle starts with.
@@ -78,7 +76,8 @@ const oneOf = <T extends string>(list: readonly T[], value: unknown, fallback: T
 // A block's stored settings (untrusted). Older pages' «tree» is the bus;
 // what is missing reads as those pages drew it (sharp elbows); membership
 // lists of older versions are not read (the conversion moved them onto the
-// lines: shared/page-bundles.ts).
+// lines: shared/page-bundles.ts), nor the closed hint's `hintOff` of the
+// hint that is gone.
 export function parseBundle(value: unknown): BundleSettings | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -97,7 +96,6 @@ export function parseBundle(value: unknown): BundleSettings | null {
     ...(offset &&
       finite(offset.x) &&
       finite(offset.y) && { offset: { x: clamp(offset.x), y: clamp(offset.y) } }),
-    ...(raw.hintOff === true && { hintOff: true as const }),
   };
 }
 
@@ -175,33 +173,6 @@ export function storedBundles(
   return bundles;
 }
 
-// The links of a block that are in no bundle drawn (`owners`: the links of
-// bundles, bundleRoutes): lines with one end on it and the other on another
-// node, by block, for the blocks a bundle can gather at (one pass).
-export function looseLinks(
-  nodes: readonly StyledNode[],
-  byId: ReadonlyMap<string, StyledNode>,
-  owners: ReadonlyMap<string, string>,
-): Map<string, Line[]> {
-  const typeOf = typeIn(byId);
-  const links = new Map<string, Line[]>();
-  for (const node of nodes) {
-    if (node.type !== "line" || owners.has(node.id)) continue;
-    const [from, to] = endsOf(node);
-    if (!from || !to || from === to) continue;
-    for (const [block, other] of [
-      [from, to],
-      [to, from],
-    ] as const) {
-      if (!isBundleBlock(typeOf(block)) || !isEnd(typeOf(other))) continue;
-      const list = links.get(block);
-      if (list) list.push(node);
-      else links.set(block, [node]);
-    }
-  }
-  return links;
-}
-
 // --- gathering ---
 
 // Where B («Собрать в пучок») gathers selected lines: the block every one
@@ -233,15 +204,12 @@ export function gatherTarget(
 }
 
 // What a gathering writes on the block: its bundle's settings when it has
-// one (the view picked in the mini bar over them), else a new bundle's —
-// whether the hint was closed kept.
+// one (the view picked in the mini bar over them), else a new bundle's.
 export function gatherSettings(
   bundle: Pick<Bundle, "settings"> | undefined,
-  stored: BundleSettings | undefined,
   patch: Partial<BundleSettings> = {},
 ): BundleSettings {
-  if (bundle) return { ...bundle.settings, ...patch };
-  return { ...NEW_BUNDLE, ...patch, ...(stored?.hintOff && { hintOff: true as const }) };
+  return { ...(bundle?.settings ?? NEW_BUNDLE), ...patch };
 }
 
 // Which way a bundle's links run: all out of its block, all into it, or both.
@@ -295,8 +263,9 @@ export function linkBundle(result: BundleResult, ids: readonly string[]): Bundle
 // What the selection is or can make of bundles (the panel, the menu, the
 // mini bars): a bundle selected whole (its block's name, settings, links and
 // which way they run); one of its links (k of N, «A → B»); lines to gather
-// (at the block they share, or why not; the bundle there); a block (its
-// links in no bundle — `loose` — and its bundle's size).
+// (at the block they share, or why not; the bundle there); a block with a
+// bundle (its size: the menu selects or takes apart that bundle — a block's
+// links are never gathered from the block, only as selected lines).
 export type BundleSelection =
   | {
       kind: "bundle";
@@ -328,13 +297,12 @@ export type BundleSelection =
       mode: BundleMode | null;
       autoCollect: boolean;
     }
-  | { kind: "block"; loose: number; links: number };
+  | { kind: "block"; links: number };
 
 export function bundleSelection(
   result: BundleResult,
   selected: readonly StyledNode[],
   byId: ReadonlyMap<string, StyledNode>,
-  loose: (block: string) => number,
 ): BundleSelection | null {
   const ids = selected.map((node) => node.id);
   const nameOf = (id: string | null | undefined) => {
@@ -368,8 +336,7 @@ export function bundleSelection(
   }
   if (selected.length === 1 && first && first.type !== "line") {
     const links = result.bundles.get(first.id)?.members.length ?? 0;
-    const free = loose(first.id);
-    return free >= 2 || links > 0 ? { kind: "block", loose: free, links } : null;
+    return links > 0 ? { kind: "block", links } : null;
   }
   if (selected.length === 0 || selected.some((node) => node.type !== "line")) return null;
   const target = gatherTarget(selected, result.bundles, byId);
@@ -489,14 +456,7 @@ export function bundleBand(
   return band;
 }
 
-// --- the hint ---
-
-// A block the hint «N связей из X — собрать в пучок?» is offered for, and
-// how many links it has.
-export interface BundleHint {
-  id: string;
-  links: number;
-}
+// --- crossings ---
 
 const crosses = (a: Point, b: Point, c: Point, d: Point) => {
   const ux = b.x - a.x;
@@ -527,49 +487,6 @@ export function anyCross(paths: readonly (readonly Point[])[]): boolean {
     }
   }
   return false;
-}
-
-// Where the hint's pill goes (its top-left, world px): under the block's
-// container (else the block), 12px down, at the block's left (6.1).
-export function hintSpot(block: Box, container: Box | null): Point {
-  const under = container ?? block;
-  return { x: block.x, y: under.y + under.height + 12 };
-}
-
-// The blocks to offer bundling for: blocks a bundle can gather at, without
-// one and with the hint not closed, with three links or more in no bundle,
-// two of which cross (`loose`: looseLinks) — the spec's rule («3 и более
-// связей и хотя бы две из них пересекаются»; the text wins over the 6.1
-// mockup, whose fan does not cross). Kept per block between calls:
-// the crossing test runs again only for a block whose links' paths changed
-// (the editor asks once per derived scene).
-export class BundleHints {
-  private readonly known = new Map<string, { key: string; crosses: boolean }>();
-
-  candidates(
-    loose: ReadonlyMap<string, readonly Line[]>,
-    byId: ReadonlyMap<string, StyledNode>,
-    bundles: ReadonlyMap<string, Bundle>,
-  ): BundleHint[] {
-    const hints: BundleHint[] = [];
-    const seen = new Set<string>();
-    for (const [id, links] of loose) {
-      if (links.length < 3 || bundles.has(id)) continue;
-      const block = byId.get(id);
-      if (!block || block.type === "line" || block.bundle?.hintOff) continue;
-      seen.add(id);
-      const paths = links.map((line) => linePath(line));
-      const key = paths.map((path) => path.map((p) => `${p.x},${p.y}`).join(" ")).join("|");
-      let known = this.known.get(id);
-      if (known?.key !== key) {
-        known = { key, crosses: anyCross(paths) };
-        this.known.set(id, known);
-      }
-      if (known.crosses) hints.push({ id, links: links.length });
-    }
-    for (const id of this.known.keys()) if (!seen.has(id)) this.known.delete(id);
-    return hints;
-  }
 }
 
 // --- routes ---

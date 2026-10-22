@@ -1,10 +1,10 @@
 // Guards against bundle work growing with the square of the page (what the
-// hint, the panel and deleting once did on every emit and every node): the
+// panel and deleting once did on every emit and every node): the
 // budgets are generous, but a pass over the page per block or per deleted
 // node blows them.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { BundleHints, bundleMembers, gatherTarget, looseLinks, NEW_BUNDLE } from "./bundle";
+import { bundleMembers, gatherTarget, NEW_BUNDLE } from "./bundle";
 import { addNode, deleteNodes, type NewNode, readNodes, type StyledNode } from "./doc";
 import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
@@ -31,7 +31,7 @@ function page(): StyledNode[] {
   }
   for (let i = 0; i < BLOCKS; i++) {
     const from = i % 10 < 3 ? i - (i % 10) : i;
-    // The first 500 blocks take three links in each: crossing, offered the hint.
+    // The first 500 blocks take three links in each, crossing.
     const to = (i * 7 + 3) % 500;
     nodes.push({
       id: `l${i}`,
@@ -62,26 +62,14 @@ describe("bundles on a page of 3000 nodes", () => {
   it("are worked out once per scene, and what an emit asks again comes cheap", () => {
     const nodes = page();
     let scene = deriveScene(nodes);
-    const hints = new BundleHints();
-    // As the editor does once per derived scene.
-    const once = () => {
-      const loose = looseLinks(scene.nodes, scene.byId, scene.bundles.owners);
-      return hints.candidates(loose, scene.byId, scene.bundles.bundles);
-    };
     const first = time(() => {
       scene = deriveScene(nodes);
-      once();
     });
     expect(first).toBeLessThan(4000);
-    expect(once().length).toBeGreaterThan(0);
-    // What emits ask (the hint's blocks, the panel's gathering), fifty times
-    // over: from the cache, a pass each.
+    // What emits ask (the panel's gathering), fifty times over: a pass each.
     const lines = scene.nodes.filter((node) => node.type === "line").slice(0, 3);
     const again = time(() => {
-      for (let i = 0; i < 50; i++) {
-        once();
-        gatherTarget(lines, scene.bundles.bundles, scene.byId);
-      }
+      for (let i = 0; i < 50; i++) gatherTarget(lines, scene.bundles.bundles, scene.byId);
     });
     expect(again).toBeLessThan(2000);
     expect(scene.bundles.bundles.size).toBeGreaterThan(0);

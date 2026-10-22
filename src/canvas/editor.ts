@@ -61,8 +61,6 @@ import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
 import {
   autoBundle,
   type Bundle,
-  type BundleHint,
-  BundleHints,
   type BundleResult,
   type BundleSelection,
   type BundleSettings,
@@ -73,15 +71,12 @@ import {
   emptyBundles,
   gatherSettings,
   gatherTarget,
-  hintSpot,
   linkBundle,
-  looseLinks,
   movedOffset,
   pickLink,
   wholeBundle,
 } from "./bundle";
 import {
-  closeBundleHint,
   dissolveBundle,
   followBundle,
   gatherBundle,
@@ -731,10 +726,6 @@ export interface EditorState {
   // A link to another sheet under the pointer (its thumbnail is shown), at
   // the tag's bottom-left on screen.
   sheetHover: { pageId: string; frameId: string; x: number; y: number } | null;
-  // Blocks offered «N связей из X — собрать в пучок?» (bundle.ts
-  // BundleHints); which one shows, and where, follows the canvas
-  // (`bundleHintAt`).
-  bundleHints: (BundleHint & { name: string })[];
   // The diagram being edited in its own mode (its items are picked and
   // changed only then): which, its kind and the name of the frame holding it
   // (null: on the page).
@@ -964,13 +955,6 @@ const RUBBER_BAND = -1;
 const BUNDLE_HIT = 12;
 const GRIP_RISE = 24;
 
-// Worked out once per derived scene (bundle.ts): the blocks' links in no
-// bundle, and the blocks the hint is offered for.
-interface LooseMemo {
-  nodes: readonly StyledNode[];
-  loose: Map<string, StyledLine[]>;
-  hints: BundleHint[];
-}
 const PLUS_OFFSET = 15;
 const PLUS_GAP = 64;
 // A sequence being edited: how near (screen px) a press must come to a
@@ -2926,10 +2910,6 @@ export class CanvasEditor {
   // (scene.ts), from the last derivation.
   private byId = new Map<string, StyledNode>();
   private unbundled = new Map<string, StyledNode>();
-  private readonly hints = new BundleHints();
-  // The hint's candidates and the links in no bundle, worked out once per
-  // derived scene (when first asked for).
-  private looseMemo: LooseMemo | null = null;
   // A line's end being dragged: the bundle it was in (left once it moves
   // off), the bundles as they were (a trunk to drop it back on).
   private bundleDrag: {
@@ -2941,18 +2921,6 @@ export class CanvasEditor {
     start: Point;
     moved: boolean;
   } | null = null;
-
-  private loose(): LooseMemo {
-    if (this.looseMemo?.nodes !== this.nodes) {
-      const loose = looseLinks(this.nodes, this.byId, this.bundles.owners);
-      this.looseMemo = {
-        nodes: this.nodes,
-        loose,
-        hints: this.hints.candidates(loose, this.byId, this.bundles.bundles),
-      };
-    }
-    return this.looseMemo;
-  }
 
   // The bundle selected whole; the bundle of the one selected link.
   private wholeBundle(): Bundle | null {
@@ -2974,12 +2942,7 @@ export class CanvasEditor {
   }
 
   private bundleInfo(): Selection["bundle"] {
-    return bundleSelection(
-      this.bundles,
-      this.selectedNodes(),
-      this.byId,
-      (block) => this.loose().loose.get(block)?.length ?? 0,
-    );
+    return bundleSelection(this.bundles, this.selectedNodes(), this.byId);
   }
 
   // The links gathered at `block` (bundle-doc.ts) and the bundle selected
@@ -2988,12 +2951,7 @@ export class CanvasEditor {
     const node = this.byId.get(block);
     if (!node || node.type === "line" || this.locked) return;
     this.history?.step();
-    gatherBundle(
-      this.doc,
-      block,
-      lines,
-      gatherSettings(this.bundles.bundles.get(block), node.bundle, patch),
-    );
+    gatherBundle(this.doc, block, lines, gatherSettings(this.bundles.bundles.get(block), patch));
     this.selectedIds = [...(this.bundles.bundles.get(block)?.members ?? lines)];
     this.render();
     this.emit();
@@ -3001,15 +2959,10 @@ export class CanvasEditor {
 
   // B, «Собрать в пучок»: the selected lines into the bundle at the block
   // they share — its settings kept (`patch`: what the mini bar or the menu
-  // picked); a selected block: its links. No shared block: the reason, as
-  // a notice; false.
+  // picked). Only lines the user picked are gathered, never a block's links
+  // at once. No shared block: the reason, as a notice; false.
   gatherSelection(patch?: Partial<BundleSettings>): boolean {
     const nodes = this.selectedNodes();
-    const [first] = nodes;
-    if (!this.locked && nodes.length === 1 && first && first.type !== "line") {
-      this.gatherAt(first.id, patch);
-      return true;
-    }
     if (this.locked || nodes.length === 0 || nodes.some((node) => node.type !== "line")) {
       return false;
     }
@@ -3020,18 +2973,6 @@ export class CanvasEditor {
     }
     this.gather(target.block, target.lines, patch);
     return true;
-  }
-
-  // The hint's «Собрать», the block's menu: its links in no bundle gathered
-  // at it.
-  gatherAt(block: string, patch?: Partial<BundleSettings>): void {
-    const lines = this.loose().loose.get(block) ?? [];
-    if (lines.length + (this.bundles.bundles.get(block)?.members.length ?? 0) < 2) return;
-    this.gather(
-      block,
-      lines.map((line) => line.id),
-      patch,
-    );
   }
 
   // The panel's and the menu's settings of the bundle in hand.
@@ -3074,48 +3015,6 @@ export class CanvasEditor {
     this.selectedIds = [...bundle.members];
     this.render();
     this.emit();
-  }
-
-  // The hint's ×: not offered for this block again.
-  closeBundleHint(block: string): void {
-    if (this.locked) return;
-    this.history?.step();
-    closeBundleHint(this.doc, block);
-  }
-
-  // The hint on screen, if any shows: the first candidate whose spot (under
-  // its block's container, at the block's left — bundle.ts hintSpot; the
-  // pill's top-left) is on screen and not cut off by a frame. Not while
-  // lines are selected (their own bar offers the same). Asked on every
-  // drawn frame, so it follows the canvas.
-  bundleHintAt(): { id: string; x: number; y: number } | null {
-    if (
-      this.locked ||
-      this.tool !== "select" ||
-      this.editingId ||
-      this.diagramEditing ||
-      this.busy ||
-      this.selectedIds.some((id) => this.byId.get(id)?.type === "line")
-    ) {
-      return null;
-    }
-    const { width, height } = this.host.getBoundingClientRect();
-    for (const hint of this.loose().hints) {
-      const node = this.byId.get(hint.id);
-      if (!node || node.type === "line") continue;
-      const middle = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
-      const holder = ancestors(this.tree, node.id)
-        .map((id) => this.byId.get(id))
-        .find((up) => up?.type === "container");
-      const at = worldToScreen(
-        this.camera,
-        hintSpot(node, holder && holder.type !== "line" ? holder : null),
-      );
-      if (at.x < 0 || at.y < 0 || at.x > width || at.y > height) continue;
-      if (!visibleAt(this.byId, this.tree, node.id, middle)) continue;
-      return { id: hint.id, x: at.x, y: at.y };
-    }
-    return null;
   }
 
   // The trunk's grip, while a bundle is selected whole (or its trunk is
@@ -7653,12 +7552,6 @@ export class CanvasEditor {
       shapeKind: this.shapeKind,
       sheetHover: this.sheetHover,
       newContainer: this.newContainerState(),
-      bundleHints: this.locked
-        ? []
-        : this.loose().hints.flatMap((hint) => {
-            const block = this.byId.get(hint.id);
-            return block ? [{ ...hint, name: layerName(block) }] : [];
-          }),
       diagram: this.diagramState(),
       mindEdit: this.mindEditState(),
       seqEdit: this.seqEditState(),

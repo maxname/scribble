@@ -3,7 +3,7 @@
 // edit is one transaction, and a bundle it leaves with fewer than two links
 // is taken apart in it (doc.ts `tidyBundles`).
 import * as Y from "yjs";
-import { type BundleSettings, parseBundle, parseBundleRef } from "./bundle";
+import { type BundleSettings, parseBundleRef } from "./bundle";
 import { NODES, tidyBundles, writeNodeFields } from "./doc";
 
 const nodesOf = (doc: Y.Doc) => doc.getMap<Y.Map<unknown>>(NODES);
@@ -57,7 +57,7 @@ export function leaveBundle(doc: Y.Doc, lines: readonly string[]): Set<string> {
 }
 
 // «Разобрать пучок»: every line naming the block is its own again, and the
-// block's settings go (whether its hint was closed stays).
+// block's settings go.
 export function dissolveBundle(doc: Y.Doc, block: string): void {
   const nodes = nodesOf(doc);
   doc.transact(() => {
@@ -75,20 +75,6 @@ export function dissolveBundle(doc: Y.Doc, block: string): void {
 // The settings changed (the panel, the menu, the trunk's grip).
 export function updateBundle(doc: Y.Doc, block: string, settings: BundleSettings): void {
   writeNodeFields(doc, block, { bundle: settings });
-}
-
-// The hint's ×: not offered for this block again (for everyone: it is in
-// the page).
-export function closeBundleHint(doc: Y.Doc, block: string): void {
-  const map = nodesOf(doc).get(block);
-  if (!(map instanceof Y.Map)) return;
-  const stored = map.get("bundle");
-  const settings = parseBundle(stored);
-  writeNodeFields(doc, block, {
-    bundle: settings
-      ? { ...(stored as Record<string, unknown>), hintOff: true }
-      : { hintOff: true },
-  });
 }
 
 // «Вести по пучку»: the links follow their bundle's shared route again

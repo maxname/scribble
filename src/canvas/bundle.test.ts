@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   anyCross,
   autoBundle,
-  BundleHints,
   bundleAt,
   bundleBand,
   bundleChip,
@@ -17,7 +16,6 @@ import {
   gatherTarget,
   LANE,
   linkBundle,
-  looseLinks,
   memberOf,
   movedOffset,
   NEW_BUNDLE,
@@ -117,6 +115,7 @@ describe("parseBundle", () => {
       radius: 900,
       elbow: "rounded",
       autoCollect: true,
+      // The closed hint's flag of the hint that is gone: not read.
       hintOff: true,
       offset: { x: 1e9, y: -32 },
     });
@@ -127,7 +126,6 @@ describe("parseBundle", () => {
       radius: 80,
       autoCollect: true,
       weighted: false,
-      hintOff: true,
       offset: { x: 100000, y: -32 },
     });
     expect(parseBundle({ offset: { x: Number.POSITIVE_INFINITY, y: 4 } })?.offset).toBeUndefined();
@@ -164,21 +162,6 @@ describe("membership", () => {
     const list = nodes("bus");
     const members = bundleMembers(list);
     expect(members.get("kafka")?.map((node) => node.id)).toEqual(["l1", "l2", "l3"]);
-  });
-
-  it("counts the links in no bundle drawn at each block, once per end", () => {
-    const list = [
-      ...nodes("bus"),
-      line("l4", "kafka", "billing"),
-      line("l5", "billing", "notify"),
-      line("free", "kafka", null),
-      // Named a bundle of one (not drawn): a link of its own.
-      line("l6", "notify", "loader", "notify"),
-    ];
-    const loose = looseLinks(list, byIdOf(list), routesOf(list).owners);
-    expect(loose.get("kafka")?.map((node) => node.id)).toEqual(["l4"]);
-    expect(loose.get("billing")?.map((node) => node.id)).toEqual(["l4", "l5"]);
-    expect(loose.get("notify")?.map((node) => node.id)).toEqual(["l5", "l6"]);
   });
 });
 
@@ -378,12 +361,10 @@ describe("gathering", () => {
   it("keeps a bundle's settings when gathering into it, else starts a new one", () => {
     const list = nodes("metro");
     const bundle = routesOf(list).bundles.get("kafka");
-    expect(gatherSettings(bundle, undefined).mode).toBe("metro");
-    expect(gatherSettings(bundle, undefined, { mode: "bus" }).mode).toBe("bus");
-    expect(gatherSettings(undefined, { ...NEW_BUNDLE, mode: "metro", hintOff: true })).toEqual({
-      ...NEW_BUNDLE,
-      hintOff: true,
-    });
+    expect(gatherSettings(bundle).mode).toBe("metro");
+    expect(gatherSettings(bundle, { mode: "bus" }).mode).toBe("bus");
+    expect(gatherSettings(undefined)).toEqual(NEW_BUNDLE);
+    expect(gatherSettings(undefined, { mode: "metro" })).toEqual({ ...NEW_BUNDLE, mode: "metro" });
   });
 
   it("puts a new link in a bundle that collects automatically, from or to its block", () => {
@@ -415,47 +396,7 @@ describe("gathering", () => {
   });
 });
 
-describe("the hint", () => {
-  const crossing = (extra: Partial<StyledNode> = {}) =>
-    [
-      block("source", 0, 0, extra),
-      block("a", 300, 0),
-      block("b", 300, 100),
-      block("c", 300, 200),
-      { ...line("a-line", "source", "a"), x1: 100, y1: 50, x2: 300, y2: 200 },
-      { ...line("b-line", "b", "source"), x1: 300, y1: 0, x2: 100, y2: 100 },
-      { ...line("c-line", "source", "c"), x1: 100, y1: 150, x2: 300, y2: 250 },
-    ] as StyledNode[];
-  const hintsOf = (list: StyledNode[], hints = new BundleHints()) => {
-    const routes = routesOf(list);
-    const byId = byIdOf(list);
-    return hints.candidates(looseLinks(list, byId, routes.owners), byId, routes.bundles);
-  };
-
-  it("needs three links in no bundle, in or out, two of them crossing", () => {
-    expect(hintsOf(crossing())).toEqual([{ id: "source", links: 3 }]);
-    expect(hintsOf(crossing().slice(0, -1))).toEqual([]);
-    const parallel = crossing().map((node) =>
-      node.type === "line" ? { ...node, y2: node.y1 } : node,
-    );
-    expect(hintsOf(parallel)).toEqual([]);
-  });
-
-  it("is not offered once closed, or where a bundle gathers already", () => {
-    expect(hintsOf(crossing({ bundle: { ...NEW_BUNDLE, hintOff: true } }))).toEqual([]);
-    expect(hintsOf(patched(crossing(), ["a-line", "b-line"], { bundle: "source" }))).toEqual([]);
-  });
-
-  it("tests crossings again only for a block whose links moved", () => {
-    const hints = new BundleHints();
-    const list = crossing();
-    expect(hintsOf(list, hints)).toHaveLength(1);
-    expect(hintsOf(list, hints)).toHaveLength(1);
-    const apart = list.map((node) => (node.type === "line" ? { ...node, y2: node.y1 } : node));
-    expect(hintsOf(apart, hints)).toEqual([]);
-    expect(hintsOf(list, hints)).toHaveLength(1);
-  });
-
+describe("crossings", () => {
   it("finds crossings of interiors only", () => {
     const at = (x: number, y: number) => ({ x, y });
     expect(
@@ -483,7 +424,6 @@ describe("the selection", () => {
       result,
       ids.map((id) => byId.get(id) as StyledNode),
       byId,
-      (block) => looseLinks(list, byId, result.owners).get(block)?.length ?? 0,
     );
 
   it("is the bundle whole only while exactly its links are selected", () => {
@@ -522,9 +462,9 @@ describe("the selection", () => {
     expect(select(["l4"])).toBeNull();
   });
 
-  it("tells a block's links in no bundle and its bundle's size", () => {
-    expect(select(["billing"])).toEqual({ kind: "block", loose: 2, links: 0 });
-    expect(select(["kafka"])).toEqual({ kind: "block", loose: 0, links: 3 });
+  it("tells a block's bundle size, and nothing for a block without one (never gathers from it)", () => {
+    expect(select(["billing"])).toBeNull();
+    expect(select(["kafka"])).toEqual({ kind: "block", links: 3 });
     expect(select(["loader"])).toBeNull();
   });
 });
@@ -938,7 +878,7 @@ describe("headings", () => {
     };
     expect(bundleHeading(lines)).toEqual({ title: "Связи", caption: "Выбрано 10 · все из Kafka" });
     expect(bundleHeading({ ...lines, name: null, reason: "у связей нет общего блока" })).toBeNull();
-    expect(bundleHeading({ kind: "block", loose: 3, links: 0 })).toBeNull();
+    expect(bundleHeading({ kind: "block", links: 3 })).toBeNull();
   });
 
   it("sums a bundle up: links, which way, containers or contours", () => {
