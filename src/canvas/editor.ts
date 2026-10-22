@@ -881,7 +881,7 @@ export type AgentWriteResult = WriteResult;
 export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
 const SELECTION_WIDTH = 1.5; // screen px
 // The marquee's corner rounding (screen px).
-const MARQUEE_RADIUS = 6;
+const MARQUEE_RADIUS = 3;
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
 // Round a selected bundle's band (screen px).
