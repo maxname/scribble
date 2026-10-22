@@ -6,6 +6,7 @@ import {
   channelFraction,
   channelFrame,
   channelPositions,
+  cornerSides,
   facingSide,
   linesBoundTo,
   orthogonalRoute,
@@ -108,7 +109,7 @@ describe("resolveConnectors", () => {
     expect(resolveConnectors([l])[0]).toMatchObject({ x1: 0, y1: 0 });
   });
 
-  it("routes orthogonal connectors between facing sides", () => {
+  it("routes orthogonal connectors between diagonal blocks as an L", () => {
     const lower = { ...b, y: 200 };
     const nodes: StyledNode[] = [
       a,
@@ -120,9 +121,10 @@ describe("resolveConnectors", () => {
       }),
     ];
     const resolved = resolveConnectors(nodes)[2] as StyledLine;
-    // Relative to their size the shapes are further apart vertically: a's bottom → b's top.
-    expect(resolved).toMatchObject({ x1: 50, y1: 62, x2: 350, y2: 198 });
-    const path = [{ x: 50, y: 62 }, ...(resolved.points ?? []), { x: 350, y: 198 }];
+    // Apart on both axes: out of a's right, sideways, then down into b's top (one bend).
+    expect(resolved).toMatchObject({ x1: 102, y1: 30, x2: 350, y2: 198 });
+    expect(resolved.points).toEqual([{ x: 350, y: 30 }]);
+    const path = [{ x: 102, y: 30 }, ...(resolved.points ?? []), { x: 350, y: 198 }];
     for (let i = 1; i < path.length; i++) {
       const p = path[i - 1] as { x: number; y: number };
       const q = path[i] as { x: number; y: number };
@@ -665,5 +667,35 @@ describe("placed runs (channels)", () => {
     // At x = 240 the run is right of the wall; the horizontals cross it anyway.
     const placed = orthogonalRoute(start, "right", end, "left", [], undefined, [wall], { x: 240 });
     expect(placed.some((p) => p.x === 240)).toBe(true);
+  });
+});
+
+describe("cornerSides", () => {
+  const box = (x: number, y: number, width = 120, height = 40) => ({ x, y, width, height });
+
+  it("goes sideways first, then into the near edge (the design's 3.6)", () => {
+    // «Заявка» → «Проверить заказ»: right, then down into its top.
+    expect(cornerSides(box(171, 66), box(266, 263, 150, 46))).toEqual({
+      start: "right",
+      end: "top",
+    });
+    // «Ручная проверка» back up to «Проверить заказ»: left, then up into its bottom.
+    expect(cornerSides(box(479, 489, 150, 46), box(266, 263, 150, 46))).toEqual({
+      start: "left",
+      end: "bottom",
+    });
+  });
+
+  it("goes down first when sideways leaves no stub before the turn", () => {
+    // b's middle only 8 past a's right edge: down out of a, then into b's left.
+    expect(cornerSides(box(0, 0, 100, 40), box(102, 200, 12, 40))).toEqual({
+      start: "bottom",
+      end: "left",
+    });
+  });
+
+  it("leaves blocks with no room for an L to the facing sides", () => {
+    expect(cornerSides(box(0, 0), box(60, 200))).toBeNull();
+    expect(cornerSides(box(0, 0), box(300, 20))).toBeNull();
   });
 });

@@ -61,7 +61,7 @@ export function ShapeMarks({
           </linearGradient>
         </defs>
       )}
-      {!mono && shadow && (
+      {!mono && shadow && ground.rx > 0 && (
         <ellipse
           cx={ground.x}
           cy={ground.y}

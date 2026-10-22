@@ -562,26 +562,22 @@ const DESIGNS: Partial<Record<ShapeKind, Design>> = {
       ...person(0, 1, "fill", "top"),
     ],
   },
+  // Flowchart forms are flat, as the design's flowchart (3.6) draws them: the
+  // outline in a light top-down tone, no details, highlights or ground shadow.
   decision: {
     fit: false,
-    shadow: 0.31,
-    marks: [
-      face("M60 7L108 40L60 73L12 40Z", "fill", true),
-      detail("M60 15L96 40L60 65L24 40Z", 0.35),
-    ],
+    shadow: 0,
+    marks: [face("M60 7L108 40L60 73L12 40Z", "fill", true)],
   },
   document: {
     fit: false,
-    shadow: 0.48,
-    marks: [
-      face("M18 10H88L102 24V62C88 54 76 72 60 66C44 60 34 72 18 65Z", "fill", true),
-      panel("M88 10V20Q88 24 92 24H102", "side", 1, 1),
-    ],
+    shadow: 0,
+    marks: [face("M18 10H102V62C88 54 76 72 60 66C44 60 34 72 18 65Z", "fill", true)],
   },
   "manual-input": {
     fit: false,
-    shadow: 0.5,
-    marks: [face("M16 28L104 14V64H16Z", "fill", true), shine("M24 33L96 21.5", 0.9, 1.33)],
+    shadow: 0,
+    marks: [face("M16 28L104 14V64H16Z", "fill", true)],
   },
 };
 
@@ -594,6 +590,9 @@ const BUILT_SHADOW: Partial<Record<ShapeKind, number>> = {
   firewall: 0.53,
   switch: 0.52,
   service: 0.44,
+  // Flat flowchart forms: none (a zero-wide ellipse is not drawn).
+  process: 0,
+  terminator: 0,
 };
 
 function boundsOf(paths: readonly Subpath[]): Box {
@@ -864,27 +863,14 @@ function built(kind: ShapeKind, box: Box): ShapeMark[] | null {
         mark(ellipsePath(cx, cy, Math.min(w, h) * 0.086), { fill: "border", stroke: "none" }),
       ];
     }
+    // Flat, like the other flowchart forms (see DESIGNS).
     case "process": {
-      const r = Math.min(h * 0.19, w / 4, 12);
-      return [
-        mark(rectPath(x, y, w, h, r), { fill: "fill", gradient: true, body: true }),
-        mark(`M${x + r * 0.9} ${y + Math.max(3, r * 0.6)}H${x1 - r * 0.9}`, {
-          stroke: "white",
-          alpha: 0.9,
-          width: 1.33,
-        }),
-      ];
+      const r = Math.min(h * 0.19, w / 4, 8);
+      return [mark(rectPath(x, y, w, h, r), { fill: "fill", gradient: true, body: true })];
     }
     case "terminator": {
       const r = Math.min(h, w) / 2;
-      return [
-        mark(rectPath(x, y, w, h, r), { fill: "fill", gradient: true, body: true }),
-        mark(`M${x + r * 0.78} ${y + h * 0.15}H${x1 - r * 0.78}`, {
-          stroke: "white",
-          alpha: 0.9,
-          width: 1.33,
-        }),
-      ];
+      return [mark(rectPath(x, y, w, h, r), { fill: "fill", gradient: true, body: true })];
     }
     default:
       return null;

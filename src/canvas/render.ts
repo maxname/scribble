@@ -1313,7 +1313,7 @@ export class NodeView {
     const inOrder =
       opaque && colorAlpha(style.fillColor) === 1 && colorAlpha(style.strokeColor) === 1;
     const fills = inOrder ? this.stroke : this.fill;
-    if (opaque) {
+    if (opaque && drawing.shadow.rx > 0) {
       const { x, y, rx, ry } = drawing.shadow;
       fills.ellipse(x, y, rx, ry).fill({ color: GROUND_SHADOW, alpha: 0.07 });
     }

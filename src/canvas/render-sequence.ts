@@ -455,7 +455,7 @@ function drawFigure(
   const drawing = shapeDrawing(kind, box);
   const tones = shapeTones(fill, border);
   const { x, y, rx, ry } = drawing.shadow;
-  g.ellipse(x, y, rx, ry).fill({ color: 0x28211d, alpha: 0.07 });
+  if (rx > 0) g.ellipse(x, y, rx, ry).fill({ color: 0x28211d, alpha: 0.07 });
   for (const mark of drawing.marks) {
     const stroke = mark.stroke ?? "border";
     for (const path of mark.paths) {
