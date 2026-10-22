@@ -20,16 +20,16 @@ const finite = (value: unknown): value is number =>
 
 // A block's stored settings as the model has them: «tree» is the bus, the
 // lists go, so does a closed hint (`bundleSuggestionDismissed` of the
-// reviewed version, `hintOff`: the hint is gone); what is missing reads as
+// reviewed version, `hintOff`: the hint is gone) and `autoCollect` (links
+// join a bundle only when the user gathers them); what is missing reads as
 // older pages drew it.
-function settingsOf(raw: Record<string, unknown>, autoCollect: boolean): Record<string, unknown> {
+function settingsOf(raw: Record<string, unknown>): Record<string, unknown> {
   const offset = record(raw.offset) ? raw.offset : null;
   return {
     mode: raw.mode === "metro" ? "metro" : "bus",
     groupBy: raw.groupBy === "direction" ? "direction" : "contour",
     elbow: raw.elbow === "rounded" ? "rounded" : "sharp",
     radius: finite(raw.radius) ? Math.max(0, Math.min(80, raw.radius)) : 10,
-    autoCollect,
     ...(offset && finite(offset.x) && finite(offset.y) && { offset: { x: offset.x, y: offset.y } }),
   };
 }
@@ -37,7 +37,7 @@ function settingsOf(raw: Record<string, unknown>, autoCollect: boolean): Record<
 // Edge bundles onto their lines. For each block with bundle settings, in
 // z-order (a line on two bundled blocks goes to the first): settings without
 // a membership list (pages before the lists) take every line with an end on
-// the block, and collect new ones automatically; with `edgeIds`, those lines
+// the block; with `edgeIds`, those lines
 // still on the block. A block left with fewer than two is no bundle (its
 // settings go, as does a closed hint's flag). Pages converted already — some line
 // names the block — keep their links. Deterministic and idempotent: the
@@ -71,7 +71,7 @@ export function bundlesOntoLines({ list, write }: MigrationContext): void {
     }
     if (named.has(id)) {
       write(id, {
-        bundle: settingsOf(raw, raw.autoCollect === true),
+        bundle: settingsOf(raw),
         bundleSuggestionDismissed: undefined,
       });
       continue;
@@ -94,7 +94,7 @@ export function bundlesOntoLines({ list, write }: MigrationContext): void {
       write(lineId, { bundle: id });
     }
     write(id, {
-      bundle: settingsOf(raw, listed ? raw.autoCollect === true : true),
+      bundle: settingsOf(raw),
       bundleSuggestionDismissed: undefined,
     });
   }

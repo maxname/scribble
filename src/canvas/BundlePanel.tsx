@@ -47,7 +47,7 @@ const text = (label: string) => <span className="text-[12.5px]">{label}</span>;
 // the line's own sections then (StylePanel leaves those out): a bundle
 // selected whole — «Вид» Нет / Шина / Метро («Нет» takes it apart), a bus's
 // «Отводы» Острые / Плавные and «Радиус», a metro's «Группы» and «Толщина по
-// числу связей», «Собирать автоматически»; «Связи» — how many, from where,
+// числу связей»; «Связи» — how many, from where,
 // how many containers, «Разобрать пучок». One of its links — «k из N»,
 // «Вести по пучку», «Вынуть из пучка», «Выделить весь пучок». Lines to
 // gather — «Связи N · из X», «Линия» Прямая / Ломаная / Кривая, «Собрать в
@@ -141,13 +141,6 @@ export function BundleSections({
               />
             </>
           )}
-          <SwitchRow
-            label="Собирать автоматически"
-            hint={`новые связи ${panel.name} попадут в пучок`}
-            checked={settings.autoCollect}
-            disabled={disabled}
-            onChange={(autoCollect) => onChange({ autoCollect })}
-          />
         </Section>
         <Section quiet title="Связи" aside={String(panel.links)}>
           <span title={panel.name} className="truncate text-[12.5px] leading-normal">

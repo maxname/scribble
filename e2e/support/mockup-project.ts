@@ -987,7 +987,6 @@ function kafkaFrame(bundle: BundleMode): StoredNode[] {
             groupBy: "contour",
             elbow: "rounded",
             radius: 10,
-            autoCollect: false,
           },
         }
       : {},

@@ -405,12 +405,13 @@ describe("bundles", () => {
     ]);
   });
 
-  it("puts a new link into a bundle that collects automatically", () => {
+  it("leaves a new link out of the block's bundle (only a set or a bundle op puts it in)", () => {
     const doc = hub();
-    gatherBundle(doc, H, ["l1", "l2"], { ...NEW_BUNDLE, autoCollect: true });
+    gatherBundle(doc, H, ["l1", "l2"], NEW_BUNDLE);
     addNode(doc, { type: "rect", x: 400, y: 400, width: 128, height: 64, text: "S" }, "s");
     writeEdits(doc, [{ op: "connect", key: "n", from: H, to: "s" }], { n: "l4" });
-    expect(bundleOf(doc, "l4")).toBe(H);
+    expect(bundleOf(doc, "l4")).toBeUndefined();
+    expect(bundleOf(doc, "l1")).toBe(H);
   });
 
   it("deletes a link with its bundle tidied, and the rollback brings the bundle back", () => {

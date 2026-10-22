@@ -54,7 +54,7 @@ const undoOf = (doc: Y.Doc) => new Y.UndoManager([doc.getMap(NODES), doc.getArra
 
 describe("membership on the lines", () => {
   it("reads a line's bundle, and adding a line changes nothing else", () => {
-    const doc = page(["a", "b"], { ...NEW_BUNDLE, autoCollect: true });
+    const doc = page(["a", "b"]);
     const before = node(doc, "hub");
     const changed: unknown[] = [];
     doc.on("afterTransaction", (transaction: Y.Transaction) =>

@@ -140,7 +140,6 @@ export function randomScene(
           groupBy: pick(["contour", "direction"] as const),
           elbow: pick(["sharp", "rounded"] as const),
           radius: pick([0, 10, 24]),
-          autoCollect: false,
           weighted: next() < 0.3,
         };
         return block.id;

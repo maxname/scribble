@@ -1,13 +1,7 @@
 import { nodeStyleSchema } from "@shared/schemas";
 import * as Y from "yjs";
 import { z } from "zod";
-import {
-  autoBundle,
-  gatherSettings,
-  isBundleBlock,
-  memberOf,
-  storedBundles,
-} from "@/canvas/bundle";
+import { gatherSettings, isBundleBlock, memberOf, storedBundles } from "@/canvas/bundle";
 import { dissolveBundle, gatherBundle, takeOutOfBundle } from "@/canvas/bundle-doc";
 import {
   type ContainerPatch,
@@ -632,10 +626,6 @@ export function writeEdits(
       if (!from || !to || !a || !b || a.type === "line" || b.type === "line") return "missing";
       if (from === to || !id || a.type === "sticker" || b.type === "sticker") return "invalid";
       if (map.has(id)) return "taken";
-      // It joins a bundle there that collects new links (bundle.ts).
-      const bundle = autoBundle(from, to, bundles(), (other) =>
-        other === id ? "line" : typeOf(other),
-      );
       addNode(
         doc,
         {
@@ -646,13 +636,11 @@ export function writeEdits(
           y2: b.y + b.height / 2,
           startBinding: { nodeId: from, side: null },
           endBinding: { nodeId: to, side: null },
-          ...(bundle && { bundle }),
           text: edit.text ?? "",
           style: { ...lineStyle, ...edit.style },
         },
         id,
       );
-      if (bundle) bundleCache = null;
       // (A treemap may be measured by its links.)
       record(
         index,

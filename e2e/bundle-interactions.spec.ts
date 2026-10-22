@@ -1,8 +1,8 @@
 // Edge bundles (the design's 6.1–6.5): membership lives on the lines (each
 // names the block its bundle gathers at), the block keeps the settings.
 // Selecting a bundle and one of its links, taking a link out and putting it
-// back, B on lines sharing a block at either end, no hint for a block,
-// «Собирать автоматически», «Разобрать пучок» with undo, the trunk's grip, the PNG,
+// back, B on lines sharing a block at either end, no hint for a block, a new
+// line staying out of a bundle, «Разобрать пучок» with undo, the trunk's grip, the PNG,
 // and a bundle of an older page converted on import.
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
@@ -13,7 +13,7 @@ import { expect, test } from "./support/fixtures.ts";
 // Server copies are written a moment after the edit.
 const STORED = { timeout: 15_000 };
 
-const SETTINGS = { groupBy: "contour", elbow: "rounded", radius: 10, autoCollect: false };
+const SETTINGS = { groupBy: "contour", elbow: "rounded", radius: 10 };
 
 // «Источник» with links a, b, c to three targets on its right, all in its
 // bundle (as this version stores them).
@@ -338,7 +338,9 @@ test("lines that share no block are not gathered, and say why", async ({
   expect(memberIds(await api.storedNodes(project.id, project.pageId))).toEqual([]);
 });
 
-test("a new line from a block whose bundle collects automatically joins it", async ({
+// Bundles change only through links the user selects: a new line from a
+// bundled block (even one an older version marked to collect) stays out.
+test("a new line from a bundled block stays out of its bundle", async ({
   page,
   api,
   createProject,
@@ -353,8 +355,9 @@ test("a new line from a block whose bundle collects automatically joins it", asy
   await canvas.dragWorld({ x: 180, y: 248 }, { x: 680, y: 592 });
   const stored = () => api.storedNodes(project.id, project.pageId);
   await expect
-    .poll(async () => (await stored()).filter((node) => node.bundle === "source").length, STORED)
+    .poll(async () => (await stored()).filter((node) => node.type === "line").length, STORED)
     .toBe(4);
+  expect(memberIds(await stored())).toEqual(["a", "b", "c"]);
 });
 
 test("the trunk's grip moves only the route, on the grid, persists, and undoes as one step", async ({
@@ -486,7 +489,8 @@ test("an older page's bundle comes in converted: its links on their lines", asyn
   const project = await createProject({ pages: [{ name: "Старая", nodes: old }] });
   const stored = await api.storedNodes(project.id, project.pageId);
   expect(memberIds(stored)).toEqual(["a", "b", "c"]);
-  expect(settingsOf(stored)).toMatchObject({ mode: "bus", elbow: "sharp", autoCollect: true });
+  expect(settingsOf(stored)).toMatchObject({ mode: "bus", elbow: "sharp" });
+  expect(settingsOf(stored)).not.toHaveProperty("autoCollect");
   const canvas = await openPage(page, project.id, project.pageId);
   const at = await canvas.world({ x: 290, y: 248 });
   await page.mouse.click(at.x, at.y);

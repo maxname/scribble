@@ -131,7 +131,7 @@ test("selected lines sharing a block bundle that block's links", async ({
   expect(linksOf(await api.storedNodes(project.id, project.pageId), "A")).toBe(2);
 });
 
-test("the mini bar over several lines gathers them as a metro, collecting new ones", async ({
+test("the mini bar over several lines gathers them as a metro", async ({
   page,
   api,
   createProject,
@@ -149,12 +149,11 @@ test("the mini bar over several lines gathers them as a metro, collecting new on
   const bar = page.getByRole("toolbar", { name: "Действия со связями" });
   await expect(bar.getByText("2 связи")).toBeVisible();
   await bar.getByRole("button", { name: /Собрать в пучок/ }).click();
-  await page.getByRole("switch", { name: /Собирать автоматически/ }).click();
   await page.getByRole("button", { name: /^Метро/ }).click();
   const stored = () => api.storedNodes(project.id, project.pageId);
   await expect.poll(async () => bundleOf(await stored(), "A"), STORED).toBe("metro");
   const settings = (await stored()).find((node) => node.text === "A")?.bundle;
-  expect(settings).toMatchObject({ autoCollect: true });
+  expect(settings).not.toHaveProperty("autoCollect");
 });
 
 // Bundles are made only from links the user selects (the user's decision):
