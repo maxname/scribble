@@ -7,6 +7,7 @@ import {
   gatherLegend,
   LEGEND_SECTIONS,
   legendCaption,
+  legendPanelRows,
   legendRows,
   parseLegend,
   repeatedLegend,
@@ -197,5 +198,26 @@ describe("legend", () => {
     expect(legendCaption({ corner: "left" }, rows)).toBe("Собрана автоматически · 7 строк");
     expect(legendCaption({ corner: "left", rows: [row] }, rows)).toBe("Свои строки · 1 строка");
     expect(rowsLabel(3)).toBe("3 строки");
+  });
+});
+
+describe("the legend panel's rows", () => {
+  it("folds the containers into one row and keeps the rest", () => {
+    const swatch = { kind: "port" } as const;
+    const rows = legendPanelRows([
+      { key: "contour:#7fa0da", section: "contours", label: "DEV", swatch, count: 1 },
+      { key: "contour:#6fb08c", section: "contours", label: "PROD", swatch, count: 2 },
+      { key: "line:sync", section: "links", label: "Синхронный вызов", swatch, count: 2 },
+    ]);
+    expect(rows).toEqual([
+      {
+        key: "contours",
+        label: "Контейнеры",
+        count: 3,
+        keys: ["contour:#7fa0da", "contour:#6fb08c"],
+      },
+      { key: "line:sync", label: "Синхронный вызов", count: 2, keys: ["line:sync"] },
+    ]);
+    expect(legendPanelRows([])).toEqual([]);
   });
 });

@@ -975,9 +975,12 @@ const GHOST_COLOR = 0xa39a94;
 // settled again: `settleLayouts`).
 const SETTLING = "container-layout";
 
-// Stickers resize and diagrams scale from their corners only.
+// Stickers and containers resize and diagrams scale from their corners only
+// (the design draws a container's four, 4.3–4.4).
 const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
-  node.type === "sticker" || isDiagramKind(node.type) ? CORNER_HANDLES : BOX_HANDLES;
+  node.type === "sticker" || node.type === "container" || isDiagramKind(node.type)
+    ? CORNER_HANDLES
+    : BOX_HANDLES;
 
 // A block's form by name («База данных», «Прямоугольник»).
 function blockForm(block: StyledNode): string {
@@ -6737,6 +6740,21 @@ export class CanvasEditor {
     return { frame, part: picked.part };
   }
 
+  // The outline's «Легенда» / «Штамп» row: that part of the sheet picked on
+  // its own, as a press on it does, and brought into view.
+  selectSheetPart(frame: string, part: SheetPart): void {
+    const node = this.nodes.find((other) => other.id === frame);
+    if (node?.type !== "frame" || !node[part]) return;
+    this.finishEditing();
+    this.selectedIds = [frame];
+    this.context = [];
+    this.sheetPart = { frame, part };
+    this.render();
+    const box = this.sheetPartBox();
+    if (box) this.revealBox(box, {});
+    this.emit();
+  }
+
   // The picked part's box on the sheet (world), as last drawn.
   private sheetPartBox(): Box | null {
     const picked = this.selectedSheetPart();
@@ -9469,7 +9487,7 @@ export class CanvasEditor {
     const partBox = this.sheetPartBox();
     if (sheetPart && partBox) {
       this.strokeScreenBox(partBox, 1, 2);
-      for (const handle of BOX_HANDLES) {
+      for (const handle of CORNER_HANDLES) {
         this.drawHandle(worldToScreen(this.camera, boxHandlePoint(partBox, handle)));
       }
       const { frame, part } = sheetPart;

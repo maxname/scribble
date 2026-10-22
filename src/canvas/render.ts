@@ -2531,9 +2531,11 @@ function drawLegendSheet(
       const lineHeight = Math.max(brief ? 14 : 15, words.height);
       const sampleWidth = row.swatch.kind === "line" ? (brief ? 32 : 40) : 18;
       if (row.swatch.kind === "port") {
+        // A port as the sheet shows a free one: white, ringed (the design's 5.1).
         samples
           .circle(x + 9, rowY + lineHeight / 2, PORT_RADIUS)
-          .fill(resolveColor("#57504b", false));
+          .fill(0xffffff)
+          .stroke({ width: 1.2, color: resolveColor("#57504b", false) });
       } else if (row.swatch.kind === "box") {
         samples
           .roundRect(x, rowY + (lineHeight - 12) / 2, 18, 12, row.swatch.radius)

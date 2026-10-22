@@ -107,9 +107,18 @@ export function patchContainer(
   patch: ContainerPatch,
 ): ContainerSettings {
   const { name: _name, ...settings } = patch;
+  // A container made a zone takes a zone's dashed boundary (the design's
+  // 4.1–4.3: trust ends there); its border can be set again after.
+  const zoned =
+    patch.zone !== undefined &&
+    patch.zone !== "none" &&
+    current.zone === "none" &&
+    patch.border === undefined &&
+    current.border === "solid";
   return parseContainer({
     ...current,
     ...settings,
+    ...(zoned && { border: "dashed" }),
     encryption: { ...current.encryption, ...patch.encryption },
     ...(patch.color !== undefined && { ownColor: true }),
   });
@@ -842,8 +851,12 @@ export interface BoundaryMark extends Point {
   lock?: boolean;
 }
 
-// The pills of every line crossing an encrypted container's boundary — on
-// each boundary it crosses, nested ones too.
+// Strictly inside a box (a start on its edge is out).
+const insideBox = (box: Box, p: Point) =>
+  p.x > box.x && p.x < box.x + box.width && p.y > box.y && p.y < box.y + box.height;
+
+// The pills of every line going into an encrypted container: where it
+// crosses in, nested ones too.
 export function containerBoundaryMarks(nodes: readonly StyledNode[]): Map<string, BoundaryMark[]> {
   const marks = new Map<string, BoundaryMark[]>();
   const encrypted = nodes.flatMap((node) => {
@@ -855,13 +868,15 @@ export function containerBoundaryMarks(nodes: readonly StyledNode[]): Map<string
   for (const node of nodes) {
     if (node.type !== "line") continue;
     const path = linePath(node);
-    const hits = encrypted.flatMap(({ box, encryption }) =>
-      boundaryCrossings(path, box).map((point) => ({
-        ...point,
-        label: encryption.protocol,
-        lock: encryption.lockMarks,
-      })),
-    );
+    // «Шифрование на входе»: one pill where the line goes in (from its
+    // start outside, its first crossing); a line leaving the container gets
+    // none there (the design's 4.1: Nginx → API shows mTLS only).
+    const start = path[0];
+    const hits = encrypted.flatMap(({ box, encryption }) => {
+      if (start && insideBox(box, start)) return [];
+      const [first] = boundaryCrossings(path, box);
+      return first ? [{ ...first, label: encryption.protocol, lock: encryption.lockMarks }] : [];
+    });
     if (hits.length) marks.set(node.id, hits);
   }
   return marks;
