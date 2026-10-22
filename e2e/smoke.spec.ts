@@ -57,7 +57,7 @@ test("«Структура страницы» draws the design's 13px glyphs, vi
   await expect(frame.getByRole("button", { pressed: true })).toHaveCount(0);
   await expect.poll(colour).toBe("rgb(112, 103, 98)"); // --muted-foreground
   // The section folds and unfolds by its header (chevron right / down).
-  const section = page.getByRole("button", { name: "Структура страницы" });
+  const section = page.getByRole("button", { name: "Структура страницы", exact: true });
   await section.click();
   await expect(canvas.layers).toBeHidden();
   await section.click();
