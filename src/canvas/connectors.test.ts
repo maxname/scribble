@@ -507,6 +507,56 @@ describe("obstacle avoidance", () => {
     { x: l.x2, y: l.y2 },
   ];
 
+  describe("blocks stacked closer than two stubs", () => {
+    // 100 × 60 blocks one above the other, `gap` px apart, bound by floating
+    // ends (the mockup's ETL chain: 26.5 px apart).
+    const stacked = (gap: number, shift = 0) => {
+      const top = shape("top", 0, 0);
+      const bottom = shape("bottom", shift, 60 + gap);
+      const link = line({
+        style: orthogonal,
+        x1: 50,
+        y1: 30,
+        x2: 50 + shift,
+        y2: 90 + gap,
+        startBinding: { nodeId: "top", side: null },
+        endBinding: { nodeId: "bottom", side: null },
+      });
+      return resolveConnectors([top, bottom, link])[2] as StyledLine;
+    };
+
+    it("goes straight down instead of looping round a block", () => {
+      for (const gap of [8, 16, 26.5]) {
+        const resolved = stacked(gap);
+        expect(resolved.points).toEqual([]);
+        // The ends at the facing sides (a small attach gap off them).
+        expect(resolved.y1).toBeGreaterThanOrEqual(60);
+        expect(resolved.y2).toBeLessThanOrEqual(60 + gap);
+        expect(resolved.y1).toBeLessThan(resolved.y2);
+      }
+    });
+
+    it("steps across in the middle of the gap when the ends are not in line", () => {
+      const resolved = stacked(24, 32);
+      const path = pathOf(resolved);
+      // Down, across at the gap's middle, down: never above or below the gap.
+      expect(resolved.points).toEqual([
+        { x: resolved.x1, y: 72 },
+        { x: resolved.x2, y: 72 },
+      ]);
+      for (const p of path) expect(p.y).toBeGreaterThanOrEqual(60);
+      for (const p of path) expect(p.y).toBeLessThanOrEqual(84);
+    });
+
+    it("keeps full stubs once the gap fits them", () => {
+      const resolved = stacked(48, 32);
+      expect(resolved.points).toEqual([
+        { x: resolved.x1, y: 84 },
+        { x: resolved.x2, y: 84 },
+      ]);
+    });
+  });
+
   it("keeps the straight route when nothing is in the way", () => {
     const resolved = resolveConnectors([left, right, connector])[2] as StyledLine;
     expect(resolved.points).toEqual([]);
