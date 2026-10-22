@@ -142,20 +142,22 @@ describe("POST /api/projects/import", () => {
   });
 
   it("unpacks in a worker with the configured heap, a file that needs more is too large", async () => {
-    // ~10 MB of nodes do not fit in a 16 MB heap.
+    // ~25 MB of nodes (under the 32 MB page limit) do not fit in a 32 MB
+    // heap; a small file does, with room for the worker's own start (16 MB
+    // was too tight on CI's Node).
     const big = buildProjectFile({
       name: "Q4",
       pages: [
         {
           name: "P",
-          nodes: Array.from({ length: 20_000 }, (_, i) => ({ id: `n${i}`, text: "x".repeat(500) })),
+          nodes: Array.from({ length: 50_000 }, (_, i) => ({ id: `n${i}`, text: "x".repeat(500) })),
         },
       ],
       assets: [],
       presets: [],
       colors: [],
     });
-    const post = setup(async () => RESULT, { ...DEFAULT_WORKERS, heapMb: 16 });
+    const post = setup(async () => RESULT, { ...DEFAULT_WORKERS, heapMb: 32 });
     const response = await post(big);
     expect(response.status).toBe(413);
     expect(await errorOf(response)).toBe("unpacked_too_large");
