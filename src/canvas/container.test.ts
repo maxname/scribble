@@ -761,7 +761,7 @@ describe("encrypted boundaries", () => {
 });
 
 describe("lines going into encrypted containers", () => {
-  it("marks only where a line goes in, not where it comes out", () => {
+  it("marks where a line goes in, where it comes out only when it just leaves", () => {
     const zone = box("dmz", "container", undefined, {
       x: 0,
       y: 0,
@@ -772,8 +772,21 @@ describe("lines going into encrypted containers", () => {
     const out: StyledNode = { ...line("out"), x1: 200, y1: 100, x2: 900, y2: 100 };
     const into: StyledNode = { ...line("in"), x1: 900, y1: 100, x2: 200, y2: 100 };
     const marks = containerBoundaryMarks([zone, out, into]);
-    expect(marks.has("out")).toBe(false);
     expect(marks.get("in")).toEqual([{ x: 400, y: 100, label: "TLS", lock: true }]);
+    // Only leaving: its pill where it comes out.
+    expect(marks.get("out")).toEqual([{ x: 400, y: 100, label: "TLS", lock: true }]);
+    // Out of this one into another encrypted one: the pill of the one entered.
+    const inner = box("api", "container", undefined, {
+      x: 600,
+      y: 0,
+      width: 400,
+      height: 200,
+      container: parseContainer({ encryption: { on: true, protocol: "mTLS" } }),
+    });
+    const across: StyledNode = { ...line("across"), x1: 200, y1: 100, x2: 800, y2: 100 };
+    expect(containerBoundaryMarks([zone, inner, across]).get("across")).toEqual([
+      { x: 600, y: 100, label: "mTLS", lock: true },
+    ]);
     // Both still cross its boundary.
     expect(containerCrossingCount([zone, out, into], zone)).toBe(2);
   });

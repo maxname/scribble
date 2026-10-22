@@ -110,9 +110,9 @@ test("the first click picks the whole bundle, the second the nearest 5px metro l
   await canvas.showSidebar();
   const at = await canvas.world({ x: 290, y: 243 });
   await page.mouse.click(at.x, at.y);
-  // The outline: the bundle's folder is what is selected.
+  // The outline: the bundle's folder is what is selected, kept folded.
   await expect(canvas.layer("Пучок · Источник")).toHaveAttribute("aria-pressed", "true");
-  await expect(canvas.layer("Связь a")).toHaveAttribute("aria-pressed", "false");
+  await expect(canvas.layer("Связь a")).toHaveCount(0);
   // Its chip names it (the canvas host reads it out).
   await expect(canvas.host).toHaveAttribute("aria-description", "пучок · 3 связи · метро");
   await expect(canvas.panel.getByRole("button", { name: "Разобрать пучок" })).toBeVisible();

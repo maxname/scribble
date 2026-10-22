@@ -855,8 +855,8 @@ export interface BoundaryMark extends Point {
 const insideBox = (box: Box, p: Point) =>
   p.x > box.x && p.x < box.x + box.width && p.y > box.y && p.y < box.y + box.height;
 
-// The pills of every line going into an encrypted container: where it
-// crosses in, nested ones too.
+// The pills of the lines crossing encrypted containers' boundaries, nested
+// ones too: where they go in (or out, when they only leave).
 export function containerBoundaryMarks(nodes: readonly StyledNode[]): Map<string, BoundaryMark[]> {
   const marks = new Map<string, BoundaryMark[]>();
   const encrypted = nodes.flatMap((node) => {
@@ -868,15 +868,20 @@ export function containerBoundaryMarks(nodes: readonly StyledNode[]): Map<string
   for (const node of nodes) {
     if (node.type !== "line") continue;
     const path = linePath(node);
-    // «Шифрование на входе»: one pill where the line goes in (from its
-    // start outside, its first crossing); a line leaving the container gets
-    // none there (the design's 4.1: Nginx → API shows mTLS only).
+    // «Шифрование на входе»: a pill where the line goes into an encrypted
+    // container (its first crossing, from a start outside), none where it
+    // comes out of another on the way (the design's 4.1: Nginx → API shows
+    // mTLS only); a line that only leaves still gets one there.
     const start = path[0];
-    const hits = encrypted.flatMap(({ box, encryption }) => {
-      if (start && insideBox(box, start)) return [];
+    const ways = encrypted.flatMap(({ box, encryption }) => {
       const [first] = boundaryCrossings(path, box);
-      return first ? [{ ...first, label: encryption.protocol, lock: encryption.lockMarks }] : [];
+      if (!first) return [];
+      const mark = { ...first, label: encryption.protocol, lock: encryption.lockMarks };
+      return [{ mark, into: !(start && insideBox(box, start)) }];
     });
+    // A line only leaving encrypted containers still gets its pill there.
+    const into = ways.filter((way) => way.into);
+    const hits = (into.length > 0 ? into : ways).map((way) => way.mark);
     if (hits.length) marks.set(node.id, hits);
   }
   return marks;

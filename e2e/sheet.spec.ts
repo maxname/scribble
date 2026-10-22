@@ -90,7 +90,9 @@ test("a format resizes the sheet from its corner, and its stamp keeps to its cor
   await press(canvas, { x: 770, y: 540 });
   await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "false");
   await press(canvas, { x: 700, y: 500 });
-  await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "true");
+  // The outline's «Штамп» row (under its sheet) is what is selected.
+  await expect(canvas.layer("Штамп")).toHaveAttribute("aria-pressed", "true");
+  await expect(canvas.layer("Схема")).toHaveAttribute("aria-pressed", "false");
   await expect(heading(canvas, "Штамп")).toBeVisible();
   // Esc: back to the sheet.
   await page.keyboard.press("Escape");
@@ -333,6 +335,14 @@ test("the stamp and the legend are picked on their own, with their panels", asyn
   await expect
     .poll(async () => (await stored(api, project, "sheet"))?.legend)
     .toEqual({ corner: "left", repeat: true });
+
+  // The outline lists both under their sheet; its «Легенда» row is the
+  // selected one, and a click on «Штамп» picks the stamp as a press does.
+  await expect(canvas.layer("Легенда")).toHaveAttribute("aria-pressed", "true");
+  await canvas.layer("Штамп").click();
+  await expect(heading(canvas, "Штамп")).toBeVisible();
+  await expect(canvas.layer("Легенда")).toHaveAttribute("aria-pressed", "false");
+  await press(canvas, { x: 250, y: 250 });
 
   // The stamp: its fields, the date typed the Russian way.
   await press(canvas, { x: 600, y: 420 });
