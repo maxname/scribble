@@ -1475,8 +1475,10 @@ const step = (p: Point, d: Point, t: number): Point => ({ x: p.x + d.x * t, y: p
 // along the new run] is added to the trunks, which the view rounds with the
 // bundle's radius into an arc of `t`; a run that ends where all leaving it
 // turn stops `t` short, where the arcs begin. Runs leaving one spot both
-// ways (the trunk into a group's spine) keep the spine whole between their
-// arcs; a run going straight on where the trunk turns gets the straight
+// ways (the trunk into the middle of a group's spine) start past their arcs
+// too, so the spine is cut there and the two arcs fork off the trunk's end
+// as the design's 6.3 draws it — no spine running on between them (a «)»);
+// a run going straight on where the trunk turns gets the straight
 // piece the trunk's rounded corner leaves out. Pure: nothing passed in is
 // changed.
 export function roundJunctions(
@@ -1493,6 +1495,23 @@ export function roundJunctions(
     piece.points.some(
       (q, i) => i > 0 && distanceToSegment(p, piece.points[i - 1] as Point, q) < NEAR,
     );
+  // A run drawn whole over others (a group's stretch of the spine lying on
+  // the spine's halves, across the trunk's end) adds no line: it goes, so it
+  // does not run on through a fork between the arcs.
+  const covered = (piece: Trunk) =>
+    piece.points.every((b, i) => {
+      if (i === 0) return true;
+      const a = piece.points[i - 1] as Point;
+      const steps = Math.max(1, Math.ceil(gap(a, b) / 4));
+      for (let j = 0; j <= steps; j++) {
+        const p = step(a, unitTo(a, b), (gap(a, b) * j) / steps);
+        if (!pieces.some((other) => other !== piece && onPiece(p, other))) return false;
+      }
+      return true;
+    });
+  for (const piece of [...pieces]) {
+    if (!piece.arrow && covered(piece)) pieces.splice(pieces.indexOf(piece), 1);
+  }
   // A run ending inside a free-standing run across it (the trunk into the
   // middle of a group's stretch): that one is split there into two leaving
   // the junction, so both curve off the end.
@@ -1574,19 +1593,40 @@ export function roundJunctions(
     }
     if (found) leaving.push(found);
   }
+  // Arcs near each other share the room: a run forking off the trunk's end
+  // that others leave close to its start takes a third of the way to the
+  // first of them, and those leaving it start their arcs past its arc — so
+  // no straight piece of a patch runs back over a fork's corner.
+  for (const run of leaving) {
+    if (!run.piece) continue;
+    for (const other of leaving) {
+      if (other.parent === run.piece) run.t = Math.min(run.t, gap(run.at, other.at) / 3);
+    }
+  }
+  // The two arcs of a fork are alike (the design's 6.3: a symmetric «<»).
+  for (const run of leaving) {
+    for (const other of leaving) {
+      if (other !== run && samePoint(other.at, run.at) && dot(other.way, run.way) < -0.99) {
+        run.t = Math.min(run.t, other.t);
+      }
+    }
+  }
+  for (const run of leaving) {
+    const parent = leaving.find((other) => other.piece === run.parent);
+    if (parent) run.t = Math.min(run.t, (gap(parent.at, run.at) - parent.t) / 2);
+  }
   const trims = new Map<Trunk, number>();
   for (const run of leaving) {
     const { at, way, along, t } = run;
-    const both = leaving.some(
-      (other) => other !== run && samePoint(other.at, at) && dot(other.way, way) < -0.99,
-    );
     const width = run.piece?.width ?? run.parent.width;
     patches.push({
       points: [step(at, along, -2 * t), at, step(at, way, 2 * t)],
       ...(width !== undefined && { width }),
     });
-    // Runs leaving both ways keep the line between their arcs whole.
-    if (!both) run.points[0] = step(at, way, 2 * t);
+    // Every leaving run starts past its arc — runs leaving one spot both
+    // ways too: nothing passes the junction, the two arcs fork from the
+    // trunk (the design's 6.3), no «)» of a spine running on between them.
+    run.points[0] = step(at, way, 2 * t);
     if (run.atEnd) {
       const straightOn = runs.some(
         (other) =>

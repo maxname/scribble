@@ -28,11 +28,12 @@ import {
 import { captionsBelow, containerTagBox } from "./container";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
-import { linePath, type Point } from "./geometry";
+import { distanceToSegment, linePath, type Point } from "./geometry";
 import { lineGaps } from "./jumps";
+import { roundedPolyline } from "./outline";
 import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
-import { squareJoins } from "./testing";
+import { forksThroughSpine, squareJoins } from "./testing";
 
 const block = (id: string, x: number, y: number, extra: Partial<StyledNode> = {}): StyledNode =>
   ({
@@ -790,6 +791,11 @@ describe("the Kafka fan (6.3–6.4)", () => {
     const bundle = result.bundles.get("kafka");
     if (!bundle) throw new Error("no bundle");
     expect(squareJoins(bundle, result)).toEqual([]);
+    // Where the trunk meets the spine (Платежи above, Аналитика below) its
+    // two arcs fork off the trunk's end; the spine is cut there, no «)».
+    const { forks, through } = forksThroughSpine(bundle);
+    expect(forks).toBe(1);
+    expect(through).toEqual([]);
     const sharp = routesOf(fan({ ...NEW_BUNDLE, mode: "bus", elbow: "sharp" }));
     const square = sharp.bundles.get("kafka");
     if (!square) throw new Error("no bundle");
@@ -945,7 +951,7 @@ describe("roundJunctions", () => {
     ]);
   });
 
-  it("stops a run short where everything leaving its end turns, and keeps a spine whole", () => {
+  it("stops a run short where everything leaving its end turns, and forks off it", () => {
     const { trunks } = roundJunctions(
       [
         { points: [p(0, 0), p(100, 0)], arrow: "arrow" },
@@ -956,10 +962,11 @@ describe("roundJunctions", () => {
       10,
     );
     // The trunk ends where the arcs begin; both halves of the spine start
-    // at the junction (whole between the arcs).
+    // past their arcs — nothing passes the junction, the arcs fork off the
+    // trunk's end (6.3), no «)».
     expect(trunks[0]?.points).toEqual([p(0, 0), p(90, 0)]);
-    expect(trunks[1]?.points[0]).toEqual(p(100, 0));
-    expect(trunks[2]?.points[0]).toEqual(p(100, 0));
+    expect(trunks[1]?.points).toEqual([p(100, -20), p(100, -60)]);
+    expect(trunks[2]?.points).toEqual([p(100, 20), p(100, 60)]);
     expect(trunks.slice(3).map((t) => t.points)).toEqual([
       [p(80, 0), p(100, 0), p(100, -20)],
       [p(80, 0), p(100, 0), p(100, 20)],
@@ -974,11 +981,47 @@ describe("roundJunctions", () => {
     );
     expect(trunks.map((t) => t.points)).toEqual([
       [p(0, 0), p(90, 0)],
-      [p(100, 0), p(100, -60)],
-      [p(100, 0), p(100, 60)],
+      [p(100, -20), p(100, -60)],
+      [p(100, 20), p(100, 60)],
       [p(80, 0), p(100, 0), p(100, -20)],
       [p(80, 0), p(100, 0), p(100, 20)],
     ]);
+  });
+
+  it("drops a stretch lying on the spine across a fork and shares the room with a run near it", () => {
+    const { trunks, owns } = roundJunctions(
+      [
+        { points: [p(0, 0), p(100, 0)] },
+        { points: [p(100, 0), p(100, -60)] },
+        { points: [p(100, 0), p(100, 60)] },
+        // A group's stretch over both halves, across the trunk's end.
+        { points: [p(100, -16), p(100, 30)] },
+      ],
+      [[p(100, -16), p(160, -16)]],
+      10,
+    );
+    // The stretch is gone; the fork's arcs take a third of the way to the
+    // link leaving 16px up, alike both ways.
+    const t = 16 / 3;
+    expect(trunks.map((x) => x.points).slice(0, 3)).toEqual([
+      [p(0, 0), p(100 - t, 0)],
+      [p(100, -2 * t), p(100, -60)],
+      [p(100, 2 * t), p(100, 60)],
+    ]);
+    // The link's arc starts past the fork's: its patch reaches back no
+    // further than where the fork's arc ends.
+    const patch = trunks.find((x) => x.points[1]?.y === -16)?.points;
+    expect(patch?.[0]?.x).toBe(100);
+    expect(patch?.[0]?.y).toBeCloseTo(-t);
+    expect(owns[0]?.[0]?.x).toBeCloseTo(100 + 16 - t);
+    // Nothing runs through the corner.
+    const corner = p(100, 0);
+    for (const x of trunks) {
+      const drawn = roundedPolyline(x.points, 10);
+      expect(
+        drawn.some((q, i) => i > 0 && distanceToSegment(corner, drawn[i - 1] as typeof q, q) < 1),
+      ).toBe(false);
+    }
   });
 
   it("changes nothing with sharp elbows", () => {
