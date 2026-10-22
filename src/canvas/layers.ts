@@ -16,7 +16,7 @@ export interface LayerRow {
   // A node's id, a group's (type "group") or a folder's of lines ("lines",
   // `linesFolder`).
   id: string;
-  type: StyledNode["type"] | "group" | "lines";
+  type: StyledNode["type"] | "group" | "lines" | "legend" | "stamp";
   name: string;
   depth: number;
   // What the row counts: a frame's, container's or group's units (their
@@ -31,7 +31,13 @@ export interface LayerRow {
   folder?: string;
   // Groups: every member node (at any depth); folders: their lines.
   members?: string[];
+  // A sheet's legend or stamp: its frame (picked on its own, the design's
+  // 5.1 and 5.4).
+  frame?: string;
 }
+
+// The row of a sheet's legend or stamp («<frame id>:legend»).
+export const sheetPartRow = (frame: string, part: "legend" | "stamp"): string => `${frame}:${part}`;
 
 const TYPE_NAMES: Record<StyledNode["type"], string> = {
   rect: "Прямоугольник",
@@ -280,18 +286,35 @@ export function layerRows(
       const { node } = unit;
       const children = tree.children.get(node.id) ?? [];
       const diagram = isDiagram(node.type);
+      // A sheet's legend and stamp, after its content (the design's 5.1).
+      const parts =
+        node.type === "frame"
+          ? (["legend", "stamp"] as const).filter((part) => Boolean(node[part]))
+          : [];
       rows.push({
         id: node.id,
         type: node.type,
         name: layerName(node),
         depth,
         count: diagram ? diagramCount(node) : unitsAt(children, byId, []).units.length,
-        foldable: diagram ? diagramCount(node) > 0 : children.length > 0,
+        foldable: diagram ? diagramCount(node) > 0 : children.length + parts.length > 0,
         groups: path,
       });
-      if (children.length > 0 && !folded(node.id)) {
+      if (children.length + parts.length > 0 && !folded(node.id)) {
         // A frame's content is grouped on its own (not with the frame).
-        visit(children, depth + 1, [], node.id);
+        if (children.length > 0) visit(children, depth + 1, [], node.id);
+        for (const part of parts) {
+          rows.push({
+            id: sheetPartRow(node.id, part),
+            type: part,
+            name: part === "legend" ? "Легенда" : "Штамп",
+            depth: depth + 1,
+            count: 0,
+            foldable: false,
+            groups: [],
+            frame: node.id,
+          });
+        }
       }
     }
     if (lines.length === 0) return;
@@ -342,6 +365,23 @@ export function revealSelection(
   const chosen = new Set(selected);
   const whole = (groupId: string) =>
     nodes.every((node) => !chainOf(node).some((ref) => ref.id === groupId) || chosen.has(node.id));
+  // Each level's lines: whether all of them are selected.
+  const levels = new Map<string | null, boolean>();
+  const folderWhole = (level: string | null) => {
+    let all = levels.get(level);
+    if (all === undefined) {
+      const lines = nodes.filter(
+        (other) => other.type === "line" && lineLevel(other, byId, tree) === level,
+      );
+      // Two lines or more, every one selected and nothing else.
+      all =
+        lines.length > 1 &&
+        lines.length === selected.length &&
+        lines.every((line) => chosen.has(line.id));
+      levels.set(level, all);
+    }
+    return all;
+  };
   const open = new Set<string>();
   let target: string | null = null;
   for (const id of selected) {
@@ -356,7 +396,12 @@ export function revealSelection(
       open.add(ref.id);
     }
     if (node.type === "line" && row === id) {
-      open.add(linesFolder(lineLevel(node, byId, tree)));
+      // A folder whose lines are all selected (a bundle picked whole, the
+      // design's 6.3–6.4) shows as its own row, folded.
+      const level = lineLevel(node, byId, tree);
+      const folder = linesFolder(level);
+      if (folderWhole(level)) row = folder;
+      else open.add(folder);
     }
     // The frames it is in, and the groups those frames are in.
     for (let frame = tree.parent.get(id); frame; frame = tree.parent.get(frame)) {

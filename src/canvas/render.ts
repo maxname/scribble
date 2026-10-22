@@ -2,8 +2,10 @@ import { containerInk, ROW_LABEL_WIDTH, ROWS_HEADER } from "@shared/containers";
 import { plural } from "@/lib/plural";
 import {
   type BoundaryMark,
+  CAPTION_INSET,
   type ContainerDraw,
   containerCaption,
+  labelInMarks,
   parseContainer,
 } from "./container";
 import type { Participant } from "./sequence";
@@ -89,7 +91,7 @@ import { layoutSequence, parseSequence } from "./sequence";
 import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
 import { jumpDirection } from "./sheet-links";
 import { STAMP_STATUS_INFO, type StampStatus, type StampValues } from "./stamp";
-import type { StepRow } from "./steps";
+import { lineStepPlace, type StepRow } from "./steps";
 import {
   hasFooter,
   parseNote,
@@ -815,13 +817,20 @@ export class NodeView {
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
       this.legendSize = null;
-      this.drawLabel(node, dark, textResolution, hideLabel, surface);
+      this.drawLabel(
+        node,
+        dark,
+        textResolution,
+        hideLabel,
+        surface,
+        node.type === "line" && labelInMarks(node.text, locks),
+      );
       this.drawDecor(node, textResolution, byline);
       this.drawSheet(node, textResolution, sheet);
       this.drawPorts(node, textResolution, ports);
       this.drawPortTags(node, textResolution, portTags);
       this.drawMeta(node, textResolution);
-      this.drawStepMarker(node, textResolution);
+      this.drawStepMarker(node, textResolution, locks);
       this.drawStepsList(node, textResolution, steps);
       this.drawCalloutDecor(node, textResolution, callout);
       this.drawFootnoteLetters(node, textResolution, footnotes);
@@ -969,6 +978,8 @@ export class NodeView {
     resolution: number,
     hidden: boolean,
     surface: number,
+    // A line's label its protocol pills already show (labelInMarks).
+    said = false,
   ): void {
     this.underline.clear();
     this.labelBackground.clear();
@@ -983,6 +994,7 @@ export class NodeView {
     if (
       (node.text.trim() === "" && !editingLine) ||
       (hidden && !editingLine) ||
+      (said && !editingLine) ||
       node.type === "frame" ||
       node.type === "container" ||
       node.type === "sequence" ||
@@ -1621,7 +1633,14 @@ export class NodeView {
     const room = Math.max(24, node.width - 20 - (extra?.width ?? 0));
     cut(text, room);
     const left = node.x + 10;
-    const top = settings.layout === "rows" ? node.y + (ROWS_HEADER - text.height) / 2 : node.y + 7;
+    // Links coming down onto its blocks' tops take the bottom-left corner
+    // (container.ts captionsBelow).
+    const top =
+      settings.layout === "rows"
+        ? node.y + (ROWS_HEADER - text.height) / 2
+        : draw?.below
+          ? node.y + node.height - CAPTION_INSET - text.height
+          : node.y + CAPTION_INSET;
     text.position.set(left, top);
     this.decor.addChild(text);
     if (extra) {
@@ -1929,15 +1948,29 @@ export class NodeView {
     this.decor.addChild(g, text);
   }
 
-  // A line's step in the middle of it (a quarter along when its label is
-  // there); a block's at its top-left corner.
-  private drawStepMarker(node: StyledNode, resolution: number): void {
+  // A line's step beside its middle — above a level run, left of an
+  // upright one; over its label when the label is there (the design's 4.1,
+  // steps.ts lineStepPlace) —; a block's at its top-left corner.
+  private drawStepMarker(
+    node: StyledNode,
+    resolution: number,
+    locks: readonly BoundaryMark[] | null,
+  ): void {
     if (!node.step) return;
     if (node.type === "line") {
       const path = linePath(node);
-      const labelled = node.text.trim() !== "" && Math.abs((node.labelT ?? 0.5) - 0.5) < 0.2;
-      const { point } = pointAlongPath(path, labelled ? 0.22 : 0.5);
-      this.stepMarker(node.step, point.x, point.y, resolution);
+      const patch = this.labelPatch;
+      const { point, normal } = pointAlongPath(path, patch ? (node.labelT ?? 0.5) : 0.5);
+      // A protocol pill near the middle (18 tall) is cleared like a label.
+      const pill = locks?.some((lock) => Math.hypot(lock.x - point.x, lock.y - point.y) < 40);
+      const at = patch
+        ? lineStepPlace(
+            { x: patch.x + patch.width / 2, y: patch.y + patch.height / 2 },
+            normal,
+            (Math.abs(normal.x) * patch.width + Math.abs(normal.y) * patch.height) / 2,
+          )
+        : lineStepPlace(point, normal, pill ? 9 : node.style.strokeWidth / 2);
+      this.stepMarker(node.step, at.x, at.y, resolution);
     } else {
       this.stepMarker(node.step, node.x, node.y, resolution);
     }
@@ -2499,9 +2532,11 @@ function drawLegendSheet(
       const lineHeight = Math.max(brief ? 14 : 15, words.height);
       const sampleWidth = row.swatch.kind === "line" ? (brief ? 32 : 40) : 18;
       if (row.swatch.kind === "port") {
+        // A port as the sheet shows a free one: white, ringed (the design's 5.1).
         samples
           .circle(x + 9, rowY + lineHeight / 2, PORT_RADIUS)
-          .fill(resolveColor("#57504b", false));
+          .fill(0xffffff)
+          .stroke({ width: 1.2, color: resolveColor("#57504b", false) });
       } else if (row.swatch.kind === "box") {
         samples
           .roundRect(x, rowY + (lineHeight - 12) / 2, 18, 12, row.swatch.radius)

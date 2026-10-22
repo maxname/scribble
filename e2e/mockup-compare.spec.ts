@@ -588,12 +588,8 @@ test.describe("screens", () => {
       .getByRole("toolbar", { name: "Действия с выделением" })
       .getByRole("button", { name: "В контейнер" })
       .hover();
-    await shoot(
-      page,
-      "4.2",
-      "Приближение: курсор над «В контейнер»; предпросмотр нового контейнера в приложении не показывается.",
-      true,
-    );
+    // The pointer over «В контейнер»: the new container previewed.
+    await shoot(page, "4.2", "", true);
   });
 
   test("4.3 container: DMZ and mTLS", async ({ page, createProject, api }) => {

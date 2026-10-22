@@ -107,9 +107,18 @@ export function patchContainer(
   patch: ContainerPatch,
 ): ContainerSettings {
   const { name: _name, ...settings } = patch;
+  // A container made a zone takes a zone's dashed boundary (the design's
+  // 4.1–4.3: trust ends there); its border can be set again after.
+  const zoned =
+    patch.zone !== undefined &&
+    patch.zone !== "none" &&
+    current.zone === "none" &&
+    patch.border === undefined &&
+    current.border === "solid";
   return parseContainer({
     ...current,
     ...settings,
+    ...(zoned && { border: "dashed" }),
     encryption: { ...current.encryption, ...patch.encryption },
     ...(patch.color !== undefined && { ownColor: true }),
   });
@@ -450,12 +459,73 @@ export function containerCaption(name: string, weight?: number): string {
   return weight === undefined ? title : `${title} · ${weight}`;
 }
 
+// A container's name stands this far in from its top (or bottom) edge.
+export const CAPTION_INSET = 7;
+
+// Free containers whose name goes to the bottom-left corner (the design's
+// 6.1–6.4, «Поиск и CRM»): two links or more reach their blocks from
+// outside, all of them coming down onto the blocks' tops — the top band is
+// where they arrive. A link's way in is taken from the other end's block
+// centre (its point when loose) to the block's centre, so it is the same
+// whatever route the link takes (bundled or not: bundle.ts keeps its lanes
+// off the name with the same rule).
+export function captionsBelow(nodes: readonly StyledNode[], tree: FrameTree): Set<string> {
+  const byId = nodeLookup(nodes);
+  const below = new Set<string>();
+  // Each free container's ways in: from above, or not.
+  const ways = new Map<string, { above: number; other: number }>();
+  const holder = (id: string): (StyledNode & ShapeNode) | null => {
+    const up = tree.parent.get(id);
+    const node = up ? byId.get(up) : undefined;
+    if (node?.type !== "container") return null;
+    const settings = parseContainer(node.container);
+    if (settings.zone !== "none" || settings.layout !== "free" || !settings.cornerLabel)
+      return null;
+    const outer = tree.parent.get(node.id);
+    const parent = outer ? byId.get(outer) : undefined;
+    // A tile or a lane is laid out by its parent, its name with it.
+    if (parent?.type === "container" && parseContainer(parent.container).layout !== "free") {
+      return null;
+    }
+    return node;
+  };
+  const centre = (node: StyledNode): Point | null =>
+    node.type === "line" ? null : { x: node.x + node.width / 2, y: node.y + node.height / 2 };
+  for (const line of nodes) {
+    if (line.type !== "line") continue;
+    const ends = [
+      { binding: line.startBinding, point: { x: line.x1, y: line.y1 } },
+      { binding: line.endBinding, point: { x: line.x2, y: line.y2 } },
+    ];
+    ends.forEach((end, i) => {
+      const block = end.binding ? byId.get(end.binding.nodeId) : undefined;
+      if (!block || block.type === "line" || block.type === "container") return;
+      const box = holder(block.id);
+      if (!box) return;
+      const other = ends[1 - i] as (typeof ends)[number];
+      const from = other.binding ? byId.get(other.binding.nodeId) : undefined;
+      const p = from ? centre(from) : other.point;
+      if (!p || (from && ancestors(tree, from.id).includes(box.id))) return;
+      // Out from the block's centre towards the other end: through its top?
+      const dx = p.x - (block.x + block.width / 2);
+      const dy = p.y - (block.y + block.height / 2);
+      const top = dy < 0 && Math.abs(dx) * block.height <= -dy * block.width;
+      const way = ways.get(box.id) ?? { above: 0, other: 0 };
+      if (top) way.above++;
+      else way.other++;
+      ways.set(box.id, way);
+    });
+  }
+  for (const [id, way] of ways) if (way.above >= 2 && way.other === 0) below.add(id);
+  return below;
+}
+
 // Where a container's name is drawn (render.ts drawContainerTag), estimated
 // without measuring text — 0.62 em a letter, 12px 600, a little wide on
 // purpose —: a zone's tag over its top edge, a «Ряды» title in its band,
 // else its top-left corner, cut to the container's width; null when it shows
 // none (what routes keep clear of: bundle.ts).
-export function containerTagBox(node: StyledNode): Box | null {
+export function containerTagBox(node: StyledNode, below = false): Box | null {
   if (node.type !== "container") return null;
   const settings = parseContainer(node.container);
   const text = containerCaption(node.text ?? "").length * 12 * 0.62;
@@ -468,7 +538,12 @@ export function containerTagBox(node: StyledNode): Box | null {
     };
   }
   if (!settings.cornerLabel) return null;
-  const top = settings.layout === "rows" ? node.y + (ROWS_HEADER - 16) / 2 : node.y + 7;
+  const top =
+    settings.layout === "rows"
+      ? node.y + (ROWS_HEADER - 16) / 2
+      : below
+        ? node.y + node.height - CAPTION_INSET - 16
+        : node.y + CAPTION_INSET;
   return {
     x: node.x + 10,
     y: top,
@@ -776,8 +851,12 @@ export interface BoundaryMark extends Point {
   lock?: boolean;
 }
 
-// The pills of every line crossing an encrypted container's boundary — on
-// each boundary it crosses, nested ones too.
+// Strictly inside a box (a start on its edge is out).
+const insideBox = (box: Box, p: Point) =>
+  p.x > box.x && p.x < box.x + box.width && p.y > box.y && p.y < box.y + box.height;
+
+// The pills of the lines crossing encrypted containers' boundaries, nested
+// ones too: where they go in (or out, when they only leave).
 export function containerBoundaryMarks(nodes: readonly StyledNode[]): Map<string, BoundaryMark[]> {
   const marks = new Map<string, BoundaryMark[]>();
   const encrypted = nodes.flatMap((node) => {
@@ -789,16 +868,34 @@ export function containerBoundaryMarks(nodes: readonly StyledNode[]): Map<string
   for (const node of nodes) {
     if (node.type !== "line") continue;
     const path = linePath(node);
-    const hits = encrypted.flatMap(({ box, encryption }) =>
-      boundaryCrossings(path, box).map((point) => ({
-        ...point,
-        label: encryption.protocol,
-        lock: encryption.lockMarks,
-      })),
-    );
+    // «Шифрование на входе»: a pill where the line goes into an encrypted
+    // container (its first crossing, from a start outside), none where it
+    // comes out of another on the way (the design's 4.1: Nginx → API shows
+    // mTLS only); a line that only leaves still gets one there.
+    const start = path[0];
+    const ways = encrypted.flatMap(({ box, encryption }) => {
+      const [first] = boundaryCrossings(path, box);
+      if (!first) return [];
+      const mark = { ...first, label: encryption.protocol, lock: encryption.lockMarks };
+      return [{ mark, into: !(start && insideBox(box, start)) }];
+    });
+    // A line only leaving encrypted containers still gets its pill there.
+    const into = ways.filter((way) => way.into);
+    const hits = (into.length > 0 ? into : ways).map((way) => way.mark);
     if (hits.length) marks.set(node.id, hits);
   }
   return marks;
+}
+
+// A line whose label is the protocol its pills already show («TLS» on a
+// line with a TLS pill): the pill says it, the label is not drawn again
+// (the design's 4.1 draws the one pill).
+export function labelInMarks(
+  text: string,
+  marks: readonly BoundaryMark[] | null | undefined,
+): boolean {
+  const words = text.trim().toLowerCase();
+  return words !== "" && !!marks?.some((mark) => mark.label.trim().toLowerCase() === words);
 }
 
 // How many lines cross a box's edge.
@@ -890,6 +987,8 @@ export interface ContainerDraw {
   weight?: number;
   blocks?: number;
   role?: "tile" | { row: number };
+  // Its name in the bottom-left corner (captionsBelow).
+  below?: boolean;
 }
 
 // What the canvas keeps about containers per document change (not per
@@ -924,6 +1023,7 @@ export function containerScene(nodes: readonly StyledNode[], tree: FrameTree): C
     }
   }
   for (const [id, weight] of containerCaptionWeights(nodes, tree)) draw(id, { weight });
+  for (const id of captionsBelow(nodes, tree)) draw(id, { below: true });
   return { marks: containerBoundaryMarks(nodes), draws, crossings };
 }
 

@@ -2,7 +2,17 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { addNode, readNodes } from "./doc";
 import { frameTree } from "./frames";
-import { compareSteps, frameSteps, nextStep, parseStep, parseSteps, stepRows } from "./steps";
+import {
+  compareSteps,
+  frameSteps,
+  lineStepPlace,
+  nextStep,
+  parseStep,
+  parseSteps,
+  STEP_GAP,
+  STEP_RADIUS,
+  stepRows,
+} from "./steps";
 
 describe("steps", () => {
   it("reads numbers with an optional letter and orders them", () => {
@@ -49,5 +59,19 @@ describe("steps", () => {
       { step: "1", text: "Старт" },
       { step: "2", text: "" },
     ]);
+  });
+});
+
+describe("a line's step marker", () => {
+  const off = STEP_GAP + STEP_RADIUS;
+  it("stands above a level run and left of an upright one", () => {
+    // Either way along the line.
+    expect(lineStepPlace({ x: 0, y: 0 }, { x: 0, y: 1 })).toEqual({ x: 0, y: -off });
+    expect(lineStepPlace({ x: 0, y: 0 }, { x: 0, y: -1 })).toEqual({ x: 0, y: -off });
+    expect(lineStepPlace({ x: 0, y: 0 }, { x: -1, y: 0 })).toEqual({ x: -off, y: 0 });
+    expect(lineStepPlace({ x: 0, y: 0 }, { x: 1, y: 0 })).toEqual({ x: -off, y: 0 });
+  });
+  it("clears what is round the point (a label's patch)", () => {
+    expect(lineStepPlace({ x: 10, y: 10 }, { x: 0, y: 1 }, 9)).toEqual({ x: 10, y: 10 - 9 - off });
   });
 });

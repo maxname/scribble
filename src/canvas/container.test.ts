@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { readClipboard, serializeNodes } from "./clipboard";
 import {
+  CAPTION_INSET,
   CONTAINER_PADDING,
   canContain,
+  captionsBelow,
   capturedChildren,
   centerOf,
   childContainerBox,
@@ -23,6 +25,7 @@ import {
   containerWeight,
   copyHolder,
   holderAt,
+  labelInMarks,
   laidOutChild,
   layoutsTouched,
   moveRowPatches,
@@ -727,7 +730,7 @@ describe("copies", () => {
 });
 
 describe("encrypted boundaries", () => {
-  it("marks every crossed boundary, nested ones too, with the container's protocol", () => {
+  it("marks where a line goes into each encrypted container, nested ones too", () => {
     const outer = box("outer", "container", undefined, {
       container: parseContainer({ zone: "dmz", encryption: { on: true, protocol: "TLS" } }),
     });
@@ -740,7 +743,8 @@ describe("encrypted boundaries", () => {
     });
     const nodes = [outer, inner, line("edge")];
     const marks = containerBoundaryMarks(nodes).get("edge");
-    expect(marks).toHaveLength(4);
+    // Through both: in at each, not out again.
+    expect(marks).toHaveLength(2);
     expect(
       marks?.filter((mark) => mark.label === "mTLS").every((mark) => mark.lock === false),
     ).toBe(true);
@@ -753,5 +757,90 @@ describe("encrypted boundaries", () => {
     const nodes = [box("plain"), line("edge")];
     expect(containerBoundaryMarks(nodes).size).toBe(0);
     expect(containerCrossingCount(nodes, nodes[0] as ShapeNode)).toBe(1);
+  });
+});
+
+describe("lines going into encrypted containers", () => {
+  it("marks where a line goes in, where it comes out only when it just leaves", () => {
+    const zone = box("dmz", "container", undefined, {
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 200,
+      container: parseContainer({ zone: "dmz", encryption: { on: true, protocol: "TLS" } }),
+    });
+    const out: StyledNode = { ...line("out"), x1: 200, y1: 100, x2: 900, y2: 100 };
+    const into: StyledNode = { ...line("in"), x1: 900, y1: 100, x2: 200, y2: 100 };
+    const marks = containerBoundaryMarks([zone, out, into]);
+    expect(marks.get("in")).toEqual([{ x: 400, y: 100, label: "TLS", lock: true }]);
+    // Only leaving: its pill where it comes out.
+    expect(marks.get("out")).toEqual([{ x: 400, y: 100, label: "TLS", lock: true }]);
+    // Out of this one into another encrypted one: the pill of the one entered.
+    const inner = box("api", "container", undefined, {
+      x: 600,
+      y: 0,
+      width: 400,
+      height: 200,
+      container: parseContainer({ encryption: { on: true, protocol: "mTLS" } }),
+    });
+    const across: StyledNode = { ...line("across"), x1: 200, y1: 100, x2: 800, y2: 100 };
+    expect(containerBoundaryMarks([zone, inner, across]).get("across")).toEqual([
+      { x: 600, y: 100, label: "mTLS", lock: true },
+    ]);
+    // Both still cross its boundary.
+    expect(containerCrossingCount([zone, out, into], zone)).toBe(2);
+  });
+
+  it("leaves out a label its pills already say", () => {
+    const mark = { x: 0, y: 0, label: "mTLS" };
+    expect(labelInMarks(" mtls ", [mark])).toBe(true);
+    expect(labelInMarks("HTTPS", [mark])).toBe(false);
+    expect(labelInMarks("", [mark])).toBe(false);
+    expect(labelInMarks("mTLS", undefined)).toBe(false);
+  });
+
+  it("gives a container made a zone a dashed boundary", () => {
+    const plain = parseContainer(null);
+    expect(patchContainer(plain, { zone: "dmz" }).border).toBe("dashed");
+    expect(patchContainer(plain, { zone: "dmz", border: "solid" }).border).toBe("solid");
+    const none = { ...plain, border: "none" as const };
+    expect(patchContainer(none, { zone: "dmz" }).border).toBe("none");
+    const zoned = patchContainer(plain, { zone: "internet" });
+    expect(patchContainer({ ...zoned, border: "solid" }, { zone: "dmz" }).border).toBe("solid");
+  });
+});
+
+describe("captions at the bottom", () => {
+  // A container of three blocks under a source block; links from the
+  // source to each.
+  const fan = (sourceAt: { x: number; y: number }) => {
+    const holder = box("crm", "container", undefined, {
+      x: 200,
+      y: 400,
+      width: 320,
+      height: 80,
+    });
+    const blocks = [0, 1, 2].map((i) =>
+      box(`b${i}`, "rect", "crm", { x: 214 + i * 100, y: 430, width: 96, height: 26 }),
+    );
+    const source = box("src", "rect", undefined, { ...sourceAt, width: 130, height: 44 });
+    const lines = blocks.map((block) => line(`l-${block.id}`, "src", block.id));
+    return [holder, ...blocks, source, ...lines];
+  };
+
+  it("puts the name of a container reached from above at its bottom", () => {
+    const nodes = fan({ x: 40, y: 260 });
+    expect([...captionsBelow(nodes, frameTree(nodes))]).toEqual(["crm"]);
+    const holder = nodes[0] as StyledNode;
+    expect(containerTagBox(holder, true)?.y).toBe(400 + 80 - CAPTION_INSET - 16);
+    expect(containerTagBox(holder)?.y).toBe(400 + CAPTION_INSET);
+    expect(containerScene(nodes, frameTree(nodes)).draws.get("crm")?.below).toBe(true);
+  });
+
+  it("keeps it on top when links come in from the side, or only one from above", () => {
+    const side = fan({ x: -400, y: 420 });
+    expect(captionsBelow(side, frameTree(side)).size).toBe(0);
+    const one = fan({ x: 40, y: 260 }).filter((node) => node.id !== "l-b1" && node.id !== "l-b2");
+    expect(captionsBelow(one, frameTree(one)).size).toBe(0);
   });
 });

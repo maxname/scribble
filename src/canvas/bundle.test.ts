@@ -4,6 +4,7 @@ import {
   autoBundle,
   BundleHints,
   bundleAt,
+  bundleBand,
   bundleChip,
   bundledLine,
   bundleHeading,
@@ -26,7 +27,7 @@ import {
   weightedWidth,
   wholeBundle,
 } from "./bundle";
-import { containerTagBox } from "./container";
+import { captionsBelow, containerTagBox } from "./container";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
 import { linePath, type Point } from "./geometry";
@@ -408,9 +409,9 @@ describe("gathering", () => {
   });
 
   it("names a selected bundle on its chip", () => {
-    expect(bundleChip(10, "bus")).toBe("Пучок · 10 связей · шина");
-    expect(bundleChip(2, "metro")).toBe("Пучок · 2 связи · метро");
-    expect(bundleChip(21, "bus")).toBe("Пучок · 21 связь · шина");
+    expect(bundleChip(10, "bus")).toBe("пучок · 10 связей · шина");
+    expect(bundleChip(2, "metro")).toBe("пучок · 2 связи · метро");
+    expect(bundleChip(21, "bus")).toBe("пучок · 21 связь · шина");
   });
 });
 
@@ -766,8 +767,11 @@ describe("the Kafka fan (6.3–6.4)", () => {
     it(`keeps the ${mode} off the containers' names and drops into blocks from the trunk's side`, () => {
       const list = fan({ ...NEW_BUNDLE, mode });
       const result = routesOf(list);
+      // «Поиск и CRM», reached from above, names itself at the bottom.
+      const below = captionsBelow(list, frameTree(list));
+      expect([...below]).toEqual(["crm"]);
       const names = list.flatMap((node) => {
-        const box = containerTagBox(node);
+        const box = containerTagBox(node, below.has(node.id));
         return box ? [box] : [];
       });
       expect(names).toHaveLength(4);
@@ -786,10 +790,9 @@ describe("the Kafka fan (6.3–6.4)", () => {
           expect(a.x).toBeLessThan(570);
         }
       }
-      // «search-index» stands under the name: its run comes down right of it.
+      // «search-index»'s run comes down onto it (its name is at the bottom).
       const search = result.paths.get("l-search")?.at(-1) as Point;
-      const crm = containerTagBox(list.find((node) => node.id === "crm") as StyledNode);
-      expect(search.x).toBeGreaterThan((crm?.x ?? 0) + (crm?.width ?? 0));
+      expect(search.x).toBeGreaterThan(220);
       expect(search.x).toBeLessThan(220 + 97);
     });
   }
@@ -948,5 +951,36 @@ describe("headings", () => {
       bundleSummary({ ...bundle, containers: 1, settings: { ...NEW_BUNDLE, mode: "metro" } }),
     ).toMatchObject({ containers: "1 контур" });
     expect(bundleSummary({ ...bundle, containers: 0 }).containers).toBeNull();
+  });
+});
+
+describe("a bundle's band", () => {
+  it("spans each route's first run, from the block to its first turn", () => {
+    const paths = new Map([
+      [
+        "a",
+        [
+          { x: 100, y: 50 },
+          { x: 300, y: 50 },
+          { x: 300, y: 400 },
+        ],
+      ],
+      [
+        "b",
+        [
+          { x: 100, y: 55 },
+          { x: 180, y: 55 },
+          { x: 180, y: 400 },
+        ],
+      ],
+      ["c", [{ x: 100, y: 60 }]],
+    ]);
+    expect(bundleBand({ members: ["a", "b", "c", "gone"] }, paths)).toEqual({
+      x: 100,
+      y: 50,
+      width: 200,
+      height: 5,
+    });
+    expect(bundleBand({ members: ["c"] }, paths)).toBeNull();
   });
 });

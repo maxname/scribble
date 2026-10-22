@@ -1,9 +1,5 @@
-import {
-  IconArrowsSplit2,
-  IconArrowUpRight,
-  IconLayersSelected,
-  IconUnlink,
-} from "@tabler/icons-react";
+import { IconArrowUpRight, IconLayersSelected, IconUnlink } from "@tabler/icons-react";
+import { IconBundleLinks } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -69,31 +65,30 @@ export function BundleSections({
     const summary = bundleSummary(panel);
     return (
       <>
-        <Section title="Пучок связей">
-          <FieldRow label="Вид">
-            <Segmented
-              label="Вид пучка"
-              value={[settings.mode]}
-              disabled={disabled}
-              onChange={([mode]) => {
-                if (mode === "none") panel.onDissolve();
-                else if (mode) onChange({ mode: mode as BundleSettings["mode"] });
-              }}
-              items={[
-                { value: "none", label: "Нет — каждая связь своей дорогой", content: text("Нет") },
-                {
-                  value: "bus",
-                  label: "Одна линия, от неё отводы к каждой цели",
-                  content: text("Шина"),
-                },
-                {
-                  value: "metro",
-                  label: "Каждая связь своей линией, параллельно",
-                  content: text("Метро"),
-                },
-              ]}
-            />
-          </FieldRow>
+        <Section quiet title="Пучок связей">
+          <Segmented
+            label="Вид"
+            showLabel
+            value={[settings.mode]}
+            disabled={disabled}
+            onChange={([mode]) => {
+              if (mode === "none") panel.onDissolve();
+              else if (mode) onChange({ mode: mode as BundleSettings["mode"] });
+            }}
+            items={[
+              { value: "none", label: "Нет — каждая связь своей дорогой", content: text("Нет") },
+              {
+                value: "bus",
+                label: "Одна линия, от неё отводы к каждой цели",
+                content: text("Шина"),
+              },
+              {
+                value: "metro",
+                label: "Каждая связь своей линией, параллельно",
+                content: text("Метро"),
+              },
+            ]}
+          />
           {bus ? (
             <>
               <FieldRow label="Отводы">
@@ -148,13 +143,13 @@ export function BundleSections({
           )}
           <SwitchRow
             label="Собирать автоматически"
-            hint={`Новые связи  попадут в пучок`}
+            hint={`новые связи ${panel.name} попадут в пучок`}
             checked={settings.autoCollect}
             disabled={disabled}
             onChange={(autoCollect) => onChange({ autoCollect })}
           />
         </Section>
-        <Section title="Связи" aside={String(panel.links)}>
+        <Section quiet title="Связи" aside={String(panel.links)}>
           <span title={panel.name} className="truncate text-[12.5px] leading-normal">
             {summary.count} {summary.way} <b className="font-semibold">{panel.name}</b>
             {summary.containers && ` · ${summary.containers}`}
@@ -174,7 +169,7 @@ export function BundleSections({
   }
   if (panel.kind === "link") {
     return (
-      <Section title="Связь в пучке" aside={`${panel.index} из ${panel.links}`}>
+      <Section quiet title="Связь в пучке" aside={`${panel.index} из ${panel.links}`}>
         <SwitchRow
           label="Вести по пучку"
           hint={`общий маршрут со всеми связями ${panel.name}`}
@@ -201,6 +196,7 @@ export function BundleSections({
   if (panel.kind === "lines") {
     return (
       <Section
+        quiet
         title="Связи"
         aside={panel.name ? `${panel.lines} · ${WAY_WORDS[panel.way]} ${panel.name}` : undefined}
       >
@@ -223,7 +219,7 @@ export function BundleSections({
           disabled={disabled || !!panel.reason}
           onClick={panel.onGather}
         >
-          <Icon icon={IconArrowsSplit2} data-icon="inline-start" />
+          <Icon icon={IconBundleLinks} data-icon="inline-start" />
           <span className="flex-1 text-left">Собрать в пучок</span>
           <span className="font-mono text-[11px] opacity-75">B</span>
         </Button>

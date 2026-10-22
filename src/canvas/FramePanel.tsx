@@ -26,7 +26,7 @@ import {
   type SheetFormat,
   type SheetPart,
 } from "./frames";
-import { type LegendRow, type LegendSettings, rowsLabel } from "./legend";
+import { type LegendRow, type LegendSettings, legendPanelRows, rowsLabel } from "./legend";
 import { ChoiceSelect, Section, Segmented, Stepper, SwitchRow } from "./StylePanel";
 import {
   type FrameStamp,
@@ -101,10 +101,10 @@ const CORNER_ITEMS = [
   },
 ];
 
-// The list's items: the check on the left (the design's 5.2), the size on
-// the right.
+// The list's items (the design's 5.2): 30px rows, the check on the left in
+// the ring colour, the size on the right.
 const FORMAT_ITEM =
-  "pr-2 pl-7 [&>span.absolute]:right-auto [&>span.absolute]:left-2 [&>span.absolute]:text-primary";
+  "min-h-7.5 pr-2 pl-7 [&>span.absolute]:right-auto [&>span.absolute]:left-2 [&>span.absolute]:text-primary!";
 
 // «Размер»: the format (paper in mm, screens in px, or «Свой размер» — what
 // dragging an edge makes it), the orientation, the size in px and whether
@@ -142,14 +142,14 @@ export function SheetSizeSection({ sheet, disabled }: { sheet: SheetPanel; disab
                 <FormatItem key={format} format={format} />
               ))}
             </SelectGroup>
-            <SelectSeparator />
+            <SelectSeparator className="mx-1.5" />
             <SelectGroup>
               <SelectLabel className="font-medium">Экран</SelectLabel>
               {SCREEN.map((format) => (
                 <FormatItem key={format} format={format} />
               ))}
             </SelectGroup>
-            <SelectSeparator />
+            <SelectSeparator className="mx-1.5" />
             <SelectGroup>
               <SelectItem value="custom" className={FORMAT_ITEM}>
                 <span className="flex-1">Свой размер</span>
@@ -540,7 +540,7 @@ export function LegendSections({ sheet, disabled }: { sheet: SheetPanel; disable
   const hidden = new Set(settings.hidden ?? []);
   return (
     <>
-      <Section title="Легенда" aside={rowsLabel(rows.length)}>
+      <Section quiet title="Легенда" aside={rowsLabel(rows.length)}>
         <SwitchRow
           label="Собирать автоматически"
           hint="из линий и элементов на фрейме"
@@ -549,7 +549,7 @@ export function LegendSections({ sheet, disabled }: { sheet: SheetPanel; disable
           onChange={(on) => onChange({ auto: on })}
         />
         <div className="flex flex-col">
-          {rows.map((row, index) => (
+          {legendPanelRows(rows).map((row, index) => (
             <label
               key={row.key}
               htmlFor={`${base}-${index}`}
@@ -557,13 +557,13 @@ export function LegendSections({ sheet, disabled }: { sheet: SheetPanel; disable
             >
               <Checkbox
                 id={`${base}-${index}`}
-                checked={!hidden.has(row.key)}
+                checked={row.keys.some((key) => !hidden.has(key))}
                 disabled={disabled}
                 onCheckedChange={(on) =>
                   onChange({
                     hidden: on
-                      ? [...hidden].filter((key) => key !== row.key)
-                      : [...hidden, row.key],
+                      ? [...hidden].filter((key) => !row.keys.includes(key))
+                      : [...new Set([...hidden, ...row.keys])],
                   })
                 }
               />
@@ -602,7 +602,7 @@ export function LegendSections({ sheet, disabled }: { sheet: SheetPanel; disable
           />
         </div>
       </Section>
-      <Section title="Печать">
+      <Section quiet title="Печать">
         <SwitchRow
           label="На каждом листе"
           hint="повторять в PNG и при печати"

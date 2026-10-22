@@ -68,6 +68,8 @@ const TYPE_ICONS: Record<LayerRow["type"], typeof IconFrame> = {
   datamodel: IconOutlineTable,
   sequence: IconOutlineSequence,
   mindmap: IconOutlineMindmap,
+  legend: IconOutlineBlock,
+  stamp: IconOutlineBlock,
 };
 
 // The outline rows of the page document, derived from it on every change
@@ -140,6 +142,7 @@ export function LayersList({ projectId }: { projectId: string }) {
   const doc = useActivePage((state) => state.doc);
   const editor = useActivePage((state) => state.editor);
   const selectedIds = useActivePage((state) => state.selectedIds);
+  const sheetPart = useActivePage((state) => state.sheetPart);
   const diagram = useActivePage((state) => state.diagram);
   const openIds = useOpenLayers(pageId);
   const setOpen = useOutline((state) => state.setOpen);
@@ -170,12 +173,14 @@ export function LayersList({ projectId }: { projectId: string }) {
     }
     const nodes = resolveRefs(readNodes(doc));
     const reveal = revealSelection(nodes, pageTree(nodes), selectedIds);
+    // A sheet's legend or stamp: its frame unfolded, its row in view.
+    const open = sheetPart && selectedIds[0] ? [...reveal.open, selectedIds[0]] : reveal.open;
     const current = useOutline.getState().open[pageId] ?? [];
-    if (reveal.open.some((id) => !current.includes(id))) {
-      setOpen(pageId, [...new Set([...current, ...reveal.open])]);
+    if (open.some((id) => !current.includes(id))) {
+      setOpen(pageId, [...new Set([...current, ...open])]);
     }
-    scrollTo.current = reveal.target;
-  }, [selectionKey, doc, pageId]);
+    scrollTo.current = sheetPart ?? reveal.target;
+  }, [selectionKey, sheetPart, doc, pageId]);
   useEffect(() => {
     const target = scrollTo.current;
     if (!target || !rows) {
@@ -204,10 +209,13 @@ export function LayersList({ projectId }: { projectId: string }) {
   );
   // The diagram being edited is not highlighted while a part of it is picked.
   const isActive = (row: LayerRow) =>
-    !(row.id === diagram?.id && diagram.picked) &&
-    !row.groups.some((id) => activeUnits.has(id)) &&
-    !(row.folder && activeUnits.has(row.folder)) &&
-    (row.members ? activeUnits.has(row.id) : selected.has(row.id));
+    row.frame
+      ? row.id === sheetPart
+      : !(row.id === diagram?.id && diagram.picked) &&
+        !(sheetPart && row.id === selectedIds[0]) &&
+        !row.groups.some((id) => activeUnits.has(id)) &&
+        !(row.folder && activeUnits.has(row.folder)) &&
+        (row.members ? activeUnits.has(row.id) : selected.has(row.id));
   const unfolded = (row: LayerRow) => open.has(row.id) || row.id === diagram?.id;
   const toggleFold = (id: string) => {
     if (!pageId || !doc) {
@@ -223,6 +231,11 @@ export function LayersList({ projectId }: { projectId: string }) {
       return;
     }
     const { id } = row;
+    if (row.frame && (row.type === "legend" || row.type === "stamp")) {
+      // A sheet's legend or stamp: picked on its own, as on the canvas.
+      editor.selectSheetPart(row.frame, row.type);
+      return;
+    }
     if (row.type === "group") {
       // A group: the whole group (Shift adds its members to the selection).
       if (event.shiftKey) {
@@ -329,17 +342,24 @@ export function LayersList({ projectId }: { projectId: string }) {
                   : null
               }
               count={count}
-              onHover={() => editor?.setHover(row.type === "lines" ? null : row.id)}
+              onHover={() => editor?.setHover(row.type === "lines" || row.frame ? null : row.id)}
             >
               <button
                 type="button"
                 aria-pressed={active}
                 onClick={(event) => pick(event, row)}
                 onDoubleClick={() => {
-                  if (row.type !== "group" && row.type !== "lines") editor?.editNode(row.id);
+                  if (row.type !== "group" && row.type !== "lines" && !row.frame) {
+                    editor?.editNode(row.id);
+                  }
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && row.type !== "group" && row.type !== "lines") {
+                  if (
+                    event.key === "Enter" &&
+                    row.type !== "group" &&
+                    row.type !== "lines" &&
+                    !row.frame
+                  ) {
                     event.preventDefault();
                     event.stopPropagation();
                     editor?.editNode(row.id);

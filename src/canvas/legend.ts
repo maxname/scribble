@@ -252,3 +252,30 @@ export function repeatedLegend(
   const { rows: _frozen, ...settings } = source.legend;
   return { from: source.id, settings };
 }
+
+// The legend panel's list (the design's 5.4): the containers' rows as one
+// «Контейнеры» row (how many containers; ticked while any shows, its tick
+// shows or hides them all), the other rows one by one.
+export interface LegendPanelRow {
+  key: string;
+  label: string;
+  count: number;
+  // The legend rows it stands for.
+  keys: string[];
+}
+
+export function legendPanelRows(rows: readonly LegendRow[]): LegendPanelRow[] {
+  const contours = rows.filter((row) => row.section === "contours");
+  const list: LegendPanelRow[] = rows
+    .filter((row) => row.section !== "contours")
+    .map((row) => ({ key: row.key, label: row.label, count: row.count, keys: [row.key] }));
+  if (contours.length > 0) {
+    list.unshift({
+      key: "contours",
+      label: LEGEND_SECTIONS[0]?.name ?? "Контейнеры",
+      count: contours.reduce((sum, row) => sum + row.count, 0),
+      keys: contours.map((row) => row.key),
+    });
+  }
+  return list;
+}

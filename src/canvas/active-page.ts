@@ -15,6 +15,8 @@ interface ActivePage {
   editor: CanvasEditor | null;
   access: PageAccess;
   selectedIds: readonly string[];
+  // A sheet's legend or stamp picked on its own (layers.ts sheetPartRow).
+  sheetPart: string | null;
   // The diagram being edited in its own mode and what is picked in it (an
   // item, a participant or a map's node): the outline shows its structure.
   diagram: { id: string; picked: string | null } | null;
@@ -27,6 +29,7 @@ export const useActivePage = create<ActivePage>()((set) => ({
   editor: null,
   access: "offline",
   selectedIds: [],
+  sheetPart: null,
   diagram: null,
   set: (patch) => set(patch),
 }));

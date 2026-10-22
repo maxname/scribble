@@ -9,6 +9,7 @@ import {
   layerRows,
   pageTree,
   revealSelection,
+  sheetPartRow,
   shownParts,
 } from "./layers";
 import { DEFAULT_STYLE } from "./style";
@@ -434,5 +435,40 @@ describe("lines in containers", () => {
     ]);
     expect(rows[1]?.count).toBe(2);
     expect(revealSelection(nodes, pageTree(nodes), ["ab"]).open).toEqual(["lines:f", "c", "f"]);
+  });
+});
+
+describe("sheet parts and whole folders", () => {
+  const nodes = [
+    shape("f", "frame", 0, 0, 400, {
+      text: "Лист",
+      legend: { corner: "left" },
+      stamp: { corner: "right" },
+    } as Partial<StyledNode>),
+    shape("a", "rect", 16, 16, 64, { parent: "f" }),
+    shape("b", "rect", 200, 16, 64, { parent: "f" }),
+    shape("c", "rect", 200, 200, 64, { parent: "f" }),
+    line("l1", "a", "b"),
+    line("l2", "a", "c"),
+  ];
+
+  it("lists a sheet's legend and stamp after its content", () => {
+    const rows = layerRows(nodes, pageTree(nodes));
+    expect(rows.slice(-2)).toMatchObject([
+      { id: sheetPartRow("f", "legend"), type: "legend", name: "Легенда", depth: 1, frame: "f" },
+      { id: sheetPartRow("f", "stamp"), type: "stamp", name: "Штамп", depth: 1, frame: "f" },
+    ]);
+    const bare = [shape("g", "frame", 0, 0, 100, { text: "Пустой" })];
+    expect(layerRows(bare, pageTree(bare))).toMatchObject([{ id: "g", foldable: false }]);
+  });
+
+  it("keeps a folder folded when all its lines, and only they, are selected", () => {
+    const tree = pageTree(nodes);
+    expect(revealSelection(nodes, tree, ["l1", "l2"])).toEqual({
+      open: ["f"],
+      target: "lines:f",
+    });
+    expect(revealSelection(nodes, tree, ["l1"]).open).toContain("lines:f");
+    expect(revealSelection(nodes, tree, ["l1", "l2", "a"]).open).toContain("lines:f");
   });
 });

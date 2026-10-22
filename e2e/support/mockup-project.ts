@@ -699,6 +699,7 @@ function flowFrame(): StoredNode[] {
   f.text("flow-title", [30, 32, 420, 24], "Поток заявки · от клиента до хранилища");
   const internet = f.container("z-internet", "Интернет", [31, 87, 123, 148], {
     zone: "internet",
+    border: "dashed",
   });
   const dmz = f.container("z-dmz", "DMZ", [181, 87, 162, 148], {
     zone: "dmz",
@@ -707,6 +708,7 @@ function flowFrame(): StoredNode[] {
   });
   const internal = f.container("z-internal", "Внутренний контур", [375, 87, 467, 248], {
     zone: "internal",
+    border: "dashed",
     encryption: { on: true, protocol: "mTLS", lockMarks: true },
   });
   const small = { size: 9 };

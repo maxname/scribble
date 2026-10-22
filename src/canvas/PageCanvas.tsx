@@ -68,6 +68,7 @@ import { useExportPrefs } from "./export-prefs";
 import type { SheetPanel } from "./FramePanel";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
+import { sheetPartRow } from "./layers";
 import { legendCaption } from "./legend";
 import { MindEditInput } from "./MindEditInput";
 import { PagePanel } from "./PagePanel";
@@ -347,9 +348,14 @@ export function PageCanvas({
       editor?.destroy();
       editorRef.current = null;
       if (useActivePage.getState().editor === editor) {
-        useActivePage
-          .getState()
-          .set({ pageId: null, doc: null, editor: null, selectedIds: [], diagram: null });
+        useActivePage.getState().set({
+          pageId: null,
+          doc: null,
+          editor: null,
+          selectedIds: [],
+          sheetPart: null,
+          diagram: null,
+        });
       }
     };
   }, [doc, pageId, projectId]);
@@ -528,9 +534,12 @@ export function PageCanvas({
   // The selection, for the sidebar's page outline; the diagram being edited
   // and what is picked in it, whose structure it shows.
   const selectedIds = state.selection?.ids;
+  const pickedPart = state.selection?.sheet?.part;
+  const sheetPart =
+    pickedPart && selectedIds?.[0] ? sheetPartRow(selectedIds[0], pickedPart) : null;
   useEffect(() => {
-    useActivePage.getState().set({ selectedIds: selectedIds ?? [] });
-  }, [selectedIds]);
+    useActivePage.getState().set({ selectedIds: selectedIds ?? [], sheetPart });
+  }, [selectedIds, sheetPart]);
   const editedDiagram = state.diagram?.id ?? null;
   const pickedInDiagram = editedDiagram
     ? (state.selection?.sequence?.item?.id ??

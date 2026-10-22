@@ -62,7 +62,7 @@ test("a drawn container takes whole blocks; dissolving and undo keep their data"
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(end.x, end.y, { steps: 8 });
-  await expect(canvas.host).toHaveAttribute("aria-description", /^Контейнер · \d+ × \d+$/);
+  await expect(canvas.host).toHaveAttribute("aria-description", /^\d+ × \d+$/);
   await page.mouse.up();
   await expect(canvas.panel.getByRole("textbox", { name: "Название контейнера" })).toHaveValue(
     "Контейнер",
