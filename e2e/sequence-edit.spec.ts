@@ -332,9 +332,11 @@ test("«Шаг» spaces the diagram out and changes its stored size", async ({
   const { project, canvas } = await openDiagram(page, createProject);
   await page.keyboard.press("Escape");
   await expect(canvas.crumbs).toHaveCount(0);
-  // The same settings outside, with «Открыть как Mermaid» and a secondary
+  // Outside only the numbers and the step (activations and replies while
+  // it is edited), with «Открыть как Mermaid» and a secondary
   // «Редактировать · Enter» in the section (the design's 1.7).
-  await expect(canvas.panel.getByText("Активации", { exact: true })).toBeVisible();
+  await expect(canvas.panel.getByText("Номера шагов", { exact: true })).toBeVisible();
+  await expect(canvas.panel.getByText("Активации", { exact: true })).toHaveCount(0);
   await expect(canvas.panel.getByRole("button", { name: "Открыть как Mermaid" })).toBeVisible();
   await expect(canvas.panel.getByRole("button", { name: "Редактировать Enter" })).toBeVisible();
   await canvas.panel.getByRole("button", { name: "Шире", exact: true }).click();
@@ -346,6 +348,10 @@ test("«Шаг» spaces the diagram out and changes its stored size", async ({
   expect(wide.width).toBeGreaterThan(laid.width);
   expect(stored?.width).toBe(wide.width);
   expect(stored?.height).toBe(wide.height);
+  // Inside, the rest of the display.
+  await canvas.editDiagram.click();
+  await expect(canvas.panel.getByText("Активации", { exact: true })).toBeVisible();
+  await expect(canvas.panel.getByText("Ответы", { exact: true })).toBeVisible();
 });
 
 test("Mermaid pasted inside replaces the scenario; text that does not read says where", async ({

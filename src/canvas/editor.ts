@@ -9581,13 +9581,7 @@ export class CanvasEditor {
         this.drawHandle(corner);
       }
     }
-    // Several lines alone (the design's 5.9, 6.2): outlined, no box round
-    // them, no handles and no chip.
-    const linesOnly = nodes.length > 1 && !group && shapes.length === 0;
-    const many =
-      !whole && !linesOnly && (nodes.length > 1 || group)
-        ? unionBounds(nodes.map(nodeBounds))
-        : null;
+    const many = this.multiBox();
     if (many) {
       // Several nodes: a dashed box round them all (solid round a group),
       // with handles that scale them together.
@@ -10249,13 +10243,13 @@ export class CanvasEditor {
   }
 
   // The box round the selection when several nodes are selected.
-  // (None round a bundle selected whole, nor round lines alone: they follow
-  // their blocks, not a box — the design's 5.9, 6.2.)
+  // (None round a bundle selected whole: its links are not scaled; none round
+  // lines alone either — they are outlined themselves, the design's 5.9.)
   private multiBox(): Box | null {
     const nodes = this.selectedNodes();
-    const group = this.selectedGroupId();
-    const linesOnly = !group && nodes.every((node) => node.type === "line");
-    return (nodes.length > 1 || group) && !this.wholeBundle() && !linesOnly
+    const group = this.selectedGroupId() !== null;
+    return (group || (nodes.length > 1 && nodes.some((node) => node.type !== "line"))) &&
+      !this.wholeBundle()
       ? unionBounds(nodes.map(nodeBounds))
       : null;
   }

@@ -1,5 +1,5 @@
 import { IconArrowUpRight, IconLayersSelected, IconUnlink } from "@tabler/icons-react";
-import { IconLinksFan } from "@/components/custom-icons";
+import { IconBundleLinks } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -134,7 +134,6 @@ export function BundleSections({
                 />
               </FieldRow>
               <SwitchRow
-                setting
                 label="Толщина по числу связей"
                 checked={settings.weighted}
                 disabled={disabled}
@@ -220,7 +219,7 @@ export function BundleSections({
           disabled={disabled || !!panel.reason}
           onClick={panel.onGather}
         >
-          <Icon icon={IconLinksFan} data-icon="inline-start" />
+          <Icon icon={IconBundleLinks} data-icon="inline-start" />
           <span className="flex-1 text-left">Собрать в пучок</span>
           <span className="font-mono text-[11px] opacity-75">B</span>
         </Button>

@@ -51,6 +51,39 @@ export const IconBlockPort = createReactComponent("outline", "block-port", "Bloc
   ["circle", { cx: "17.5", cy: "12", r: "2.5", key: "b" }],
 ]);
 
+// «В контейнер» (the design's 1.6): blocks inside a dashed box.
+export const IconWrapContainer = createReactComponent(
+  "outline",
+  "wrap-container",
+  "WrapContainer",
+  [
+    [
+      "rect",
+      {
+        x: "2.5",
+        y: "3.5",
+        width: "19",
+        height: "17",
+        rx: "2.5",
+        strokeDasharray: "3 2.2",
+        key: "a",
+      },
+    ],
+    ["rect", { x: "6.5", y: "8.5", width: "5", height: "4.5", rx: "1", key: "b" }],
+    ["rect", { x: "12.5", y: "12", width: "5", height: "4.5", rx: "1", key: "c" }],
+  ],
+);
+
+// «Открыть как Mermaid» (the design's 1.7): two chevrons, no slash.
+export const IconCodeChevrons = createReactComponent("outline", "code-chevrons", "CodeChevrons", [
+  ["path", { d: "m8 7-5 5 5 5M16 7l5 5-5 5", key: "a" }],
+]);
+
+// Links gathered from one end (the design's 5.9 heading of lines, bundles).
+export const IconBundleLinks = createReactComponent("outline", "bundle-links", "BundleLinks", [
+  ["path", { d: "M3 12h8M11 12c4 0 5-6 10-6M11 12h10M11 12c4 0 5 6 10 6", key: "a" }],
+]);
+
 // «Структура страницы» (the design's outline glyphs, 13px on its rows).
 
 // A container: a dashed box.
@@ -140,24 +173,6 @@ export const IconOutlineMindNode = createReactComponent(
 
 // The properties panel's headings (the design's own glyphs).
 
-// A container being drawn: a dashed box round two blocks (also «В контейнер»).
-export const IconContainerNew = createReactComponent("outline", "container-new", "ContainerNew", [
-  [
-    "rect",
-    {
-      x: "2.5",
-      y: "3.5",
-      width: "19",
-      height: "17",
-      rx: "2.5",
-      strokeDasharray: "3 2.2",
-      key: "a",
-    },
-  ],
-  ["rect", { x: "6.5", y: "8.5", width: "5", height: "4.5", rx: "1", key: "b" }],
-  ["rect", { x: "12.5", y: "12", width: "5", height: "4.5", rx: "1", key: "c" }],
-]);
-
 // A treemap: a box cut into tiles.
 export const IconTreemap = createReactComponent("outline", "treemap", "Treemap", [
   ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2", key: "a" }],
@@ -168,11 +183,6 @@ export const IconTreemap = createReactComponent("outline", "treemap", "Treemap",
 export const IconLegendSheet = createReactComponent("outline", "legend-sheet", "LegendSheet", [
   ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2", key: "a" }],
   ["path", { d: "M7 9h3M13 9h4M7 14h3M13 14h4", key: "b" }],
-]);
-
-// Lines from one block (several links selected).
-export const IconLinksFan = createReactComponent("outline", "links-fan", "LinksFan", [
-  ["path", { d: "M3 12h8M11 12c4 0 5-6 10-6M11 12h10M11 12c4 0 5 6 10 6", key: "a" }],
 ]);
 
 // A bus: one line, its branches at right angles.
