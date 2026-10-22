@@ -202,3 +202,36 @@ export function squareJoins(bundle: Bundle, result: BundleResult): Point[] {
   });
   return found;
 }
+
+// Where a bus forks both ways off one spot (two arcs from one corner turning
+// opposite ways — the trunk into the middle of a group's spine) and some
+// drawn run still passes through that corner: the spine running on between
+// the arcs, read as a «)». The design's 6.3 has none: the arcs fork off the
+// trunk's end and the spine is cut there. Returns those corners, and how many
+// forks there were (so a test can tell it saw one).
+export function forksThroughSpine(bundle: Bundle): { forks: number; through: Point[] } {
+  const bus = bundle.bus;
+  if (!bus) return { forks: 0, through: [] };
+  const arcs = bus.trunks.filter((trunk) => trunk.points.length === 3).map((t) => t.points);
+  const runs = bus.trunks.map((trunk) => roundedPolyline(trunk.points, bus.radius));
+  const near = (a: Point, b: Point) => Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5;
+  const out = (arc: readonly Point[]) => {
+    const [, c, e] = arc as [Point, Point, Point];
+    const l = Math.hypot(e.x - c.x, e.y - c.y) || 1;
+    return { x: (e.x - c.x) / l, y: (e.y - c.y) / l };
+  };
+  const corners: Point[] = [];
+  arcs.forEach((a, i) => {
+    for (const b of arcs.slice(i + 1)) {
+      if (!near(a[1] as Point, b[1] as Point)) continue;
+      const [da, db] = [out(a), out(b)];
+      if (da.x * db.x + da.y * db.y < -0.99) corners.push(a[1] as Point);
+    }
+  });
+  const through = corners.filter((corner) =>
+    runs.some((run) =>
+      run.some((q, i) => i > 0 && distanceToSegment(corner, run[i - 1] as Point, q) < 1),
+    ),
+  );
+  return { forks: corners.length, through };
+}

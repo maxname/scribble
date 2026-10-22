@@ -7,7 +7,7 @@ import { BUS_CONTOURS, BUS_SOURCE, BUS_TARGETS, busFixture } from "./bus-fixture
 import { readNodes, type StyledNode } from "./doc";
 import { frameTree } from "./frames";
 import { type Box, GRID, nodeBounds, type Point } from "./geometry";
-import { squareJoins } from "./testing";
+import { forksThroughSpine, squareJoins } from "./testing";
 
 const sheet = (mode: "bus" | "metro", extra: object[] = [], elbow?: "sharp" | "rounded") => {
   const fields = busFixture(true, mode).map((node) =>
@@ -152,6 +152,12 @@ describe("a bus to blocks in rectangles drawn round them", () => {
     if (!bundle) throw new Error("no bundle");
     expect(bundle.bus?.radius).toBe(10);
     expect(squareJoins(bundle, rounded)).toEqual([]);
+    // The trunk runs into the middle of the spine (targets above and below
+    // it): its arcs fork off its end and the spine is cut there — no spine
+    // running on between them («)»), as the design's 6.3 draws it.
+    const { forks, through } = forksThroughSpine(bundle);
+    expect(forks).toBe(1);
+    expect(through).toEqual([]);
     // Some runs do leave it: arcs were added where they meet.
     expect(bundle.bus?.trunks.some((trunk) => trunk.points.length === 3)).toBe(true);
     const sharp = sheet("bus", [], "sharp").result;
