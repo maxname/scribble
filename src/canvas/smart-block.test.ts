@@ -1,14 +1,67 @@
 import { describe, expect, it } from "vitest";
 import { catalogBlock } from "./catalog";
 import { componentIndex } from "./components";
+import type { StyledNode } from "./doc";
 import {
   SMART_OPTIONS,
+  SMART_SLOT,
+  SMART_SLOT_ID,
   smartChoiceKey,
   smartChoices,
   smartKey,
+  smartLook,
   smartOptions,
   smartSubtitle,
+  smartTile,
 } from "./smart-block";
+import { DEFAULT_STYLE } from "./style";
+
+describe("smartTile", () => {
+  const tile = (id: string) => {
+    const block = catalogBlock(id);
+    if (!block) throw new Error(id);
+    return smartTile(block);
+  };
+
+  it("letters a technology on its style's deep tone (the design's 3.2: «PG»)", () => {
+    expect(tile("postgresql")).toEqual({ letters: "PG", color: "#1e3a6e" });
+    expect(tile("clickhouse")?.letters).toBe("CH");
+    expect(tile("kafka")).toEqual({ letters: "KA", color: "#3b3430" });
+  });
+
+  it("leaves generic blocks to their form", () => {
+    expect(tile("service")).toBeNull();
+  });
+});
+
+describe("smartLook", () => {
+  const block = {
+    id: "b",
+    type: "rect",
+    x: 0,
+    y: 0,
+    width: 240,
+    height: 56,
+    text: "Postgr",
+    style: { ...DEFAULT_STYLE, textAlign: "center" },
+  } as StyledNode;
+
+  it("lays the words out from the left after the place of the type's icon", () => {
+    const look = smartLook(block);
+    expect(look).toMatchObject({
+      icons: [SMART_SLOT_ID],
+      style: { iconCorner: "left", iconSize: SMART_SLOT, iconFlow: "row", textAlign: "left" },
+    });
+    expect(block.style.textAlign).toBe("center");
+  });
+
+  it("keeps blocks with icons and other kinds as they are", () => {
+    const iconed = { ...block, icons: ["a"] } as StyledNode;
+    expect(smartLook(iconed)).toBe(iconed);
+    const line = { ...block, type: "line" } as unknown as StyledNode;
+    expect(smartLook(line)).toBe(line);
+  });
+});
 
 const names = (text: string) => smartOptions(text).map((option) => option.block.name);
 

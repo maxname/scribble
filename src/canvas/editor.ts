@@ -467,7 +467,13 @@ import {
 import { mixRgb, type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
-import { type SmartOption, smartChoiceKey, smartChoices } from "./smart-block";
+import {
+  SMART_SLOT,
+  type SmartOption,
+  smartChoiceKey,
+  smartChoices,
+  smartLook,
+} from "./smart-block";
 import {
   type FrameStamp,
   parseFrameStamp,
@@ -508,6 +514,7 @@ import type { TemplateCopy } from "./templates";
 import {
   blockOrigin,
   ellipsize,
+  iconBoxes,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -8517,12 +8524,22 @@ export class CanvasEditor {
     if (!smart || smart.done || words === null) return;
     if (words.includes("\n")) {
       smart.done = true;
+      // Back to the block's own layout (no icon place).
+      this.positionTextarea();
+      this.render();
     } else if (words !== smart.text || !smart.typed) {
       smart.text = words;
       smart.typed = true;
       smart.active = 0;
     }
     this.emit();
+  }
+
+  // Whether the block being edited is still choosing its type (a block just
+  // made, until a type, a second line or the end of editing).
+  private smartOpen(): boolean {
+    const smart = this.smart;
+    return !!smart && !smart.done && smart.id === this.editingId;
   }
 
   // The components and catalog blocks listed for the name typed (none: no list).
@@ -8568,6 +8585,11 @@ export class CanvasEditor {
       this.finishEditing();
       this.makeInstance(smart.id, option.component);
     } else if (option) this.applySmart(smart.id, option.block);
+    // The icon's place goes (the block's own layout again).
+    if (this.editingId === smart.id) {
+      this.positionTextarea();
+      this.render();
+    }
     this.emit();
   }
 
@@ -8688,7 +8710,8 @@ export class CanvasEditor {
     // On the dark desk its colours as drawn there (desk.ts).
     const { style } = this.drawn(node);
     const zoom = this.camera.zoom;
-    const laid = labelLayout(node);
+    // While its type is chosen, after the place of the type's icon.
+    const laid = labelLayout(this.smartOpen() ? smartLook(node) : node);
     // The words' colour as the canvas draws them, translucent ones as faint
     // (pieces of formatted text with a colour of their own keep theirs, and
     // richFromDom does not take the label's colour, alpha and all, for a mark).
@@ -9632,6 +9655,31 @@ export class CanvasEditor {
       }
       if (node.id === this.diagramEditing && node.type !== "line") {
         this.renderEditFrame(node.type === "datamodel" ? this.erShown(node) : node);
+        continue;
+      }
+      if (
+        node.id === this.editingId &&
+        this.textarea instanceof HTMLDivElement &&
+        this.smartOpen()
+      ) {
+        // A block whose type is being chosen stays selected (the design's
+        // 3.2: the ring 4px out, its corner handles) and shows where the
+        // type's icon will go (a dashed square before its words).
+        const b = this.screenBox(nodeBounds(node));
+        this.overlay
+          .roundRect(b.x - 4, b.y - 4, b.width + 8, b.height + 8, 6)
+          .stroke({ width: 1.5, color: this.ring });
+        for (const [x, y] of [
+          [b.x - 4, b.y - 4],
+          [b.x + b.width + 4, b.y - 4],
+          [b.x + b.width + 4, b.y + b.height + 4],
+          [b.x - 4, b.y + b.height + 4],
+        ] as const) {
+          this.drawHandle({ x, y });
+        }
+        const look = smartLook(node);
+        const [slot] = look === node ? [] : iconBoxes(look as ShapeNode, 1, SMART_SLOT, "left");
+        if (slot) this.dashScreenBox(slot, 0, 4 * this.camera.zoom, 0xa8a09b, 1.5);
         continue;
       }
       if (node.id === this.editingId && this.textarea instanceof HTMLDivElement) {

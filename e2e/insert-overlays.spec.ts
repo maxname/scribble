@@ -39,10 +39,23 @@ for (const theme of ["light", "dark"] as const) {
       const formatting = page.getByRole("toolbar", { name: "Форматирование текста" });
       await expect(formatting).toBeHidden();
       await expect(page.getByText("Esc — завершить")).toBeHidden();
+      // Rows as in the design: «PG» on a letter tile, each with its key.
+      const postgres = list.getByRole("option", { name: /PostgreSQL/ });
+      await expect(postgres.locator("[data-tile]")).toHaveText("PG");
+      await expect(postgres).toContainText("Tab");
+      // While the type is open the words start at the left, after the place
+      // the type's icon will take; afterwards the block's own layout is back.
+      const field = page.getByRole("textbox", { name: "Текст блока" });
+      const align = () => field.evaluate((element) => getComputedStyle(element).textAlign);
+      const left = async () => (await field.boundingBox())?.x ?? 0;
+      await expect.poll(align).toBe("left");
+      const slotted = await left();
       const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
       await plain.click();
       await expect(list).toBeHidden();
       await expect(formatting).toBeVisible();
+      await expect.poll(align).toBe("center");
+      expect(await left()).toBeLessThan(slotted);
       await page.keyboard.press("Escape");
       await expect
         .poll(

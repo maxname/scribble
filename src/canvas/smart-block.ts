@@ -13,6 +13,8 @@ import {
   searchCatalog,
 } from "./catalog";
 import { matchComponents, type ProjectComponent } from "./components";
+import type { StyledNode } from "./doc";
+import { BUILT_IN_PRESETS } from "./style";
 
 // At most this many catalog blocks, from this many letters or digits typed.
 export const SMART_OPTIONS = 2;
@@ -59,6 +61,65 @@ export function smartSubtitle(block: CatalogBlock): string {
           : "форма";
   const what = block.generic ? "форма блока" : (block.subtitle ?? block.group.toLowerCase());
   return block.generic ? (block.preset ? `${what} и стиль` : what) : `${what} · ${brings}`;
+}
+
+// A technology's letter tile in the list (the design's 3.2: «PG» in white on
+// the catalog's blue): its two-letter short name when it has one («pg»),
+// else the capitals inside its name («ClickHouse» → CH), the first letters
+// of its first two words, or its first two letters — on its style's deep
+// text tone. Null for generic blocks and blocks without a style (their form
+// is shown instead).
+export function smartTile(block: CatalogBlock): { letters: string; color: string } | null {
+  if (block.generic || !block.preset) return null;
+  const preset = BUILT_IN_PRESETS.find((candidate) => candidate.id === block.preset);
+  const text = preset?.style.textColor;
+  if (!text) return null;
+  const short = block.aliases.find((alias) => /^[a-z]{2}$/.test(alias));
+  const words = block.name.split(/[\s\-+./]+/).filter(Boolean);
+  const first = words[0] ?? block.name;
+  const capitals = first.match(/\p{Lu}/gu) ?? [];
+  const letters = short
+    ? short
+    : capitals.length >= 2
+      ? capitals.slice(0, 2).join("")
+      : words.length >= 2
+        ? `${words[0]?.[0] ?? ""}${words[1]?.[0] ?? ""}`
+        : [...first].slice(0, 2).join("");
+  return {
+    letters: letters.toUpperCase(),
+    color: text.startsWith("#") ? text : INK,
+  };
+}
+
+// The words' tone of the default style («ink»), for a tile on it.
+const INK = "#28211d";
+
+// The block while its type is chosen (the design's 3.2): its words start at
+// the left after a square the size of the type's icon (`SMART_SLOT`, drawn
+// dashed by the editor), where the chosen type's icon will go — laid out as
+// if that icon were already there. Plain blocks without icons only; others
+// as they are.
+export const SMART_SLOT = 18;
+export const SMART_SLOT_ID = "smart-slot";
+
+export function smartLook(node: StyledNode): StyledNode {
+  if (
+    (node.type !== "rect" && node.type !== "ellipse" && node.type !== "triangle") ||
+    (node.icons?.length ?? 0) > 0
+  ) {
+    return node;
+  }
+  return {
+    ...node,
+    icons: [SMART_SLOT_ID],
+    style: {
+      ...node.style,
+      iconCorner: "left",
+      iconFlow: "row",
+      iconSize: SMART_SLOT,
+      textAlign: "left",
+    },
+  };
 }
 
 // A key while the list is up, over `options` catalog blocks and «просто
