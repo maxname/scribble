@@ -67,6 +67,7 @@ import {
   bundleAt,
   bundleBand,
   bundleChip,
+  bundledLabelHome,
   bundleLabelLine,
   bundleSelection,
   crossingGroup,
@@ -315,6 +316,7 @@ import {
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, LineCrossings, lineGaps } from "./jumps";
+import { dragBundleLabel, dragLabel } from "./label-drag";
 import {
   FRAME_LABEL_GAP,
   FRAME_LABEL_SIZE,
@@ -524,15 +526,7 @@ import {
 import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
 import type { TemplateCopy } from "./templates";
-import {
-  blockOrigin,
-  ellipsize,
-  iconBoxes,
-  lineLabelBox,
-  pathLength,
-  projectOnPath,
-  textResolution,
-} from "./text";
+import { blockOrigin, ellipsize, iconBoxes, lineLabelBox, textResolution } from "./text";
 import {
   type Camera,
   panBy,
@@ -871,7 +865,6 @@ const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 // How close a line end must come to a side anchor to attach to it.
 const ANCHOR_REACH = 12; // screen px
 // A label dropped this close to its line snaps back onto it.
-const LABEL_SNAP = 6; // screen px
 // Views of nodes off screen: this many of the most recently hidden are kept
 // however long ago they went; the rest go once hidden for VIEW_TTL, up to
 // EVICT_BATCH at a time while the browser is idle. Showing a kept view is
@@ -1087,8 +1080,20 @@ type Interaction =
   | { kind: "bend"; pointerId: number; id: string; index: number; original: LineNode }
   // Dragging a middle run of an orthogonal line across (its channel on `axis`).
   | { kind: "channel"; pointerId: number; id: string; axis: "x" | "y" }
-  // Dragging a line's label along (and beside) the line's resolved path.
-  | { kind: "label"; pointerId: number; id: string; path: Point[] }
+  // Dragging a line's label along (and beside) the line's resolved path;
+  // `home`: where it sits when not dragged (null: no place attracts it);
+  // `bundled`: a bundled link's, on its own part (stored as `bundleLabel`).
+  | {
+      kind: "label";
+      pointerId: number;
+      id: string;
+      path: Point[];
+      home: number | null;
+      bundled: boolean;
+    }
+  // Dragging a bundle's own words along its shared runs (label-drag.ts
+  // dragBundleLabel; stored as its settings' `labelAt`).
+  | { kind: "bundleLabel"; pointerId: number; block: string }
   | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode }
   // A diagram's box pulled by a corner (its content stays as it is).
   | {
@@ -9452,7 +9457,16 @@ export class CanvasEditor {
   // parts' own hover): a node, or its group.
   private updatePointerHover(screen: Point | null): void {
     let next: { id: string; ids: string[] } | null = null;
-    if (screen && !this.locked && this.tool === "select" && !this.diagramEditing) {
+    const words =
+      screen && !this.locked && this.tool === "select" && !this.diagramEditing
+        ? this.bundleLabelAt(screen)
+        : null;
+    const wordsOf = words ? this.bundles.bundles.get(words) : undefined;
+    if (wordsOf) {
+      // A bundle's own words: the bundle a press picks.
+      const ids = wordsOf.members;
+      if (!ids.every((id) => this.selectedIds.includes(id))) next = { id: ids[0] as string, ids };
+    } else if (screen && !this.locked && this.tool === "select" && !this.diagramEditing) {
       // On a «+», its block (not what lies under the «+»).
       const plus = this.plusAt(screen);
       const node =
@@ -10712,6 +10726,26 @@ export class CanvasEditor {
     );
   }
 
+  // The block whose bundle's own words are under `screen` (as last drawn:
+  // NodeView.bundleLabelRect), if any.
+  private bundleLabelAt(screen: Point): string | null {
+    const world = screenToWorld(this.camera, screen);
+    const pad = 3 / this.camera.zoom;
+    for (const [block, bundle] of this.bundles.bundles) {
+      const rect = bundle.label?.text ? this.shapes.get(block)?.bundleLabelRect : null;
+      if (
+        rect &&
+        world.x >= rect.x - pad &&
+        world.x <= rect.x + rect.width + pad &&
+        world.y >= rect.y - pad &&
+        world.y <= rect.y + rect.height + pad
+      ) {
+        return block;
+      }
+    }
+    return null;
+  }
+
   // The line whose label is under `screen` (topmost first).
   private labelAt(screen: Point): StyledLine | undefined {
     const world = screenToWorld(this.camera, screen);
@@ -10841,7 +10875,12 @@ export class CanvasEditor {
     if (interaction.kind === "draw" || this.tool !== "select") return "crosshair";
     if (interaction.kind === "move" || interaction.kind === "bundle") return "move";
     if (interaction.kind === "marquee") return "default";
-    if (interaction.kind === "bend" || interaction.kind === "label") return "move";
+    if (
+      interaction.kind === "bend" ||
+      interaction.kind === "label" ||
+      interaction.kind === "bundleLabel"
+    )
+      return "move";
     if (interaction.kind === "channel")
       return interaction.axis === "x" ? "col-resize" : "row-resize";
     if (interaction.kind === "resize" || interaction.kind === "diagramBox")
@@ -10862,7 +10901,7 @@ export class CanvasEditor {
     if (this.plusAt(screen) || this.portAt(world) || this.addPortAt(screen)) return "pointer";
     const run = this.runAt(screen);
     if (run) return run.axis === "x" ? "col-resize" : "row-resize";
-    if (this.bendAt(screen) || this.labelAt(screen)) return "move";
+    if (this.bendAt(screen) || this.labelAt(screen) || this.bundleLabelAt(screen)) return "move";
     return this.nodeAt(screen) ? "move" : "default";
   }
 
@@ -11071,27 +11110,48 @@ export class CanvasEditor {
       const handle = this.handleAt(screen);
       const selected = this.selectedNode();
       const hit = this.nodeAt(screen);
-      if (!handle && !event.shiftKey && this.selectBundleAt(hit ?? this.labelAt(screen), world)) {
-        this.app.canvas.releasePointerCapture(event.pointerId);
-        return;
-      }
+      // A bundle's own words: the bundle whole, its words dragged along it.
+      const words = handle || event.shiftKey ? null : this.bundleLabelAt(screen);
       // A label sits over its segment's midpoint handle: the label wins.
-      const labelledLine = handle ? undefined : this.labelAt(screen);
+      const labelledLine = handle || words ? undefined : this.labelAt(screen);
       // A line in a group (not entered) is picked with its group, by its label too.
       const labelled =
         labelledLine && this.unitFor(labelledLine).length === 1 ? labelledLine : undefined;
-      const bend = handle || labelled ? null : this.bendAt(screen);
-      const run = handle || labelled ? null : this.runAt(screen);
-      if (labelled) {
+      // A bundled link's label picks that link, not its bundle, as a line's does.
+      const linkLabel = !!labelled && this.bundles.owners.has(labelled.id);
+      if (
+        !handle &&
+        !event.shiftKey &&
+        !words &&
+        !linkLabel &&
+        this.selectBundleAt(hit ?? this.labelAt(screen), world)
+      ) {
+        this.app.canvas.releasePointerCapture(event.pointerId);
+        return;
+      }
+      const bend = handle || labelled || words ? null : this.bendAt(screen);
+      const run = handle || labelled || words ? null : this.runAt(screen);
+      if (words) {
+        this.selectedIds = [...(this.bundles.bundles.get(words)?.members ?? [])];
+        this.interaction = { kind: "bundleLabel", pointerId: event.pointerId, block: words };
+        this.emit();
+      } else if (labelled) {
         if (event.shiftKey) {
           this.selectedIds = toggled(this.selectedIds, labelled.id);
         } else {
           this.selectedIds = [labelled.id];
+          // On its own part while its bundle routes it (bundle.ts bundledLine).
+          const home = bundledLabelHome(
+            (this.unbundled.get(labelled.id) ?? labelled) as StyledLine,
+            this.bundles,
+          );
           this.interaction = {
             kind: "label",
             pointerId: event.pointerId,
             id: labelled.id,
             path: linePath(labelled),
+            home: home ?? 0.5,
+            bundled: home !== null,
           };
         }
         this.emit();
@@ -11208,6 +11268,7 @@ export class CanvasEditor {
       kind === "scale" ||
       kind === "bend" ||
       kind === "label" ||
+      kind === "bundleLabel" ||
       kind === "row"
     ) {
       this.history?.step(); // one drag = one undo step
@@ -11357,19 +11418,43 @@ export class CanvasEditor {
         return;
       }
       case "label": {
-        // The label's centre goes to the grid point under the pointer, but the
-        // middle of the line attracts it (it is rarely on the grid), and it
-        // snaps back onto the line nearby. ⌥/Alt drags freely.
-        const free = projectOnPath(interaction.path, world);
-        const snapped = event.altKey ? free : projectOnPath(interaction.path, snapPoint(world));
-        const towardsMiddle =
-          Math.abs(free.t - 0.5) * pathLength(interaction.path) * this.camera.zoom < LABEL_SNAP + 2;
-        const t = !event.altKey && towardsMiddle ? 0.5 : snapped.t;
-        const onLine = Math.abs(free.offset) * this.camera.zoom < LABEL_SNAP;
-        updateNode(this.doc, interaction.id, {
-          labelT: t,
-          labelOffset: onLine ? 0 : snapped.offset,
-        });
+        // The label's centre goes to the grid point under the pointer, but its
+        // home (the middle of the line; a bus link's: of its last run)
+        // attracts it — it is rarely on the grid —, and it snaps back onto
+        // the line nearby. ⌥/Alt drags freely (label-drag.ts dragLabel).
+        const { path, home } = interaction;
+        const placed = dragLabel(
+          path,
+          world,
+          snapPoint(world),
+          this.camera.zoom,
+          event.altKey,
+          home,
+        );
+        if (interaction.bundled) {
+          // Kept apart from the free line's place; back home, the default.
+          updateNode(this.doc, interaction.id, {
+            bundleLabel: placed.atHome ? undefined : { t: placed.t, offset: placed.offset },
+          });
+        } else {
+          updateNode(this.doc, interaction.id, { labelT: placed.t, labelOffset: placed.offset });
+        }
+        return;
+      }
+      case "bundleLabel": {
+        // Along the shared stretch nearest the pointer, snapped as a line's
+        // label; back at the automatic place the setting goes.
+        const bundle = this.bundles.bundles.get(interaction.block);
+        if (!bundle?.label) return;
+        const at = dragBundleLabel(
+          bundle.label,
+          world,
+          snapPoint(world),
+          this.camera.zoom,
+          event.altKey,
+        );
+        const { labelAt: _old, ...rest } = bundle.settings;
+        updateBundle(this.doc, interaction.block, at ? { ...rest, labelAt: at } : rest);
         return;
       }
       case "channel": {
@@ -11768,6 +11853,12 @@ export class CanvasEditor {
         this.pickMind(edited.id, item);
         this.startMindEdit(item);
       }
+      return;
+    }
+    // On a bundle's own words (dragged off its trunk too): typed in place.
+    const words = this.bundleLabelAt(screen);
+    if (words) {
+      this.startBundleLabel(words);
       return;
     }
     const node = this.labelAt(screen) ?? this.nodeAt(screen);

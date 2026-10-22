@@ -152,6 +152,11 @@ export interface LineNode {
   // it (along the segment's normal); default the middle, on the line.
   labelT?: number;
   labelOffset?: number;
+  // While in a bundle (bundle.ts bundledLine): where its label was dragged on
+  // its own drawn part — `t` along it (0..1), `offset` beside it —, kept
+  // apart from `labelT`/`labelOffset`, which still mean the free line's.
+  // Absent: the bundle's default (a bus: the middle of its last run).
+  bundleLabel?: { t: number; offset: number };
   // Orthogonal lines: where the middle runs go, once dragged — per axis (x:
   // a vertical run, y: a horizontal one), as a fraction of the frame spanned
   // by the two connected shapes (connectors.ts `channelFrame`), so it keeps
