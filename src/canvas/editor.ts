@@ -885,6 +885,8 @@ const AGENT_MARK_COLOR = 0x2f8f5b;
 export type AgentWriteResult = WriteResult;
 export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
 const SELECTION_WIDTH = 1.5; // screen px
+// The marquee's corner rounding (screen px).
+const MARQUEE_RADIUS = 6;
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
 // Round a selected bundle's band (screen px).
@@ -9957,11 +9959,15 @@ export class CanvasEditor {
     if (interaction.kind === "marquee") {
       const box = marqueeBox(interaction.start, interaction.current);
       const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+      const width = box.width * this.camera.zoom;
+      const height = box.height * this.camera.zoom;
+      // Softly rounded, never more than half its smaller side.
+      const radius = Math.min(MARQUEE_RADIUS, width / 2, height / 2);
       this.overlay
-        .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
+        .roundRect(topLeft.x, topLeft.y, width, height, radius)
         .fill({ color: this.ring, alpha: 0.08 });
       // Taking what it touches (⌥/Alt): dashed.
-      if (interaction.touch) this.dashScreenBox(box, 0, 0, this.ring, SELECTION_WIDTH);
+      if (interaction.touch) this.dashScreenBox(box, 0, radius, this.ring, SELECTION_WIDTH);
       else this.overlay.stroke({ width: SELECTION_WIDTH, color: this.ring });
     }
   }
