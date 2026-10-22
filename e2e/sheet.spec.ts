@@ -147,6 +147,32 @@ test("the print margins' band is tinted #FDF8F5 while the sheet's bounds are sho
     .toBe(true);
 });
 
+test("«Показывать границы листа» with «Поля печати» off shows the default 10 mm band", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({ pages: [{ name: "Лист", nodes: [SHEET] }] });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const near = (actual: number[], expected: number[]) =>
+    actual.every((value, i) => Math.abs(value - (expected[i] ?? 0)) <= 1);
+  const band = async () =>
+    near(await canvas.pixel(await canvas.world({ x: 12, y: 200 })), [253, 248, 245]);
+  expect(await band()).toBe(false);
+  await canvas.showSidebar();
+  await canvas.layer("Схема").click();
+  await canvas.panel.getByRole("switch", { name: /^Показывать границы листа/ }).click();
+  // Stored, and drawn although the sheet has no print margins of its own.
+  await expect
+    .poll(
+      async () =>
+        (await api.storedNodes(project.id, project.pageId)).find((n) => n.id === SHEET.id)
+          ?.sheetBounds,
+    )
+    .toBe(true);
+  await expect.poll(band).toBe(true);
+});
+
 test("with nothing selected the panel is the page's; its frames select theirs", async ({
   page,
   createProject,

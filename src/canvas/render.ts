@@ -396,15 +396,17 @@ export function baselineShift(style: TextStyle, zoom: number, kind: LabelField =
   return canvas * zoom - domBaseline(fontStringFromTextStyle(shown), line * zoom, kind);
 }
 
-// A frame as a sheet (frames.ts): the band of its print margins (`inset`,
-// px) tinted while its bounds are shown (`tint`: an editing aid, never in a
-// PNG), and its stamp and legend — what they show (the stamp's fields with
+// A frame as a sheet (frames.ts): its print margins (`inset`, px — where the
+// stamp and the legend keep inside), the band tinted and its line dashed
+// while its bounds are shown (`band`, px: the print margins, else the
+// default ones; 0 when hidden — an editing aid, never in a PNG), and its
+// stamp and legend — what they show (the stamp's fields with
 // the frame's and project's names and the sheet's number; the legend's rows
 // gathered by the editor) and the corner they are pinned to. They are drawn
 // over the frame's content (NodeView.overlay).
 export interface SheetDraw {
   inset: number;
-  tint: boolean;
+  band: number;
   stamp: (StampValues & { line: boolean; corner: SheetCorner }) | null;
   legend: { rows: readonly LegendRow[]; brief: boolean; corner: SheetCorner } | null;
 }
@@ -2045,13 +2047,13 @@ export class NodeView {
     this.sheetBoxes = [];
     this.sheetParts = {};
     if (node.type !== "frame" || !sheet) return;
-    const { inset } = sheet;
-    if (sheet.tint && inset > 0 && node.width > 2 * inset && node.height > 2 * inset) {
+    const { inset, band } = sheet;
+    if (band > 0 && node.width > 2 * band && node.height > 2 * band) {
       const inner = {
-        x: node.x + inset,
-        y: node.y + inset,
-        width: node.width - 2 * inset,
-        height: node.height - 2 * inset,
+        x: node.x + band,
+        y: node.y + band,
+        width: node.width - 2 * band,
+        height: node.height - 2 * band,
       };
       this.sheetTint
         .roundRect(node.x, node.y, node.width, node.height, FRAME_RADIUS)

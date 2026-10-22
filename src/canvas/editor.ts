@@ -6670,12 +6670,14 @@ export class CanvasEditor {
   private sheetDraw(node: StyledNode, onCanvas: boolean): SheetDraw | undefined {
     if (node.type !== "frame") return undefined;
     const legend = this.legendOf(node);
-    if (!node.stamp && !legend && !(onCanvas && node.sheetBounds && node.printMargins)) {
-      return undefined;
-    }
+    // «Показывать границы листа» shows the print margins, else the default
+    // ones (the design's 5.3: «поля 10 мм» with «Поля печати» off).
+    const band =
+      onCanvas && node.sheetBounds ? mmToPx(node.printMargins ?? PRINT_MARGINS.default) : 0;
+    if (!node.stamp && !legend && band === 0) return undefined;
     return {
       inset: node.printMargins ? mmToPx(node.printMargins) : 0,
-      tint: onCanvas && !!node.sheetBounds,
+      band,
       stamp: node.stamp
         ? { ...this.stampValuesOf(node), line: !!node.stamp.line, corner: node.stamp.corner }
         : null,
@@ -8830,7 +8832,7 @@ export class CanvasEditor {
     const words = sheetCaption(
       frame.format ?? "custom",
       frameOrientation(frame),
-      frame.printMargins ?? null,
+      frame.printMargins ?? PRINT_MARGINS.default,
     );
     if (text.text !== words) text.text = words;
     text.resolution = window.devicePixelRatio || 1;
