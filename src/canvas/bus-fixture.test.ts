@@ -2,14 +2,20 @@
 // a block in a tall column to blocks in three rectangles stacked on its left.
 import { pageDoc } from "@shared/page-doc";
 import { describe, expect, it } from "vitest";
-import { BUS_EXTRA, bundleRoutes } from "./bundle";
+import { bundleRoutes } from "./bundle";
 import { BUS_CONTOURS, BUS_SOURCE, BUS_TARGETS, busFixture } from "./bus-fixture";
 import { readNodes, type StyledNode } from "./doc";
 import { frameTree } from "./frames";
 import { type Box, GRID, nodeBounds, type Point } from "./geometry";
+import { squareJoins } from "./testing";
 
-const sheet = (mode: "bus" | "metro", extra: object[] = []) => {
-  const nodes = readNodes(pageDoc([...busFixture(true, mode), ...extra] as never));
+const sheet = (mode: "bus" | "metro", extra: object[] = [], elbow?: "sharp" | "rounded") => {
+  const fields = busFixture(true, mode).map((node) =>
+    elbow && node.id === BUS_SOURCE
+      ? { ...node, bundle: { ...(node.bundle as object), elbow } }
+      : node,
+  );
+  const nodes = readNodes(pageDoc([...fields, ...extra] as never));
   const byId = new Map(nodes.map((node) => [node.id, node]));
   return { nodes, byId, result: bundleRoutes(nodes, frameTree(nodes), byId) };
 };
@@ -93,7 +99,7 @@ describe("a bus to blocks in rectangles drawn round them", () => {
     });
   }
 
-  it("draws one trunk, thicker than its links, with how many it carries", () => {
+  it("draws one trunk, as wide as its links, with no count", () => {
     const { byId, result } = sheet("bus");
     const bundle = result.bundles.get(BUS_SOURCE);
     const source = boxOf(byId, BUS_SOURCE);
@@ -101,16 +107,10 @@ describe("a bus to blocks in rectangles drawn round them", () => {
     // One leaves the block: the others start on it.
     const fromBlock = trunks.filter((trunk) => trunk.points[0]?.x === source.x);
     expect(fromBlock).toHaveLength(1);
-    expect(trunks.every((trunk) => trunk.width === 2 + BUS_EXTRA)).toBe(true);
-    // The links themselves keep their width.
+    // The spec: «толщина одинаковая, без точек присоединения и счётчика».
+    expect(trunks.every((trunk) => trunk.width === undefined)).toBe(true);
     expect(bundle?.bus?.width).toBe(2);
-    // «6» on the trunk, between the block and the spine.
-    expect(bundle?.bus?.counts).toHaveLength(1);
-    const [count] = bundle?.bus?.counts ?? [];
-    expect(count?.n).toBe(6);
-    expect(count?.y).toBe(source.y + source.height / 2);
-    expect(count?.x).toBeLessThan(source.x);
-    expect(count?.x).toBeGreaterThan(boxOf(byId, "dev").x + boxOf(byId, "dev").width);
+    expect(Object.keys(bundle?.bus ?? {}).sort()).toEqual(["color", "radius", "trunks", "width"]);
     // Each link drawn on its own is only its short last run.
     for (const target of BUS_TARGETS) {
       expect(result.lines.get(`link-${target}`)?.points).toEqual([]);
@@ -145,6 +145,28 @@ describe("a bus to blocks in rectangles drawn round them", () => {
       expect(starts.size).toBe(mode === "bus" ? 1 : BUS_TARGETS.length);
     });
   }
+
+  it("curves every run off the shared part with rounded elbows, meets it square with sharp", () => {
+    const rounded = sheet("bus").result;
+    const bundle = rounded.bundles.get(BUS_SOURCE);
+    if (!bundle) throw new Error("no bundle");
+    expect(bundle.bus?.radius).toBe(10);
+    expect(squareJoins(bundle, rounded)).toEqual([]);
+    // Some runs do leave it: arcs were added where they meet.
+    expect(bundle.bus?.trunks.some((trunk) => trunk.points.length === 3)).toBe(true);
+    const sharp = sheet("bus", [], "sharp").result;
+    const square = sharp.bundles.get(BUS_SOURCE);
+    if (!square) throw new Error("no bundle");
+    expect(square.bus?.radius).toBe(0);
+    // Every link leaves the spine in a square T.
+    expect(squareJoins(square, sharp).length).toBeGreaterThanOrEqual(BUS_TARGETS.length);
+    // Both reach the same blocks the same way.
+    for (const target of BUS_TARGETS) {
+      expect(rounded.paths.get(`link-${target}`)?.at(-1)).toEqual(
+        sharp.paths.get(`link-${target}`)?.at(-1),
+      );
+    }
+  });
 
   it("leaves a labelled link's words a run long enough to show its line round them", () => {
     const { result } = sheet("bus");

@@ -15,8 +15,9 @@
 // own), round blocks in its way: groups beside its way take a run straight
 // off it to each block, those ahead a branch from one spine kept off their
 // borders (bundleRoutes). A «bus» draws the shared part once, in the links'
-// colour, thicker than them, with how many it carries on a chip and no dots
-// (the links start where they leave it); in «metro» every link
+// colour and width, no dots or count (the links start where they leave it;
+// with rounded elbows every run curves off it — roundJunctions); in «metro»
+// every link
 // keeps its own lane, 5px apart, in an order where none crosses another
 // («Толщина по числу связей»: the shared runs once, as thick as the links
 // they carry). A link may stay in its bundle on its own route (`bundleFree`
@@ -493,13 +494,6 @@ export interface BundledLine {
   points: Point[];
 }
 
-// The count chip on a bus's trunk: where it sits, how many links.
-export interface BusCount {
-  x: number;
-  y: number;
-  n: number;
-}
-
 // A bus's shared part: from the block to the fork, a branch from the fork to
 // a group, or a rail along a group beside the trunk; `arrow`: the head the
 // links have at the block, drawn once where the trunk meets it; `width`: its
@@ -518,14 +512,13 @@ export interface Bundle {
   // How many containers its links lead to («· 3 контейнера»).
   containers: number;
   // A bus (or a weighted metro): its shared part, drawn once on the block's
-  // view, in the colour of its first link (`width`: the links'; the trunks
-  // carry their own), with how many links each arm's trunk carries.
+  // view, in the colour and width of its first link (a weighted metro's
+  // trunks carry their own width).
   bus: {
     trunks: Trunk[];
     color: string;
     width: number;
     radius: number;
-    counts: BusCount[];
   } | null;
   // Where the grip that moves the trunk sits (the main arm's fork).
   handle: Point;
@@ -649,9 +642,6 @@ type Group = { key: string; holder: Box | null; members: Member[] };
 type ArmGroup = { key: string; holder: Box | null; links: Link[] };
 type UV = { u: number; v: number };
 
-// How much thicker a bus's shared part is than its links (world px): after
-// gathering it reads as one trunk, not as links gone missing.
-export const BUS_EXTRA = 2;
 // How far the trunk and the spine are moved off a block in their way, at
 // most (steps of half a grid step, each way).
 const SHIFT_STEPS = 20;
@@ -659,9 +649,6 @@ const SHIFT_STEPS = 20;
 const LABEL_PAD = 16;
 // How far the trunk and the spine keep from blocks they pass (world px).
 const WALL_CLEAR = GRID / 2;
-// The room a bus's count chip needs on its trunk, and its height (world px).
-const CHIP_ROOM = 40;
-export const BUS_CHIP_HEIGHT = 20;
 
 const DIRECTIONS: readonly Direction[] = ["right", "left", "down", "up"];
 
@@ -690,8 +677,10 @@ const area = (box: Box) => box.width * box.height;
 // short run into each block's facing side. The trunk and the spine go round
 // blocks: while one is in their way they are moved off it, the spine towards
 // the block, the trunk to either side (a jog by the block). A bus draws the
-// shared part once, BUS_EXTRA thicker than its links, with the number of
-// links it carries on a chip on its trunk (the design's 6.3); in a metro the
+// shared part once, as wide as its links, with no dots or count (the spec:
+// «одна линия, от неё отводы под прямым углом … толщина одинаковая»); with
+// rounded elbows every place a run leaves it curves off it (roundJunctions,
+// the design's 6.3); in a metro the
 // same ways hold every link in its own lane, ordered so none crosses another
 // — the lanes ahead each turn once, in a column short of the nearest group,
 // straight into their blocks, when that stays clear —; a weighted bundle
@@ -764,13 +753,8 @@ export function bundleRoutes(
     const radius = settings.elbow === "rounded" ? settings.radius : 0;
     const { style } = lines[0] as Line;
     const width = (count: number) =>
-      weighted
-        ? { width: weightedWidth(style.strokeWidth, count) }
-        : shared
-          ? { width: style.strokeWidth + BUS_EXTRA }
-          : {};
+      weighted ? { width: weightedWidth(style.strokeWidth, count) } : {};
     const trunks: Trunk[] = [];
-    const counts: BusCount[] = [];
     const drawn: Point[][] = [];
     let handle: Point | null = null;
     // Links with their own route («Вести по пучку» off) stay members.
@@ -901,7 +885,8 @@ export function bundleRoutes(
             ? Math.min(200, Math.max(...lines.map((line) => line.length)) * style.fontSize * 0.62) +
               LABEL_PAD
             : lines.length * style.fontSize * 1.25 + LABEL_PAD;
-        return along + 2 * GRID;
+        // (Rounded elbows take the start of the run for their arc.)
+        return along + 2 * GRID + 2 * radius;
       };
       const groups: Group[] = armGroups.map(({ key, holder, links: list }) => ({
         key,
@@ -959,9 +944,14 @@ export function bundleRoutes(
       // spine's way). Nothing is written: `place` collects.
       const routeArm = (delta: Point, pull: number) => {
         const armTrunks: Trunk[] = [];
-        const placed: { id: string; path: Point[]; full: Point[]; casing: boolean }[] = [];
-        // Where runs leave the trunk along it (the count chip keeps off them).
-        const junctions: number[] = [];
+        // `path`: the link as drawn, from where it leaves the shared part.
+        const placed: {
+          id: string;
+          path: Point[];
+          full: Point[];
+          reversed: boolean;
+          casing: boolean;
+        }[] = [];
         const spine = exit.v + delta.y;
         // Across or ahead: a group whose blocks follow one another along the
         // trunk, beside its way, is across it (a single block only when it
@@ -1180,12 +1170,12 @@ export function bundleRoutes(
         };
         const place = (member: Member, full: UV[], own: number) => {
           // A shared part drawn once: the link starts where it leaves it.
-          const points = uv(shared ? full.slice(own) : full);
-          const fullPath = uv(full);
+          // (Both from the block: reversed once the junctions are rounded.)
           placed.push({
             id: member.line.id,
-            path: member.reversed ? [...points].reverse() : points,
-            full: member.reversed ? [...fullPath].reverse() : fullPath,
+            path: uv(shared ? full.slice(own) : full),
+            full: uv(full),
+            reversed: member.reversed,
             casing: metro && !shared,
           });
         };
@@ -1305,7 +1295,6 @@ export function bundleRoutes(
         // rail, the first to leave outermost and deepest).
         for (const { group, entryOf, rail, direct, drops } of plans) {
           if (direct) {
-            junctions.push(...drops);
             group.members.forEach((member, i) => {
               const u = drops[i] as number;
               const own = [
@@ -1318,7 +1307,6 @@ export function bundleRoutes(
           }
           if (shared) {
             const from = leave(group);
-            junctions.push(from);
             armTrunks.push({
               points: uv([
                 { u: from, v: spine },
@@ -1355,29 +1343,9 @@ export function bundleRoutes(
             place(member, full, 0);
           });
         }
-        // A bus says how many links its trunk carries: a chip in the middle
-        // of the trunk's longest stretch clear of the runs leaving it.
-        let count: BusCount | null = null;
-        if (!metro && mainTrunk) {
-          const end = Math.max(nearest === null ? reach : fork, reach);
-          const stops = [lead, ...junctions.filter((u) => u > lead && u < end), end].sort(
-            (a, b) => a - b,
-          );
-          let best: [number, number] | null = null;
-          for (let i = 1; i < stops.length; i++) {
-            const a = stops[i - 1] as number;
-            const b = stops[i] as number;
-            if (b - a >= CHIP_ROOM && (!best || b - a > best[1] - best[0])) best = [a, b];
-          }
-          if (best) {
-            const at = axis.fromUV({ x: (best[0] + best[1]) / 2, y: spine });
-            count = { x: at.x, y: at.y, n };
-          }
-        }
         return {
           trunks: armTrunks,
           placed,
-          count,
           handle: armHandle,
           fork,
           spine,
@@ -1435,22 +1403,33 @@ export function bundleRoutes(
         if (shift) plan = routeArm({ x: moved.x, y: moved.y + shift.dv }, shift.du);
       }
       handle ??= plan.handle;
-      trunks.push(...plan.trunks);
-      if (plan.count) counts.push(plan.count);
-      for (const route of plan.placed) {
-        result.paths.set(route.id, route.full);
-        drawn.push(route.full);
-        const first = route.path[0] as Point;
-        const last = route.path.at(-1) as Point;
+      // Rounded elbows: every run leaving the shared part curves off it.
+      const rounded =
+        shared && radius > 0
+          ? roundJunctions(
+              plan.trunks,
+              plan.placed.map((route) => route.path),
+              radius,
+            )
+          : { trunks: plan.trunks, owns: plan.placed.map((route) => route.path) };
+      trunks.push(...rounded.trunks);
+      plan.placed.forEach((route, k) => {
+        const own = rounded.owns[k] as Point[];
+        const path = route.reversed ? [...own].reverse() : own;
+        const full = route.reversed ? [...route.full].reverse() : route.full;
+        result.paths.set(route.id, full);
+        drawn.push(full);
+        const first = path[0] as Point;
+        const last = path.at(-1) as Point;
         result.lines.set(route.id, {
           x1: first.x,
           y1: first.y,
           x2: last.x,
           y2: last.y,
-          points: route.path.slice(1, -1),
+          points: path.slice(1, -1),
         });
         if (route.casing) result.casing.add(route.id);
-      }
+      });
     }
     result.bundles.set(blockId, {
       block: blockId,
@@ -1463,24 +1442,168 @@ export function bundleRoutes(
             color: style.strokeColor,
             width: style.strokeWidth,
             radius,
-            counts,
           }
         : null,
       handle: handle ?? sc,
       extent:
         drawn.length + trunks.length > 0
-          ? pathsBox([
-              ...drawn,
-              ...trunks.map((trunk) => trunk.points),
-              ...counts.map((c) => [
-                { x: c.x - CHIP_ROOM / 2, y: c.y - CHIP_ROOM / 2 },
-                { x: c.x + CHIP_ROOM / 2, y: c.y + CHIP_ROOM / 2 },
-              ]),
-            ])
+          ? pathsBox([...drawn, ...trunks.map((trunk) => trunk.points)])
           : s,
     });
   }
   return result;
+}
+
+// --- rounded junctions ---
+
+const NEAR = 0.5;
+const samePoint = (a: Point, b: Point) => Math.abs(a.x - b.x) < NEAR && Math.abs(a.y - b.y) < NEAR;
+const gap = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y);
+const unitTo = (a: Point, b: Point): Point => {
+  const l = gap(a, b);
+  return l === 0 ? { x: 0, y: 0 } : { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+};
+const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y;
+const step = (p: Point, d: Point, t: number): Point => ({ x: p.x + d.x * t, y: p.y + d.y * t });
+
+// A bus with rounded elbows (the spec: «отводы острые или скруглённые с
+// радиусом»; the design's 6.3): every run that leaves the shared part — a
+// link's own part (`owns`, from where it leaves, towards its block) or a
+// branch of the trunk — curves off it instead of meeting it in a square T.
+// Such a run starts `2t` further on (t ≤ radius, less where runs are short)
+// and a three-point patch [2t back along the run it leaves, the junction, 2t
+// along the new run] is added to the trunks, which the view rounds with the
+// bundle's radius into an arc of `t`; a run that ends where all leaving it
+// turn stops `t` short, where the arcs begin. Runs leaving one spot both
+// ways (the trunk into a group's spine) keep the spine whole between their
+// arcs; a run going straight on where the trunk turns gets the straight
+// piece the trunk's rounded corner leaves out. Pure: nothing passed in is
+// changed.
+export function roundJunctions(
+  trunks: readonly Trunk[],
+  owns: readonly (readonly Point[])[],
+  radius: number,
+): { trunks: Trunk[]; owns: Point[][] } {
+  const pieces: Trunk[] = trunks
+    .filter((trunk) => trunk.points.length > 1)
+    .map((trunk) => ({ ...trunk, points: [...trunk.points] }));
+  const ownList = owns.map((own) => [...own]);
+  if (radius <= 0) return { trunks: pieces, owns: ownList };
+  const onPiece = (p: Point, piece: Trunk) =>
+    piece.points.some(
+      (q, i) => i > 0 && distanceToSegment(p, piece.points[i - 1] as Point, q) < NEAR,
+    );
+  // A run ending inside a free-standing run across it (the trunk into the
+  // middle of a group's stretch): that one is split there into two leaving
+  // the junction, so both curve off the end.
+  for (const piece of [...pieces]) {
+    const end = piece.points.at(-1) as Point;
+    const into = unitTo(piece.points.at(-2) as Point, end);
+    for (const other of pieces) {
+      if (other === piece || other.arrow) continue;
+      const k = other.points.findIndex(
+        (q, i) =>
+          i > 0 &&
+          !samePoint(q, end) &&
+          !samePoint(other.points[i - 1] as Point, end) &&
+          distanceToSegment(end, other.points[i - 1] as Point, q) < NEAR,
+      );
+      if (k < 0) continue;
+      const across = unitTo(other.points[k - 1] as Point, other.points[k] as Point);
+      if (Math.abs(dot(into, across)) > 0.01) continue;
+      if (pieces.some((p) => p !== other && onPiece(other.points[0] as Point, p))) continue;
+      pieces.splice(
+        pieces.indexOf(other),
+        1,
+        { ...other, points: [...other.points.slice(0, k), end].reverse() },
+        { ...other, points: [end, ...other.points.slice(k)] },
+      );
+      break;
+    }
+  }
+  type Leaving = {
+    points: Point[];
+    piece: Trunk | null;
+    at: Point;
+    way: Point;
+    parent: Trunk;
+    along: Point;
+    t: number;
+    atEnd: boolean;
+  };
+  const leaving: Leaving[] = [];
+  const patches: Trunk[] = [];
+  const runs = [
+    ...pieces.map((piece) => ({ points: piece.points, piece })),
+    ...ownList.map((points) => ({ points, piece: null })),
+  ];
+  for (const { points, piece } of runs) {
+    if (points.length < 2) continue;
+    const at = points[0] as Point;
+    const way = unitTo(at, points[1] as Point);
+    const first = gap(at, points[1] as Point);
+    let found: Leaving | null = null;
+    for (const parent of pieces) {
+      if (parent === piece) continue;
+      const pp = parent.points;
+      for (let i = 1; i < pp.length && !found; i++) {
+        const a = pp[i - 1] as Point;
+        const b = pp[i] as Point;
+        if (samePoint(at, a) || distanceToSegment(at, a, b) >= NEAR) continue;
+        const along = unitTo(a, b);
+        const atEnd = samePoint(at, b);
+        const turnsOn = atEnd && i < pp.length - 1;
+        if (Math.abs(dot(along, way)) < 0.01) {
+          // Where the parent turns the run's way, the run lies along it.
+          if (turnsOn && dot(unitTo(b, pp[i + 1] as Point), way) > 0.99) continue;
+          const t = Math.min(radius, gap(a, at) / 2, first / 3);
+          if (t > NEAR) {
+            found = { points, piece, at, way, parent, along, t, atEnd: atEnd && !turnsOn };
+          }
+        } else if (turnsOn && dot(along, way) > 0.99) {
+          // Straight on where the parent turns: the straight piece its
+          // rounded corner leaves out.
+          const t = Math.min(radius, gap(a, b) / 2, gap(b, pp[i + 1] as Point) / 2);
+          patches.push({
+            points: [step(b, along, -t), b],
+            ...(parent.width !== undefined && { width: parent.width }),
+          });
+        }
+      }
+      if (found) break;
+    }
+    if (found) leaving.push(found);
+  }
+  const trims = new Map<Trunk, number>();
+  for (const run of leaving) {
+    const { at, way, along, t } = run;
+    const both = leaving.some(
+      (other) => other !== run && samePoint(other.at, at) && dot(other.way, way) < -0.99,
+    );
+    const width = run.piece?.width ?? run.parent.width;
+    patches.push({
+      points: [step(at, along, -2 * t), at, step(at, way, 2 * t)],
+      ...(width !== undefined && { width }),
+    });
+    // Runs leaving both ways keep the line between their arcs whole.
+    if (!both) run.points[0] = step(at, way, 2 * t);
+    if (run.atEnd) {
+      const straightOn = runs.some(
+        (other) =>
+          other.points !== run.points &&
+          other.points.length > 1 &&
+          samePoint(other.points[0] as Point, at) &&
+          dot(unitTo(other.points[0] as Point, other.points[1] as Point), along) > 0.99,
+      );
+      if (!straightOn) trims.set(run.parent, Math.min(trims.get(run.parent) ?? t, t));
+    }
+  }
+  for (const [parent, t] of trims) {
+    const end = parent.points.at(-1) as Point;
+    const into = unitTo(parent.points.at(-2) as Point, end);
+    parent.points[parent.points.length - 1] = step(end, into, -t);
+  }
+  return { trunks: [...pieces, ...patches], owns: ownList };
 }
 
 // What a bundled link looks like on the canvas, from its own resolved line:
