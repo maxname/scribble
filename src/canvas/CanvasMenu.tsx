@@ -3,6 +3,7 @@ import {
   IconComponents,
   IconContainer,
   IconCopy,
+  IconDownload,
   IconLayoutRows,
   IconLink,
   IconShield,
@@ -141,6 +142,7 @@ export function CanvasMenu({
   onDuplicateAsRef,
   onSaveComponent,
   onBundle,
+  onSavePng,
 }: {
   selection: Selection | null;
   onGroup(): void;
@@ -155,6 +157,8 @@ export function CanvasMenu({
   // «Сохранить как компонент» (a single block; components.ts).
   onSaveComponent(): void;
   onBundle: BundleActions;
+  // «Сохранить в PNG» (⇧⌘E).
+  onSavePng(): void;
 }) {
   const none = !selection;
   const bundle = selection?.bundle;
@@ -209,6 +213,13 @@ export function CanvasMenu({
       >
         <Icon icon={IconLayoutRows} />
         Добавить дорожки
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      {/* ⇧⌘E: the selection (a single frame: its content) or the page. */}
+      <ContextMenuItem onClick={onSavePng}>
+        <Icon icon={IconDownload} />
+        Сохранить в PNG
+        <ContextMenuShortcut>⇧⌘E</ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem variant="destructive" disabled={none} onClick={onDelete}>

@@ -47,7 +47,13 @@ import { ExportDialog } from "@/project/ExportDialog";
 import { useOutline } from "@/project/outline-store";
 import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
-import { BlockMiniBar, BundleLinkMiniBar, LinesMiniBar, SelectionMiniBar } from "./BlockMiniBar";
+import {
+  BlockMiniBar,
+  BundleLinkMiniBar,
+  FrameMiniBar,
+  LinesMiniBar,
+  SelectionMiniBar,
+} from "./BlockMiniBar";
 import { BundleGrip } from "./BundleGrip";
 import { bundleHeading } from "./bundle";
 import { CanvasMenu } from "./CanvasMenu";
@@ -727,6 +733,7 @@ export function PageCanvas({
             onAddLanes={() => editorRef.current?.addLanes()}
             onDuplicateAsRef={() => editorRef.current?.duplicateAsRef()}
             onSaveComponent={saveSelectedComponent}
+            onSavePng={() => void savePng()}
             onBundle={{
               gather: (patch) => editorRef.current?.gatherSelection(patch),
               change: (patch) => editorRef.current?.setBundle(patch),
@@ -914,6 +921,23 @@ export function PageCanvas({
               projectId={projectId}
               selection={state.selection}
               onSaveComponent={saveSelectedComponent}
+            />
+          )}
+        {/* A frame's «PNG» (⇧⌘E for it): viewers too, as export is
+            everyone's; not while its stamp or legend is picked alone. */}
+        {!state.editing &&
+          !state.diagram &&
+          state.tool === "select" &&
+          editorRef.current &&
+          state.selection?.ids.length === 1 &&
+          state.selection.types[0] === "frame" &&
+          !state.selection.group &&
+          !state.selection.sheet?.part && (
+            <FrameMiniBar
+              key={state.selection.ids[0]}
+              editor={editorRef.current}
+              frame={state.selection.ids[0] as string}
+              onSavePng={() => void savePng()}
             />
           )}
         {!locked &&
