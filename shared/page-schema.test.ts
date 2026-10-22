@@ -54,7 +54,7 @@ describe("the registry", () => {
       PAGE_MIGRATIONS.map((_, index) => index + 1),
     );
     expect(PAGE_SCHEMA).toBe(PAGE_MIGRATIONS.length);
-    expect(PAGE_SCHEMA).toBe(9);
+    expect(PAGE_SCHEMA).toBe(10);
     for (const step of PAGE_MIGRATIONS) expect(step.name).not.toBe("");
   });
 });
@@ -437,6 +437,21 @@ describe("step 2: stamps and legends belong to their frame", () => {
     expect(f?.stamp).toEqual({ corner: "right", title: "Лист" });
     expect(g?.legend).toEqual({ corner: "left", view: "brief" });
     expect(migratePage(a)).toBe(false);
+  });
+});
+
+describe("schema 10: a boundary for text elements", () => {
+  const text = { id: "t", type: "text", x: 0, y: 0, width: 80, height: 18, text: "Заголовок" };
+  it("converts nothing: a text on a page at schema 9 stays as it is", () => {
+    expect(migrateNodes([text], 9)).toEqual([text]);
+    const doc = pageDoc([text], 9);
+    expect(migratePage(doc)).toBe(true);
+    expect(pageSchema(doc)).toBe(10);
+    expect(pageNodes(doc)).toEqual([text]);
+  });
+  it("makes a page with texts newer than a client that stops at schema 9", () => {
+    const doc = pageDoc([text]);
+    expect(pageSchema(doc)).toBeGreaterThan(9);
   });
 });
 

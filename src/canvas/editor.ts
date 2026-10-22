@@ -410,6 +410,7 @@ import {
   NodeView,
   richLabelLayout,
   type SheetDraw,
+  textElementSize,
   unhintCanvasText,
 } from "./render";
 import { mindMarksWidth } from "./render-mindmap";
@@ -527,6 +528,7 @@ import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
 import type { TemplateCopy } from "./templates";
 import { blockOrigin, ellipsize, iconBoxes, lineLabelBox, textResolution } from "./text";
+import { sizeChanged, TEXT_DEFAULTS, TEXT_LOOK } from "./text-element";
 import {
   type Camera,
   panBy,
@@ -956,6 +958,9 @@ const GUIDE_REACH = 6;
 const ADD_PORT_REACH = 5;
 // The pointer id of a line drawn without a press («Связь»).
 const RUBBER_BAND = -1;
+
+// Pasted words with no line longer than this keep their width (auto width).
+const PASTE_AUTO_WIDTH = 80;
 // How near (screen px) a press picks a bundle's route; how far above its
 // fork the trunk's grip sits.
 const BUNDLE_HIT = 12;
@@ -977,10 +982,23 @@ const SETTLING = "container-layout";
 
 // Stickers, containers and diagrams resize from their corners only
 // (the design draws a container's four, 4.3–4.4).
-const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
+const handlesOf = (node: StyledNode, zoom: number): readonly BoxHandle[] =>
   node.type === "sticker" || node.type === "container" || isDiagramKind(node.type)
     ? CORNER_HANDLES
-    : BOX_HANDLES;
+    : node.type === "text"
+      ? node.height * zoom < TEXT_CORNERS_FROM
+        ? TEXT_SIDES
+        : TEXT_HANDLES
+      : BOX_HANDLES;
+
+// A text's height follows its words: its sides and corners set its width —
+// its sides alone while it is a line or two on screen (the corners would sit
+// on them).
+const TEXT_HANDLES: readonly BoxHandle[] = ["nw", "ne", "e", "se", "sw", "w"];
+const TEXT_SIDES: readonly BoxHandle[] = ["e", "w"];
+const TEXT_CORNERS_FROM = 40; // screen px
+// How far out of a text's box its editing ring goes (screen px).
+const TEXT_RING_PAD = 3;
 
 // A block's form by name («База данных», «Прямоугольник»).
 function blockForm(block: StyledNode): string {
@@ -994,7 +1012,8 @@ const TOOL_KEYS: Record<string, Tool> = {
   v: "select",
   r: "rect",
   o: "ellipse",
-  t: "triangle",
+  // T is the text tool (as in Figma); the triangle has no letter.
+  t: "text",
   f: "frame",
   l: "line",
   s: "sticker",
@@ -1279,6 +1298,10 @@ export class CanvasEditor {
   // A block just made (drawn, put in from the palette, added by a «+»):
   // while it is the only selection, typing its label is the smart block's.
   private fresh: string | null = null;
+  // A text just put on the canvas (the text tool, a pasted text): its
+  // putting in and its first words are one undo step, and when it is left
+  // empty it goes without leaving a step behind (text-element.ts).
+  private newText: string | null = null;
   // The smart block while its name is typed: the words, the highlighted row;
   // `typed` once a key went in, `done` once a type was chosen or the name
   // ended (a new line).
@@ -2897,6 +2920,17 @@ export class CanvasEditor {
     queueMicrotask(() => {
       if (this.nodes.some((other) => other.id === node.id))
         updateNode(this.doc, node.id, { height });
+    });
+  }
+
+  // A text's box follows its words (text-element.ts), after my changes: its
+  // style, its words, its width pulled.
+  private fitText(node: StyledNode & ShapeNode): void {
+    if (this.locked) return;
+    const size = textElementSize(node);
+    if (!sizeChanged(node, size)) return;
+    queueMicrotask(() => {
+      if (this.nodes.some((other) => other.id === node.id)) updateNode(this.doc, node.id, size);
     });
   }
 
@@ -7441,22 +7475,25 @@ export class CanvasEditor {
     return true;
   }
 
-  // Text put on the page as a borderless block: in the middle of the view
-  // («Как текст» for pasted code), or from `at` (world px; pasted words), in
-  // the frame there when it lies in it whole. `code`: in the mono font.
+  // Text put on the page as a text element (text-element.ts): in the middle
+  // of the view («Как текст» for pasted code), or from `at` (world px;
+  // pasted words), in the frame there when it lies in it whole. `code`: in
+  // the mono font. Short lines keep their width (auto width), long ones wrap
+  // at 640 px; its height follows its words once it is drawn (fitText).
   insertText(text: string, { at, code = true }: { at?: Point | null; code?: boolean } = {}): void {
     if (!this.ready || this.locked) {
       return;
     }
     const lines = text.slice(0, MAX_TEXT_LENGTH).split("\n");
     const longest = Math.max(...lines.map((line) => line.length));
-    const width = Math.min(640, Math.max(160, Math.ceil((longest * 7.6 + 32) / GRID) * GRID));
+    const auto = longest <= PASTE_AUTO_WIDTH;
+    const width = Math.min(640, Math.max(GRID * 2, Math.ceil(longest * 7.6)));
     // Long lines wrap.
     const rows = lines.reduce(
-      (sum, line) => sum + Math.max(1, Math.ceil((line.length * 7.6) / (width - 32))),
+      (sum, line) => sum + Math.max(1, Math.ceil((line.length * 7.6) / width)),
       0,
     );
-    const height = Math.max(48, Math.ceil((rows * 18 + 24) / GRID) * GRID);
+    const height = Math.max(18, Math.ceil(rows * 18));
     const view = this.visibleWorld();
     const corner = snapPoint(
       at ?? { x: view.x + (view.width - width) / 2, y: view.y + (view.height - height) / 2 },
@@ -7472,18 +7509,17 @@ export class CanvasEditor {
       corner.y + height <= box.y + box.height;
     this.history?.step();
     const id = addNode(this.doc, {
-      type: "rect",
+      type: "text",
       ...corner,
       width,
       height,
+      ...(auto && { autoWidth: true as const }),
       ...(inside && holder && { parent: holder }),
       text,
       style: {
         ...this.options.defaultStyle,
-        fillStyle: "none",
-        strokeStyle: "none",
-        textAlign: "left",
-        verticalAlign: "top",
+        ...TEXT_DEFAULTS,
+        ...TEXT_LOOK,
         ...(code && { fontFamily: "mono" as const }),
       },
     });
@@ -7961,6 +7997,7 @@ export class CanvasEditor {
       // Sized to their content after my changes only (`fitDue`).
       if (this.fitDue.delete(node.id)) {
         if (node.type === "callout") this.fitCallout(node, view);
+        if (node.type === "text") this.fitText(node);
         if (node.type === "sequence") this.fitSequence(node);
         if (node.type === "mindmap") this.fitMindmap(node);
         if (node.type === "datamodel") this.fitEr(node);
@@ -8303,13 +8340,19 @@ export class CanvasEditor {
     this.cancelInteraction();
     this.selectedIds = [id];
     this.editingId = id;
-    this.history?.step(); // the whole editing session is one step
+    // The whole editing session is one step (a new text's words join the
+    // step that put it in).
+    if (this.newText !== id) {
+      this.newText = null;
+      this.history?.step();
+    }
     if (
       node.type === "rect" ||
       node.type === "ellipse" ||
       node.type === "triangle" ||
       node.type === "shape" ||
-      node.type === "sticker"
+      node.type === "sticker" ||
+      node.type === "text"
     ) {
       this.smart = fresh ? { id, text: node.text, active: 0, typed: false, done: false } : null;
       this.startRichEditing(node, selectAll);
@@ -8422,7 +8465,7 @@ export class CanvasEditor {
     editable.contentEditable = "true";
     editable.setAttribute("role", "textbox");
     editable.setAttribute("aria-multiline", "true");
-    editable.setAttribute("aria-label", "Текст блока");
+    editable.setAttribute("aria-label", node.type === "text" ? "Текст" : "Текст блока");
     editable.className = "rich-editor";
     editable.spellcheck = false;
     editable.innerHTML = richToHtml(node.rich ?? richFromPlain(node.text));
@@ -8507,6 +8550,11 @@ export class CanvasEditor {
       const words = richLabelLayout(node, rich).layout.height;
       const height = autoHeight(node.note, words);
       if (height !== node.height) updateNode(this.doc, node.id, { height });
+    }
+    // A text's box follows its words as they are typed (text-element.ts).
+    if (node.type === "text") {
+      const size = textElementSize({ ...node, rich, text: words });
+      if (sizeChanged(node, size)) updateNode(this.doc, node.id, size);
     }
     this.positionTextarea();
     return words;
@@ -8668,9 +8716,19 @@ export class CanvasEditor {
   private finishEditing(): void {
     // Removing the focused field blurs it, which finishes editing again: by
     // then the field is no longer ours, so that call does nothing.
+    const editedId = this.editingId;
     const textarea = this.dropEditingField();
     if (!textarea) {
       return;
+    }
+    // A text left without words goes; a new one leaves no undo step.
+    const edited = editedId ? this.byId.get(editedId) : undefined;
+    const fresh = this.newText === editedId;
+    this.newText = null;
+    if (edited?.type === "text" && !edited.text.trim() && !this.locked) {
+      deleteNode(this.doc, edited.id);
+      this.selectedIds = this.selectedIds.filter((id) => id !== edited.id);
+      if (fresh) this.history?.discard();
     }
     this.history?.step();
     // Words typed into an instance go to its component now.
@@ -8745,6 +8803,11 @@ export class CanvasEditor {
       color,
       background: "transparent",
     });
+    // An auto-width text grows with its words as they are typed: the field
+    // never wraps them (the canvas lays them out on one line each too).
+    if (node.type === "text" && textarea instanceof HTMLDivElement) {
+      textarea.style.whiteSpace = node.autoWidth ? "pre" : "pre-wrap";
+    }
     // Links fade with the words too (index.css `.rich-editor a`).
     textarea.style.setProperty("--text-alpha", String(alpha));
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
@@ -8804,7 +8867,23 @@ export class CanvasEditor {
       // drawing (only lines change by it).
       const node = this.draftNode(interaction);
       const draft = node.type === "line" ? resolveConnectors([...this.nodes, node]).at(-1) : node;
-      if (draft) {
+      if (draft?.type === "text") {
+        // A text being drawn: its box, dashed in the ring colour.
+        this.preview.draw(
+          {
+            ...draft,
+            type: "rect",
+            style: {
+              ...draft.style,
+              strokeStyle: "dashed",
+              strokeWidth: 1,
+              strokeColor: `#${this.ring.toString(16).padStart(6, "0")}`,
+            },
+          },
+          false,
+          { alpha: 1 },
+        );
+      } else if (draft) {
         // A container is drawn as it will be (it is see-through already).
         this.preview.draw(draft, false, { alpha: draft.type === "container" ? 1 : 0.6 });
       }
@@ -9890,8 +9969,17 @@ export class CanvasEditor {
         continue;
       }
       if (node.id === this.editingId && this.textarea instanceof HTMLDivElement) {
-        // A block being edited: a 2px ring with a soft halo, no handles.
+        // A block being edited: a 2px ring with a soft halo, no handles (a
+        // text's a little out: its words reach its box's edges).
         const b = this.screenBox(nodeBounds(node));
+        if (node.type === "text") {
+          Object.assign(b, {
+            x: b.x - TEXT_RING_PAD,
+            y: b.y - TEXT_RING_PAD,
+            width: b.width + 2 * TEXT_RING_PAD,
+            height: b.height + 2 * TEXT_RING_PAD,
+          });
+        }
         this.overlay
           .roundRect(b.x - 4, b.y - 4, b.width + 8, b.height + 8, 8)
           .stroke({ width: 4, color: this.ring, alpha: 0.16 })
@@ -9942,7 +10030,7 @@ export class CanvasEditor {
           this.interaction.kind !== "move" &&
           !laidOutChild(this.nodes, this.tree, node)
         ) {
-          for (const handle of handlesOf(node)) {
+          for (const handle of handlesOf(node, this.camera.zoom)) {
             this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));
           }
         }
@@ -10095,10 +10183,11 @@ export class CanvasEditor {
     const reach = ANCHOR_REACH / this.camera.zoom;
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i] as StyledNode;
-      // Stickers take no lines.
+      // Stickers and texts take no lines.
       if (
         node.type === "line" ||
         node.type === "sticker" ||
+        node.type === "text" ||
         node.type === "steps" ||
         node.type === "callout" ||
         node.id === exclude
@@ -10600,6 +10689,36 @@ export class CanvasEditor {
     if (draw.tool === "sticker") {
       return this.draftSticker(draw.start);
     }
+    if (draw.tool === "text") {
+      // A click: an auto-width text from the point; a drag: a fixed width
+      // (its height follows the words once they are typed).
+      const a = snapPoint(draw.start, this.grid);
+      const b = snapPoint(draw.current, this.grid);
+      const style = { ...this.options.defaultStyle, ...TEXT_DEFAULTS, ...TEXT_LOOK };
+      const line = Math.ceil(style.fontSize * style.lineHeight);
+      if (a.x === b.x) {
+        return {
+          id: "draft",
+          type: "text",
+          ...a,
+          width: style.fontSize,
+          height: line,
+          autoWidth: true,
+          style,
+          text: "",
+        };
+      }
+      const box = boxFromDrag(draw.start, draw.current, { grid: this.grid });
+      return {
+        id: "draft",
+        type: "text",
+        ...box,
+        width: Math.max(GRID * 2, box.width),
+        height: Math.max(line, box.height),
+        style,
+        text: "",
+      };
+    }
     if (draw.tool === "shape") {
       // A click puts the shape at its usual size; a drag draws its box. A
       // flowchart's step comes in its kind's tone.
@@ -10681,7 +10800,7 @@ export class CanvasEditor {
     }
     const bounds = nodeBounds(node);
     return (
-      handlesOf(node).find((handle) =>
+      handlesOf(node, this.camera.zoom).find((handle) =>
         near(worldToScreen(this.camera, boxHandlePoint(bounds, handle))),
       ) ?? null
     );
@@ -10846,6 +10965,8 @@ export class CanvasEditor {
     const interaction = this.interaction;
     if (interaction.kind === "pan") return "grabbing";
     if (this.spaceDown) return "grab";
+    // The text tool shows where words will go (as in Figma).
+    if (this.tool === "text") return "text";
     if (interaction.kind === "draw" || this.tool !== "select") return "crosshair";
     if (interaction.kind === "move" || interaction.kind === "bundle") return "move";
     if (interaction.kind === "marquee") return "default";
@@ -11566,6 +11687,13 @@ export class CanvasEditor {
             );
           });
           this.render();
+        } else if (original.type === "text") {
+          // A text pulled by a side or a corner keeps that width from then
+          // on; its height follows its words (fitText).
+          const { x, width } = resizeBox(original, interaction.handle as BoxHandle, world, {
+            grid: this.grid,
+          });
+          updateNode(this.doc, interaction.id, { x, width, autoWidth: undefined });
         } else {
           // A sheet pulled by its edge is «Свой размер» from then on.
           updateNode(this.doc, interaction.id, {
@@ -11733,8 +11861,9 @@ export class CanvasEditor {
         this.fresh = this.selectedIds[0] ?? null;
       }
       this.tool = "select"; // like Figma: back to selection after drawing
-      // A new sticker is written straight away.
-      if (node.type === "sticker") {
+      // A new sticker or text is written straight away.
+      if (node.type === "text") this.newText = this.selectedIds[0] ?? null;
+      if (node.type === "sticker" || node.type === "text") {
         this.startEditing(this.selectedIds[0] as string);
       }
     }

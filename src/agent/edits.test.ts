@@ -565,6 +565,64 @@ describe("stickers", () => {
   });
 });
 
+describe("texts", () => {
+  it("adds words alone in a frame, 14 px from the top-left, whatever style it was given", () => {
+    const doc = page();
+    const { skipped } = writeEdits(
+      doc,
+      [
+        agentEditSchema.parse({
+          op: "add",
+          key: "t",
+          type: "text",
+          text: "Схема DEV",
+          parent: F.slice(0, 8),
+          x: 32,
+          y: 160,
+          width: 320,
+          height: 24,
+          style: { bold: true, fillStyle: "solid", strokeColor: "#ff0000" },
+        }),
+      ],
+      { t: "text-id" },
+    );
+    expect(skipped).toEqual([]);
+    const text = byId(doc).get("text-id");
+    expect(text).toMatchObject({ type: "text", parent: F, text: "Схема DEV", width: 320 });
+    expect(text?.style).toMatchObject({
+      fontSize: 14,
+      textAlign: "left",
+      verticalAlign: "top",
+      bold: true,
+      fillStyle: "none",
+      strokeStyle: "none",
+    });
+  });
+
+  it("never joins a text by a line", () => {
+    const doc = page();
+    writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "t",
+          type: "text",
+          text: "Примечание",
+          x: 0,
+          y: 200,
+          width: 96,
+          height: 16,
+        },
+        { op: "connect", key: "l", from: "t", to: A },
+      ],
+      { t: "text-id", l: "line-id" },
+    );
+    expect(byId(doc).has("text-id")).toBe(true);
+    expect(byId(doc).has("line-id")).toBe(false);
+  });
+});
+
 describe("diagrams from text", () => {
   it("adds a sequence diagram on a new frame from Mermaid, its participants linked to blocks", () => {
     const doc = page();

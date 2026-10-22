@@ -114,6 +114,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
     case "sticker":
       return { points: stickerOutline(node), closed: true };
+    case "text":
     case "steps":
     case "callout":
     case "sequence":

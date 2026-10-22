@@ -119,6 +119,11 @@ export const IconOutlineBlock = createReactComponent("outline", "outline-block",
   ["rect", { x: "4", y: "6", width: "16", height: "12", rx: "2", key: "a" }],
 ]);
 
+// A text element: a «T».
+export const IconOutlineText = createReactComponent("outline", "outline-text", "OutlineText", [
+  ["path", { d: "M6 7V5.5h12V7M12 5.5v13M9.5 18.5h5", key: "a" }],
+]);
+
 // Lines (a level's folder and each line in it): a right-angled link.
 export const IconOutlineLine = createReactComponent("outline", "outline-line", "OutlineLine", [
   ["path", { d: "M5 19v-7h14V5", key: "a" }],

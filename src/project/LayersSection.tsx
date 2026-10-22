@@ -47,6 +47,7 @@ import {
   IconOutlineParticipant,
   IconOutlineSequence,
   IconOutlineTable,
+  IconOutlineText,
 } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { useOpenLayers, useOutline } from "./outline-store";
@@ -59,6 +60,7 @@ const TYPE_ICONS: Record<LayerRow["type"], typeof IconOutlineFrame> = {
   ellipse: IconCircle,
   triangle: IconTriangle,
   shape: IconOutlineBlock,
+  text: IconOutlineText,
   frame: IconOutlineFrame,
   line: IconOutlineLine,
   sticker: IconNote,

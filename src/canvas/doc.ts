@@ -34,6 +34,7 @@ import { parseFrameStamp } from "./stamp";
 import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
+import { TEXT_LOOK } from "./text-element";
 
 // Page document layout (shared by everyone on the page):
 //   nodes: Y.Map<id, Y.Map<field, value>>  one Y.Map per shape, so concurrent
@@ -89,7 +90,9 @@ export function parseNodeFields(id: string, get: (key: string) => unknown): Styl
           ? { ...parseStyle(get), ...stickerStyle(geometry.note ?? parseNote(null)) }
           : geometry.type === "callout"
             ? { ...parseStyle(get), ...calloutStyle(geometry.callout ?? parseCallout(null)) }
-            : parseStyle(get),
+            : geometry.type === "text"
+              ? { ...parseStyle(get), ...TEXT_LOOK }
+              : parseStyle(get),
       text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
       ...(rich && { rich }),
     }
@@ -242,7 +245,8 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "container" ||
     type === "sequence" ||
     type === "mindmap" ||
-    type === "datamodel"
+    type === "datamodel" ||
+    type === "text"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -266,6 +270,22 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     // Stickers sit on top of everything: no frame, no icons.
     if (type === "sticker") {
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
+    }
+    // Words alone: a box, its holder and groups (text-element.ts).
+    if (type === "text") {
+      return {
+        id,
+        type,
+        x,
+        y,
+        width,
+        height,
+        ...(get("autoWidth") === true && { autoWidth: true as const }),
+        ...(typeof parent === "string" &&
+          parent.length > 0 &&
+          parent.length <= 100 &&
+          parent !== id && { parent }),
+      };
     }
     // A step list lies in its frame and draws itself.
     if (

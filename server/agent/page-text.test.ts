@@ -58,6 +58,35 @@ describe("describePage", () => {
   });
 });
 
+describe("texts", () => {
+  it("lists a text as words alone in its frame, with its size and weight", () => {
+    const text = describePage("Схема", [
+      { id: "f", type: "frame", x: 0, y: 0, width: 400, height: 300, text: "DEV" },
+      {
+        id: "t",
+        type: "text",
+        parent: "f",
+        x: 16,
+        y: 16,
+        width: 120,
+        height: 25,
+        text: "Заголовок",
+        fontSize: 20,
+        bold: true,
+        fillStyle: "none",
+        strokeStyle: "none",
+      },
+    ]);
+    const line = text.split("\n").find((row) => row.includes("Заголовок")) ?? "";
+    expect(line).toContain("t · текст (надпись без рамки, к нему не ведут линии)");
+    expect(line).toContain("20 px");
+    expect(line).toContain("жирный");
+    expect(line).not.toContain("без границы");
+    // Nested under its frame.
+    expect(text.indexOf("DEV")).toBeLessThan(text.indexOf("Заголовок"));
+  });
+});
+
 describe("shortIds", () => {
   it("keeps 8 characters unless the prefix is shared", () => {
     const ids = ["0717c68d-f536", "0717c68d-aaaa", "21872b79-741e", "n1"];

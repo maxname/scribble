@@ -652,7 +652,8 @@ export function PageCanvas({
   };
 
   const changeStyle = (patch: Partial<NodeStyle>) => {
-    updateDefaultStyle(patch);
+    // A text's look is its own (text-element.ts): new blocks keep theirs.
+    if (!state.selection?.types.includes("text")) updateDefaultStyle(patch);
     editorRef.current?.applyStyle(patch);
   };
 

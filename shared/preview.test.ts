@@ -47,6 +47,17 @@ describe("buildPreview", () => {
     ]);
   });
 
+  it("shows a text as a faint bar of its words' colour, unbordered", () => {
+    const preview = buildPreview([
+      { type: "text", x: 0, y: 0, width: 100, height: 20, textColor: "ink" },
+      { type: "text", x: 0, y: 40, width: 100, height: 20, textColor: "#ff0000" },
+    ]);
+    expect(preview?.shapes.map(({ k, fill, stroke }) => ({ k, fill, stroke }))).toEqual([
+      { k: "r", fill: "#d8d7d6", stroke: null },
+      { k: "r", fill: "#ffd1d1", stroke: null },
+    ]);
+  });
+
   it("skips malformed nodes and keeps the largest shapes when there are many", () => {
     const many = Array.from({ length: MAX_PREVIEW_SHAPES + 5 }, (_, i) => rect(i * 10, 0, 5, 5));
     const preview = buildPreview([

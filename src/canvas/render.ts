@@ -125,6 +125,7 @@ import {
   pointAlongPath,
   underlineSegments,
 } from "./text";
+import { textSize } from "./text-element";
 
 // Font faces a label may use (loaded by the editor, see canvas-fonts.ts).
 export { LABEL_FONTS } from "./canvas-fonts";
@@ -149,7 +150,7 @@ function identity(settings: ErSettings): number {
 export function usesRichLabel(node: StyledNode): boolean {
   if (node.type === "line") return false;
   const spaced = node.style.paragraphSpacing > 0 && node.text.includes("\n");
-  return Boolean(node.rich) || spaced || node.type === "sticker";
+  return Boolean(node.rich) || spaced || node.type === "sticker" || node.type === "text";
 }
 
 // Where a label is placed (world px): the box it wraps in and how it is
@@ -308,6 +309,20 @@ export function labelLayout(node: StyledNode): {
   }
   return plainLabelLayout(node);
 }
+
+// The box a text element's words take as the canvas lays them out
+// (text-element.ts `textSize`: auto width — the longest line —, else wrapped
+// at its width; as tall as the words).
+export function textElementSize(node: StyledNode & ShapeNode): { width: number; height: number } {
+  const rich = node.rich ?? richFromPlain(node.text);
+  return textSize(node, node.style, (width) => {
+    const laid = richLabelLayout({ ...node, width: width ?? UNWRAPPED }, rich).layout;
+    return { width: laid.width, height: laid.height };
+  });
+}
+
+// Wide enough that no line of a label wraps (an auto-width text measured).
+const UNWRAPPED = 100_000;
 
 let unhinted = false;
 

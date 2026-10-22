@@ -1,4 +1,7 @@
 import {
+  IconAlignCenter,
+  IconAlignLeft,
+  IconAlignRight,
   IconArrowBarToDown,
   IconArrowBarToUp,
   IconArrowDown,
@@ -48,6 +51,7 @@ import {
   IconOutlineParticipant,
   IconOutlineSequence,
   IconOutlineTable,
+  IconOutlineText,
   IconParagraphSpacing,
   IconSelectionMany,
   IconUngroup,
@@ -233,6 +237,13 @@ type IconType = typeof IconLine;
 // The 3×3 text position grid: columns are the horizontal alignment, rows
 // the vertical one.
 const ALIGN_COLUMNS: readonly TextAlign[] = ["left", "center", "right"];
+
+// A text element's alignment (its own row: no vertical place).
+const TEXT_ALIGN_ITEMS: { value: TextAlign; label: string; icon: IconType }[] = [
+  { value: "left", label: "По левому краю", icon: IconAlignLeft },
+  { value: "center", label: "По центру", icon: IconAlignCenter },
+  { value: "right", label: "По правому краю", icon: IconAlignRight },
+];
 const ALIGN_ROWS: readonly VerticalAlign[] = ["top", "middle", "bottom"];
 const POSITION_NAMES = [
   ["Сверху слева", "Сверху", "Сверху справа"],
@@ -303,6 +314,7 @@ const TITLES: Record<StyleTarget, string> = {
   ellipse: "Эллипс",
   triangle: "Треугольник",
   shape: "Фигура",
+  text: "Текст",
   frame: "Фрейм",
   line: "Линия",
   sticker: "Стикер",
@@ -322,6 +334,7 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   frame: IconFrame,
   line: IconLine,
   shape: IconCategory,
+  text: IconOutlineText,
   sticker: IconNote,
   steps: IconListNumbers,
   callout: IconMessage2,
@@ -611,6 +624,8 @@ export function StylePanel({
   const isFrame = target === "frame";
   const isBlock =
     target === "rect" || target === "ellipse" || target === "triangle" || target === "shape";
+  // A text element: words alone — its text sections only (text-element.ts).
+  const isText = target === "text";
   // Several units: only their actions, fill and border (and line settings).
   const many = !!(layout || onGroup);
   const bundleOnly =
@@ -982,8 +997,8 @@ export function StylePanel({
                     <SheetDecorSection sheet={frame.sheet} disabled={disabled} />
                   )}
 
-                  {/* Presets colour blocks: a line has none (the design). */}
-                  {!many && !isFrame && !isLine && (
+                  {/* Presets colour blocks: a line or a text has none (the design). */}
+                  {!many && !isFrame && !isLine && !isText && (
                     <Section title="Стиль" aside={(current ?? family)?.name}>
                       <PresetGrid
                         label="Встроенные стили"
@@ -1082,7 +1097,7 @@ export function StylePanel({
                         onChange={(strokeStyle) => onChange({ strokeStyle })}
                       />
                     </Section>
-                  ) : (
+                  ) : isText ? null : (
                     <Section title="Заливка и граница">
                       <FieldLabel>Заливка</FieldLabel>
                       <div className="flex gap-1.5">
@@ -1260,29 +1275,47 @@ export function StylePanel({
                   {!isLine && !isFrame && !many && (
                     <Section title="Текст">
                       {textControls}
-                      {/* The 3×3 grid, the position's name beside it. */}
-                      <div className="mt-0.5 flex items-center gap-3">
-                        <PositionGrid
-                          label="Положение текста"
-                          column={ALIGN_COLUMNS.indexOf(style.textAlign)}
-                          row={ALIGN_ROWS.indexOf(style.verticalAlign)}
+                      {/* A text's words go left, centre or right (its height is
+                          theirs: nothing to place them in vertically). */}
+                      {isText && (
+                        <Segmented
+                          label="Выравнивание"
+                          showLabel
+                          value={isMixed("textAlign") ? [] : [style.textAlign]}
                           disabled={disabled}
-                          onPick={(column, row) =>
-                            onChange({
-                              textAlign: ALIGN_COLUMNS[column] ?? "center",
-                              verticalAlign: ALIGN_ROWS[row] ?? "middle",
-                            })
-                          }
-                          name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
+                          onChange={([next]) => next && onChange({ textAlign: next as TextAlign })}
+                          items={TEXT_ALIGN_ITEMS.map((item) => ({
+                            value: item.value,
+                            label: item.label,
+                            content: <Icon icon={item.icon} className="size-3.5" />,
+                          }))}
                         />
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <FieldLabel>Положение текста</FieldLabel>
-                          <span className="text-[13px]">
-                            {textPositionName(style.textAlign, style.verticalAlign)}
-                          </span>
+                      )}
+                      {/* The 3×3 grid, the position's name beside it. */}
+                      {!isText && (
+                        <div className="mt-0.5 flex items-center gap-3">
+                          <PositionGrid
+                            label="Положение текста"
+                            column={ALIGN_COLUMNS.indexOf(style.textAlign)}
+                            row={ALIGN_ROWS.indexOf(style.verticalAlign)}
+                            disabled={disabled}
+                            onPick={(column, row) =>
+                              onChange({
+                                textAlign: ALIGN_COLUMNS[column] ?? "center",
+                                verticalAlign: ALIGN_ROWS[row] ?? "middle",
+                              })
+                            }
+                            name={(column, row) => POSITION_NAMES[row]?.[column] ?? ""}
+                          />
+                          <div className="flex min-w-0 flex-col gap-0.5">
+                            <FieldLabel>Положение текста</FieldLabel>
+                            <span className="text-[13px]">
+                              {textPositionName(style.textAlign, style.verticalAlign)}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                      {isBlock && (
+                      )}
+                      {(isBlock || isText) && (
                         <>
                           {/* «Высота строки» and «Между абзацами» side by side. */}
                           <div className="mt-1 flex gap-1.5">
@@ -1408,7 +1441,7 @@ export function StylePanel({
                     />
                   )}
 
-                  {!hasRouting && !many && (
+                  {!hasRouting && !many && !isText && (
                     <Section
                       title={
                         isFrame ? "Эффекты" : target === "ellipse" ? "Эффекты" : "Углы и эффекты"

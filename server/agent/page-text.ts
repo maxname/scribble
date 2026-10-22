@@ -18,6 +18,7 @@ const TYPE_NAMES: Record<string, string> = {
   ellipse: "эллипс",
   triangle: "треугольник",
   shape: "фигура",
+  text: "текст (надпись без рамки, к нему не ведут линии)",
   sticker: "стикер (заметка поверх схемы, не печатается)",
   sequence: "диаграмма последовательности",
   mindmap: "карта мыслей",
@@ -187,8 +188,13 @@ function shapeLine(node: RawNode, alias: (id: string) => string, extra: string[]
     label(node),
     `(${Math.round(num(node.x))}, ${Math.round(num(node.y))}, ${Math.round(num(node.width))}×${Math.round(num(node.height))})`,
   ];
+  // A text is words alone: their size and weight.
+  if (node.type === "text") {
+    parts.push(`${Math.round(num(node.fontSize)) || 14} px`);
+    if (node.bold === true) parts.push("жирный");
+  }
   // A container's look is its settings (in `extra`), not its style.
-  if (node.type !== "container") {
+  if (node.type !== "container" && node.type !== "text") {
     const fillStyle = str(node.fillStyle);
     if (fillStyle && fillStyle !== "none") parts.push(`заливка ${colour(node.fillColor)}`);
     if (node.strokeStyle === "none") parts.push("без границы");

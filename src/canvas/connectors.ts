@@ -565,11 +565,12 @@ export function portKey(shapeId: string, side: Side): string {
 
 export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape> {
   const shapes = new Map<string, StyledShape>();
-  // Stickers take no lines and are no obstacles for them.
+  // Stickers and texts take no lines and are no obstacles for them.
   for (const node of nodes) {
     if (
       node.type !== "line" &&
       node.type !== "sticker" &&
+      node.type !== "text" &&
       node.type !== "steps" &&
       node.type !== "callout"
     ) {

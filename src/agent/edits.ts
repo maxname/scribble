@@ -40,6 +40,7 @@ import { parseMermaidSequence } from "@/canvas/sequence-text";
 import { isShapeKind } from "@/canvas/shapes";
 import { STICKER_COLORS, type StickerNote } from "@/canvas/sticker";
 import { FRAME_STYLE, type NodeStyle } from "@/canvas/style";
+import { TEXT_DEFAULTS, TEXT_LOOK } from "@/canvas/text-element";
 import { parseDdl } from "@/diagram/ddl";
 import { parseMermaidEr } from "@/diagram/er-mermaid";
 import { resultFrame, resultFrameId } from "./result-frame";
@@ -106,6 +107,7 @@ export const agentEditSchema = z.discriminatedUnion("op", [
       "rect",
       "ellipse",
       "shape",
+      "text",
       "frame",
       "container",
       "sticker",
@@ -615,7 +617,13 @@ export function writeEdits(
       const b = nodeAt(to);
       const id = edit.key ? ids[edit.key] : crypto.randomUUID();
       if (!from || !to || !a || !b || a.type === "line" || b.type === "line") return "missing";
-      if (from === to || !id || a.type === "sticker" || b.type === "sticker") return "invalid";
+      // Stickers and texts take no lines.
+      if (
+        from === to ||
+        !id ||
+        [a.type, b.type].some((type) => type === "sticker" || type === "text")
+      )
+        return "invalid";
       if (map.has(id)) return "taken";
       addNode(
         doc,
@@ -791,10 +799,18 @@ export function writeEdits(
       text:
         edit.type === "frame" ? (edit.text ?? "").replace(/\s+/g, " ").trim() : (edit.text ?? ""),
       // Frames are sheets, like the ones the frame tool draws; containers
-      // look as their settings say.
+      // look as their settings say; a text is words alone, 14 px from the
+      // top-left (text-element.ts) — its height follows them once drawn.
       style: {
-        ...(edit.type === "frame" ? FRAME_STYLE : edit.type === "container" ? {} : defaults),
+        ...(edit.type === "frame"
+          ? FRAME_STYLE
+          : edit.type === "container"
+            ? {}
+            : edit.type === "text"
+              ? { ...defaults, ...TEXT_DEFAULTS }
+              : defaults),
         ...edit.style,
+        ...(edit.type === "text" && TEXT_LOOK),
       },
     };
     addNode(doc, node, id);
@@ -922,7 +938,7 @@ export function writeEdits(
 // The diagrams laid out from text (they stand on a sheet).
 const DIAGRAMS: ReadonlySet<string> = new Set(["sequence", "mindmap", "datamodel"]);
 // What a container takes in (src/canvas/container.ts `containable`).
-const CONTAINABLE: ReadonlySet<string> = new Set(["rect", "ellipse", "shape", "container"]);
+const CONTAINABLE: ReadonlySet<string> = new Set(["rect", "ellipse", "shape", "text", "container"]);
 
 // New ids for the tables and columns a data model's text brings in (the
 // ones it keeps keep theirs).
@@ -1183,6 +1199,7 @@ const ADDED_NAMES: Record<string, string> = {
   rect: "блок",
   ellipse: "эллипс",
   shape: "фигура",
+  text: "текст",
   frame: "фрейм",
   sticker: "стикер",
   sequence: "последовательность",
