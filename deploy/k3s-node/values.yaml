@@ -1,0 +1,42 @@
+# scribble on k3s-node (helm upgrade --install scribble
+# oci://ghcr.io/maxname/charts/scribble --version <release> -n scribble
+# -f deploy/k3s-node/values.yaml). TLS ends at the Angie proxy in front of
+# the cluster; inside it is plain HTTP through ingress-nginx. Keycloak is
+# kc.maxname.io with the realm from deploy/k3s-node/scribble-realm.json.
+# Two secrets are created by hand before the install (see README.md here):
+# ghcr-pull and scribble-agent.
+
+publicUrl: https://scribble.maxname.io
+
+oidc:
+  issuer: https://kc.maxname.io/realms/scribble
+  clientId: scribble-web
+
+# The images are private on ghcr.io: a docker-registry secret with a GitHub
+# token that can read packages.
+imagePullSecrets:
+  - name: ghcr-pull
+
+ingress:
+  enabled: true
+  className: nginx
+  host: scribble.maxname.io
+  tls:
+    enabled: false
+
+# PostgreSQL and Redis as the chart's subcharts; their passwords are
+# generated on the first install and kept in their secrets after.
+postgresql:
+  enabled: true
+  primary:
+    persistence:
+      storageClass: local-path
+      size: 8Gi
+
+redis:
+  enabled: true
+
+agent:
+  provider: anthropic
+  existingSecret: scribble-agent
+  existingSecretKey: api-key

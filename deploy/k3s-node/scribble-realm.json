@@ -1,0 +1,30 @@
+{
+  "realm": "scribble",
+  "enabled": true,
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "clients": [
+    {
+      "clientId": "scribble-web",
+      "name": "scribble web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "https://scribble.maxname.io/*"
+      ],
+      "webOrigins": [
+        "https://scribble.maxname.io"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://scribble.maxname.io/*"
+      }
+    }
+  ],
+  "sslRequired": "external",
+  "bruteForceProtected": true
+}
