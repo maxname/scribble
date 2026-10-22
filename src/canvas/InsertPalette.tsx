@@ -467,7 +467,7 @@ function Section({
     <button
       type="button"
       onClick={onLink}
-      className="flex-none text-[11.5px] text-primary outline-none hover:underline focus-visible:underline"
+      className="flex-none font-semibold text-[11.5px] text-primary outline-none hover:underline focus-visible:underline"
     >
       {section.link.label}
     </button>

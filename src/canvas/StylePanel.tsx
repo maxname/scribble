@@ -3,24 +3,17 @@ import {
   IconArrowBarToUp,
   IconArrowDown,
   IconArrowLeft,
+  IconArrowNarrowRight,
   IconArrowRight,
   IconArrowsHorizontal,
-  IconArrowsLeftRight,
   IconArrowsVertical,
   IconArrowUp,
-  IconBinaryTree2,
   IconCategory,
   IconChevronDown,
   IconChevronUp,
   IconCircle,
   IconContainer,
   IconFrame,
-  IconLayoutAlignBottom,
-  IconLayoutAlignCenter,
-  IconLayoutAlignLeft,
-  IconLayoutAlignMiddle,
-  IconLayoutAlignRight,
-  IconLayoutAlignTop,
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
   IconLayoutList,
@@ -36,20 +29,25 @@ import {
   IconSelector,
   IconSquare,
   IconSquarePlus,
-  IconTableColumn,
   IconTrash,
   IconTriangle,
   IconUnlink,
+  IconUser,
   IconX,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useEffect, useId, useState } from "react";
 import {
   IconBlockPort,
+  IconBundleLinks,
   IconGroup,
+  IconOutlineMindmap,
+  IconOutlineSequence,
+  IconOutlineTable,
   IconParagraphSpacing,
   IconSelectionMany,
   IconUngroup,
+  IconWrapContainer,
 } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -246,13 +244,15 @@ const ARRANGE_ITEMS: { op: ArrangeOp; label: string; shortcut: string; icon: Ico
   { op: "back", label: "На задний план", shortcut: "⌥⌘[", icon: IconArrowBarToDown },
 ];
 
-const ALIGN_ITEMS: { op: AlignOp; label: string; icon: IconType }[] = [
-  { op: "left", label: "По левому краю", icon: IconLayoutAlignLeft },
-  { op: "hcenter", label: "По центру", icon: IconLayoutAlignCenter },
-  { op: "right", label: "По правому краю", icon: IconLayoutAlignRight },
-  { op: "top", label: "По верхнему краю", icon: IconLayoutAlignTop },
-  { op: "vcenter", label: "По середине", icon: IconLayoutAlignMiddle },
-  { op: "bottom", label: "По нижнему краю", icon: IconLayoutAlignBottom },
+// The design's 1.6 glyphs: an edge (or the middle) with bars of three
+// lengths against it.
+const ALIGN_ITEMS: { op: AlignOp; label: string; glyph: string }[] = [
+  { op: "left", label: "По левому краю", glyph: "M4 3v18M8 7h10M8 12h6M8 17h12" },
+  { op: "hcenter", label: "По центру", glyph: "M12 3v18M6 7h12M8 12h8M5 17h14" },
+  { op: "right", label: "По правому краю", glyph: "M20 3v18M6 7h10M10 12h6M4 17h12" },
+  { op: "top", label: "По верхнему краю", glyph: "M3 4h18M7 8v10M12 8v6M17 8v12" },
+  { op: "vcenter", label: "По середине", glyph: "M3 12h18M7 6v12M12 8v8M17 5v14" },
+  { op: "bottom", label: "По нижнему краю", glyph: "M3 20h18M7 6v10M12 10v6M17 4v12" },
 ];
 
 // «По ширине» / «По высоте»: equal gaps across or down.
@@ -310,10 +310,19 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   steps: IconListNumbers,
   callout: IconMessage2,
   container: IconContainer,
-  sequence: IconArrowsLeftRight,
-  mindmap: IconBinaryTree2,
-  datamodel: IconTableColumn,
+  // The diagrams wear their outline glyphs (the design's 1.7).
+  sequence: IconOutlineSequence,
+  mindmap: IconOutlineMindmap,
+  datamodel: IconOutlineTable,
 };
+
+// A sequence diagram's heading glyph: what is picked in it — a message's
+// arrow, a participant's figure (the design's 2.5, 5.10) — else the diagram's.
+function sequenceHeadingIcon(panel: SequencePanelProps): IconType {
+  if (panel.participant) return IconUser;
+  if (panel.item?.type === "message") return IconArrowNarrowRight;
+  return IconOutlineSequence;
+}
 
 // A sheet's stamp or legend picked on its own.
 const SHEET_PART_ICONS: Record<SheetPart, IconType> = {
@@ -678,11 +687,15 @@ export function StylePanel({
                         ? IconGroup
                         : sheetPart
                           ? SHEET_PART_ICONS[sheetPart]
-                          : title && !sequence && !mindmap && !er
-                            ? IconSelectionMany
-                            : container
-                              ? containerIcon(container.settings)
-                              : TARGET_ICONS[target]
+                          : bundleOnly
+                            ? IconBundleLinks
+                            : sequence
+                              ? sequenceHeadingIcon(sequence)
+                              : title && !sequence && !mindmap && !er
+                                ? IconSelectionMany
+                                : container
+                                  ? containerIcon(container.settings)
+                                  : TARGET_ICONS[target]
                   }
                   className="size-4"
                 />
@@ -806,7 +819,9 @@ export function StylePanel({
                     >
                       <Icon icon={IconGroup} data-icon="inline-start" />
                       <span className="flex-1 text-left">Сгруппировать</span>
-                      <span className="font-mono text-[11px] opacity-75">⌘G</span>
+                      <span className="font-medium font-mono text-[11px] text-muted-foreground">
+                        ⌘G
+                      </span>
                     </Button>
                   )}
                   {layout && (
@@ -827,11 +842,22 @@ export function StylePanel({
                                   aria-label={item.label}
                                   disabled={disabled}
                                   onClick={() => layout.onAlign(item.op)}
-                                  className="flex min-w-0 flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45"
+                                  className="flex h-full min-w-0 flex-1 items-center justify-center rounded-md text-secondary-foreground outline-none transition-colors hover:bg-card hover:shadow-control focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-45"
                                 />
                               }
                             >
-                              <Icon icon={item.icon} className="size-4" />
+                              <svg
+                                aria-hidden
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={1.75}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                className="size-3.75 flex-none"
+                              >
+                                <path d={item.glyph} />
+                              </svg>
                             </TooltipTrigger>
                             <TooltipContent>{item.label}</TooltipContent>
                           </Tooltip>
@@ -1412,9 +1438,9 @@ function WrapButton({
       onFocus={() => onPreview?.(true)}
       onBlur={() => onPreview?.(false)}
     >
-      <Icon icon={IconContainer} data-icon="inline-start" />
+      <Icon icon={IconWrapContainer} data-icon="inline-start" />
       <span className="flex-1 text-left">В контейнер</span>
-      <span className="font-mono text-[11px] opacity-75">⌥⌘G</span>
+      <span className="font-medium font-mono text-[11px] opacity-75">⌥⌘G</span>
     </Button>
   );
 }
@@ -2976,13 +3002,10 @@ export function SwitchRow({
   const id = useId();
   // Labels remain readable; only object names elsewhere may be truncated.
   return (
-    <div
-      className={cn("flex items-center justify-between gap-2", hint ? "min-h-8 py-0.5" : "min-h-6")}
-    >
+    <div className={cn("flex min-h-8 items-center justify-between gap-2", hint && "py-0.5")}>
       <label htmlFor={id} className="flex min-w-0 flex-col">
-        <span className={hint ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
-          {label}
-        </span>
+        {/* 13px in the foreground, with or without a hint (the design's rows). */}
+        <span className="text-[13px] leading-4.5">{label}</span>
         {hint && (
           <Tooltip>
             <TooltipTrigger

@@ -1,7 +1,6 @@
 import {
   IconArrowUpRight,
-  IconCode,
-  IconPencil,
+  IconExternalLink,
   IconPlus,
   IconSelector,
   IconSquareRoundedPlus,
@@ -9,6 +8,7 @@ import {
   IconUnlink,
 } from "@tabler/icons-react";
 import { type ReactNode, useState } from "react";
+import { IconCodeChevrons } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -226,7 +226,7 @@ export function SequenceSections({
   const lost = panel.links.filter((link) => link.lost);
   const linkOf = (id: string) => panel.links.find((link) => link.participant === id);
   const textButton = (
-    <Action icon={IconCode} onClick={() => panel.onText(!panel.textOpen)}>
+    <Action icon={IconCodeChevrons} onClick={() => panel.onText(!panel.textOpen)}>
       {panel.textOpen ? "Скрыть текст" : DIAGRAM_INFO.sequence.text}
     </Action>
   );
@@ -234,31 +234,37 @@ export function SequenceSections({
     <>
       {!picked && (
         <Section title={DIAGRAM_INFO.sequence.name}>
+          {/* As an object (1.7) only the numbers and the step; the rest of
+              the display while it is edited (2.1). */}
           <SwitchRow
             label="Номера шагов"
-            hint="сквозная нумерация на фрейме"
+            hint={editing ? "сквозная нумерация на фрейме" : undefined}
             checked={settings.numbered !== false}
             disabled={disabled}
             onChange={panel.onNumbered}
           />
-          <SwitchRow
-            label="Активации"
-            hint="полосы на линиях жизни"
-            checked={settings.activations !== false}
-            disabled={disabled}
-            onChange={(activations) => panel.onDisplay({ activations })}
-          />
-          <Row label="Ответы">
-            <Segmented
-              label="Ответы"
-              value={[settings.replies === "solid" ? "solid" : "dashed"]}
-              disabled={disabled}
-              onChange={([replies]) =>
-                (replies === "dashed" || replies === "solid") && panel.onDisplay({ replies })
-              }
-              items={REPLY_ITEMS}
-            />
-          </Row>
+          {editing && (
+            <>
+              <SwitchRow
+                label="Активации"
+                hint="полосы на линиях жизни"
+                checked={settings.activations !== false}
+                disabled={disabled}
+                onChange={(activations) => panel.onDisplay({ activations })}
+              />
+              <Row label="Ответы">
+                <Segmented
+                  label="Ответы"
+                  value={[settings.replies === "solid" ? "solid" : "dashed"]}
+                  disabled={disabled}
+                  onChange={([replies]) =>
+                    (replies === "dashed" || replies === "solid") && panel.onDisplay({ replies })
+                  }
+                  items={REPLY_ITEMS}
+                />
+              </Row>
+            </>
+          )}
           <FieldLabel>Шаг</FieldLabel>
           <Segmented
             label="Шаг"
@@ -270,7 +276,12 @@ export function SequenceSections({
           {!editing && (
             <>
               {textButton}
-              <Action icon={IconPencil} hint="Enter" disabled={disabled} onClick={panel.onEdit}>
+              <Action
+                icon={IconExternalLink}
+                hint="Enter"
+                disabled={disabled}
+                onClick={panel.onEdit}
+              >
                 Редактировать
               </Action>
             </>
