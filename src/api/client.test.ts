@@ -116,6 +116,27 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("explains the request body limit", () => {
+    expect(localizeApiError(413, "body_too_large", "request body is larger than 1 MB")).toBe(
+      "Слишком большой запрос: сервер принимает не больше 1 МБ.",
+    );
+  });
+
+  it("explains the page limit", () => {
+    expect(localizeApiError(409, "page_limit", "a project can have at most 200 pages")).toBe(
+      "В проекте уже 200 страниц — больше нельзя. Удалите ненужные, чтобы добавить новую.",
+    );
+  });
+
+  it("explains busy and oversized project exports", () => {
+    expect(localizeApiError(429, "busy", "too many project exports at once")).toBe(
+      "Сервер сейчас занят другими импортами и экспортами проектов. Попробуйте через минуту.",
+    );
+    expect(localizeApiError(503, "export_too_large", "x")).toBe(
+      "Проект слишком большой, чтобы собрать файл целиком. Экспортируйте его по страницам или без иконок.",
+    );
+  });
+
   it("names what was not found", () => {
     expect(localizeApiError(404, "not_found", "page not found")).toBe("Страница не найдена.");
     expect(localizeApiError(404, "not_found", "route not found")).toBe("Не найдено.");
@@ -127,5 +148,45 @@ describe("localizeApiError", () => {
     );
     expect(localizeApiError(400, "bad_request", "odd")).toBe("odd");
     expect(new ApiError(409, "last_page", "raw").serverMessage).toBe("raw");
+  });
+
+  it("says which of the agent's limits was hit and when to ask again", () => {
+    expect(localizeApiError(429, "agent_rate_limited", "x", { retryAfter: 42, limit: 10 })).toBe(
+      "Слишком много вопросов агенту: не больше 10 в минуту. Спросите снова через 42 с.",
+    );
+    expect(localizeApiError(429, "agent_busy", "x", { retryAfter: 5, limit: 2 })).toBe(
+      "Агент уже отвечает вам: не больше 2 ответов сразу. Дождитесь ответа или остановите его.",
+    );
+    expect(localizeApiError(429, "agent_busy", "x", { limit: 1 })).toBe(
+      "Агент уже отвечает вам: не больше 1 ответа сразу. Дождитесь ответа или остановите его.",
+    );
+    expect(
+      localizeApiError(429, "agent_budget_exhausted", "x", { retryAfter: 5 * 3600 + 60 }),
+    ).toBe("Агент израсходовал дневной лимит этого проекта. Он обновится через 6 ч.");
+    expect(localizeApiError(429, "agent_budget_exhausted", "x", { retryAfter: 600 })).toBe(
+      "Агент израсходовал дневной лимит этого проекта. Он обновится через 10 мин.",
+    );
+    // Without details: no numbers.
+    expect(localizeApiError(429, "agent_rate_limited", "x")).toBe(
+      "Слишком много вопросов агенту. Спросите снова через минуту.",
+    );
+  });
+
+  it("reads the error's details from the response", async () => {
+    const { api } = setup([
+      respond(429, {
+        error: {
+          code: "agent_rate_limited",
+          message: "too many",
+          details: { retryAfter: 42, limit: 10 },
+        },
+      }),
+    ]);
+    await expect(api.post("/projects/p/pages/x/agent", {})).rejects.toMatchObject({
+      status: 429,
+      code: "agent_rate_limited",
+      details: { retryAfter: 42, limit: 10 },
+      message: "Слишком много вопросов агенту: не больше 10 в минуту. Спросите снова через 42 с.",
+    });
   });
 });

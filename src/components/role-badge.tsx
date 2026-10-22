@@ -3,7 +3,7 @@ import { Badge } from "@/components/ui/badge";
 
 // Soft tints instead of solid badges: owner in the accent, editor in info.
 const TINT: Record<Role, string> = {
-  owner: "bg-primary/10 text-primary",
+  owner: "bg-primary-soft text-primary-soft-foreground",
   editor: "bg-info/10 text-info",
   viewer: "bg-secondary text-secondary-foreground",
 };

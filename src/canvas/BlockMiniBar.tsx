@@ -45,8 +45,8 @@ export function BlockMiniBar({
   );
   const id = selection.ids[0] as string;
 
+  // Placed again whenever the canvas is drawn (pan, zoom, the block moved).
   useEffect(() => {
-    let frame = 0;
     const place = () => {
       const box = editor.selectionScreenBox();
       const bar = barRef.current;
@@ -54,10 +54,9 @@ export function BlockMiniBar({
         bar.style.transform = `translate(${Math.round(box.x)}px, ${Math.round(Math.max(8, box.y - bar.offsetHeight - 10))}px)`;
         bar.style.visibility = editor.busy ? "hidden" : "visible";
       }
-      frame = requestAnimationFrame(place);
     };
     place();
-    return () => cancelAnimationFrame(frame);
+    return editor.onFrame(place);
   }, [editor]);
 
   const { style } = selection;

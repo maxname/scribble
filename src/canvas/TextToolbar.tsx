@@ -134,9 +134,9 @@ export function TextToolbar({
   const [href, setHref] = useState("");
   const element = editor.richEditingElement();
 
-  // Follows the block on screen (pan, zoom, growing text) without re-rendering.
+  // Follows the block on screen (pan, zoom, growing text) without re-rendering:
+  // placed again whenever the canvas is drawn, or the bar changes size.
   useEffect(() => {
-    let frame = 0;
     const place = () => {
       const box = editor.editingScreenBox();
       const bar = barRef.current;
@@ -149,10 +149,15 @@ export function TextToolbar({
         bar.style.transform = `translate(${Math.round(left)}px, ${Math.round(Math.max(8, top))}px)`;
         hint.style.transform = `translate(${Math.round(box.x)}px, ${Math.round(box.y + box.height + 6)}px)`;
       }
-      frame = requestAnimationFrame(place);
     };
     place();
-    return () => cancelAnimationFrame(frame);
+    const resized = new ResizeObserver(place);
+    if (barRef.current) resized.observe(barRef.current);
+    const stop = editor.onFrame(place);
+    return () => {
+      stop();
+      resized.disconnect();
+    };
   }, [editor, sticker]);
 
   // What the toolbar and the panel show for the selection: pressed marks,

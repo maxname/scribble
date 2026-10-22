@@ -4,12 +4,14 @@ export type StoreErrorCode =
   | "not_member"
   | "last_owner"
   | "last_page"
+  | "page_limit"
   | "order_mismatch"
   | "email_taken"
   | "preset_limit"
   | "color_limit"
   | "bad_file"
-  | "asset_limit";
+  | "asset_limit"
+  | "unpacked_too_large";
 
 // Expected domain failures raised by the stores; the API maps codes to HTTP statuses.
 export class StoreError extends Error {

@@ -1,3 +1,5 @@
+import { plural } from "@/lib/plural";
+
 // Russian texts for the server's stable error codes. Unknown codes fall back to
 // the server's (English) message; `validation` messages come from the shared
 // zod schemas, which are already in Russian.
@@ -8,6 +10,7 @@ const CODE_MESSAGES: Record<string, string> = {
   not_member: "Пользователь не является участником проекта.",
   last_owner: "В проекте должен остаться хотя бы один владелец.",
   last_page: "В проекте должна остаться хотя бы одна страница.",
+  page_limit: "В проекте уже 200 страниц — больше нельзя. Удалите ненужные, чтобы добавить новую.",
   order_mismatch: "Список страниц изменился. Обновите страницу и попробуйте снова.",
   email_taken: "Этот email уже используется другим аккаунтом.",
   preset_limit: "Достигнут лимит стилей в проекте.",
@@ -15,10 +18,19 @@ const CODE_MESSAGES: Record<string, string> = {
   bad_file: "Файл повреждён или создан в несовместимой версии scribble.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
   too_large: "Файл больше 512 КБ.",
+  // The server's default cap on request bodies (server/api/app.ts).
+  body_too_large: "Слишком большой запрос: сервер принимает не больше 1 МБ.",
+  unpacked_too_large:
+    "Проект в файле слишком большой: в распакованном виде страница — до 32 МБ, всё вместе — до 256 МБ.",
+  busy: "Сервер сейчас занят другими импортами и экспортами проектов. Попробуйте через минуту.",
+  export_too_large:
+    "Проект слишком большой, чтобы собрать файл целиком. Экспортируйте его по страницам или без иконок.",
   user_not_found:
     "Пользователь с таким email не зарегистрирован. Ему нужно хотя бы раз войти в scribble.",
   internal: "Внутренняя ошибка сервера. Попробуйте позже.",
   agent_disabled: "Агент не настроен: администратору нужно указать ключ API на сервере.",
+  conversation_conflict:
+    "Диалог с агентом тем временем продолжил другой участник. Откройте его заново и повторите.",
 };
 
 // not_found messages are "<what> not found" on the server.
@@ -32,7 +44,40 @@ const NOT_FOUND_MESSAGES: Record<string, string> = {
   asset: "Картинка не найдена.",
 };
 
-export function localizeApiError(status: number, code: string, message: string): string {
+// The agent's limits (server/agent/limits.ts): which one was hit, and when to
+// ask again (`details`: retryAfter in seconds, the limit).
+function agentLimitMessage(code: string, details: Record<string, unknown>): string | undefined {
+  const limit = typeof details.limit === "number" && details.limit > 0 ? details.limit : 0;
+  const wait = typeof details.retryAfter === "number" ? details.retryAfter : undefined;
+  switch (code) {
+    case "agent_rate_limited":
+      return `Слишком много вопросов агенту${limit ? `: не больше ${limit} в минуту` : ""}. Спросите снова через ${wait ? `${wait} с` : "минуту"}.`;
+    case "agent_busy":
+      return `Агент уже отвечает вам${limit ? `: не больше ${limit} ${plural(limit, ["ответа", "ответов", "ответов"])} сразу` : ""}. Дождитесь ответа или остановите его.`;
+    case "agent_budget_exhausted": {
+      const when =
+        wait === undefined
+          ? "завтра"
+          : wait >= 3600
+            ? `через ${Math.ceil(wait / 3600)} ч`
+            : `через ${Math.max(1, Math.ceil(wait / 60))} мин`;
+      return `Агент израсходовал дневной лимит этого проекта. Он обновится ${when}.`;
+    }
+    default:
+      return undefined;
+  }
+}
+
+export function localizeApiError(
+  status: number,
+  code: string,
+  message: string,
+  details: Record<string, unknown> = {},
+): string {
+  const limited = agentLimitMessage(code, details);
+  if (limited) {
+    return limited;
+  }
   if (code === "not_found") {
     return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";
   }
@@ -52,20 +97,29 @@ export function localizeApiError(status: number, code: string, message: string):
 }
 
 // A failed API call. `code` is the server's error code (e.g. "not_found",
-// "last_owner"); `field` names the invalid input for validation errors.
+// "last_owner"); `field` names the invalid input for validation errors;
+// `details` are the server's (e.g. when to try again).
 // `message` is the user-facing (Russian) text; `serverMessage` is the raw one.
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly field?: string;
+  readonly details: Record<string, unknown>;
   readonly serverMessage: string;
 
-  constructor(status: number, code: string, message: string, field?: string) {
-    super(localizeApiError(status, code, message));
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    field?: string,
+    details: Record<string, unknown> = {},
+  ) {
+    super(localizeApiError(status, code, message, details));
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.field = field;
+    this.details = details;
     this.serverMessage = message;
   }
 }
@@ -81,7 +135,11 @@ export interface ApiClientOptions {
 export type ApiClient = ReturnType<typeof createApiClient>;
 
 interface ErrorPayload {
-  error?: { code?: string; message?: string; details?: { field?: string } };
+  error?: {
+    code?: string;
+    message?: string;
+    details?: { field?: string } & Record<string, unknown>;
+  };
 }
 
 // Reads an NDJSON body line by line; returns the last line.
@@ -172,6 +230,7 @@ export function createApiClient({
         error?.code ?? "http_error",
         error?.message ?? `request failed with status ${response.status}`,
         error?.details?.field,
+        error?.details,
       );
     }
     return data as T;

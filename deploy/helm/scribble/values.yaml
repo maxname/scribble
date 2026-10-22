@@ -52,12 +52,30 @@ agent:
   apiKey: ""
   existingSecret: ""
   existingSecretKey: api-key
+  # What it may cost (every member asks it, viewers too; 0 = no limit),
+  # counted in Redis across the server's replicas.
+  limits:
+    # Questions per user in any minute.
+    ratePerMinute: 10
+    # Answers streaming at once per user.
+    maxConcurrent: 2
+    # Input + output tokens per project a day (UTC).
+    dailyTokensPerProject: 2000000
 
 web:
   replicaCount: 1
   # Icon search in the icon picker (Iconify's public API or your own copy);
   # "" hides it, e.g. where browsers cannot reach the internet.
   iconifyUrl: https://api.iconify.design
+  # The app's pages carry a CSP (frame-ancestors 'self', the API, collab,
+  # Keycloak and Iconify addresses only), nosniff, a referrer and a
+  # permissions policy; HSTS is up to you, as TLS ends at the ingress.
+  # ingress-nginx already sends it on TLS hosts (its ConfigMap `hsts`, on by
+  # default); with another controller set it here, e.g.
+  # "max-age=31536000; includeSubDomains" (only that form, plus "; preload").
+  # The app's pages then send it, which covers the whole host; browsers ignore
+  # it over plain HTTP. "" = not sent.
+  hsts: ""
   resources:
     requests: { cpu: 20m, memory: 32Mi }
     limits: { memory: 128Mi }

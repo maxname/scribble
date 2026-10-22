@@ -1,28 +1,6 @@
-import {
-  IconArrowBackUp,
-  IconArrowForwardUp,
-  IconArrowRight,
-  IconBinaryTree2,
-  IconBracketsContain,
-  IconCircle,
-  IconCirclePlus,
-  IconFrame,
-  IconLayoutRows,
-  IconLine,
-  IconLock,
-  IconNote,
-  IconNotes,
-  IconPhotoDown,
-  IconPointer,
-  IconSquare,
-  IconTableColumn,
-  IconTriangle,
-  IconUserPlus,
-  IconZoomIn,
-  IconZoomOut,
-} from "@tabler/icons-react";
+import { IconLock } from "@tabler/icons-react";
 import { useTheme } from "next-themes";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -33,6 +11,7 @@ import { agentWork, partialEdits } from "@/agent/activity";
 import { canRollBack, pendingAsk, registerApplier, useAgent } from "@/agent/agent-store";
 import { writeEdits } from "@/agent/edits";
 import { CHANGES, plural } from "@/agent/Proposal";
+import { useAgentBackground } from "@/agent/useAgentBackground";
 import { parseWork, stepStates } from "@/agent/work";
 import { useApi } from "@/api/ApiProvider";
 import {
@@ -52,14 +31,7 @@ import { useCollabDoc } from "@/collab/useCollabDoc";
 import { useMe } from "@/collab/usePresence";
 import { StateIcon, StateScreen } from "@/components/brand";
 import { Icon } from "@/components/icon";
-import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { Kbd } from "@/components/ui/kbd";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Separator } from "@/components/ui/separator";
-import { Spinner } from "@/components/ui/spinner";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DiagramPasteBar } from "@/diagram/DiagramPasteBar";
 import type { DiagramFormat } from "@/diagram/detect";
 import { ProjectPreview } from "@/home/ProjectPreview";
@@ -67,25 +39,25 @@ import { coverFrameId, projectFrames } from "@/home/thumbnails";
 import { download } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { userColor } from "@/lib/user-color";
-import { useOutline, useSection } from "@/project/outline-store";
+import { useOutline } from "@/project/outline-store";
+import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
 import { BlockMiniBar } from "./BlockMiniBar";
 import { CanvasMenu } from "./CanvasMenu";
+import { CanvasStatus } from "./CanvasStatus";
+import { CanvasToolbar } from "./CanvasToolbar";
 import { DeleteUsedDialog } from "./DeleteUsedDialog";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
-import type { CanvasEditor, CursorUser, EditorState, Tool } from "./editor";
+import type { CanvasEditor, CursorUser, EditorState } from "./editor";
 import { pngFileName } from "./export-name";
-import { FrameTypeList } from "./FrameTypeMenu";
-import { FLOW_INFO, FLOW_KINDS, type FlowKind, isFlowKind } from "./flow";
+import { useExportPrefs } from "./export-prefs";
 import { ASSET_DRAG_TYPE } from "./IconLibrary";
 import { loadIconStyle } from "./icon-style";
 import { MindEditInput } from "./MindEditInput";
-import { MIND_LAYOUT_INFO, MIND_LAYOUTS } from "./mindmap";
 import { ProjectStylePanel } from "./ProjectStylePanel";
 import { QuickInsert } from "./QuickInsert";
 import { SequenceText } from "./SequenceText";
-import { SHAPE_DRAG_TYPE, ShapeGlyph } from "./ShapeGlyph";
-import { LastShapeButton, ShapeLibraryButton } from "./ShapeLibrary";
+import { SHAPE_DRAG_TYPE } from "./ShapeGlyph";
 import { type StyleTarget, selectionCaption } from "./StylePanel";
 import { type ShapeId, shapeInfo } from "./shapes";
 import { noteWhen, type StickerNote } from "./sticker";
@@ -94,75 +66,28 @@ import { useDefaultStyle } from "./style-defaults";
 import { TextToolbar } from "./TextToolbar";
 import { useParagraphState } from "./text-editing";
 
-// Shown only while the page is not synced (when it is, there is no pill).
-const STATUS: Record<"connecting" | "disconnected", string> = {
-  connecting: "Подключение…",
-  disconnected: "Переподключение…",
-};
-
-// A small rounded chip on the canvas (connection status, read-only).
-function StatusPill({ children }: { children: ReactNode }) {
-  return (
-    <span className="flex h-6.5 items-center gap-1.75 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-control">
-      {children}
-    </span>
-  );
-}
-
-const TOOLS: { tool: Tool; label: string; shortcut: string; icon: typeof IconPointer }[] = [
-  { tool: "select", label: "Выделение", shortcut: "V", icon: IconPointer },
-  { tool: "frame", label: "Фрейм", shortcut: "F", icon: IconFrame },
-  { tool: "rect", label: "Прямоугольник", shortcut: "R", icon: IconSquare },
-  { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: IconCircle },
-  { tool: "triangle", label: "Треугольник", shortcut: "T", icon: IconTriangle },
-  { tool: "line", label: "Линия", shortcut: "L", icon: IconLine },
-  { tool: "sticker", label: "Стикер", shortcut: "S", icon: IconNote },
-];
-
-// A data model's tools: tables instead of the basic shapes.
-const ER_TOOLS: typeof TOOLS = [
-  ...TOOLS.slice(0, 2),
-  { tool: "table", label: "Таблица", shortcut: "T", icon: IconTableColumn },
-  ...TOOLS.slice(5),
-];
-
-// A sequence diagram's tools: actions on the diagram of the sheet.
-const SEQUENCE_ACTIONS = [
-  { key: "P", label: "Участник", icon: IconUserPlus, run: (e: CanvasEditor) => e.addParticipant() },
-  {
-    key: "M",
-    label: "Сообщение",
-    icon: IconArrowRight,
-    run: (e: CanvasEditor) => e.addSeqMessage(),
-  },
-  {
-    key: "G",
-    label: "Фрагмент",
-    icon: IconBracketsContain,
-    run: (e: CanvasEditor) => e.wrapSeq("alt"),
-  },
-  { key: "N", label: "Заметка", icon: IconNotes, run: (e: CanvasEditor) => e.addSeqNote() },
-] as const;
-
-// A flowchart's tools: its steps instead of the basic shapes.
-const FLOW_TOOLS: typeof TOOLS = [...TOOLS.slice(0, 2), ...TOOLS.slice(5)];
-
-const ZOOM_STEP = 1.25;
+// How far the agent's bubble moves up when the toolbar reaches its corner:
+// the bubble (bottom-4) then clears the toolbar (bottom-4, 42 px high).
+const BUBBLE_RAISED = 50;
 
 // The page's infinite canvas: opens the page document with the user's
 // permissions and mounts the Pixi editor on it. `canEdit` (the project role)
 // decides up front whether the properties panel is shown, so viewers don't see
-// it flash while the connection authenticates.
+// it flash while the connection authenticates. `properties`: where the
+// workspace puts the properties panel (workspace-layout.ts): beside the
+// canvas, floating over its right edge, or nowhere (folded).
 export function PageCanvas({
   projectId,
   pageId,
   canEdit,
+  properties,
 }: {
   projectId: string;
   pageId: string;
   canEdit: boolean;
+  properties: "docked" | "overlay" | null;
 }) {
-  const { doc, status, readOnly, awareness } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
+  const { doc, status, readOnly, awareness, save } = useCollabDoc(`page:${pageId}`, COLLAB_URL);
   const me = useMe();
   const cursorUser = useMemo<CursorUser | null>(
     () => (me ? { id: me.id, name: me.name, color: userColor(me.id).solid } : null),
@@ -214,7 +139,6 @@ export function PageCanvas({
   const api = useApi();
   const uploadAssets = useUploadAssets(projectId);
   const dark = useTheme().resolvedTheme === "dark";
-  const propertiesOpen = useSection("properties").open;
   const agentWindow = useOutline((state) => state.agent.open);
   const agentHintSeen = useOutline((state) => state.agentHintSeen);
   const agentOn = useAgentStatus().data?.enabled === true;
@@ -231,7 +155,6 @@ export function PageCanvas({
   userIdRef.current = useAuth().user?.profile.sub;
   // The shape library popover and the quick insert (canvas px) are open.
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const [frameMenu, setFrameMenu] = useState(false);
   const [quickAt, setQuickAt] = useState<{ x: number; y: number } | null>(null);
   // The agent's ⌘K bar (canvas px: under the selection).
   const [command, setCommand] = useState<{
@@ -241,10 +164,12 @@ export function PageCanvas({
   const [pasted, setPasted] = useState<{ text: string; format: DiagramFormat } | null>(null);
   // The paragraphs under the caret while a block's text is edited.
   const paragraph = useParagraphState((state) => state.paragraph);
+  // At the scale picked in «PNG» (⇧⌘E too), remembered in this browser.
   const savePng = async () => {
     try {
       const frame = editorRef.current?.soleFrame();
-      const blob = await editorRef.current?.exportPng();
+      const scale = useExportPrefs.getState().scale;
+      const blob = await editorRef.current?.exportPng(undefined, false, scale);
       if (!blob) {
         toast.info(frame ? "Нечего сохранять: фрейм пуст" : "Нечего сохранять: на странице пусто");
         return;
@@ -274,9 +199,8 @@ export function PageCanvas({
   initial.current = { locked, dark, defaultStyle };
   // The scenario's text beside a selected sequence diagram.
   const [sequenceText, setSequenceText] = useState(false);
-  // The outline beside a selected mind map, and the toolbar's structure menu.
+  // The outline beside a selected mind map.
   const [mindText, setMindText] = useState(false);
-  const [structureMenu, setStructureMenu] = useState(false);
   const [state, setState] = useState<EditorState>({
     tool: "select",
     shapeKind: "database",
@@ -379,11 +303,15 @@ export function PageCanvas({
     return () => window.clearInterval(timer);
   }, [focusFrame, status, setSearchParams]);
 
-  // The agent writes its edits into this page as they come (editors).
+  // The agent writes its edits into this page as they come (editors); edits
+  // that waited for it (it was left meanwhile) come in when it registers.
   const conversation = useAgent((agent) => agent.conversations[pageId]);
   const activeEditor = useActivePage((page) => page.editor);
+  // Right after a page switch the previous page's editor is still active.
+  const ownEditor = useActivePage((page) => page.pageId === pageId);
+  const agentBackground = useAgentBackground();
   useEffect(() => {
-    if (!activeEditor || !canEdit || readOnly) return;
+    if (!activeEditor || !ownEditor || !canEdit || readOnly) return;
     return registerApplier(pageId, {
       write: (edits, ids, first, newStep) =>
         activeEditor.applyAgentEdits(
@@ -393,7 +321,7 @@ export function PageCanvas({
       rollback: (records) => activeEditor.rollbackAgentEdits(records),
       show: (ids) => activeEditor.showAgentEdits(ids),
     });
-  }, [activeEditor, pageId, canEdit, readOnly]);
+  }, [activeEditor, ownEditor, pageId, canEdit, readOnly]);
   // While it works and while it waits for an answer, the agent is shown at
   // work (to me and to others) and its area is closed to others' edits.
   const lastAnswer = conversation?.at(-1);
@@ -494,6 +422,13 @@ export function PageCanvas({
     editorRef.current?.setReadOnly(locked);
   }, [locked]);
 
+  // Whether this page takes edits now, for imports onto it.
+  useEffect(() => {
+    if (activeEditor && activeEditor === editorRef.current) {
+      useActivePage.getState().set({ access: readOnly ? "view" : locked ? "offline" : "edit" });
+    }
+  }, [activeEditor, locked, readOnly]);
+
   useEffect(() => {
     editorRef.current?.setDark(dark);
   }, [dark]);
@@ -526,7 +461,10 @@ export function PageCanvas({
       : undefined;
 
   // The properties panel (editors); the agent floats over the canvas.
-  const showProperties = canEdit && !readOnly && propertiesOpen;
+  const showProperties = canEdit && !readOnly && properties !== null;
+  const overlay = showProperties && properties === "overlay";
+  // The toolbar reaches the bottom-right corner (the agent's bubble moves up).
+  const [cornerTaken, setCornerTaken] = useState(false);
   const askAgent = (text: string) => {
     setCommand(null);
     openAgent(true);
@@ -536,6 +474,8 @@ export function PageCanvas({
       pageId,
       text,
       selection: state.selection?.ids ?? [],
+      canEdit: canEdit && !readOnly,
+      background: agentBackground,
     });
   };
 
@@ -559,7 +499,7 @@ export function PageCanvas({
   }
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full">
       <div className="relative min-w-0 flex-1 overflow-hidden">
         <ContextMenu disabled={locked}>
           <ContextMenuTrigger
@@ -611,6 +551,7 @@ export function PageCanvas({
             onAddZone={() => editorRef.current?.addZone()}
             onAddLanes={() => editorRef.current?.addLanes()}
             onDuplicateAsRef={() => editorRef.current?.duplicateAsRef()}
+            onBundle={(patch) => editorRef.current?.setBundle(patch)}
           />
         </ContextMenu>
 
@@ -704,19 +645,6 @@ export function PageCanvas({
           />
         )}
 
-        {agentOn &&
-          (agentWindow ? (
-            <AgentPanel
-              projectId={projectId}
-              pageId={pageId}
-              pageName={pageName ?? "Страница"}
-              canEdit={canEdit && !readOnly}
-              onCollapse={() => openAgent(false)}
-            />
-          ) : (
-            <AgentBubble status={bubble} onOpen={() => openAgent(true)} />
-          ))}
-
         {state.sheetHover && project && (
           <SheetPreviewCard project={project} hover={state.sheetHover} />
         )}
@@ -751,348 +679,50 @@ export function PageCanvas({
           />
         )}
 
-        <div aria-live="polite" className="absolute top-3 right-3 flex items-center gap-1.5">
-          {readOnly && status === "synced" && <StatusPill>Только просмотр</StatusPill>}
-          {/* All is well: nothing to show. Only connecting/reconnecting gets a pill. */}
-          {status !== "synced" && (
-            <StatusPill>
-              <Spinner className="size-3" />
-              {STATUS[status]}
-            </StatusPill>
+        {/* What floats over the canvas stays clear of the properties panel
+            when that floats over it too. */}
+        <div
+          className="pointer-events-none absolute inset-y-0 left-0 *:pointer-events-auto"
+          style={{ right: overlay ? PROPERTIES_WIDTH : 0 }}
+        >
+          <CanvasStatus status={status} readOnly={readOnly} save={save} />
+          {agentOn && agentWindow && (
+            <AgentPanel
+              projectId={projectId}
+              pageId={pageId}
+              pageName={pageName ?? "Страница"}
+              canEdit={canEdit && !readOnly}
+              onCollapse={() => openAgent(false)}
+            />
           )}
-        </div>
-
-        <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-[12px] border bg-card p-1 text-secondary-foreground shadow-toolbar [&_button]:rounded-lg [&_button:disabled]:text-input [&_button:disabled]:opacity-100">
-          <ToggleGroup
-            aria-label="Инструменты"
-            spacing={0.5}
-            value={[
-              state.sheetType === "flow" && state.tool === "shape" && isFlowKind(state.shapeKind)
-                ? `flow:${state.shapeKind}`
-                : state.tool,
-            ]}
-            onValueChange={(value: string[]) => {
-              const picked = value[0];
-              if (picked?.startsWith("flow:")) {
-                editorRef.current?.setTool("shape", picked.slice(5) as FlowKind);
-              } else if (picked) {
-                editorRef.current?.setTool(picked as Tool);
-              }
-            }}
-          >
-            {(state.sheetType === "er"
-              ? ER_TOOLS
-              : state.sheetType === "flow" ||
-                  state.sheetType === "sequence" ||
-                  state.sheetType === "mindmap"
-                ? FLOW_TOOLS
-                : TOOLS
-            ).map(({ tool, label, shortcut, icon }) =>
-              tool === "frame" ? (
-                // The frame tool asks for the frame's type.
-                <Popover key={tool} open={frameMenu} onOpenChange={setFrameMenu}>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <PopoverTrigger
-                          render={
-                            <ToggleGroupItem
-                              value={tool}
-                              aria-label={label}
-                              className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
-                              disabled={locked}
-                            />
-                          }
-                        />
-                      }
-                    >
-                      <Icon icon={icon} />
-                    </TooltipTrigger>
-                    <TooltipContent side="top">
-                      {label} <Kbd>{shortcut}</Kbd>
-                    </TooltipContent>
-                  </Tooltip>
-                  <PopoverContent side="top" sideOffset={10} className="w-auto gap-0 p-1.5">
-                    <FrameTypeList
-                      current={state.tool === "frame" ? state.frameType : null}
-                      onPick={(type) => {
-                        editorRef.current?.setTool("frame", undefined, type);
-                        setFrameMenu(false);
-                      }}
-                    />
-                  </PopoverContent>
-                </Popover>
-              ) : (
-                <Tooltip key={tool}>
-                  <TooltipTrigger
-                    render={
-                      <ToggleGroupItem
-                        value={tool}
-                        aria-label={label}
-                        className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
-                        disabled={locked && tool !== "select"}
-                      />
-                    }
-                  >
-                    <Icon icon={icon} />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    {label} <Kbd>{shortcut}</Kbd>
-                  </TooltipContent>
-                </Tooltip>
-              ),
-            )}
-            {state.sheetType === "flow" &&
-              FLOW_KINDS.map((kind) => (
-                <Tooltip key={kind}>
-                  <TooltipTrigger
-                    render={
-                      <ToggleGroupItem
-                        value={`flow:${kind}`}
-                        aria-label={FLOW_INFO[kind].name}
-                        className="aria-pressed:bg-primary/13 aria-pressed:text-primary hover:aria-pressed:bg-primary/13 hover:aria-pressed:text-primary"
-                        disabled={locked}
-                      />
-                    }
-                  >
-                    <ShapeGlyph id={kind} width={20} height={14} mono />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    {FLOW_INFO[kind].name}
-                    {FLOW_INFO[kind].key && <Kbd>{FLOW_INFO[kind].key?.toUpperCase()}</Kbd>}
-                  </TooltipContent>
-                </Tooltip>
-              ))}
-          </ToggleGroup>
-          {state.sheetType === "mindmap" && (
-            <>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label="Узел"
-                      disabled={locked}
-                      onClick={() => editorRef.current?.addMindChild()}
-                    />
-                  }
-                >
-                  <Icon icon={IconCirclePlus} />
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  Узел <Kbd>Tab</Kbd>
-                </TooltipContent>
-              </Tooltip>
-              <Popover open={structureMenu} onOpenChange={setStructureMenu}>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <PopoverTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Структура ветки"
-                            disabled={locked}
-                          />
-                        }
-                      />
-                    }
-                  >
-                    <Icon icon={IconBinaryTree2} />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">Структура ветки</TooltipContent>
-                </Tooltip>
-                <PopoverContent side="top" sideOffset={10} className="w-64 gap-0 p-1.5">
-                  {MIND_LAYOUTS.map((layout) => (
-                    <button
-                      key={layout}
-                      type="button"
-                      className="flex w-full flex-col items-start rounded-md px-2.5 py-1.5 text-left hover:bg-muted"
-                      onClick={() => {
-                        editorRef.current?.setMindLayout(layout);
-                        setStructureMenu(false);
-                      }}
-                    >
-                      <span className="font-medium text-sm">{MIND_LAYOUT_INFO[layout].name}</span>
-                      <span className="text-muted-foreground text-xs">
-                        {MIND_LAYOUT_INFO[layout].hint}
-                      </span>
-                    </button>
-                  ))}
-                </PopoverContent>
-              </Popover>
-            </>
-          )}
-          {state.sheetType === "sequence" &&
-            SEQUENCE_ACTIONS.map((action) => (
-              <Tooltip key={action.key}>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={action.label}
-                      disabled={locked}
-                      onClick={() => editorRef.current && action.run(editorRef.current)}
-                    />
-                  }
-                >
-                  <Icon icon={action.icon} />
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {action.label} <Kbd>{action.key}</Kbd>
-                </TooltipContent>
-              </Tooltip>
-            ))}
-          {state.sheetType === "flow" && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Дорожка"
-                    disabled={locked}
-                    onClick={() => editorRef.current?.addFlowLane()}
-                  />
-                }
-              >
-                <Icon icon={IconLayoutRows} />
-              </TooltipTrigger>
-              <TooltipContent side="top">Дорожка</TooltipContent>
-            </Tooltip>
-          )}
-          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
-          <ShapeLibraryButton
-            open={libraryOpen}
-            onOpenChange={setLibraryOpen}
-            active={state.tool === "shape"}
-            disabled={locked}
-            onPick={(id) =>
-              id === "rect" || id === "ellipse" || id === "triangle"
-                ? editorRef.current?.setTool(id)
-                : editorRef.current?.setTool("shape", id)
-            }
+          <CanvasToolbar
+            editor={() => editorRef.current}
+            state={state}
+            locked={locked}
+            viewOnly={readOnly}
+            canExport={status === "synced"}
+            exportWhat={exportWhat(state, editorRef.current)}
+            measureExport={async () => (await editorRef.current?.exportBounds()) ?? null}
+            libraryOpen={libraryOpen}
+            onLibraryOpenChange={setLibraryOpen}
+            onSavePng={() => void savePng()}
+            onCorner={setCornerTaken}
           />
-          <LastShapeButton
-            kind={state.shapeKind}
-            active={state.tool === "shape"}
-            disabled={locked}
-            onClick={() => editorRef.current?.setTool("shape", state.shapeKind)}
-          />
-          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Отменить"
-                  disabled={locked || !state.canUndo}
-                  onClick={() => editorRef.current?.undo()}
-                />
-              }
+          {/* Above the toolbar when that reaches the corner (a line with no
+              height the bubble sits on). */}
+          {agentOn && !agentWindow && (
+            <div
+              className="absolute inset-x-0 h-0"
+              style={{ bottom: cornerTaken ? BUBBLE_RAISED : 0 }}
             >
-              <Icon icon={IconArrowBackUp} />
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Отменить <Kbd>⌘Z</Kbd>
-            </TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Повторить"
-                  disabled={locked || !state.canRedo}
-                  onClick={() => editorRef.current?.redo()}
-                />
-              }
-            >
-              <Icon icon={IconArrowForwardUp} />
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Повторить <Kbd>⇧⌘Z</Kbd>
-            </TooltipContent>
-          </Tooltip>
-          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Отдалить"
-                  onClick={() => editorRef.current?.zoomBy(1 / ZOOM_STEP)}
-                />
-              }
-            >
-              <Icon icon={IconZoomOut} />
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Отдалить <Kbd>⌘ + колесо</Kbd>
-            </TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  className="min-w-12 px-1.5 font-display text-[13px] font-medium tabular-nums"
-                  onClick={() => editorRef.current?.resetZoom()}
-                />
-              }
-            >
-              {Math.round(state.zoom * 100)}%
-            </TooltipTrigger>
-            <TooltipContent side="top">Сбросить до 100%</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Приблизить"
-                  onClick={() => editorRef.current?.zoomBy(ZOOM_STEP)}
-                />
-              }
-            >
-              <Icon icon={IconZoomIn} />
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              Приблизить <Kbd>⌘ + колесо</Kbd>
-            </TooltipContent>
-          </Tooltip>
-          <Separator orientation="vertical" className="mx-1 h-5 data-vertical:self-center" />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  aria-label="Сохранить в PNG"
-                  className="pr-2.5 pl-2 text-[13px] font-normal"
-                  disabled={status !== "synced"}
-                  onClick={() => void savePng()}
-                />
-              }
-            >
-              <Icon icon={IconPhotoDown} data-icon="inline-start" />
-              PNG
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {state.selection ? "Сохранить выделенное в PNG" : "Сохранить страницу в PNG"}{" "}
-              <Kbd>⇧⌘E</Kbd>
-            </TooltipContent>
-          </Tooltip>
+              <AgentBubble status={bubble} onOpen={() => openAgent(true)} />
+            </div>
+          )}
         </div>
       </div>
       {showProperties && (
         <ProjectStylePanel
+          className={overlay ? "absolute inset-y-0 right-0 z-30 shadow-float" : undefined}
           projectId={projectId}
           target={panelTarget(state)}
           onResetRouting={
@@ -1203,7 +833,7 @@ export function PageCanvas({
               : undefined
           }
           bundle={
-            state.selection?.bundle && state.selection.ids.length === 1
+            state.selection?.bundle
               ? {
                   ...state.selection.bundle,
                   onChange: (patch) => editorRef.current?.setBundle(patch),
@@ -1461,6 +1091,16 @@ function panelTarget({ selection, tool }: EditorState): StyleTarget {
     return selection.types.includes("line") ? "any" : "rect";
   }
   return tool === "select" ? "any" : tool;
+}
+
+// What the canvas' PNG export saves: «Вся страница», «Фрейм «PROD»» or
+// «Выделенное · 3 элемента».
+function exportWhat({ selection }: EditorState, editor: CanvasEditor | null): string {
+  const count = selection?.ids.length ?? 0;
+  if (count === 0) return "Вся страница";
+  const frame = editor?.soleFrame();
+  if (frame) return `Фрейм «${frame.name}»`;
+  return `Выделенное · ${count} ${plural(count, ["элемент", "элемента", "элементов"])}`;
 }
 
 // A linked sheet's thumbnail by its tag (sheet-links.ts): its name, page and

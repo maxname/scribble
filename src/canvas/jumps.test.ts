@@ -1,3 +1,4 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
 import type { StyledLine, StyledShape } from "./connectors";
 import { crossings, JUMP_CLEAR, JUMP_FADE, lineGaps } from "./jumps";
@@ -95,5 +96,48 @@ describe("lineGaps", () => {
       { x: 150, y: 50 },
     ]);
     expect(lineGaps([horizontal, zigzag]).get("h")).toHaveLength(2);
+  });
+
+  it("finds the same gaps as comparing every pair of lines", () => {
+    const next = seededRandom(11);
+    const coord = (span: number) => Math.round(next() * span) * 16;
+    for (const span of [20, 60, 400]) {
+      // Straight, bent and right-angled lines on a grid (exact crossings,
+      // shared tracks, touching ends), some long, varied widths.
+      const lines = Array.from({ length: 160 }, (_, i) => {
+        const x1 = coord(span);
+        const y1 = coord(span);
+        const long = next() < 0.05 ? 20 : 1;
+        const x2 = x1 + (coord(12) - 96) * long;
+        const y2 = y1 + (coord(12) - 96) * long;
+        const kind = next();
+        const points =
+          kind < 0.4
+            ? []
+            : kind < 0.8
+              ? [
+                  { x: (x1 + x2) / 2, y: y1 },
+                  { x: (x1 + x2) / 2, y: y2 },
+                ]
+              : [{ x: coord(span), y: coord(span) }];
+        return line(`l${i}`, {
+          x1,
+          y1,
+          x2,
+          y2,
+          points,
+          style: { ...DEFAULT_STYLE, strokeWidth: 1 + Math.floor(next() * 4) },
+        });
+      });
+      const expected = new Map<string, unknown[]>();
+      lines.forEach((lower, i) => {
+        const found = lines
+          .slice(i + 1)
+          .flatMap((upper) => lineGaps([lower, upper]).get(lower.id) ?? []);
+        if (found.length > 0) expected.set(lower.id, found);
+      });
+      expect(expected.size).toBeGreaterThan(10);
+      expect(lineGaps(lines)).toEqual(expected);
+    }
   });
 });

@@ -6,6 +6,7 @@
 // can be passed in: crossing one costs like two bends, so a route takes a
 // short detour rather than cross (diagrams are read on paper too).
 import type { Box, Point } from "./geometry";
+import { BoxGrid } from "./spatial";
 
 // Clearance kept between a route and the shapes it passes.
 export const CLEARANCE = 16;
@@ -30,6 +31,58 @@ const MAX_GRID = 160;
 export type Direction = Point; // a unit axis vector
 // A segment of another line; only axis-aligned ones are taken into account.
 export type Segment = readonly [Point, Point];
+
+// The segments of the lines routed so far, looked up by where they are: a
+// route only meets the ones near it, however many there are on the page.
+export class RoutedSegments {
+  private readonly list: Segment[] = [];
+  private readonly grid = new BoxGrid(256);
+
+  get size(): number {
+    return this.list.length;
+  }
+
+  add(a: Point, b: Point): void {
+    this.grid.add(
+      this.list.length,
+      Math.min(a.x, b.x),
+      Math.min(a.y, b.y),
+      Math.max(a.x, b.x),
+      Math.max(a.y, b.y),
+    );
+    this.list.push([a, b]);
+  }
+
+  // Those whose box meets x1..x2 × y1..y2 (edges included), in the order
+  // they were added.
+  near(x1: number, y1: number, x2: number, y2: number): Segment[] {
+    return this.grid.near(x1, y1, x2, y2).flatMap((i) => {
+      const segment = this.list[i] as Segment;
+      const [a, b] = segment;
+      return Math.max(a.x, b.x) >= x1 &&
+        Math.min(a.x, b.x) <= x2 &&
+        Math.max(a.y, b.y) >= y1 &&
+        Math.min(a.y, b.y) <= y2
+        ? [segment]
+        : [];
+    });
+  }
+
+  // Those that may cross `path` (whose box meets the path's).
+  nearPath(path: readonly Point[]): Segment[] {
+    let x1 = Number.POSITIVE_INFINITY;
+    let y1 = Number.POSITIVE_INFINITY;
+    let x2 = Number.NEGATIVE_INFINITY;
+    let y2 = Number.NEGATIVE_INFINITY;
+    for (const p of path) {
+      x1 = Math.min(x1, p.x);
+      y1 = Math.min(y1, p.y);
+      x2 = Math.max(x2, p.x);
+      y2 = Math.max(y2, p.y);
+    }
+    return this.near(x1, y1, x2, y2);
+  }
+}
 
 const EPS = 1e-6;
 
@@ -332,7 +385,7 @@ export function findRouteCached(
   to: Point,
   toDir: Direction,
   obstacles: readonly Box[],
-  others: readonly Segment[] = [],
+  others: readonly Segment[] | RoutedSegments = [],
   preferred: Preferred = {},
 ): Point[] | null {
   // Only lines near the endpoints can matter (and keep the key short).
@@ -340,13 +393,16 @@ export function findRouteCached(
   const x2 = Math.max(from.x, to.x) + SEARCH_MARGIN;
   const y1 = Math.min(from.y, to.y) - SEARCH_MARGIN;
   const y2 = Math.max(from.y, to.y) + SEARCH_MARGIN;
-  const nearby = others.filter(
-    ([a, b]) =>
-      Math.max(a.x, b.x) >= x1 &&
-      Math.min(a.x, b.x) <= x2 &&
-      Math.max(a.y, b.y) >= y1 &&
-      Math.min(a.y, b.y) <= y2,
-  );
+  const nearby =
+    others instanceof RoutedSegments
+      ? others.near(x1, y1, x2, y2)
+      : others.filter(
+          ([a, b]) =>
+            Math.max(a.x, b.x) >= x1 &&
+            Math.min(a.x, b.x) <= x2 &&
+            Math.max(a.y, b.y) >= y1 &&
+            Math.min(a.y, b.y) <= y2,
+        );
   // Only the obstacles findRoute looks at: moving a shape far away keeps
   // the route cached.
   const near = obstacles.filter(

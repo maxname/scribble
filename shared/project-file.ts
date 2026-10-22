@@ -2,16 +2,32 @@
 // page (its nodes as stored in the page document, in z-order) and the
 // project's icons as files. Written by the export, read by the import (and
 // by the browser to check a file before importing it).
+import { strFromU8 } from "fflate";
 import { z } from "zod";
+import { MAX_DOCUMENT_BYTES } from "./collab-limits.ts";
+import { MAX_ASSET_BYTES } from "./image-size.ts";
+import { unzipEntry, type ZipEntry, ZipError, zipEntries } from "./zip.ts";
 
 export const PROJECT_FILE_FORMAT = "scribble";
 export const PROJECT_FILE_VERSION = 1;
 export const PROJECT_FILE_EXTENSION = ".scribble";
 // The biggest file the import takes.
 export const MAX_PROJECT_FILE_BYTES = 50 * 1024 * 1024;
-// Bounds on what one file may hold.
+// Bounds on what one file may hold. A project holds at most as many pages
+// (server/db/pages.ts), so every project can be exported and imported again.
 export const MAX_FILE_PAGES = 200;
+export const MAX_FILE_ASSETS = 500;
 export const MAX_PAGE_NODES = 20_000;
+// Bounds on what it unpacks to (sizes as the archive declares them, checked
+// before anything is inflated; an entry that outgrows its declared size is
+// refused as it inflates). Icons over the library's limit are left out.
+export const MAX_MANIFEST_BYTES = 1024 * 1024;
+// A page file: as big as a page document may grow (shared/collab-limits.ts).
+export const MAX_PAGE_FILE_BYTES = MAX_DOCUMENT_BYTES;
+export const MAX_UNPACKED_BYTES = 256 * 1024 * 1024;
+// Files in the archive at all (the manifest lists ≤ 701; room for folders
+// and the like a re-zipped file picks up).
+export const MAX_ARCHIVE_ENTRIES = 4096;
 
 const fileName = z.string().min(1).max(200);
 
@@ -33,7 +49,7 @@ export const projectManifestSchema = z.object({
         file: fileName,
       }),
     )
-    .max(500),
+    .max(MAX_FILE_ASSETS),
   // Saved project styles; validated again (nodeStyleSchema) when imported.
   presets: z
     .array(z.object({ name: z.string().min(1).max(120), style: z.record(z.string(), z.unknown()) }))
@@ -49,6 +65,112 @@ export const pageFileSchema = z.object({
     .max(MAX_PAGE_NODES),
 });
 export type PageFile = z.infer<typeof pageFileSchema>;
+
+// A file that is not a readable .scribble file («bad_file») or that unpacks
+// to more than the bounds above («too_large»).
+export class ProjectFileError extends Error {
+  readonly code: "bad_file" | "too_large";
+
+  constructor(code: ProjectFileError["code"], message: string) {
+    super(message);
+    this.name = "ProjectFileError";
+    this.code = code;
+  }
+}
+
+export interface ProjectArchive {
+  manifest: ProjectManifest;
+  pages: PageFile[];
+  // Icon bytes by their id in the file. Icons the file lacks or that are
+  // over the library's limit are left out (blocks keep a placeholder).
+  assets: Map<string, Uint8Array>;
+}
+
+const megabytes = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+
+// Opens and checks a .scribble file, never unpacking more than the bounds
+// above, in two passes: the manifest alone, then only the files it lists —
+// pages, and icons unless `icons` is false (the browser's check does not need
+// them); nothing else in the archive is inflated. Throws ProjectFileError.
+export function readProjectArchive(bytes: Uint8Array, { icons = true } = {}): ProjectArchive {
+  const broken = (why: string): never => {
+    throw new ProjectFileError("bad_file", why);
+  };
+  const tooLarge = (why: string): never => {
+    throw new ProjectFileError("too_large", why);
+  };
+  const unzip = <T>(read: () => T): T => {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof ZipError)) throw error;
+      return error.tooLarge ? tooLarge(error.message) : broken(error.message);
+    }
+  };
+  const entries = unzip(() => zipEntries(bytes, MAX_ARCHIVE_ENTRIES));
+  const entry = (path: string): ZipEntry | undefined => {
+    const found = entries.get(path);
+    return found === null ? broken(`${path} is in the archive twice`) : found;
+  };
+  const json = (found: ZipEntry): unknown => {
+    const data = unzip(() => unzipEntry(bytes, found));
+    try {
+      return JSON.parse(strFromU8(data));
+    } catch {
+      return broken(`${found.name} is not JSON`);
+    }
+  };
+
+  // The manifest alone.
+  const head = entry("manifest.json") ?? broken("manifest.json is missing");
+  if (head.size > MAX_MANIFEST_BYTES) {
+    tooLarge(`manifest.json is larger than ${megabytes(MAX_MANIFEST_BYTES)}`);
+  }
+  const parsed = projectManifestSchema.safeParse(json(head));
+  if (!parsed.success) {
+    return broken("unsupported manifest");
+  }
+  const manifest = parsed.data;
+
+  // Then what it lists, each file once, sizes checked before inflating any.
+  const listed = [...manifest.pages, ...manifest.assets].map((item) => item.file);
+  const distinct = new Set(listed);
+  if (distinct.size !== listed.length || distinct.has(head.name)) {
+    broken("the manifest lists a file twice");
+  }
+  const pageEntries = manifest.pages.map((page) => {
+    const found = entry(page.file) ?? broken(`${page.file} is missing`);
+    if (found.size > MAX_PAGE_FILE_BYTES) {
+      tooLarge(`${page.file} is larger than ${megabytes(MAX_PAGE_FILE_BYTES)}`);
+    }
+    return found;
+  });
+  const iconEntries = manifest.assets.flatMap((asset) => {
+    const found = entry(asset.file);
+    return found && found.size <= MAX_ASSET_BYTES ? [{ id: asset.id, found }] : [];
+  });
+  const total = [head, ...pageEntries, ...iconEntries.map((icon) => icon.found)].reduce(
+    (sum, found) => sum + found.size,
+    0,
+  );
+  if (total > MAX_UNPACKED_BYTES) {
+    tooLarge(`the project unpacks to more than ${megabytes(MAX_UNPACKED_BYTES)}`);
+  }
+
+  const pages = pageEntries.map((found) => {
+    const page = pageFileSchema.safeParse(json(found));
+    return page.success ? page.data : broken(`${found.name} is invalid`);
+  });
+  const assets = new Map<string, Uint8Array>();
+  if (icons) {
+    for (const { id, found } of iconEntries)
+      assets.set(
+        id,
+        unzip(() => unzipEntry(bytes, found)),
+      );
+  }
+  return { manifest, pages, assets };
+}
 
 // What a file holds, for the import dialog («2 страницы · 3 фрейма · 11 иконок»).
 export interface ProjectFileSummary {

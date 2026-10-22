@@ -1,8 +1,12 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
+import { toast } from "sonner";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { leaveGuard } from "./leave-guard";
+import { collabRefusal, REFUSAL_MESSAGES } from "./refusal";
+import { type SavePill, saveTracker } from "./save-status";
 
 export type CollabStatus = "connecting" | "synced" | "unauthorized" | "disconnected";
 
@@ -13,6 +17,10 @@ interface CollabState {
   readOnly: boolean;
   // Presence (who is here, cursors); read-only connections share it too.
   awareness: Awareness | null;
+  // Whether my changes reached the server, for a status pill (save-status.ts):
+  // «saving» when they wait over a second, «saved» for a moment after that,
+  // «unsaved» when the connection is lost before they are in, else null.
+  save: SavePill;
 }
 
 const INITIAL: CollabState = {
@@ -20,13 +28,19 @@ const INITIAL: CollabState = {
   status: "connecting",
   readOnly: false,
   awareness: null,
+  save: null,
 };
 
 // Opens a shared Yjs document (`page:<id>` / `component:<id>`, or the
 // presence-only `project:<id>`) on the
 // Hocuspocus server, authenticating with the current OIDC access token. The
 // server re-authorizes on reconnect (it drops connections after permission
-// changes) and on token sync, which is sent whenever the token is renewed.
+// changes and once their token has expired) and on token sync, which is sent
+// whenever the token is renewed (react-oidc renews it silently a minute
+// before it expires). While my changes are not saved, closing or reloading the
+// tab asks first. When the server refuses a change as too large
+// (refusal.ts), the document is opened anew from the server's copy and a
+// toast says what was lost.
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -39,8 +53,14 @@ export function useCollabDoc(name: string, url: string): CollabState {
   }, [accessToken]);
 
   const providerRef = useRef<HocuspocusProvider | null>(null);
+  // Turned away, e.g. after reconnecting with a token that had just expired
+  // (waking from sleep before the renewal came back).
+  const deniedRef = useRef(false);
   const [state, setState] = useState<CollabState>(INITIAL);
+  // Bumped to open the document anew after a refusal.
+  const [generation, setGeneration] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new `generation` opens the document anew
   useEffect(() => {
     if (!signedIn) {
       return;
@@ -51,33 +71,95 @@ export function useCollabDoc(name: string, url: string): CollabState {
       setState((current) => (current.doc === doc ? { ...current, ...patch } : current));
     setState({ ...INITIAL, doc });
 
+    // My changes wait for the server's acknowledgement: the provider counts
+    // them, with the sync handshake (nothing of mine to save on its own),
+    // down to 0 once everything is in. Read-only connections never save.
+    // This runs on every keystroke and drag step, so React hears only of
+    // pill changes.
+    let mine = false;
+    let readOnly = false;
+    let closed = false;
+    let release: (() => void) | undefined;
+    const saves = saveTracker((save) => update({ save }));
+    const unsynced = (count: number) => {
+      if (closed) return;
+      if (count === 0) mine = false;
+      const pending = mine && !readOnly ? count : 0;
+      if (pending > 0) {
+        release ??= leaveGuard?.hold();
+      } else {
+        release?.();
+        release = undefined;
+      }
+      saves.set({ unsynced: pending });
+    };
+    const online = (status: CollabStatus) => {
+      update({ status });
+      if (!closed) saves.set({ online: status === "synced" });
+    };
+
     const provider = new HocuspocusProvider({
       url,
       name,
       document: doc,
       token: () => tokenRef.current ?? "",
-      onAuthenticated: ({ scope }) => update({ readOnly: scope === "readonly" }),
-      onSynced: () => update({ status: "synced" }),
-      onAuthenticationFailed: () => update({ status: "unauthorized" }),
-      onDisconnect: () => update({ status: "disconnected" }),
+      onAuthenticated: ({ scope }) => {
+        deniedRef.current = false;
+        readOnly = scope === "readonly";
+        update({ readOnly });
+      },
+      onSynced: () => online("synced"),
+      onAuthenticationFailed: () => {
+        deniedRef.current = true;
+        online("unauthorized");
+      },
+      onDisconnect: () => online("disconnected"),
+      // A refused change would be sent again with the reconnect's sync and
+      // refused again: this copy is dropped (with the change) instead, and
+      // the server's loaded — before the provider's reconnect timer fires.
+      onClose: ({ event }) => {
+        const refusal = collabRefusal(event.code);
+        if (!refusal || closed) return;
+        closed = true;
+        const { title, description } = REFUSAL_MESSAGES[refusal];
+        toast.error(title, { description });
+        setGeneration((current) => current + 1);
+      },
       onStatus: ({ status }) => {
         if (status === "connecting") {
-          update({ status: "connecting" });
+          online("connecting");
         }
       },
+      onUnsyncedChanges: ({ number }) => unsynced(number),
     });
     providerRef.current = provider;
+    deniedRef.current = false;
     update({ awareness: provider.awareness });
+    // After the provider's own listener, which has counted the change.
+    const onUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin === provider) return;
+      mine = true;
+      unsynced(provider.unsyncedChanges);
+    };
+    doc.on("update", onUpdate);
 
     return () => {
+      // Closing (another page, the tab): the guard and the pill go with it.
+      closed = true;
+      doc.off("update", onUpdate);
+      saves.stop();
+      release?.();
       providerRef.current = null;
       provider.destroy();
       doc.destroy();
       setState(INITIAL);
     };
-  }, [signedIn, name, url]);
+  }, [signedIn, name, url, generation]);
 
-  // Send renewed tokens to the server so it re-checks access (onTokenSync).
+  // Send renewed tokens to the server so it re-checks access and keeps the
+  // connection open until the new token expires (onTokenSync). A document
+  // that was turned away is authenticated again with the renewed token on the
+  // same socket, and synced.
   const lastSentToken = useRef(accessToken);
   useEffect(() => {
     if (!accessToken || accessToken === lastSentToken.current) {
@@ -87,6 +169,12 @@ export function useCollabDoc(name: string, url: string): CollabState {
     const provider = providerRef.current;
     if (provider?.isAuthenticated) {
       provider.sendToken().catch(() => {});
+    } else if (provider && deniedRef.current) {
+      deniedRef.current = false;
+      provider
+        .sendToken()
+        .then(() => provider.startSync())
+        .catch(() => {});
     }
   }, [accessToken]);
 

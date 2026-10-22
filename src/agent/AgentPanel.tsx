@@ -17,6 +17,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useStat
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
+import { useAgentStatus } from "@/api/queries";
 import { useActivePage } from "@/canvas/active-page";
 import { observeNodes, readNodes, type StyledNode } from "@/canvas/doc";
 import { layerName } from "@/canvas/layers";
@@ -36,7 +37,9 @@ import { type AgentMessage, useAgent } from "./agent-store";
 import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
 import type { AgentEdit } from "./edits";
+import { modelName } from "./model-name";
 import { AskCard, LockNote, ResultCard, WorkSteps } from "./Proposal";
+import { useAgentBackground } from "./useAgentBackground";
 import { clampWindow, useWindowBox, WINDOW_BOTTOM } from "./window-box";
 import { parseWork } from "./work";
 
@@ -325,6 +328,7 @@ export function AgentPanel({
     [working, nodes],
   );
   const me = useMe();
+  const background = useAgentBackground();
   const navigate = useNavigate();
   const open = useAgent((state) => state.open);
   const reapply = useAgent((state) => state.reapply);
@@ -365,6 +369,8 @@ export function AgentPanel({
       selection: selectedIds,
       attachments: files,
       ...(me && { author: { id: me.id, name: me.name } }),
+      canEdit,
+      background,
     });
     setDraft("");
     setFiles([]);
@@ -754,9 +760,22 @@ export function AgentPanel({
               )}
             </div>
           </div>
+          <SharedNote />
         </div>
       )}
     </aside>
+  );
+}
+
+// The conversation is the project's: everyone in it sees what is asked here
+// (and with which model).
+function SharedNote() {
+  const model = modelName(useAgentStatus().data?.model);
+  const text = `Диалог виден всем участникам проекта${model ? ` · ${model}` : ""}`;
+  return (
+    <p className="-mt-0.5 truncate px-0.5 text-[11px] text-muted-foreground" title={text}>
+      {text}
+    </p>
   );
 }
 

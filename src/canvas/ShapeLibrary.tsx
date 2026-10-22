@@ -1,6 +1,6 @@
 import { IconSearch } from "@tabler/icons-react";
 import { cn } from "cn";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -15,6 +15,7 @@ import {
   searchShapes,
   shapeInfo,
 } from "./shapes";
+import { shortcutKey } from "./shortcuts";
 
 // The toolbar's shapes button: a cylinder and a square, a corner mark for
 // the popover.
@@ -54,13 +55,16 @@ const TABS: { id: ShapeCategory | "all"; name: string }[] = [
 ];
 
 // «Фигуры» (Shift+A): search, groups, recent shapes; a click picks the shape
-// to draw on the canvas, dragging drops it there.
+// to draw on the canvas, dragging drops it there. With `anchor` (the
+// toolbar's «⋯» while the button is in its menu) there is no button: the
+// popover opens by that control.
 export function ShapeLibraryButton({
   open,
   onOpenChange,
   active,
   disabled,
   onPick,
+  anchor,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -68,6 +72,7 @@ export function ShapeLibraryButton({
   active: boolean;
   disabled?: boolean;
   onPick(id: ShapeId): void;
+  anchor?: RefObject<Element | null>;
 }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<ShapeCategory | "all">("all");
@@ -93,39 +98,42 @@ export function ShapeLibraryButton({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <PopoverTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label="Фигуры"
-                  disabled={disabled}
-                  className={cn(
-                    "relative flex size-8 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
-                    open || active
-                      ? "bg-primary/13 text-primary"
-                      : "text-secondary-foreground hover:bg-muted",
-                  )}
-                />
-              }
-            />
-          }
-        >
-          <ShapesSign />
-        </TooltipTrigger>
-        <TooltipContent side="top">
-          Фигуры <Kbd>⇧A</Kbd>
-        </TooltipContent>
-      </Tooltip>
+      {!anchor && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label="Фигуры"
+                    disabled={disabled}
+                    className={cn(
+                      "relative flex size-8 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
+                      open || active
+                        ? "bg-primary/13 text-primary"
+                        : "text-secondary-foreground hover:bg-muted",
+                    )}
+                  />
+                }
+              />
+            }
+          >
+            <ShapesSign />
+          </TooltipTrigger>
+          <TooltipContent side="top">
+            Фигуры <Kbd>⇧A</Kbd>
+          </TooltipContent>
+        </Tooltip>
+      )}
       <PopoverContent
+        anchor={anchor}
         side="top"
         sideOffset={10}
         className="w-98 gap-2 rounded-xl p-3 text-[13px]"
         initialFocus={search}
         onKeyDown={(event) => {
-          if (event.key === "/" && document.activeElement !== search.current) {
+          if (shortcutKey(event) === "/" && document.activeElement !== search.current) {
             event.preventDefault();
             search.current?.focus();
           }

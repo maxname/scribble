@@ -1,53 +1,75 @@
-import { strFromU8, unzipSync } from "fflate";
 import {
-  type PageFile,
-  type ProjectManifest,
-  pageFileSchema,
-  projectManifestSchema,
+  type ProjectArchive,
+  ProjectFileError,
+  readProjectArchive,
 } from "../shared/project-file.ts";
 import { StoreError } from "./db/errors.ts";
+import { runWorker, slots, transferList, WorkerLimitError } from "./worker.ts";
 
-export interface ProjectFile {
-  manifest: ProjectManifest;
-  pages: PageFile[];
-  // Icon bytes by their id in the file.
-  assets: Map<string, Uint8Array>;
-}
+export type ProjectFile = ProjectArchive;
 
-const broken = (why: string): never => {
-  throw new StoreError("bad_file", `not a scribble project file: ${why}`);
-};
-
-// Opens and checks a .scribble file (shared/project-file.ts). Anything off —
-// not a ZIP, no or a foreign manifest, another version, a missing or invalid
-// page file — is a "bad_file" error; icons are checked when imported.
+// Opens and checks a .scribble file (shared/project-file.ts: two passes, no
+// entry unpacked past its bounds, unlisted ones never inflated). A broken
+// file — not a ZIP, no or a foreign manifest, another version, a missing or
+// invalid page file — is a "bad_file" error; one that unpacks to more than
+// the bounds an "unpacked_too_large" one. Icons are checked when imported.
+// Synchronous and CPU-bound: the API runs it off the main thread
+// (`unpackProjectFile`).
 export function readProjectFile(bytes: Uint8Array): ProjectFile {
-  let files: Record<string, Uint8Array>;
   try {
-    files = unzipSync(bytes);
-  } catch {
-    return broken("not a zip archive");
+    return readProjectArchive(bytes);
+  } catch (error) {
+    if (!(error instanceof ProjectFileError)) throw error;
+    throw error.code === "too_large"
+      ? new StoreError("unpacked_too_large", `project file is too large: ${error.message}`)
+      : new StoreError("bad_file", `not a scribble project file: ${error.message}`);
   }
-  const json = (path: string): unknown => {
-    const file = files[path] ?? broken(`${path} is missing`);
-    try {
-      return JSON.parse(strFromU8(file));
-    } catch {
-      return broken(`${path} is not JSON`);
-    }
-  };
-  const manifest = projectManifestSchema.safeParse(json("manifest.json"));
-  if (!manifest.success) {
-    return broken("unsupported manifest");
-  }
-  const pages = manifest.data.pages.map((page) => {
-    const parsed = pageFileSchema.safeParse(json(page.file));
-    return parsed.success ? parsed.data : broken(`${page.file} is invalid`);
-  });
-  const assets = new Map<string, Uint8Array>();
-  for (const asset of manifest.data.assets) {
-    const file = files[asset.file];
-    if (file) assets.set(asset.id, file);
-  }
-  return { manifest: manifest.data, pages, assets };
 }
+
+// What the worker (import-worker.ts) answers.
+export type UnpackReply =
+  | { file: ProjectFile }
+  | { error: { code: "bad_file" | "unpacked_too_large"; message: string } };
+
+export const UNPACK_TIMEOUT_MS = 30_000;
+export const UNPACK_HEAP_MB = 1024;
+
+// `readProjectFile` in a worker thread, so a big or hostile file never
+// blocks the process (it also serves the collab WebSockets): bounded in
+// memory (`heapMb`, the worker's old generation) and time (`timeoutMs`);
+// running out of either is "unpacked_too_large". The bytes are handed over
+// to the worker (their buffer is detached).
+export async function unpackProjectFile(
+  bytes: Uint8Array,
+  { timeoutMs = UNPACK_TIMEOUT_MS, heapMb = UNPACK_HEAP_MB } = {},
+): Promise<ProjectFile> {
+  const transfer = transferList();
+  const own = transfer.own(bytes);
+  let reply: UnpackReply;
+  try {
+    reply = await runWorker<UnpackReply>(
+      new URL("./import-worker.ts", import.meta.url),
+      own,
+      transfer.buffers,
+      { timeoutMs, heapMb },
+    );
+  } catch (error) {
+    if (!(error instanceof WorkerLimitError)) throw error;
+    throw new StoreError(
+      "unpacked_too_large",
+      error.limit === "time"
+        ? "project file took too long to unpack"
+        : "project file needs too much memory to unpack",
+    );
+  }
+  if ("error" in reply) throw new StoreError(reply.error.code, reply.error.message);
+  return reply.file;
+}
+
+// Imports at once per process: each holds a file (≤ 50 MB) and what it
+// unpacks to until its transaction ends.
+export const MAX_CONCURRENT_IMPORTS = 2;
+
+// A place for one import, or null when all are taken; the returned function
+// gives it back (once, however often it is called).
+export const claimImportSlot = slots(MAX_CONCURRENT_IMPORTS);

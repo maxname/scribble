@@ -1,11 +1,15 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
+import { matchedRoutes } from "hono/route";
+import { MAX_PROJECT_FILE_BYTES } from "../../shared/project-file.ts";
+import { MAX_ASSET_BYTES } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
 import { StoreError } from "../db/errors.ts";
 import type { CollabNotifier, Env } from "./context.ts";
 import { type ErrorBody, HttpError, STORE_ERROR_STATUS, unauthorized } from "./errors.ts";
-import { type AgentDeps, registerAgentRoutes } from "./routes/agent.ts";
+import { AGENT_BODY_LIMIT, type AgentDeps, registerAgentRoutes } from "./routes/agent.ts";
 import { registerAssetRoutes } from "./routes/assets.ts";
 import { registerColorRoutes } from "./routes/colors.ts";
 import { registerComponentRoutes } from "./routes/components.ts";
@@ -23,6 +27,41 @@ export interface AppDeps {
   corsOrigins: readonly string[];
   // Absent when the administrator has not configured the agent.
   agent?: AgentDeps;
+}
+
+// Request bodies are capped at 1 MB, whatever the route does with them (a
+// schema that drops unknown fields still parses the whole body first)…
+export const DEFAULT_BODY_LIMIT = 1024 * 1024;
+
+// …except on these routes ("METHOD /path" as registered), which enforce their
+// own limit, with their own answer: raw project files and images, agent
+// conversations with attachments. app.test.ts checks that each of them does.
+export const OWN_BODY_LIMITS: Readonly<Record<string, number>> = {
+  "POST /api/projects/import": MAX_PROJECT_FILE_BYTES,
+  "POST /api/projects/:pid/assets": MAX_ASSET_BYTES,
+  "POST /api/projects/:pid/pages/:id/agent": AGENT_BODY_LIMIT,
+  "PUT /api/projects/:pid/pages/:id/agent/conversations/:cid": AGENT_BODY_LIMIT,
+};
+
+function defaultBodyLimit(): MiddlewareHandler<Env> {
+  const megabytes = Math.round((DEFAULT_BODY_LIMIT / 1024 / 1024) * 10) / 10;
+  const limit = bodyLimit({
+    maxSize: DEFAULT_BODY_LIMIT,
+    onError: () => {
+      throw new HttpError(413, "body_too_large", `request body is larger than ${megabytes} MB`, {
+        limit: DEFAULT_BODY_LIMIT,
+      });
+    },
+  });
+  return (c, next) => {
+    // The handlers this request reaches (middleware is registered for "ALL").
+    // Exempt only when each of them has a limit of its own.
+    const handlers = matchedRoutes(c).filter((route) => route.method !== "ALL");
+    const own =
+      handlers.length > 0 &&
+      handlers.every((route) => `${route.method} ${route.path}` in OWN_BODY_LIMITS);
+    return own ? next() : limit(c, next);
+  };
 }
 
 function toHttpError(error: unknown): HttpError {
@@ -76,6 +115,9 @@ export function createApp({ verifyToken, store, notifier, corsOrigins, agent }: 
     c.set("user", user);
     await next();
   });
+
+  // After auth: anonymous requests are turned away without reading the body.
+  app.use("/api/*", defaultBodyLimit());
 
   const deps = { store, notifier };
   registerProjectRoutes(app, deps);

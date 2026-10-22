@@ -1,4 +1,5 @@
 import {
+  IconArrowsSplit2,
   IconCopy,
   IconLayoutRows,
   IconLink,
@@ -12,10 +13,16 @@ import { Icon } from "@/components/icon";
 import {
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 import type { ArrangeOp } from "./arrange";
+import type { BundleSettings } from "./bundle";
 import type { Selection } from "./editor";
 
 // The canvas's right-click menu for the selection (the editor selects what
@@ -30,6 +37,7 @@ export function CanvasMenu({
   onAddZone,
   onAddLanes,
   onDuplicateAsRef,
+  onBundle,
 }: {
   selection: Selection | null;
   onGroup(): void;
@@ -40,8 +48,10 @@ export function CanvasMenu({
   onAddZone(): void;
   onAddLanes(): void;
   onDuplicateAsRef(): void;
+  onBundle(patch: Partial<BundleSettings> | null): void;
 }) {
   const none = !selection;
+  const bundle = selection?.bundle;
   return (
     <ContextMenuContent className="w-60">
       <ContextMenuItem disabled={!selection || selection.units < 2} onClick={onGroup}>
@@ -81,6 +91,27 @@ export function CanvasMenu({
         <Icon icon={IconShield} />
         Обвести зоной безопасности
       </ContextMenuItem>
+      {bundle && (
+        // A block with several links, or lines sharing a block: their bundle.
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>
+            <Icon icon={IconArrowsSplit2} />
+            Пучок связей
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent className="w-56">
+            <ContextMenuRadioGroup
+              value={bundle.settings?.mode ?? "apart"}
+              onValueChange={(value) =>
+                onBundle(value === "apart" ? null : { mode: value as BundleSettings["mode"] })
+              }
+            >
+              <ContextMenuRadioItem value="apart">Отдельно</ContextMenuRadioItem>
+              <ContextMenuRadioItem value="tree">Дерево</ContextMenuRadioItem>
+              <ContextMenuRadioItem value="metro">Метро</ContextMenuRadioItem>
+            </ContextMenuRadioGroup>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+      )}
       <ContextMenuItem
         disabled={!!selection && !(selection.ids.length === 1 && selection.types[0] === "frame")}
         onClick={onAddLanes}

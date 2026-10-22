@@ -1,9 +1,9 @@
 import {
   MAX_PROJECT_FILE_BYTES,
   PROJECT_FILE_EXTENSION,
+  ProjectFileError,
   type ProjectFileSummary,
-  pageFileSchema,
-  projectManifestSchema,
+  readProjectArchive,
   summarizeProjectFile,
 } from "@shared/project-file";
 import {
@@ -16,10 +16,10 @@ import {
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { strFromU8, unzipSync } from "fflate";
 import { type DragEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useApi } from "@/api/ApiProvider";
+import { ApiError, localizeApiError } from "@/api/client";
 import type { Project } from "@/api/types";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -101,20 +101,28 @@ function readFile(file: File, onProgress: (loaded: number) => void): Promise<Uin
   });
 }
 
-// The file checked in the browser before anything is sent: what it holds.
-function inspect(bytes: Uint8Array): ProjectFileSummary | null {
+const BROKEN = "Файл повреждён или создан в несовместимой версии scribble. Проект не создан.";
+const UNPACKED_TOO_LARGE = localizeApiError(413, "unpacked_too_large", "");
+
+// The file checked in the browser before anything is sent — within the same
+// bounds as the server, so a hostile file cannot hang the tab: what it
+// holds, or why it will not do.
+function inspect(bytes: Uint8Array): ProjectFileSummary | { error: string } {
   try {
-    const files = unzipSync(bytes);
-    const json = (path: string) => JSON.parse(strFromU8(files[path] as Uint8Array));
-    const manifest = projectManifestSchema.parse(json("manifest.json"));
-    const pages = manifest.pages.map((page) => pageFileSchema.parse(json(page.file)));
+    const { manifest, pages } = readProjectArchive(bytes, { icons: false });
     return summarizeProjectFile(manifest, pages);
-  } catch {
-    return null;
+  } catch (error) {
+    const tooLarge = error instanceof ProjectFileError && error.code === "too_large";
+    return { error: tooLarge ? UNPACKED_TOO_LARGE : BROKEN };
   }
 }
 
-const BROKEN = "Файл повреждён или создан в несовместимой версии scribble. Проект не создан.";
+// Why the server did not import the file.
+function failure(error: unknown): string {
+  if (!(error instanceof ApiError)) return BROKEN;
+  if (error.code === "too_large") return "Файл больше 50 МБ.";
+  return error.code === "busy" || error.code === "unpacked_too_large" ? error.message : BROKEN;
+}
 
 // «Импорт проекта»: a .scribble file becomes a new project owned by the user.
 export function ImportDialog({
@@ -157,9 +165,9 @@ export function ImportDialog({
       const summary = inspect(bytes);
       setState((current) => {
         if (current.step !== "reading" || current.file !== file) return current;
-        return summary
-          ? { step: "ready", file, summary, name: `${summary.name} (импорт)`.slice(0, 120) }
-          : { step: "error", file, message: BROKEN };
+        return "error" in summary
+          ? { step: "error", file, message: summary.error }
+          : { step: "ready", file, summary, name: `${summary.name} (импорт)`.slice(0, 120) };
       });
     } catch {
       setState({ step: "error", file, message: "Не удалось прочитать файл." });
@@ -197,7 +205,9 @@ export function ImportDialog({
         controller.signal,
       );
       if (!last || !("project" in last)) {
-        setState({ step: "error", file, message: BROKEN });
+        // A page too large to store is found only while importing.
+        const tooLarge = !!last && "error" in last && last.error.code === "unpacked_too_large";
+        setState({ step: "error", file, message: tooLarge ? UNPACKED_TOO_LARGE : BROKEN });
         return;
       }
       await queryClient.invalidateQueries({ queryKey: ["projects"], exact: true });
@@ -209,9 +219,9 @@ export function ImportDialog({
         icons: last.icons,
         iconsReplaced: last.iconsReplaced,
       });
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        setState({ step: "error", file, message: BROKEN });
+        setState({ step: "error", file, message: failure(error) });
       } else {
         setState({ step: "ready", file, summary: await reread(file), name });
       }
@@ -221,14 +231,12 @@ export function ImportDialog({
   };
 
   // After «Остановить»: back to the checked file.
-  const reread = async (file: File): Promise<ProjectFileSummary> =>
-    inspect(new Uint8Array(await file.arrayBuffer())) ?? {
-      name: file.name,
-      pages: 0,
-      frames: 0,
-      icons: 0,
-      missingIcons: 0,
-    };
+  const reread = async (file: File): Promise<ProjectFileSummary> => {
+    const summary = inspect(new Uint8Array(await file.arrayBuffer()));
+    return "error" in summary
+      ? { name: file.name, pages: 0, frames: 0, icons: 0, missingIcons: 0 }
+      : summary;
+  };
 
   const open_ = (project: Project) => {
     useTabs.getState().open({ projectId: project.id, title: project.name });

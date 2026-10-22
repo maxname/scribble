@@ -261,15 +261,18 @@ export const agentRequestSchema = z.object({
 });
 export type AgentRequest = z.infer<typeof agentRequestSchema>;
 
-// A conversation saved for its owner (the agent panel's «История диалогов»):
-// the messages as the panel keeps them; proposals are checked again when a
-// conversation is opened.
+// A conversation saved to the project's history (the agent panel's «История
+// диалогов»): the messages as the panel keeps them; proposals are checked
+// again when a conversation is opened. The server merges them into what it
+// has (server/agent/history.ts: what was said stays, authors and times are
+// its own) and works out the list's outcome itself.
 export const MAX_SAVED_AGENT_MESSAGES = 100;
+export const MAX_SAVED_AGENT_ATTACHED = MAX_AGENT_ATTACHED * 2;
 export const agentConversationSchema = z.object({
   title: z.string().trim().max(200),
-  // For the list: edits on the page, only an answer, or rolled back.
-  outcome: z.enum(["answer", "edits", "rolledback"]).default("answer"),
-  edits: z.number().int().min(0).max(100_000).default(0),
+  // The revision the save is based on (0: a new conversation); another
+  // one stored meanwhile is a conflict.
+  revision: z.number().int().min(0).default(0),
   messages: z
     .array(
       z.object({
@@ -295,7 +298,7 @@ export const agentConversationSchema = z.object({
     )
     .max(MAX_SAVED_AGENT_MESSAGES)
     .refine(
-      (messages) => attachedLength(messages) <= MAX_AGENT_ATTACHED * 2,
+      (messages) => attachedLength(messages) <= MAX_SAVED_AGENT_ATTACHED,
       "Вложения слишком большие",
     )
     .refine(

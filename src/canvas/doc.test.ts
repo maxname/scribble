@@ -1,18 +1,23 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   addNode,
   deleteNode,
+  geometryOf,
   MAX_TEXT_LENGTH,
   NODES,
+  NodeReader,
   ORDER,
   observeNodes,
   readNodes,
+  type StyledNode,
   setOrder,
   updateNode,
   updateNodeStyle,
   updateNodeText,
 } from "./doc";
+import { translateNode } from "./selection";
 import { DEFAULT_STYLE } from "./style";
 
 const square = { type: "rect", x: 0, y: 0, width: 32, height: 32 } as const;
@@ -88,6 +93,124 @@ describe("canvas document", () => {
     stop();
     updateNode(doc, "a", { x: 32 });
     expect(listener).toHaveBeenCalledTimes(calls);
+  });
+
+  it("notifies observers once per transaction, after it", () => {
+    const doc = new Y.Doc();
+    const seen: string[][] = [];
+    const listener = vi.fn(() => seen.push(readNodes(doc).map((node) => node.id)));
+    const stop = observeNodes(doc, listener);
+    // A new node changes both the nodes and the z-order.
+    addNode(doc, square, "a");
+    expect(listener).toHaveBeenCalledOnce();
+    expect(seen).toEqual([["a"]]);
+    // Nested transactions: once, when the outermost one ends.
+    doc.transact(() => {
+      addNode(doc, square, "b");
+      doc.transact(() => updateNode(doc, "a", { x: 16 }));
+      deleteNode(doc, "b");
+      expect(listener).toHaveBeenCalledOnce();
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    // The z-order alone, and a field deep in a node.
+    setOrder(doc, ["a"]);
+    updateNodeStyle(doc, "a", { fillStyle: "hatch" });
+    expect(listener).toHaveBeenCalledTimes(4);
+    // Remote updates too.
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+    addNode(other, square, "c");
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+    expect(listener).toHaveBeenCalledTimes(5);
+    expect(seen.at(-1)).toEqual(["a", "c"]);
+    stop();
+    addNode(doc, square, "d");
+    expect(listener).toHaveBeenCalledTimes(5);
+  });
+
+  it("ignores changes outside the canvas content", () => {
+    const doc = new Y.Doc();
+    const listener = vi.fn();
+    const stop = observeNodes(doc, listener);
+    doc.getMap("meta").set("title", "Page 1");
+    doc.transact(() => {});
+    expect(listener).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("reads again only the nodes that changed, as readNodes reads them", () => {
+    const doc = new Y.Doc();
+    const reader = new NodeReader(doc);
+    const reads: StyledNode[][] = [];
+    const stop = observeNodes(doc, (transaction) => {
+      reader.forget(transaction);
+      reads.push(reader.read());
+    });
+    const other = new Y.Doc();
+    const undo = new Y.UndoManager([doc.getMap(NODES), doc.getArray(ORDER)]);
+    const next = seededRandom(3);
+    const ids = ["a", "b", "c", "d", "e"];
+    const pick = () => ids[Math.floor(next() * ids.length)] as string;
+    let before = reader.read();
+    for (let step = 0; step < 400; step++) {
+      const id = pick();
+      switch (Math.floor(next() * 9)) {
+        case 0:
+          addNode(doc, { ...square, x: step }, id);
+          break;
+        case 1:
+          deleteNode(doc, id);
+          break;
+        case 2:
+          updateNode(doc, id, { x: Math.round(next() * 10) * 16 });
+          break;
+        case 3:
+          updateNodeStyle(doc, id, { strokeWidth: 1 + Math.floor(next() * 4) });
+          break;
+        case 4:
+          updateNodeText(doc, id, `t${step}`);
+          break;
+        case 5:
+          setOrder(
+            doc,
+            [...ids].sort(() => next() - 0.5),
+          );
+          break;
+        case 6:
+          // Read in the middle of a transaction (the editor does so), also
+          // a node made in it and changed after the read.
+          doc.transact(() => {
+            updateNode(doc, id, { y: step });
+            addNode(doc, square, `m${step}`);
+            expect(reader.read()).toEqual(readNodes(doc));
+            updateNode(doc, `m${step}`, { x: step });
+            updateNodeStyle(doc, pick(), { fillStyle: "hatch" });
+          });
+          break;
+        case 7:
+          // Someone else's edit, and ours sent to them.
+          Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+          updateNode(other, id, { width: 48 + step });
+          Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+          break;
+        default:
+          undo.undo();
+      }
+      const after = reader.read();
+      expect(after).toEqual(readNodes(doc));
+      // Unchanged nodes are the same objects as before.
+      const old = new Map(before.map((node) => [node.id, node]));
+      const fresh = readNodes(doc);
+      after.forEach((node, i) => {
+        const was = old.get(node.id);
+        if (was && JSON.stringify(was) === JSON.stringify(fresh[i])) {
+          expect(node).toBe(was);
+        }
+      });
+      before = after;
+    }
+    expect(reads.length).toBeGreaterThan(100);
+    stop();
   });
 
   it("stores styles with new nodes and updates them field by field", () => {
@@ -200,5 +323,87 @@ describe("canvas document", () => {
     expect(readNodes(doc)[1]).not.toHaveProperty("parent");
     updateNode(doc, "r", { clip: true }); // only frames clip
     expect(readNodes(doc)[1]).not.toHaveProperty("clip");
+  });
+
+  it("writes back only geometry from a drag's snapshot, keeping others' changes", () => {
+    const doc = new Y.Doc();
+    const before = "11111111-1111-4111-8111-111111111111";
+    const after = "22222222-2222-4222-8222-222222222222";
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 100, height: 100, icons: [before] }, "block");
+    const dragStart = readNodes(doc)[0] as StyledNode;
+    // Someone else changes the icons while the block is being dragged.
+    updateNode(doc, "block", { icons: [after] });
+    updateNode(doc, "block", geometryOf(translateNode(dragStart, 100, 0)));
+    expect(readNodes(doc)[0]).toMatchObject({ icons: [after], x: 100 });
+  });
+
+  it("takes only the box of shapes and the ends and bends of lines", () => {
+    const doc = new Y.Doc();
+    const box = { x: 0, y: 0, width: 160, height: 96 };
+    for (const type of ["sequence", "mindmap", "table", "sticker", "lanes", "legend"] as const) {
+      addNode(doc, { type, ...box, parent: "f" }, type);
+    }
+    addNode(
+      doc,
+      {
+        type: "shape",
+        kind: "database",
+        ...box,
+        icons: ["11111111-1111-4111-8111-111111111111"],
+        ports: [{ id: "p", side: "top", t: 0.5 }],
+        ref: "other",
+        step: "1",
+        parent: "f",
+        rich: [{ runs: [{ text: "Б" }] }],
+        text: "Б",
+      },
+      "block",
+    );
+    const line = {
+      type: "line" as const,
+      x1: 0,
+      y1: 0,
+      x2: 96,
+      y2: 64,
+      points: [{ x: 96, y: 0 }],
+      startBinding: { nodeId: "a", side: "right" as const },
+      endBinding: { nodeId: "b", side: null },
+      labelT: 0.25,
+      channels: { x: 0.5 },
+      step: "2",
+    };
+    addNode(doc, line, "bent");
+    addNode(doc, { ...line, style: { routing: "orthogonal" } }, "routed");
+    const keys = Object.fromEntries(
+      readNodes(doc).map((node) => [node.id, Object.keys(geometryOf(node)).sort()]),
+    );
+    const boxKeys = ["height", "width", "x", "y"];
+    expect(keys).toEqual({
+      sequence: boxKeys,
+      mindmap: boxKeys,
+      table: boxKeys,
+      sticker: boxKeys,
+      lanes: boxKeys,
+      legend: boxKeys,
+      block: boxKeys,
+      bent: ["points", "x1", "x2", "y1", "y2"],
+      // An orthogonal route is computed, not the user's bends.
+      routed: ["x1", "x2", "y1", "y2"],
+    });
+  });
+
+  it("does not rewrite structured values equal to the stored ones", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "line", x1: 0, y1: 0, x2: 96, y2: 64, points: [{ x: 96, y: 0 }] }, "l");
+    const updates = vi.fn();
+    doc.on("update", updates);
+    const patch = () => ({
+      points: [{ x: 96, y: 16 }],
+      startBinding: { nodeId: "a", side: null },
+    });
+    updateNode(doc, "l", patch());
+    expect(updates).toHaveBeenCalledOnce();
+    updateNode(doc, "l", patch());
+    expect(updates).toHaveBeenCalledOnce();
   });
 });

@@ -1,3 +1,5 @@
+import { type AgentLimits, DEFAULT_AGENT_LIMITS } from "./agent/limits.ts";
+
 export interface ServerConfig {
   host: string;
   port: number;
@@ -18,6 +20,8 @@ export interface AgentConfig {
   model: string;
   // The API's address: the vendor's by default, or a gateway speaking its protocol.
   baseUrl: string;
+  // What it may cost: requests per user, tokens per project (agent/limits.ts).
+  limits: AgentLimits;
 }
 
 const AGENT_DEFAULTS: Record<AgentProvider, { model: string; baseUrl: string }> = {
@@ -38,6 +42,19 @@ function parsePort(value: string | undefined, fallback: number, name: string): n
   return port;
 }
 
+// A whole number ≥ 0 (0: no limit).
+function parseCount(value: string | undefined, fallback: number, name: string): number {
+  const text = value?.trim();
+  if (!text) {
+    return fallback;
+  }
+  const count = Number(text);
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(count)) {
+    throw new Error(`${name} must be a whole number ≥ 0 (0: no limit), got "${value}"`);
+  }
+  return count;
+}
+
 function parseList(value: string | undefined, fallback: string[]): string[] {
   if (value === undefined) {
     return fallback;
@@ -50,7 +67,9 @@ function parseList(value: string | undefined, fallback: string[]): string[] {
 
 // AGENT_PROVIDER picks the vendor (anthropic | openai | none); unset, the
 // first one with a key wins. AGENT_MODEL and ANTHROPIC_BASE_URL /
-// OPENAI_BASE_URL override the vendor's defaults.
+// OPENAI_BASE_URL override the vendor's defaults. AGENT_RATE_PER_MINUTE,
+// AGENT_MAX_CONCURRENT (per user) and AGENT_DAILY_TOKENS_PER_PROJECT bound
+// what it costs (0: no limit).
 function loadAgent(env: Env): AgentConfig | null {
   const keys: Record<AgentProvider, string | undefined> = {
     anthropic: env.ANTHROPIC_API_KEY?.trim() || undefined,
@@ -79,6 +98,23 @@ function loadAgent(env: Env): AgentConfig | null {
     apiKey,
     model: env.AGENT_MODEL?.trim() || AGENT_DEFAULTS[provider].model,
     baseUrl: (baseUrl?.trim() || AGENT_DEFAULTS[provider].baseUrl).replace(/\/+$/, ""),
+    limits: {
+      perMinute: parseCount(
+        env.AGENT_RATE_PER_MINUTE,
+        DEFAULT_AGENT_LIMITS.perMinute,
+        "AGENT_RATE_PER_MINUTE",
+      ),
+      maxConcurrent: parseCount(
+        env.AGENT_MAX_CONCURRENT,
+        DEFAULT_AGENT_LIMITS.maxConcurrent,
+        "AGENT_MAX_CONCURRENT",
+      ),
+      dailyTokens: parseCount(
+        env.AGENT_DAILY_TOKENS_PER_PROJECT,
+        DEFAULT_AGENT_LIMITS.dailyTokens,
+        "AGENT_DAILY_TOKENS_PER_PROJECT",
+      ),
+    },
   };
 }
 

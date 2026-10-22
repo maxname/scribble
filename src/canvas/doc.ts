@@ -325,27 +325,86 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
 // Nodes in z-order. Nodes missing from `order` (concurrent edits) go on top
 // instead of disappearing; order entries without a node are ignored.
 export function readNodes(doc: Y.Doc): StyledNode[] {
-  const nodes = nodesMap(doc);
-  const seen = new Set<string>();
-  const result: StyledNode[] = [];
-  const add = (id: string) => {
-    const map = nodes.get(id);
-    if (seen.has(id) || !(map instanceof Y.Map)) {
-      return;
-    }
-    seen.add(id);
-    const node = parseNode(id, map);
-    if (node) {
-      result.push(node);
-    }
-  };
-  for (const id of orderArray(doc).toArray()) {
-    add(id);
+  return new NodeReader(doc).read();
+}
+
+// A Yjs type, as far as a NodeReader cares: what holds it.
+interface YType {
+  readonly parent: YType | null;
+}
+
+// Reads the nodes as readNodes does, again and again, parsing only the nodes
+// whose maps changed since: an unchanged node keeps its object (so it
+// compares equal by reference, and big pages are not parsed whole on every
+// change), and the z-order is looked up again only when it or the set of
+// nodes changed. It is told what each transaction changed (`forget`, from
+// observeNodes). Within a transaction what it changed is not known yet:
+// nodes are read afresh then, and nothing is kept.
+export class NodeReader {
+  private readonly doc: Y.Doc;
+  private readonly parsed = new WeakMap<YType, StyledNode | null>();
+  // The nodes' maps in z-order (null: to be looked up).
+  private order: [string, Y.Map<unknown>][] | null = null;
+
+  constructor(doc: Y.Doc) {
+    this.doc = doc;
   }
-  for (const id of nodes.keys()) {
-    add(id);
+
+  // Drops the changed types and what holds them (a node's map); the z-order
+  // when nodes came, went or moved in it.
+  forget(transaction: Pick<Y.Transaction, "changed">): void {
+    const nodes: YType = nodesMap(this.doc);
+    const order: YType = orderArray(this.doc);
+    for (const type of transaction.changed.keys()) {
+      if (type === nodes || type === order) {
+        this.order = null;
+      }
+      for (let at: YType | null = type; at; at = at.parent) {
+        this.parsed.delete(at);
+      }
+    }
   }
-  return result;
+
+  read(): StyledNode[] {
+    const fresh = this.doc._transaction !== null;
+    const order = (!fresh && this.order) || this.lookUpOrder();
+    if (!fresh) this.order = order;
+    const result: StyledNode[] = [];
+    for (const [id, map] of order) {
+      let node = fresh ? undefined : this.parsed.get(map);
+      if (node === undefined) {
+        node = parseNode(id, map);
+        if (!fresh) this.parsed.set(map, node);
+      }
+      if (node) {
+        result.push(node);
+      }
+    }
+    return result;
+  }
+
+  private lookUpOrder(): [string, Y.Map<unknown>][] {
+    const nodes = nodesMap(this.doc);
+    const seen = new Set<string>();
+    const order: [string, Y.Map<unknown>][] = [];
+    const add = (id: string) => {
+      if (seen.has(id)) {
+        return;
+      }
+      const map = nodes.get(id);
+      if (map instanceof Y.Map) {
+        seen.add(id);
+        order.push([id, map]);
+      }
+    };
+    for (const id of orderArray(this.doc).toArray()) {
+      add(id);
+    }
+    for (const id of nodes.keys()) {
+      add(id);
+    }
+    return order;
+  }
 }
 
 export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUID()): string {
@@ -366,6 +425,21 @@ export function addNode(doc: Y.Doc, node: NewNode, id: string = crypto.randomUUI
 // Writes only the fields that changed, so drags don't flood the document.
 export function updateNode(doc: Y.Doc, id: string, patch: GeometryPatch): void {
   writeFields(doc, id, patch);
+}
+
+// What a move or a resize writes back: the box, or a line's ends and bends
+// (none for an orthogonal line: its route is computed — connectors.ts).
+// Nothing else, so a drag from a snapshot taken at its start never puts back
+// fields others (or the agent) changed meanwhile.
+export function geometryOf(node: CanvasNode & { style?: Partial<NodeStyle> }): GeometryPatch {
+  if (node.type !== "line") {
+    const { x, y, width, height } = node;
+    return { x, y, width, height };
+  }
+  const { x1, y1, x2, y2, points } = node;
+  return points && node.style?.routing !== "orthogonal"
+    ? { x1, y1, x2, y2, points }
+    : { x1, y1, x2, y2 };
 }
 
 // Turns a rectangle into a frame (same geometry, style and text — the text
@@ -427,11 +501,24 @@ function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): vo
   }
   doc.transact(() => {
     for (const [key, value] of Object.entries(patch)) {
-      if (map.get(key) !== value) {
+      if (!sameValue(map.get(key), value)) {
         map.set(key, value);
       }
     }
   });
+}
+
+// Structured values (bends, bindings…) come as fresh copies on every pointer
+// move: equal ones are not written again.
+function sameValue(stored: unknown, value: unknown): boolean {
+  return (
+    stored === value ||
+    (typeof stored === "object" &&
+      stored !== null &&
+      typeof value === "object" &&
+      value !== null &&
+      JSON.stringify(stored) === JSON.stringify(value))
+  );
 }
 
 // Rewrites the z-order. Starting from the effective order (see readNodes) also
@@ -457,13 +544,23 @@ export function deleteNode(doc: Y.Doc, id: string): void {
 }
 
 // Calls `listener` after any change to the canvas content; returns an unsubscribe.
-export function observeNodes(doc: Y.Doc, listener: () => void): () => void {
+// Once per transaction, however much of it changed (a new node changes both
+// the nodes and the z-order), synchronously at the end of the outermost one,
+// with that transaction (what it changed, for a NodeReader).
+export function observeNodes(
+  doc: Y.Doc,
+  listener: (transaction: Y.Transaction) => void,
+): () => void {
   const nodes = nodesMap(doc);
   const order = orderArray(doc);
-  nodes.observeDeep(listener);
-  order.observe(listener);
-  return () => {
-    nodes.unobserveDeep(listener);
-    order.unobserve(listener);
+  // Yjs lists every changed type's ancestors too: a field deep in a node
+  // counts as a change of the nodes.
+  const onTransaction = (transaction: Y.Transaction) => {
+    const changed: ReadonlyMap<unknown, unknown> = transaction.changedParentTypes;
+    if (changed.has(nodes) || changed.has(order)) {
+      listener(transaction);
+    }
   };
+  doc.on("afterTransaction", onTransaction);
+  return () => doc.off("afterTransaction", onTransaction);
 }

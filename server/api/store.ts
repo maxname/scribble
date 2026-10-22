@@ -4,13 +4,15 @@ import type { AssetMime } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
 import { listProjectDocumentNames } from "../db/access.ts";
 import {
+  type ConversationChange,
   type ConversationFilter,
-  type ConversationOutcome,
   type ConversationRecord,
   type ConversationSummary,
   deleteConversation,
   getConversation,
   listConversations,
+  type SaveConversationResult,
+  type StoredConversation,
   saveConversation,
 } from "../db/agent.ts";
 import {
@@ -57,7 +59,7 @@ import {
   setProjectCover,
 } from "../db/projects.ts";
 import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
-import type { ExportData } from "../export.ts";
+import type { StoredExport } from "../export.ts";
 import type { ProjectFile } from "../import.ts";
 import type { MemberChange, Role } from "../permissions.ts";
 
@@ -75,7 +77,7 @@ export interface ApiStore {
   renameProject(projectId: string, name: string): Promise<boolean>;
   setProjectCover(projectId: string, frameId: string | null): Promise<boolean>;
   getExportSummary(projectId: string): Promise<ExportSummary>;
-  loadExport(projectId: string, options: ExportOptions): Promise<ExportData | null>;
+  loadExport(projectId: string, options: ExportOptions): Promise<StoredExport | null>;
   importProject(
     userId: string,
     file: ProjectFile,
@@ -119,16 +121,10 @@ export interface ApiStore {
 
   listConversations(projectId: string, filter: ConversationFilter): Promise<ConversationSummary[]>;
   getConversation(projectId: string, id: string): Promise<ConversationRecord | null>;
-  saveConversation(input: {
-    id: string;
-    projectId: string;
-    pageId: string;
-    userId: string;
-    title: string;
-    messages: unknown[];
-    outcome: ConversationOutcome;
-    edits: number;
-  }): Promise<boolean>;
+  saveConversation(
+    input: { id: string; projectId: string; pageId: string; userId: string; revision: number },
+    change: (stored: StoredConversation | null) => ConversationChange,
+  ): Promise<SaveConversationResult>;
   deleteConversation(projectId: string, userId: string, id: string): Promise<boolean>;
 
   listColors(projectId: string): Promise<ColorRecord[]>;
@@ -188,7 +184,7 @@ export function createPgStore(pool: Pool): ApiStore {
 
     listConversations: (projectId, filter) => listConversations(pool, projectId, filter),
     getConversation: (projectId, id) => getConversation(pool, projectId, id),
-    saveConversation: (input) => saveConversation(pool, input),
+    saveConversation: (input, change) => saveConversation(pool, input, change),
     deleteConversation: (projectId, userId, id) => deleteConversation(pool, projectId, userId, id),
     listColors: (projectId) => listColors(pool, projectId),
     createColor: (projectId, color, userId) => createColor(pool, projectId, color, userId),

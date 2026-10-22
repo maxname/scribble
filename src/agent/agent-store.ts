@@ -8,16 +8,26 @@ import {
 } from "@shared/schemas";
 import { create } from "zustand";
 import { type ApiClient, ApiError } from "@/api/client";
-import type { AgentEdit, EditRecord, Proposal } from "./edits";
-import { restoreProposal } from "./edits";
+import type { NodeStyle } from "@/canvas/style";
+import { type OpenPage, openPageDoc } from "@/collab/open-page";
+import type {
+  AgentEdit,
+  EditRecord,
+  Proposal,
+  RollbackResult,
+  RollbackSummary,
+  WriteResult,
+} from "./edits";
+import { restoreProposal, rollbackEdits, withDependentEdits, writeEdits } from "./edits";
 import { parseWork } from "./work";
 
 // The conversation with the agent on each page. The answer streams into the
 // last message; each block of edits in it is written into the page as soon
-// as it closes (through the page's applier, registered by the canvas) and
-// can be rolled back item by item. Each finished answer and each rollback is
-// saved (`/agent/conversations/:id`); the latest conversation opens again
-// after a reload, older ones from «История диалогов».
+// as it closes (through the page's applier, registered by the canvas, or —
+// when the user has left the page — into the page opened in the background)
+// and can be rolled back item by item. Each finished answer and each
+// rollback is saved (`/agent/conversations/:id`); the latest conversation
+// opens again after a reload, older ones from «История диалогов».
 
 export interface AgentMessage {
   id: string;
@@ -41,6 +51,8 @@ export interface AgentMessage {
   rolledBack?: number[];
   // Who rolled the answer's edits back, and when.
   rollback?: { by: string; at: string };
+  // What the last rollback could not undo (this tab only).
+  lastRollback?: RollbackSummary;
   // What the edits added or changed (to show them on the canvas).
   touched?: string[];
   // When the answer began and ended (ms), for «Готово · 6 правок · 14 с».
@@ -56,30 +68,230 @@ export interface AgentMessage {
 export type Decision = "pending" | "applied" | "partial" | "rolledback" | "rejected" | "dropped";
 
 // Writes an answer's edits into the open page: the canvas registers one per
-// page (null from it: the edits cannot be written there, e.g. for viewers).
+// page for editors (null from it: not now, e.g. while it is read-only).
 export interface Applier {
   write(
     edits: readonly AgentEdit[],
     ids: Record<string, string>,
     first: number,
     newStep: boolean,
-  ): { touched: string[]; records: EditRecord[] } | null;
-  rollback(records: readonly EditRecord[]): void;
+  ): WriteResult | null;
+  rollback(records: readonly EditRecord[]): RollbackResult | null;
   show(ids: readonly string[]): void;
 }
 
 const appliers = new Map<string, Applier>();
+// Answers with edits waiting for their page, woken when its canvas comes.
+const waiting = new Map<string, Set<() => void>>();
 export function registerApplier(pageId: string, applier: Applier): () => void {
   appliers.set(pageId, applier);
+  for (const wake of waiting.get(pageId) ?? []) wake();
   return () => {
     if (appliers.get(pageId) === applier) appliers.delete(pageId);
   };
 }
 
+// How an editor's answer reaches its page when the page is not on the canvas
+// (left while the agent works): its document opened in the background with
+// `token`, new blocks styled with `style` as the canvas would. No undo step
+// and no outlines there; the canvas gets the edits through the server.
+export interface Background {
+  token(): string;
+  style(): Partial<NodeStyle>;
+}
+
+// Opens a page's document away from the canvas (tests put their own).
+type PageOpener = (pageId: string, token: () => string) => Promise<OpenPage>;
+let openPage: PageOpener = openPageDoc;
+export function setPageOpener(open: PageOpener): void {
+  openPage = open;
+}
+
+const backgroundApplier = (page: OpenPage, background: Background): Applier => ({
+  write: (edits, ids, first) => writeEdits(page.doc, edits, ids, background.style(), first),
+  rollback: (records) => rollbackEdits(page.doc, records),
+  show() {},
+});
+
+// Each page's way there for the editor who asked on it in this tab.
+const backgrounds = new Map<string, Background>();
+
+// «Правки не применены: нет доступа к странице.» on the answer.
+const NOT_APPLIED = "Правки не применены";
+const notApplied = (reason: string) => `${NOT_APPLIED}: ${reason}.`;
+const withoutNotApplied = (error: string | undefined) =>
+  error?.startsWith(NOT_APPLIED) ? error.slice(error.indexOf(".") + 1).trim() || undefined : error;
+// Why a page could not be opened or saved (open-page says it in Russian).
+const reasonOf = (error: unknown) => {
+  const message = error instanceof Error && error.message ? error.message : "Страница недоступна";
+  return message.charAt(0).toLowerCase() + message.slice(1);
+};
+
+// Runs `use` on the page: through its canvas, else opened in the background
+// (then saved and closed); `failed` hears why it could not.
+function onPage(
+  pageId: string,
+  use: (applier: Applier) => void,
+  failed: (reason: string) => void,
+): void {
+  const canvas = appliers.get(pageId);
+  if (canvas) {
+    use(canvas);
+    return;
+  }
+  const background = backgrounds.get(pageId);
+  if (!background) {
+    failed("страница не открыта");
+    return;
+  }
+  void openPage(pageId, background.token).then(
+    async (page) => {
+      try {
+        use(backgroundApplier(page, background));
+        await page.flush();
+      } catch (error) {
+        failed(reasonOf(error));
+      } finally {
+        page.close();
+      }
+    },
+    (error: unknown) => failed(reasonOf(error)),
+  );
+}
+
+// An answer's edits blocks, written in the order they close: through the
+// canvas while the page is on it, else into the page opened in the
+// background (editors only). A block counts once it is written (`write`
+// says whether it was) or given up on (`missed`, with why); before the
+// canvas takes over from the background, what went there is saved first.
+// `idle` comes once the answer has ended and every block is done (with why
+// the background could not be saved, if so).
+function editsQueue({
+  pageId,
+  canEdit,
+  background,
+  write,
+  missed,
+  idle,
+}: {
+  pageId: string;
+  canEdit: boolean;
+  background: Background | undefined;
+  write(applier: Applier, block: AgentEdit[], newStep: boolean): boolean;
+  missed(block: AgentEdit[], reason: string): void;
+  idle(failure?: string): void;
+}) {
+  const blocks: AgentEdit[][] = [];
+  let page: OpenPage | null = null;
+  let opening = false;
+  let failed: string | null = null;
+  // Written into the background since it was last saved; being saved.
+  let unsaved = false;
+  let saving = false;
+  // The applier of the last block (a new one starts an undo step).
+  let last: Applier | null = null;
+  let ended = false;
+  let done = false;
+  const pump = () => {
+    while (blocks.length > 0) {
+      const block = blocks[0] as AgentEdit[];
+      const canvas = appliers.get(pageId);
+      if (canvas) {
+        if (saving) return;
+        if (page && unsaved) {
+          saving = true;
+          void page
+            .flush()
+            .catch(() => {})
+            .finally(() => {
+              saving = false;
+              unsaved = false;
+              pump();
+            });
+          return;
+        }
+        if (write(canvas, block, canvas !== last)) {
+          last = canvas;
+          blocks.shift();
+          continue;
+        }
+      }
+      if (!canEdit || !background || failed) {
+        missed(block, !canEdit ? "у вас только просмотр" : (failed ?? "страница не открыта"));
+        blocks.shift();
+        continue;
+      }
+      if (!page) {
+        if (!opening) {
+          opening = true;
+          void openPage(pageId, background.token)
+            .then(
+              (opened) => {
+                page = opened;
+              },
+              (error: unknown) => {
+                failed = reasonOf(error);
+              },
+            )
+            .finally(() => {
+              opening = false;
+              pump();
+            });
+        }
+        return;
+      }
+      write(backgroundApplier(page, background), block, false);
+      unsaved = true;
+      last = null;
+      blocks.shift();
+    }
+    if (!ended || opening || saving || done) return;
+    done = true;
+    waiting.get(pageId)?.delete(pump);
+    const opened = page;
+    page = null;
+    if (!opened) {
+      idle();
+      return;
+    }
+    void opened
+      .flush()
+      .then(
+        () => idle(),
+        (error: unknown) => idle(reasonOf(error)),
+      )
+      .finally(() => opened.close());
+  };
+  waiting.set(pageId, (waiting.get(pageId) ?? new Set()).add(pump));
+  return {
+    push(block: AgentEdit[]) {
+      blocks.push(block);
+      pump();
+    },
+    end() {
+      ended = true;
+      pump();
+    },
+  };
+}
+
 // How to undo each applied edit, by message: this tab only (after a reload
-// an answer's edits can be applied again, not rolled back).
+// an answer's edits can be applied again, not rolled back), for the latest
+// answers only, dropped with their conversation.
+const MAX_UNDOABLE_ANSWERS = 20;
 const undoRecords = new Map<string, EditRecord[]>();
 export const canRollBack = (messageId: string) => (undoRecords.get(messageId)?.length ?? 0) > 0;
+function keepRecords(messageId: string, records: EditRecord[]) {
+  undoRecords.delete(messageId);
+  undoRecords.set(messageId, records);
+  for (const oldest of undoRecords.keys()) {
+    if (undoRecords.size <= MAX_UNDOABLE_ANSWERS) break;
+    undoRecords.delete(oldest);
+  }
+}
+function forgetRecords(messages: readonly AgentMessage[] | undefined) {
+  for (const message of messages ?? []) undoRecords.delete(message.id);
+}
 
 interface Where {
   api: ApiClient;
@@ -98,6 +310,11 @@ interface AgentState {
       text: string;
       selection: readonly string[];
       attachments?: AgentAttachment[];
+      // Editors' answers write their edits (viewers' are kept, not
+      // written), into the page in the background when it is not on the
+      // canvas.
+      canEdit: boolean;
+      background?: Background;
     },
   ): void;
   stop(pageId: string): void;
@@ -125,20 +342,6 @@ export interface SavedConversation {
   outcome: "answer" | "edits" | "rolledback";
   edits: number;
   updatedAt: string;
-}
-
-// What a conversation did, for the history list.
-export function outcomeOf(messages: readonly AgentMessage[]) {
-  const answers = messages.filter((m) => (m.proposal?.edits.length ?? 0) > 0);
-  const live = answers.filter((m) => m.decision === "applied" || m.decision === "partial");
-  const edits = live.reduce(
-    (sum, m) => sum + (m.proposal?.edits.length ?? 0) - (m.rolledBack?.length ?? 0),
-    0,
-  );
-  if (answers.length === 0) return { outcome: "answer" as const, edits: 0 };
-  return live.length === 0 || edits === 0
-    ? { outcome: "rolledback" as const, edits: 0 }
-    : { outcome: "edits" as const, edits };
 }
 
 // The agent's question waiting for an answer: the last message asks one.
@@ -181,6 +384,50 @@ const historyPath = (projectId: string) => `/projects/${projectId}/agent/convers
 const savePath = ({ projectId, pageId }: Where, id: string) =>
   `/projects/${projectId}/pages/${pageId}/agent/conversations/${id}`;
 
+// Other members continue a conversation too: each save names the revision
+// it is based on (kept per conversation: read with it, or returned by the
+// last save), and the server refuses one based on an older revision. What
+// this tab changed is told apart from what it only has a copy of by the
+// messages as last saved or read here (`synced`, as saved, by id). Saves of
+// a conversation go one after another.
+const revisions = new Map<string, number>();
+const synced = new Map<string, ReadonlyMap<string, string>>();
+const saving = new Map<string, Promise<void>>();
+const asSaved = (messages: readonly AgentMessage[]): ReadonlyMap<string, string> =>
+  new Map(savedMessages(messages).map((message) => [message.id, JSON.stringify(message)]));
+
+// The conversation as others saved it (`theirs`) with what this tab changed
+// since it last saved or read it (against `base`) on top: this tab's version
+// of every message it changed or added, theirs of the rest (keeping this
+// tab's own flags), in their order; then the messages only this tab has.
+export function rebaseMessages(
+  mine: readonly AgentMessage[],
+  theirs: readonly AgentMessage[],
+  base: ReadonlyMap<string, string>,
+): AgentMessage[] {
+  const now = asSaved(mine);
+  const local = new Map(mine.map((message) => [message.id, message]));
+  const changed = (id: string) => {
+    const saved = now.get(id);
+    return saved === undefined || saved !== base.get(id);
+  };
+  const known = new Set(theirs.map((message) => message.id));
+  return [
+    ...theirs.map((message) => {
+      const own = local.get(message.id);
+      if (!own) return message;
+      if (changed(message.id)) return own;
+      const { restored: _, lastRollback: __, ...shared } = message;
+      return {
+        ...shared,
+        ...(own.restored && { restored: true }),
+        ...(own.lastRollback && { lastRollback: own.lastRollback }),
+      };
+    }),
+    ...mine.filter((message) => !known.has(message.id)),
+  ];
+}
+
 // Messages as saved: no half-streamed answers, nothing undecided left
 // pending (a reload drops the preview).
 // Only the newest MAX_AGENT_IMAGES pictures keep their data (older ones keep
@@ -191,7 +438,7 @@ export function savedMessages(messages: readonly AgentMessage[]) {
     .filter((message) => !message.streaming)
     .slice(-MAX_SAVED_AGENT_MESSAGES)
     .reverse()
-    .map(({ streaming: _, restored: __, ...message }) => {
+    .map(({ streaming: _, restored: __, lastRollback: ___, ...message }) => {
       if (!message.attachments?.some(isImageAttachment)) return message;
       const attachments = [...message.attachments].reverse().map((file) => {
         if (!isImageAttachment(file) || !file.image.data) return file;
@@ -350,28 +597,72 @@ export const useAgent = create<AgentState>()((set, get) => {
       };
     });
 
+  // Saves `messages` as conversation `id`, on the revision this tab has. When
+  // someone saved it meanwhile: reads theirs, puts this tab's changes on top,
+  // saves that once more and shows it (with what changed here meanwhile).
+  const persist = async (pageId: string, where: Where, id: string, messages: AgentMessage[]) => {
+    const put = async (list: readonly AgentMessage[], revision: number) => {
+      const title = list.find((message) => message.role === "user")?.text.trim() ?? "";
+      const saved = await where.api.put<{ revision: number }>(savePath(where, id), {
+        title: title.slice(0, 200),
+        revision,
+        messages: savedMessages(list),
+      });
+      revisions.set(id, saved.revision);
+      synced.set(id, asSaved(list));
+    };
+    try {
+      await put(messages, revisions.get(id) ?? 0);
+      return;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "conversation_conflict") return;
+    }
+    const base = synced.get(id) ?? new Map();
+    const found = await where.api.get<{ content: unknown; revision: number }>(
+      `${historyPath(where.projectId)}/${id}`,
+    );
+    const merged = rebaseMessages(messages, loadedMessages(found.content), base);
+    await put(merged, found.revision);
+    set((state) => {
+      if (state.conversationIds[pageId] !== id) return state;
+      const shown = rebaseMessages(state.conversations[pageId] ?? [], merged, asSaved(messages));
+      return { conversations: { ...state.conversations, [pageId]: shown } };
+    });
+  };
+
   // Saves the page's conversation (quietly: a failed save only costs history).
   const save = (pageId: string) => {
     const where = places.get(pageId);
     const id = get().conversationIds[pageId];
     const messages = get().conversations[pageId] ?? [];
     if (!where || !id || messages.length === 0) return;
-    const title = messages.find((message) => message.role === "user")?.text.trim() ?? "";
-    void where.api
-      .put(savePath(where, id), {
-        title: title.slice(0, 200),
-        ...outcomeOf(messages),
-        messages: savedMessages(messages),
-      })
+    const queued = (saving.get(id) ?? Promise.resolve())
+      .then(() => persist(pageId, where, id, messages))
       .catch(() => {});
+    saving.set(id, queued);
+    void queued.finally(() => {
+      if (saving.get(id) === queued) saving.delete(id);
+    });
   };
 
   return {
     conversations: {},
     conversationIds: {},
-    ask: ({ api, projectId, pageId, text, selection, attachments = [], author }) => {
+    ask: ({
+      api,
+      projectId,
+      pageId,
+      text,
+      selection,
+      attachments = [],
+      author,
+      canEdit,
+      background,
+    }) => {
       get().stop(pageId);
       places.set(pageId, { api, projectId, pageId });
+      if (canEdit && background) backgrounds.set(pageId, background);
+      else backgrounds.delete(pageId);
       restored.add(pageId);
       if (!get().conversationIds[pageId]) {
         set((state) => ({
@@ -401,37 +692,86 @@ export const useAgent = create<AgentState>()((set, get) => {
       const controller = new AbortController();
       controllers.set(pageId, controller);
       let failed: string | undefined;
-      // The answer so far, and its edits blocks written into the page.
+      // The answer so far, its edits blocks read from it, and its edits: the
+      // ones written, and the ones that could not be (`unwritten`, by index;
+      // kept to apply again, counted as not on the page).
       let full = "";
-      let written = 0;
+      let read = 0;
       const ids: Record<string, string> = {};
       const edits: AgentEdit[] = [];
+      const unwritten: number[] = [];
+      let notWritten: string | undefined;
       const touched = new Set<string>();
       let skipped = 0;
-      const writeClosedBlocks = () => {
+      const update = () =>
+        patch(pageId, answer.id, () => ({
+          proposal: { edits: [...edits], ids: { ...ids }, skipped },
+          // Nothing written (only invalid edits so far): not applied.
+          decision:
+            edits.length > 0 && unwritten.length === 0
+              ? "applied"
+              : unwritten.length > 0 && unwritten.length < edits.length
+                ? "partial"
+                : "dropped",
+          ...(unwritten.length > 0 &&
+            unwritten.length < edits.length && { rolledBack: [...unwritten] }),
+          touched: [...touched],
+        }));
+      const queue = editsQueue({
+        pageId,
+        canEdit,
+        background,
+        write: (applier, block, newStep) => {
+          const result = applier.write(block, ids, edits.length, newStep);
+          if (!result) return false;
+          // The proposal lists what is on the page; the rest is counted.
+          const missed = new Set(result.skipped.map((skip) => skip.index));
+          edits.push(...block.filter((_, index) => !missed.has(index)));
+          skipped += missed.size;
+          for (const id of result.touched) touched.add(id);
+          // Not for an answer gone with its conversation meanwhile.
+          if (get().conversations[pageId]?.some((message) => message.id === answer.id)) {
+            keepRecords(answer.id, [...(undoRecords.get(answer.id) ?? []), ...result.records]);
+          }
+          update();
+          return true;
+        },
+        missed: (block, reason) => {
+          unwritten.push(...block.map((_, index) => edits.length + index));
+          edits.push(...block);
+          notWritten = reason;
+          update();
+        },
+        // The answer is done once its edits are.
+        idle: (notSaved) => {
+          const stopped = controller.signal.aborted ? "Остановлено." : failed;
+          const why = notWritten ?? notSaved;
+          const error = [why && notApplied(why), stopped].filter(Boolean).join(" ");
+          patch(pageId, answer.id, () => ({
+            streaming: false,
+            finishedAt: Date.now(),
+            ...(error && { error }),
+          }));
+          save(pageId);
+        },
+      });
+      const readClosedBlocks = () => {
         const { blocks } = parseWork(full);
-        for (; written < blocks.length; written++) {
-          const block = blocks[written];
+        for (; read < blocks.length; read++) {
+          const block = blocks[read];
           if (!block?.edits) return;
           skipped += block.skipped;
-          if (block.edits.length === 0) continue;
+          if (block.edits.length === 0) {
+            // A block of invalid edits only: the card still says so.
+            if (block.skipped > 0) update();
+            continue;
+          }
           for (const edit of block.edits) {
             if ((edit.op === "add" || edit.op === "connect") && edit.key && !ids[edit.key]) {
               ids[edit.key] = crypto.randomUUID();
             }
           }
-          const result = appliers
-            .get(pageId)
-            ?.write(block.edits, ids, edits.length, edits.length === 0);
-          if (!result) continue;
-          edits.push(...block.edits);
-          for (const id of result.touched) touched.add(id);
-          undoRecords.set(answer.id, [...(undoRecords.get(answer.id) ?? []), ...result.records]);
-          patch(pageId, answer.id, () => ({
-            proposal: { edits: [...edits], ids: { ...ids }, skipped },
-            decision: "applied",
-            touched: [...touched],
-          }));
+          queue.push(block.edits);
         }
       };
       void api
@@ -446,13 +786,15 @@ export const useAgent = create<AgentState>()((set, get) => {
             if (event.delta) {
               full += event.delta;
               patch(pageId, answer.id, () => ({ text: full }));
-              writeClosedBlocks();
+              readClosedBlocks();
             }
             if (event.error) {
               failed =
                 event.error.code === "agent_upstream"
                   ? upstreamMessage(event.error.status, event.error.message ?? "")
-                  : "Агент не ответил. Попробуйте ещё раз.";
+                  : event.error.code === "agent_timeout"
+                    ? "Агент отвечал дольше 5 минут, ответ остановлен. Попробуйте разбить вопрос на части."
+                    : "Агент не ответил. Попробуйте ещё раз.";
             }
           },
           controller.signal,
@@ -463,13 +805,7 @@ export const useAgent = create<AgentState>()((set, get) => {
         })
         .finally(() => {
           if (controllers.get(pageId) === controller) controllers.delete(pageId);
-          patch(pageId, answer.id, () => ({
-            streaming: false,
-            finishedAt: Date.now(),
-            ...(failed && { error: failed }),
-            ...(controller.signal.aborted && { error: "Остановлено." }),
-          }));
-          save(pageId);
+          queue.end();
         });
     },
     stop: (pageId) => {
@@ -480,43 +816,84 @@ export const useAgent = create<AgentState>()((set, get) => {
       const records = undoRecords.get(messageId) ?? [];
       const message = get().conversations[pageId]?.find((m) => m.id === messageId);
       const done = new Set(message?.rolledBack ?? []);
-      const wanted = (indices ?? records.map((record) => record.index)).filter((i) => !done.has(i));
+      // What hangs on the new elements of the picked edits goes with them.
+      const wanted = withDependentEdits(
+        records,
+        indices ?? records.map((record) => record.index),
+      ).filter((i) => !done.has(i));
       const picked = records.filter((record) => wanted.includes(record.index));
-      const applier = appliers.get(pageId);
-      if (!applier || picked.length === 0) return;
-      applier.rollback(picked);
-      const total = message?.proposal?.edits.length ?? 0;
-      const rolledBack = [...done, ...wanted].sort((a, b) => a - b);
-      undoRecords.set(
-        messageId,
-        records.filter((record) => !wanted.includes(record.index)),
+      if (picked.length === 0) return;
+      onPage(
+        pageId,
+        (applier) => {
+          const result = applier.rollback(picked);
+          if (!result) return;
+          const total = message?.proposal?.edits.length ?? 0;
+          // An edit counts as rolled back only when all it did is undone; one
+          // someone changed since (wholly or in part) stays applied, its
+          // record keeping what is left of it, so «Откатить всё» can try it
+          // again.
+          const rolledBack = [...done, ...result.reverted].sort((a, b) => a - b);
+          const left = new Map(result.left.map((record) => [record.index, record]));
+          undoRecords.set(
+            messageId,
+            records.flatMap((record) =>
+              !wanted.includes(record.index) ? [record] : (left.get(record.index) ?? []),
+            ),
+          );
+          patch(pageId, messageId, (last) => ({
+            rolledBack,
+            decision:
+              rolledBack.length >= total
+                ? "rolledback"
+                : rolledBack.length > 0
+                  ? "partial"
+                  : last.decision,
+            ...(result.reverted.length > 0 && {
+              rollback: { by, at: new Date().toISOString() },
+            }),
+            lastRollback: {
+              tried: picked.length,
+              reverted: result.reverted.length,
+              conflicts: result.conflicts.map(({ name, reason }) => ({ name, reason })),
+            },
+          }));
+          save(pageId);
+        },
+        (reason) => patch(pageId, messageId, () => ({ error: `Не удалось откатить: ${reason}.` })),
       );
-      patch(pageId, messageId, () => ({
-        rolledBack,
-        decision: rolledBack.length >= total ? "rolledback" : "partial",
-        rollback: { by, at: new Date().toISOString() },
-      }));
-      save(pageId);
     },
     reapply: (pageId, messageId) => {
-      const message = get().conversations[pageId]?.find((m) => m.id === messageId);
-      const applier = appliers.get(pageId);
-      if (!message?.proposal || !applier) return;
+      const proposal = get().conversations[pageId]?.find((m) => m.id === messageId)?.proposal;
+      if (!proposal) return;
       // New elements get new ids (the old ones may still be on the page).
       const ids = Object.fromEntries(
-        Object.keys(message.proposal.ids).map((key) => [key, crypto.randomUUID()]),
+        Object.keys(proposal.ids).map((key) => [key, crypto.randomUUID()]),
       );
-      const result = applier.write(message.proposal.edits, ids, 0, true);
-      if (!result) return;
-      undoRecords.set(messageId, result.records);
-      patch(pageId, messageId, (last) => ({
-        proposal: { ...(last.proposal as Proposal), ids },
-        decision: "applied",
-        rolledBack: [],
-        touched: result.touched,
-        restored: false,
-      }));
-      save(pageId);
+      onPage(
+        pageId,
+        (applier) => {
+          const result = applier.write(proposal.edits, ids, 0, true);
+          if (!result) return;
+          keepRecords(messageId, result.records);
+          const missed = new Set(result.skipped.map((skip) => skip.index));
+          patch(pageId, messageId, (last) => ({
+            proposal: {
+              edits: proposal.edits.filter((_, index) => !missed.has(index)),
+              ids,
+              skipped: proposal.skipped + missed.size,
+            },
+            decision: "applied",
+            rolledBack: [],
+            lastRollback: undefined,
+            error: withoutNotApplied(last.error),
+            touched: result.touched,
+            restored: false,
+          }));
+          save(pageId);
+        },
+        (reason) => patch(pageId, messageId, () => ({ error: notApplied(reason) })),
+      );
     },
     show: (pageId, messageId) => {
       const message = get().conversations[pageId]?.find((m) => m.id === messageId);
@@ -525,6 +902,7 @@ export const useAgent = create<AgentState>()((set, get) => {
     reset: (pageId) => {
       get().stop(pageId);
       restored.add(pageId);
+      forgetRecords(get().conversations[pageId]);
       set((state) => {
         const { [pageId]: _, ...rest } = state.conversations;
         const { [pageId]: __, ...ids } = state.conversationIds;
@@ -536,12 +914,16 @@ export const useAgent = create<AgentState>()((set, get) => {
       places.set(pageId, where);
       restored.add(pageId);
       try {
-        const found = await where.api.get<{ content: unknown }>(
+        const found = await where.api.get<{ content: unknown; revision?: number }>(
           `${historyPath(where.projectId)}/${id}`,
         );
         get().stop(pageId);
+        forgetRecords(get().conversations[pageId]);
+        const messages = loadedMessages(found.content);
+        revisions.set(id, found.revision ?? 0);
+        synced.set(id, asSaved(messages));
         set((state) => ({
-          conversations: { ...state.conversations, [pageId]: loadedMessages(found.content) },
+          conversations: { ...state.conversations, [pageId]: messages },
           conversationIds: { ...state.conversationIds, [pageId]: id },
         }));
         return true;
@@ -570,6 +952,8 @@ export const useAgent = create<AgentState>()((set, get) => {
     },
     remove: async (where) => {
       await where.api.delete(`${historyPath(where.projectId)}/${where.id}`);
+      revisions.delete(where.id);
+      synced.delete(where.id);
       if (get().conversationIds[where.pageId] === where.id) get().reset(where.pageId);
     },
   };

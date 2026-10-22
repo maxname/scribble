@@ -7,9 +7,18 @@ import {
   Text,
   TextStyle,
 } from "pixi.js";
+// Pixi compiles its shader and uniform sync code with `new Function`, which the
+// page's CSP forbids (no 'unsafe-eval', docker/web-config.sh); this swaps in its
+// eval-free versions.
+import "pixi.js/unsafe-eval";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { type EditRecord, rollbackEdits } from "@/agent/edits";
+import {
+  type EditRecord,
+  type RollbackResult,
+  rollbackEdits,
+  type WriteResult,
+} from "@/agent/edits";
 import { type DiagramFormat, detectFormat } from "../diagram/detect";
 import { offsetNodes } from "../diagram/to-nodes";
 import {
@@ -23,7 +32,7 @@ import {
 import { type ArrangeOp, arrange } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide } from "./block-ports";
-import { type BundleResult, type BundleSettings, bundleRoutes } from "./bundle";
+import type { BundleResult, BundleSettings } from "./bundle";
 import {
   CALLOUT_FONT,
   type CalloutKind,
@@ -66,9 +75,11 @@ import {
   addNode,
   deleteNode,
   type GeometryPatch,
+  geometryOf,
   MAX_ICONS,
   makeFrame,
   type NewNode,
+  NodeReader,
   observeNodes,
   readNodes,
   type StyledNode,
@@ -92,6 +103,7 @@ import {
   tableHeight,
   tableRelations,
 } from "./er";
+import { DEFAULT_EXPORT_SCALE, exportOutput } from "./export-size";
 import {
   decisionLabel,
   FLOW_INFO,
@@ -105,11 +117,9 @@ import { FRAME_TYPE_INFO, type FrameType, frameTypeOf, newFrameName } from "./fr
 import {
   ancestors,
   descendants,
-  drawOrder,
   dropGroup,
   type FrameTree,
   frameAt,
-  frameTree,
   outermost,
   toFront,
   visibleAt,
@@ -199,6 +209,7 @@ import {
 } from "./mindmap";
 import { parseOutline, toOutline } from "./mindmap-text";
 import { dashSegments, FRAME_RADIUS, nodeOutline, roundedPolygon } from "./outline";
+import { plusHintAt } from "./plus-hint";
 import {
   insertBend,
   moveBend,
@@ -207,21 +218,16 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
-import {
-  canRefer,
-  localCopy,
-  type Referrer,
-  referrerLabel,
-  referrersOf,
-  resolveRefs,
-} from "./refs";
-import { type DrawOptions, LABEL_FONTS, NodeView } from "./render";
+import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
+import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
+import { deriveScene } from "./scene";
 import {
   groupDelta,
   marqueeBox,
   nodesInBox,
+  nodesTouchingBox,
   toggled,
   translateNode,
   unionBounds,
@@ -257,6 +263,7 @@ import {
 } from "./sequence-text";
 import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
+import { shortcutKey } from "./shortcuts";
 import {
   parseStamp,
   projectSheets,
@@ -418,8 +425,15 @@ export interface Selection {
     text: string;
     lines: Record<string, number>;
   } | null;
-  // The topmost selected block's links: how many, and their bundle.
-  bundle: { settings: BundleSettings | null; links: number } | null;
+  // The links the selection can bundle — a selected block's, or those of
+  // the block every selected line is on (`block`: its name; `viaLines`) —:
+  // how many, and their bundle.
+  bundle: {
+    settings: BundleSettings | null;
+    links: number;
+    block: string;
+    viaLines: boolean;
+  } | null;
   // The topmost selected frame or blocks can get a security zone.
   canAddZone: boolean;
   // The topmost selected stamp: its fields and what it shows.
@@ -507,11 +521,6 @@ export interface EditorOptions {
   onCamera?(camera: Camera): void;
 }
 
-// PNG export: pixels per world px and the longest side allowed (keeps within
-// GPU texture limits).
-const EXPORT_SCALE = 2;
-const EXPORT_MAX_SIDE = 8192;
-
 const HIT_TOLERANCE = 6; // screen px
 const HANDLE_SIZE = 8; // screen px
 const BEND_RADIUS = 4.5; // screen px
@@ -528,7 +537,7 @@ const AGENT_MARK_COLOR = 0x059669;
 
 // Writes the agent's edits into the page; returns what they touched and how
 // to undo each (src/agent/edits.ts).
-export type AgentWriteResult = { touched: string[]; records: EditRecord[] };
+export type AgentWriteResult = WriteResult;
 export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
 type AgentMark = "added" | "changed";
 const SELECTION_WIDTH = 1.5; // screen px
@@ -678,7 +687,15 @@ type Interaction =
       // started from (drawn as a ghost).
       guides?: GuideSnap | null;
     }
-  | { kind: "marquee"; pointerId: number; start: Point; current: Point; base: string[] }
+  // `touch` (⌥/Alt held): whatever the marquee touches, not only what lies in it.
+  | {
+      kind: "marquee";
+      pointerId: number;
+      start: Point;
+      current: Point;
+      base: string[];
+      touch: boolean;
+    }
   // Dragging a mind map's branch to another parent (a click picks it).
   | { kind: "mindDrag"; pointerId: number; id: string; item: string; start: Point; current: Point }
   // Pulling a new message from a lifeline of the selected sequence diagram.
@@ -788,6 +805,8 @@ export class CanvasEditor {
   private shapeKind: ShapeKind = "database";
   private frameType: FrameType = "schema";
   private lastPointer: Point | null = null;
+  // Whether the pointer is over the canvas (`lastPointer` stays after it left).
+  private pointerInside = false;
   // The groups entered by double-clicking, outermost first (groups.ts);
   // empty: clicks pick whole groups.
   private context: string[] = [];
@@ -841,16 +860,29 @@ export class CanvasEditor {
   // What the agent's last edits added or changed, outlined in green until
   // the next action.
   private marks = new Map<string, AgentMark>();
-  // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable panel.
-  private readonly resizeObserver = new ResizeObserver(() => this.app.queueResize());
+  // Pixi's resizeTo only follows window resizes; the canvas sits in a resizable
+  // panel. Resized in the next frame, right before it is drawn (a canvas is
+  // blank once resized), what comes into view included.
+  private resized = false;
+  private readonly resizeObserver = new ResizeObserver(() => {
+    this.resized = true;
+    this.requestFrame();
+  });
+  // The canvas is drawn on demand (no ticker): at most once a frame, after
+  // something on it changed. Then the overlays following it are told.
+  private frameRequest = 0;
+  private readonly frameListeners = new Set<() => void>();
 
   private readonly host: HTMLElement;
   private readonly doc: Y.Doc;
+  // The page's nodes, parsed again only where they changed.
+  private readonly reader: NodeReader;
   private options: EditorOptions;
 
   constructor(host: HTMLElement, doc: Y.Doc, options: EditorOptions) {
     this.host = host;
     this.doc = doc;
+    this.reader = new NodeReader(doc);
     this.options = options;
     if (options.camera) {
       this.camera = { ...options.camera };
@@ -866,12 +898,16 @@ export class CanvasEditor {
       resolution: window.devicePixelRatio || 1,
       // The canvas tone and dot grid are CSS on the host (paintBackground).
       backgroundAlpha: 0,
+      // Drawn on demand (requestFrame), not on every frame while idle.
+      autoStart: false,
     });
     if (this.destroyed) {
       this.app.destroy(true, { children: true });
       return;
     }
     this.ready = true;
+    // A restored GL context starts out blank: drawn again.
+    this.app.renderer.runners.contextChange.add({ contextChange: () => this.requestFrame() });
     const canvas = this.app.canvas;
     canvas.style.display = "block";
     canvas.style.touchAction = "none";
@@ -932,6 +968,12 @@ export class CanvasEditor {
     document.addEventListener("paste", this.onPaste);
 
     this.resizeObserver.observe(this.host);
+    // Both run after each transaction: observed before the history is made,
+    // the nodes are fresh when it announces a new step.
+    this.stopObserving = observeNodes(this.doc, (transaction) => {
+      this.reader.forget(transaction);
+      this.sync();
+    });
     this.history = new History(this.doc, {
       onChange: () => this.emit(),
       getSelection: () => this.selectedIds,
@@ -942,7 +984,6 @@ export class CanvasEditor {
         this.emit();
       },
     });
-    this.stopObserving = observeNodes(this.doc, this.sync);
     this.sync();
     this.emit();
 
@@ -963,6 +1004,38 @@ export class CanvasEditor {
     }
     this.render();
   };
+
+  // Draws the canvas in the next animation frame (once, however many
+  // changes come before it).
+  private requestFrame(): void {
+    if (this.frameRequest || !this.ready || this.destroyed) {
+      return;
+    }
+    this.frameRequest = requestAnimationFrame(() => {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.resized) {
+        this.resized = false;
+        this.app.renderer.resize(this.host.clientWidth, this.host.clientHeight);
+        this.render(); // part of this frame (it is still pending)
+      }
+      this.frameRequest = 0;
+      this.app.render();
+      for (const listener of this.frameListeners) {
+        listener();
+      }
+    });
+  }
+
+  // Calls `listener` after each frame drawn (the camera or the content may
+  // have moved): overlays on the canvas follow it without polling.
+  onFrame(listener: () => void): () => void {
+    this.frameListeners.add(listener);
+    return () => {
+      this.frameListeners.delete(listener);
+    };
+  }
 
   // Tells the page where the view is, once it has settled (redraws that do
   // not move it don't put that off).
@@ -994,6 +1067,8 @@ export class CanvasEditor {
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
     }
+    cancelAnimationFrame(this.frameRequest);
+    this.frameListeners.clear();
     this.setAwareness(null, null);
     this.images?.destroy();
     this.stopObserving?.();
@@ -1014,6 +1089,8 @@ export class CanvasEditor {
     if (this.ready) {
       this.app.destroy(true, { children: true });
     }
+    // Shared with other editors: only what none of them draws.
+    freeUnusedGradients();
   }
 
   // --- public controls (toolbar) ---
@@ -1059,22 +1136,25 @@ export class CanvasEditor {
     if (newStep) this.history.step();
     const result = write(this.doc);
     for (const record of result.records) {
-      for (const snap of record.before) {
-        if (snap.fields === null) this.marks.set(snap.id, "added");
-        else if (!this.marks.has(snap.id)) this.marks.set(snap.id, "changed");
+      for (const change of record.changes) {
+        if (change.kind === "add") this.marks.set(change.id, "added");
+        else if (!this.marks.has(change.id)) this.marks.set(change.id, "changed");
       }
     }
     this.render();
     return result;
   }
 
-  // Undoes some of the agent's edits (from their records) as a new undo step.
-  rollbackAgentEdits(records: readonly EditRecord[]): void {
-    if (this.options.readOnly || !this.history || records.length === 0) return;
+  // Undoes some of the agent's edits (from their records) as a new undo step;
+  // what others changed since stays (src/agent/edits.ts). Null for viewers.
+  rollbackAgentEdits(records: readonly EditRecord[]): RollbackResult | null {
+    if (this.options.readOnly || !this.history) return null;
+    if (records.length === 0) return { reverted: [], conflicts: [], left: [] };
     this.history.step();
-    rollbackEdits(this.doc, records);
-    for (const record of records) for (const snap of record.before) this.marks.delete(snap.id);
+    const result = rollbackEdits(this.doc, records);
+    for (const record of records) for (const change of record.changes) this.marks.delete(change.id);
     this.render();
+    return result;
   }
 
   // The agent's last edits outlined again and brought into view.
@@ -1180,6 +1260,7 @@ export class CanvasEditor {
   zoomBy(factor: number): void {
     const { width, height } = this.host.getBoundingClientRect();
     this.camera = zoomAt(this.camera, { x: width / 2, y: height / 2 }, factor);
+    this.refreshHover();
     this.render();
     this.emit();
   }
@@ -1488,6 +1569,7 @@ export class CanvasEditor {
   }
 
   private readonly onPointerLeave = (): void => {
+    this.pointerInside = false;
     this.publishCursor(null);
     if (this.plus) {
       this.plus = null;
@@ -1555,6 +1637,7 @@ export class CanvasEditor {
     }
     this.renderAgents(states);
     this.updateAgentLocks();
+    this.requestFrame();
   };
 
   // Each agent at work: a dashed box round its area with «Агент · …» on a
@@ -1810,7 +1893,7 @@ export class CanvasEditor {
         const d = deltas[i] as Point;
         if (d.x === 0 && d.y === 0) return;
         for (const node of unit.nodes) {
-          updateNode(this.doc, node.id, withoutIdentity(translateNode(node, d.x, d.y)));
+          updateNode(this.doc, node.id, geometryOf(translateNode(node, d.x, d.y)));
         }
       });
     });
@@ -1930,12 +2013,54 @@ export class CanvasEditor {
 
   // A PNG of the selection (everything when nothing is selected), as printed:
   // light theme on a transparent background, cropped to what is drawn, line
-  // gaps only where exported lines cross, at EXPORT_SCALE. Null when there is
-  // nothing to export.
+  // gaps only where exported lines cross, at `scale` px per world px (less
+  // when the longest side would pass EXPORT_MAX_SIDE; export-size.ts). Null
+  // when there is nothing to export.
   // `ids`: these nodes instead of the selection (the project's PNG archive).
   // A single frame gives its content only: no fill, border or shadow of its
   // own, cropped to the content (still cut at its edge when it clips).
-  async exportPng(ids?: readonly string[], stickers = false): Promise<Blob | null> {
+  async exportPng(
+    ids?: readonly string[],
+    stickers = false,
+    scale: number = DEFAULT_EXPORT_SCALE,
+  ): Promise<Blob | null> {
+    // Labels rasterized at the scale, so they stay crisp in print.
+    const scene = await this.exportScene(ids, stickers, scale);
+    if (!scene) {
+      return null;
+    }
+    try {
+      const out = exportOutput(scene.bounds, scale);
+      const canvas = this.app.renderer.extract.canvas({
+        target: scene.layer,
+        frame: new Rectangle(out.frame.x, out.frame.y, out.frame.width, out.frame.height),
+        resolution: out.resolution,
+        clearColor: [0, 0, 0, 0], // transparent
+        antialias: true,
+      }) as HTMLCanvasElement;
+      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    } finally {
+      scene.dispose();
+    }
+  }
+
+  // What exportPng would draw (world px), for its size at a scale before
+  // saving (export-size.ts `exportOutput`); null when there is nothing.
+  async exportBounds(ids?: readonly string[], stickers = false): Promise<Box | null> {
+    const scene = await this.exportScene(ids, stickers, 1);
+    if (!scene) {
+      return null;
+    }
+    scene.dispose();
+    return scene.bounds;
+  }
+
+  // The picture's nodes drawn off screen, and the bounds of what is drawn.
+  private async exportScene(
+    ids: readonly string[] | undefined,
+    stickers: boolean,
+    textResolution: number,
+  ): Promise<{ layer: Container; bounds: Box; dispose(): void } | null> {
     if (!this.ready) {
       return null;
     }
@@ -1960,7 +2085,7 @@ export class CanvasEditor {
     for (const node of nodes) {
       const view = new NodeView();
       view.draw(node, false, {
-        textResolution: EXPORT_SCALE,
+        textResolution,
         gaps: gaps.get(node.id),
         image: this.image,
         // Printed on paper: labels outside frames sit on white.
@@ -1977,6 +2102,17 @@ export class CanvasEditor {
     // Frames as on the canvas: content in their (clipping) groups.
     const groups = new Map<string, FrameGroup>();
     placeViews(nodes, this.tree, views, layer, groups);
+    const dispose = () => {
+      for (const view of views.values()) {
+        view.destroy();
+      }
+      for (const { group, mask, content } of groups.values()) {
+        mask.destroy();
+        content.destroy();
+        group.destroy();
+      }
+      layer.destroy();
+    };
     // What a clipping frame in the picture holds does not reach past it (the
     // left-out frame's content counts, cut at its edge below).
     const exported = new Set(nodes.map((node) => node.id));
@@ -1989,54 +2125,21 @@ export class CanvasEditor {
     const cut = nodes.find(
       (node) => node.id === sheet && node.type === "frame" && node.clip !== false,
     );
-    try {
-      // Tight round what is drawn (Pixi's own bounds would count the hidden,
-      // empty labels sitting at the origin).
-      const drawn = unionBounds(
-        nodes.flatMap((node) =>
-          node.id === sheet || clippedAway(node.id)
-            ? []
-            : (views.get(node.id)?.contentBounds() ?? []),
-        ),
-      );
-      const bounds = drawn && cut ? intersectBox(drawn, nodeBounds(cut)) : drawn;
-      if (!bounds) {
-        return null;
-      }
-      // Stay within the GPU's texture size for huge pages.
-      const resolution = Math.min(
-        EXPORT_SCALE,
-        EXPORT_MAX_SIDE / Math.max(bounds.width, bounds.height),
-      );
-      // Snapped to output pixels (not world px), so no empty edge is left.
-      const snap = (v: number, round: (n: number) => number) => round(v * resolution) / resolution;
-      const x = snap(bounds.x, Math.floor);
-      const y = snap(bounds.y, Math.floor);
-      const frame = new Rectangle(
-        x,
-        y,
-        snap(bounds.x + bounds.width, Math.ceil) - x,
-        snap(bounds.y + bounds.height, Math.ceil) - y,
-      );
-      const canvas = this.app.renderer.extract.canvas({
-        target: layer,
-        frame,
-        resolution,
-        clearColor: [0, 0, 0, 0], // transparent
-        antialias: true,
-      }) as HTMLCanvasElement;
-      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    } finally {
-      for (const view of views.values()) {
-        view.destroy();
-      }
-      for (const { group, mask, content } of groups.values()) {
-        mask.destroy();
-        content.destroy();
-        group.destroy();
-      }
-      layer.destroy();
+    // Tight round what is drawn (Pixi's own bounds would count the hidden,
+    // empty labels sitting at the origin).
+    const drawn = unionBounds(
+      nodes.flatMap((node) =>
+        node.id === sheet || clippedAway(node.id)
+          ? []
+          : (views.get(node.id)?.contentBounds() ?? []),
+      ),
+    );
+    const bounds = drawn && cut ? intersectBox(drawn, nodeBounds(cut)) : drawn;
+    if (!bounds) {
+      dispose();
+      return null;
     }
+    return { layer, bounds, dispose };
   }
 
   // Whether the selected frames cut off their content.
@@ -2311,21 +2414,55 @@ export class CanvasEditor {
     return resolveColor(line?.style.strokeColor ?? "ink", false);
   }
 
-  private bundleInfo(node: StyledNode): Selection["bundle"] {
-    if (!this.plusBlock(node.id)) return null;
-    const links = this.nodes.filter(
+  // How many links a block has (lines with one end on it).
+  private linkCount(id: string): number {
+    return this.nodes.filter(
       (line) =>
         line.type === "line" &&
-        (line.startBinding?.nodeId === node.id) !== (line.endBinding?.nodeId === node.id),
+        (line.startBinding?.nodeId === id) !== (line.endBinding?.nodeId === id),
     ).length;
-    if (links < 2 && !(node.type !== "line" && node.bundle)) return null;
-    return { settings: node.type !== "line" ? (node.bundle ?? null) : null, links };
   }
 
-  // The selected block's links laid along a shared route (null: apart).
+  // The block whose links the selection bundles: a selected block, or the
+  // block every selected line has an end on (when they share both ends, the
+  // one with more links).
+  private bundleTarget(): (StyledNode & ShapeNode) | null {
+    const nodes = this.selectedNodes();
+    const [first] = nodes;
+    if (!first) return null;
+    if (nodes.length === 1 && first.type !== "line") return this.plusBlock(first.id);
+    let common: string[] | null = null;
+    for (const node of nodes) {
+      if (node.type !== "line") return null;
+      const ends = [node.startBinding?.nodeId, node.endBinding?.nodeId].filter(
+        (id): id is string => id !== undefined,
+      );
+      common = common === null ? ends : common.filter((id) => ends.includes(id));
+    }
+    const blocks = (common ?? []).flatMap((id) => this.plusBlock(id) ?? []);
+    return blocks.reduce<(StyledNode & ShapeNode) | null>(
+      (best, block) => (!best || this.linkCount(block.id) > this.linkCount(best.id) ? block : best),
+      null,
+    );
+  }
+
+  private bundleInfo(): Selection["bundle"] {
+    const node = this.bundleTarget();
+    if (!node) return null;
+    const links = this.linkCount(node.id);
+    if (links < 2 && !node.bundle) return null;
+    return {
+      settings: node.bundle ?? null,
+      links,
+      block: layerName(node),
+      viaLines: this.selectedNodes().some((selected) => selected.type === "line"),
+    };
+  }
+
+  // The links of the selection's block laid along a shared route (null: apart).
   setBundle(patch: Partial<BundleSettings> | null): void {
-    const node = this.selectedNode();
-    if (!node || node.type === "line" || this.locked) return;
+    const node = this.bundleTarget();
+    if (!node || this.locked) return;
     const next =
       patch === null
         ? null
@@ -3225,7 +3362,7 @@ export class CanvasEditor {
     this.history?.step();
     this.doc.transact(() => {
       for (const moved of this.withContent([node.id])) {
-        updateNode(this.doc, moved.id, withoutIdentity(translateNode(moved, snap(dx), snap(dy))));
+        updateNode(this.doc, moved.id, geometryOf(translateNode(moved, snap(dx), snap(dy))));
       }
     });
   }
@@ -3543,7 +3680,7 @@ export class CanvasEditor {
         updateNode(
           this.doc,
           moved.id,
-          withoutIdentity(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+          geometryOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
         );
       }
     }
@@ -4424,13 +4561,18 @@ export class CanvasEditor {
   // Imported nodes (a diagram, `width` × `height` from their top-left
   // corner) put on this page: to the right of what is there (or in the
   // middle of the view on an empty page), selected and brought into view.
+  // False when the page takes no edits now (not mounted yet, read-only, not
+  // synced): nothing was put on it.
   insertImported(
     items: readonly { id: string; node: NewNode }[],
     width: number,
     height: number,
-  ): void {
-    if (!this.ready || this.locked || items.length === 0) {
-      return;
+  ): boolean {
+    if (!this.ready || this.locked) {
+      return false;
+    }
+    if (items.length === 0) {
+      return true;
     }
     const tops = this.nodes.filter(
       (node) => !this.tree.parent.has(node.id) && node.type !== "line",
@@ -4461,6 +4603,7 @@ export class CanvasEditor {
     this.reveal(this.selectedIds, true);
     this.render();
     this.emit();
+    return true;
   }
 
   // Text put on the page as a borderless block in the middle of the view
@@ -4553,23 +4696,11 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const routed = resolveConnectors(resolveRefs(readNodes(this.doc)));
-    this.tree = frameTree(routed);
-    // Bundled links take their shared routes.
-    this.bundles = bundleRoutes(routed, this.tree);
-    const resolved = routed.map((node) => {
-      const bundled = node.type === "line" ? this.bundles.lines.get(node.id) : undefined;
-      return bundled && node.type === "line" ? { ...node, ...bundled } : node;
-    });
-    // Drawing order: each frame's content right after it (hit tests go
-    // backwards through it).
-    // Stickers lie on top of the diagram (and are hit first).
-    const ordered = drawOrder(resolved, this.tree);
-    this.nodes = [
-      ...ordered.filter((node) => node.type !== "sticker"),
-      ...ordered.filter((node) => node.type === "sticker"),
-    ];
-    this.gaps = lineGaps(this.nodes);
+    const scene = deriveScene(this.reader.read());
+    this.nodes = scene.nodes;
+    this.tree = scene.tree;
+    this.bundles = scene.bundles;
+    this.gaps = scene.gaps;
     this.updateAgentLocks();
     // Drop nodes deleted by someone else.
     const alive = new Set(this.nodes.map((node) => node.id));
@@ -4696,7 +4827,7 @@ export class CanvasEditor {
             flowStep: this.flowStepInfo(top),
             sequence: top.type === "sequence" ? this.sequenceInfo(top) : null,
             mindmap: top.type === "mindmap" ? this.mindInfo(top) : null,
-            bundle: this.bundleInfo(top),
+            bundle: this.bundleInfo(),
             canLayoutTables: this.tablesFrame() !== null,
             lanes:
               top.type === "lanes"
@@ -4815,7 +4946,8 @@ export class CanvasEditor {
     this.renderCursors();
 
     // Only what can show on screen (plus a margin) is drawn and kept up to
-    // date; the rest is hidden and catches up when it comes into view.
+    // date; the rest is hidden and catches up when it comes into view. A
+    // view is made the first time its node shows.
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
     const alive = new Set<string>();
     const footnotes = this.footnoteLetters();
@@ -4851,15 +4983,15 @@ export class CanvasEditor {
     for (const node of this.nodes) {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
+      if (!overlaps(drawExtent(node), onScreen)) {
+        if (view) view.root.visible = false;
+        continue;
+      }
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
       }
-      const visible = overlaps(drawExtent(node), onScreen);
-      view.root.visible = visible;
-      if (!visible) {
-        continue;
-      }
+      view.root.visible = true;
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
@@ -4966,6 +5098,7 @@ export class CanvasEditor {
     this.renderSelection();
     this.renderAgentMarks();
     this.positionTextarea();
+    this.requestFrame();
   }
 
   // --- clipboard ---
@@ -5426,8 +5559,10 @@ export class CanvasEditor {
     const interaction = this.interaction;
     this.preview.root.visible = interaction.kind === "draw";
     if (interaction.kind === "draw") {
-      // Resolved like a real node, so attached ends and routes show while drawing.
-      const draft = resolveConnectors([...this.nodes, this.draftNode(interaction)]).at(-1);
+      // Resolved like a real node, so attached ends and routes show while
+      // drawing (only lines change by it).
+      const node = this.draftNode(interaction);
+      const draft = node.type === "line" ? resolveConnectors([...this.nodes, node]).at(-1) : node;
       if (draft) {
         this.preview.draw(draft, false, { alpha: 0.6 });
       }
@@ -5810,6 +5945,19 @@ export class CanvasEditor {
     return side ? { id: node.id, side } : null;
   }
 
+  // Whether a screen point is round a block within its «+» (its box grown to
+  // their far edge).
+  private inPlusReach(node: StyledNode & ShapeNode, screen: Point): boolean {
+    const b = this.screenBox(nodeBounds(node));
+    const reach = PLUS_OFFSET + PLUS_RADIUS + 2;
+    return (
+      screen.x >= b.x - reach &&
+      screen.x <= b.x + b.width + reach &&
+      screen.y >= b.y - reach &&
+      screen.y <= b.y + b.height + reach
+    );
+  }
+
   // The «+» follow the block under the pointer (and stay while it is on one
   // of them); none while editing text or for viewers.
   private updatePlus(screen: Point): void {
@@ -5819,8 +5967,13 @@ export class CanvasEditor {
       if (on) {
         next = on;
       } else {
+        // On the way from a block to its «+» the pointer may cross what lies
+        // between them — a line leaving that side is hit before the block —:
+        // the «+» stay while it is within their reach.
         const hit = this.plusBlock(this.nodeAt(screen)?.id);
-        if (hit) next = { id: hit.id, side: null };
+        const shown = this.plusBlock(this.plus?.id);
+        const block = hit ?? (shown && this.inPlusReach(shown, screen) ? shown : null);
+        if (block) next = { id: block.id, side: null };
       }
     }
     if (JSON.stringify(next) !== JSON.stringify(this.plus)) {
@@ -5856,9 +6009,16 @@ export class CanvasEditor {
         .stroke({ width: 1.6, color: on ? 0xffffff : this.ring, cap: "round" });
     }
     if (this.plus?.side) {
-      const b = this.screenBox(nodeBounds(node));
+      // Beside the hovered «+», out from the block.
+      const { x, y } = plusHintAt(
+        points[this.plus.side],
+        this.plus.side,
+        PLUS_RADIUS,
+        this.plusHint.getLocalBounds(),
+        this.app.screen,
+      );
       this.plusHint.visible = true;
-      this.plusHint.position.set(Math.round(b.x + b.width + 26), Math.round(b.y - 26));
+      this.plusHint.position.set(x, y);
     }
   }
 
@@ -5870,7 +6030,6 @@ export class CanvasEditor {
     if (!node || this.locked) return;
     const dir = SIDE_DIRECTION[side];
     const gap = PLUS_GAP;
-    const parent = this.tree.parent.get(node.id) ?? null;
     let at = {
       x: node.x + dir.x * (node.width + gap),
       y: node.y + dir.y * (node.height + gap),
@@ -5890,6 +6049,20 @@ export class CanvasEditor {
       };
     }
     at = snapPoint(at);
+    // It goes into the block's frame (or the nearest one round it) only if it
+    // lies in it whole: a frame cuts off what is past its edge, so a block put
+    // there would not be seen (only its line).
+    const parent =
+      ancestors(this.tree, node.id).find((id) => {
+        const frame = this.nodes.find((candidate) => candidate.id === id);
+        if (frame?.type !== "frame") return false;
+        return (
+          at.x >= frame.x &&
+          at.y >= frame.y &&
+          at.x + node.width <= frame.x + frame.width &&
+          at.y + node.height <= frame.y + frame.height
+        );
+      }) ?? null;
     const opposite: Record<Side, Side> = {
       top: "bottom",
       bottom: "top",
@@ -6214,8 +6387,10 @@ export class CanvasEditor {
       const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
       this.overlay
         .rect(topLeft.x, topLeft.y, box.width * this.camera.zoom, box.height * this.camera.zoom)
-        .fill({ color: this.ring, alpha: 0.08 })
-        .stroke({ width: SELECTION_WIDTH, color: this.ring });
+        .fill({ color: this.ring, alpha: 0.08 });
+      // Taking what it touches (⌥/Alt): dashed.
+      if (interaction.touch) this.dashScreenBox(box, 0, 0, this.ring, SELECTION_WIDTH);
+      else this.overlay.stroke({ width: SELECTION_WIDTH, color: this.ring });
     }
   }
 
@@ -6927,6 +7102,7 @@ export class CanvasEditor {
   private cancelInteraction(): void {
     this.interaction = { kind: "idle" };
     this.preview.root.visible = false;
+    this.requestFrame();
   }
 
   // --- input ---
@@ -7192,6 +7368,7 @@ export class CanvasEditor {
           start: world,
           current: world,
           base,
+          touch: event.altKey,
         };
         this.emit();
       }
@@ -7222,6 +7399,7 @@ export class CanvasEditor {
     const screen = this.localPoint(event);
     const world = screenToWorld(this.camera, screen);
     this.lastPointer = screen;
+    this.pointerInside = true;
     this.publishCursor(world);
     this.shiftDown = event.shiftKey;
     const interaction = this.interaction;
@@ -7317,7 +7495,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               original.id,
-              withoutIdentity(translateNode(original, delta.x, delta.y)),
+              geometryOf(translateNode(original, delta.x, delta.y)),
             );
           }
         });
@@ -7364,9 +7542,16 @@ export class CanvasEditor {
         const size = edge - (settings.vertical ? lane.box.x : lane.box.y);
         const resized = resizeLane(original, settings, index, size);
         const vertical = !!settings.vertical;
+        // Only the sizes come from the start: titles may have changed meanwhile.
+        const current = this.nodes.find((node) => node.id === original.id);
+        const now = (current?.type === "lanes" && current.lanes) || settings;
+        const sizes = new Map(resized.settings.items.map((item) => [item.id, item.size]));
         this.doc.transact(() => {
           updateNode(this.doc, original.id, {
-            lanes: resized.settings,
+            lanes: {
+              ...now,
+              items: now.items.map((item) => ({ ...item, size: sizes.get(item.id) ?? item.size })),
+            },
             ...(vertical ? { width: resized.length } : { height: resized.length }),
           });
           for (const { node, lane: at } of interaction.members) {
@@ -7374,7 +7559,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               node.id,
-              withoutIdentity(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+              geometryOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
             );
           }
         });
@@ -7389,21 +7574,8 @@ export class CanvasEditor {
       }
       case "marquee": {
         interaction.current = world;
-        const inside = nodesInBox(this.nodes, marqueeBox(interaction.start, world));
-        const ids = [...interaction.base];
-        // A node in a group brings the whole group.
-        for (const node of inside) {
-          const context = inContext(chainOf(node), this.context) ? this.context : [];
-          for (const id of unitIds(this.nodes, node, context)) {
-            if (!ids.includes(id)) {
-              ids.push(id);
-            }
-          }
-        }
-        // A frame and its content: the frame alone (it takes its content along).
-        this.selectedIds = outermost(this.tree, ids);
-        this.render();
-        this.emit();
+        interaction.touch = event.altKey;
+        this.marqueeSelect(interaction);
         return;
       }
       case "scale": {
@@ -7411,7 +7583,7 @@ export class CanvasEditor {
         const scaled = scaleNodes(interaction.originals, interaction.box, to);
         this.doc.transact(() => {
           for (const node of scaled) {
-            updateNode(this.doc, node.id, withoutIdentity(node));
+            updateNode(this.doc, node.id, geometryOf(node));
           }
         });
         return;
@@ -7596,8 +7768,50 @@ export class CanvasEditor {
       const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY;
       this.camera = panBy(this.camera, -dx, -dy);
     }
+    this.refreshHover();
     this.render();
   };
+
+  // The view moved under a pointer that stayed: what it is over now (the
+  // «+» of the block it was over must not stay behind).
+  private refreshHover(): void {
+    const at = this.pointerInside ? this.lastPointer : null;
+    if (!at || this.interaction.kind !== "idle") return;
+    this.updateCursor(at);
+    this.updatePlus(at);
+    this.updateAddPort(at);
+  }
+
+  // ⌥/Alt pressed or let go while a marquee is drawn: it switches between
+  // taking what lies in it and what it touches.
+  private touchMarquee(touch: boolean): boolean {
+    const interaction = this.interaction;
+    if (interaction.kind !== "marquee") return false;
+    interaction.touch = touch;
+    this.marqueeSelect(interaction);
+    return true;
+  }
+
+  // The marquee's selection: what lies in it (with ⌥/Alt: what it touches),
+  // a group whole, a frame without its content.
+  private marqueeSelect(interaction: Extract<Interaction, { kind: "marquee" }>): void {
+    const box = marqueeBox(interaction.start, interaction.current);
+    const inside = (interaction.touch ? nodesTouchingBox : nodesInBox)(this.nodes, box);
+    const ids = [...interaction.base];
+    // A node in a group brings the whole group.
+    for (const node of inside) {
+      const context = inContext(chainOf(node), this.context) ? this.context : [];
+      for (const id of unitIds(this.nodes, node, context)) {
+        if (!ids.includes(id)) {
+          ids.push(id);
+        }
+      }
+    }
+    // A frame and its content: the frame alone (it takes its content along).
+    this.selectedIds = outermost(this.tree, ids);
+    this.render();
+    this.emit();
+  }
 
   private readonly onDoubleClick = (event: MouseEvent): void => {
     if (this.locked || this.tool !== "select") {
@@ -7684,12 +7898,15 @@ export class CanvasEditor {
       return;
     }
     if (!["Meta", "Control", "Shift", "Alt"].includes(event.key)) this.clearAgentMarks();
+    if (event.key === "Alt" && this.touchMarquee(true)) return;
     if (!event.metaKey && !event.ctrlKey && this.mindKey(event)) return;
+    // Letters whatever the keyboard layout (R is R on a Russian one too).
+    const letter = shortcutKey(event);
     // ⌘/Ctrl+D duplicates (and keeps the browser from bookmarking the page).
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
-      event.key.toLowerCase() === "d" &&
+      letter === "d" &&
       this.selectedIds.length > 0
     ) {
       event.preventDefault();
@@ -7699,12 +7916,12 @@ export class CanvasEditor {
     // ⌘Z undo, ⇧⌘Z / Ctrl+Y redo (inside text fields the native undo applies).
     const mod = event.metaKey || event.ctrlKey;
     // ⇧⌘E saves a PNG (viewers too).
-    if (mod && event.shiftKey && !event.altKey && event.code === "KeyE") {
+    if (mod && event.shiftKey && !event.altKey && letter === "e") {
       event.preventDefault();
       this.options.onExport?.();
       return;
     }
-    if (mod && !event.altKey && event.key.toLowerCase() === "z") {
+    if (mod && !event.altKey && letter === "z") {
       event.preventDefault();
       if (event.shiftKey) {
         this.redo();
@@ -7713,7 +7930,7 @@ export class CanvasEditor {
       }
       return;
     }
-    if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "y") {
+    if (event.ctrlKey && !event.metaKey && letter === "y") {
       event.preventDefault();
       this.redo();
       return;
@@ -7730,7 +7947,7 @@ export class CanvasEditor {
       return;
     }
     // ⌘G groups, ⇧⌘G ungroups (and keeps the browser's find-next away).
-    if (mod && !event.altKey && event.code === "KeyG") {
+    if (mod && !event.altKey && letter === "g") {
       event.preventDefault();
       if (event.shiftKey) {
         this.ungroupSelection();
@@ -7740,18 +7957,12 @@ export class CanvasEditor {
       return;
     }
     // ⌘K: ask the agent about the selection (viewers too).
-    if (
-      mod &&
-      !event.altKey &&
-      !event.shiftKey &&
-      event.code === "KeyK" &&
-      this.options.onCommand
-    ) {
+    if (mod && !event.altKey && !event.shiftKey && letter === "k" && this.options.onCommand) {
       event.preventDefault();
       this.options.onCommand();
       return;
     }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a") {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && letter === "a") {
       event.preventDefault();
       this.selectAll();
       return;
@@ -7760,12 +7971,12 @@ export class CanvasEditor {
       return;
     }
     // Shift+A: the shape library; «/»: quick insert under the pointer.
-    if (!this.locked && event.shiftKey && event.code === "KeyA") {
+    if (!this.locked && event.shiftKey && letter === "a") {
       event.preventDefault();
       this.options.onShapeLibrary?.();
       return;
     }
-    if (!this.locked && event.key === "/") {
+    if (!this.locked && letter === "/") {
       event.preventDefault();
       this.options.onQuickInsert?.(this.pointerOrCenter());
       return;
@@ -7812,7 +8023,7 @@ export class CanvasEditor {
       this.startEditing(single.id);
       return;
     }
-    const letter = event.key.toLowerCase();
+    if (!letter) return;
     // On a flowchart P is a step and D a decision.
     const flowKey =
       this.sheetType() === "flow" && !event.repeat
@@ -7845,6 +8056,7 @@ export class CanvasEditor {
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     this.shiftDown = event.shiftKey;
+    if (event.key === "Alt") this.touchMarquee(false);
     if (event.code === "Space") {
       this.spaceDown = false;
       this.updateCursor();
@@ -7859,17 +8071,6 @@ export class CanvasEditor {
 
 function handleCursor(handle: Handle): string {
   return handle === "start" || handle === "end" ? "crosshair" : BOX_HANDLE_CURSORS[handle];
-}
-
-// Geometry fields only: what a move or resize writes back.
-function withoutIdentity(node: CanvasNode): GeometryPatch {
-  const { id: _id, type: _type, style, text: _text, ...fields } = node as StyledNode;
-  if (node.type === "line" && style?.routing === "orthogonal") {
-    // The route is computed (connectors.ts), not the user's bends.
-    const { points: _points, ...rest } = fields as GeometryPatch & { points?: unknown };
-    return rest;
-  }
-  return fields;
 }
 
 // The point of a shape's side nearest to `p` (sampled along the side's
@@ -7936,22 +8137,24 @@ function placeViews(
   const frames = new Set<string>();
   for (const node of nodes) {
     const view = views.get(node.id);
-    if (!view) continue;
     const up = tree.parent.get(node.id);
     const container = (up && groups.get(up)?.content) || root;
     if (node.type !== "frame") {
-      place(container, view.root);
+      if (view) place(container, view.root);
       continue;
     }
+    // A frame without a view (not shown yet) still holds and clips its
+    // content, part of which may show.
     frames.add(node.id);
     let frame = groups.get(node.id);
     if (!frame) {
       frame = { group: new Container(), mask: new Graphics(), content: new Container() };
       groups.set(node.id, frame);
     }
-    frame.group.addChildAt(view.root, 0);
-    frame.group.addChildAt(frame.mask, Math.min(1, frame.group.children.length));
-    frame.group.addChildAt(frame.content, Math.min(2, frame.group.children.length));
+    const parts = view ? [view.root, frame.mask, frame.content] : [frame.mask, frame.content];
+    parts.forEach((part, i) => {
+      frame.group.addChildAt(part, Math.min(i, frame.group.children.length));
+    });
     const clip = node.clip !== false;
     frame.mask.clear();
     if (clip) {

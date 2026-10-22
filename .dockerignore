@@ -10,5 +10,9 @@ coverage
 deploy
 docker-compose.yml
 **/*.test.ts
+e2e
+playwright.config.ts
+playwright-report
+test-results
 *.log
 .DS_Store

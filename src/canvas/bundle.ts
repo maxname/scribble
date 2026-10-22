@@ -116,15 +116,23 @@ export function bundleRoutes(nodes: readonly StyledNode[], tree: FrameTree): Bun
     if (source.type === "line" || !source.bundle) continue;
     const settings = source.bundle;
     // Its links: one end on it, the other on another block.
+    // (An end on a block that is gone — deleted by someone meanwhile — is
+    // no link.)
+    const block = (id: string | undefined) => {
+      const node = id === undefined || id === source.id ? undefined : byId.get(id);
+      return node && node.type !== "line" ? node : undefined;
+    };
     const links = nodes.flatMap((line) => {
       if (line.type !== "line") return [];
       const from = line.startBinding?.nodeId;
       const to = line.endBinding?.nodeId;
-      if (from === source.id && to && to !== source.id && byId.get(to)?.type !== "line") {
-        return [{ line, target: byId.get(to) as StyledNode, reversed: false }];
+      const target = block(to);
+      if (from === source.id && target) {
+        return [{ line, target, reversed: false }];
       }
-      if (to === source.id && from && from !== source.id && byId.get(from)?.type !== "line") {
-        return [{ line, target: byId.get(from) as StyledNode, reversed: true }];
+      const origin = block(from);
+      if (to === source.id && origin) {
+        return [{ line, target: origin, reversed: true }];
       }
       return [];
     });

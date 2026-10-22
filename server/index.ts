@@ -3,12 +3,18 @@ import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
 import { serve } from "@hono/node-server";
 import pg from "pg";
+import { redisLimiter } from "./agent/limits.ts";
 import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
-import type { CollabNotifier } from "./api/context.ts";
 import { createPgStore } from "./api/store.ts";
 import { createTokenVerifier } from "./auth.ts";
-import { type CollabContext, closeDocumentSockets, createCollabHooks } from "./collab.ts";
+import {
+  COLLAB_WEBSOCKET_OPTIONS,
+  type CollabContext,
+  createCollabHooks,
+  startSessionSweep,
+} from "./collab.ts";
+import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { backfillPreviews } from "./db/previews.ts";
@@ -40,43 +46,58 @@ const collab = createCollabHooks({
   getDocumentAccess: (ref, userId) => getDocumentAccess(pool, ref, userId),
 });
 
+const redis = new Redis({
+  host: config.redis.host,
+  port: config.redis.port,
+  ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
+});
 const collabServer = new Server<CollabContext>({
   address: config.host,
   port: config.port,
   stopOnSignals: false, // shutdown below closes both listeners and the pool
+  // Messages over the limit are cut off by the WebSocket server itself;
+  // beforeHandleMessage refuses those and changes that would make a
+  // document too large (shared/collab-limits.ts).
+  websocketOptions: COLLAB_WEBSOCKET_OPTIONS,
   extensions: [
-    new Redis({
-      host: config.redis.host,
-      port: config.redis.port,
-      ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
-    }),
+    redis,
     new Database({
       fetch: ({ documentName }) => documents.fetch(documentName),
-      store: ({ documentName, state, document }) =>
-        documents.store(
+      store: ({ documentName, state, document }) => {
+        // The exact size for the document limit; big ones are logged.
+        collab.documentStored(document, documentName, state.byteLength);
+        return documents.store(
           documentName,
           state,
           documentName.startsWith("page:") ? documentPreview(document) : undefined,
-        ),
+        );
+      },
     }),
   ],
   onAuthenticate: collab.onAuthenticate,
   onTokenSync: collab.onTokenSync,
+  beforeHandleMessage: collab.beforeHandleMessage,
 });
 await collabServer.listen();
+// A connection ends with its token: beforeHandleMessage closes those that
+// send, the sweep those that only listen.
+const stopSessionSweep = startSessionSweep(collabServer.hocuspocus);
 
-// With several server instances only this one closes its connections right
-// away; the others re-check on the next token sync or reconnect.
-const notifier: CollabNotifier = {
-  closeDocuments: (names) => void closeDocumentSockets(collabServer.hocuspocus, names),
-};
+// After deletes and permission changes: this instance closes its connections
+// right away, the other instances when the message reaches them over Redis.
+const notifier = createCollabNotifier({
+  hocuspocus: collabServer.hocuspocus,
+  channel: redisAccessChannel(redis.pub),
+});
 
 // The agent reads a page from the open document when someone has it open
-// (fresher than what was last stored), else from the database.
+// (fresher than what was last stored), else from the database. Its limits
+// are kept in Redis, shared by every instance.
 const agent = config.agent && {
   provider: config.agent.provider,
   model: config.agent.model,
   chat: createChatStream(config.agent),
+  limiter: redisLimiter(redis.pub, config.agent.limits),
   readPage: async (pageId: string) => {
     const name = `page:${pageId}`;
     const open = collabServer.hocuspocus.documents.get(name);
@@ -86,11 +107,15 @@ const agent = config.agent && {
   },
 };
 if (config.agent) {
-  console.log(`agent: ${config.agent.provider} · ${config.agent.model}`);
+  const { perMinute, maxConcurrent, dailyTokens } = config.agent.limits;
+  const or = (limit: number) => (limit > 0 ? limit : "no limit");
+  console.log(
+    `agent: ${config.agent.provider} · ${config.agent.model} · ${or(perMinute)} per minute and ${or(maxConcurrent)} at once per user, ${or(dailyTokens)} tokens a day per project`,
+  );
 }
 
 const app = createApp({
-  verifyToken,
+  verifyToken: async (token) => (await verifyToken(token)).user,
   store: createPgStore(pool),
   notifier,
   corsOrigins: config.api.corsOrigins,
@@ -108,6 +133,8 @@ async function shutdown(signal: string) {
   shuttingDown = true;
   console.log(`${signal} received, shutting down`);
   await new Promise<void>((resolve) => api.close(() => resolve()));
+  stopSessionSweep();
+  await notifier.close();
   await collabServer.destroy(); // flushes pending document stores
   await pool.end();
   process.exit(0);

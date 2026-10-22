@@ -37,9 +37,9 @@ export function ParagraphGaps({
   const [hover, setHover] = useState<number | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
 
-  // Measured from the editable on every frame (typing, zoom, pan).
+  // Measured from the editable whenever the canvas is drawn (zoom, pan, the
+  // block grew) and as it is typed in.
   useEffect(() => {
-    let frame = 0;
     let last = "";
     const measure = () => {
       const container = rootRef.current?.parentElement;
@@ -66,10 +66,14 @@ export function ParagraphGaps({
           setGaps(next);
         }
       }
-      frame = requestAnimationFrame(measure);
     };
     measure();
-    return () => cancelAnimationFrame(frame);
+    element.addEventListener("input", measure);
+    const stop = editor.onFrame(measure);
+    return () => {
+      stop();
+      element.removeEventListener("input", measure);
+    };
   }, [editor, element]);
 
   const set = (index: number, value: number) => {
