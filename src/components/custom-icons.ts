@@ -86,7 +86,13 @@ export const IconBundleLinks = createReactComponent("outline", "bundle-links", "
 
 // «Структура страницы» (the design's outline glyphs, 13px on its rows).
 
-// A container: a dashed box.
+// A frame: a thin «#», like the toolbar's frame tool.
+export const IconOutlineFrame = createReactComponent("outline", "outline-frame", "OutlineFrame", [
+  ["path", { d: "M8 3v18M16 3v18M3 8h18M3 16h18", key: "a" }],
+]);
+
+// A container: a box of fine dots (butt caps: round ones stretch the dashes
+// into a long-dashed box at 13px).
 export const IconOutlineContainer = createReactComponent(
   "outline",
   "outline-container",
@@ -94,7 +100,16 @@ export const IconOutlineContainer = createReactComponent(
   [
     [
       "rect",
-      { x: "3", y: "4", width: "18", height: "16", rx: "2", strokeDasharray: "3 2.5", key: "a" },
+      {
+        x: "3",
+        y: "4",
+        width: "18",
+        height: "16",
+        rx: "2",
+        strokeDasharray: "3 2.5",
+        strokeLinecap: "butt",
+        key: "a",
+      },
     ],
   ],
 );

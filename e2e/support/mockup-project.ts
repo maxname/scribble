@@ -37,10 +37,11 @@ const iconId = (key: IconKey) => `icon-${key.toLowerCase()}`;
 
 function iconSvg(key: IconKey): string {
   const { bg, fg } = ICONS[key];
-  const size = key.length > 1 ? 24 : 30;
+  // The design's badge: 20px, radius 5, 10px bold letters (one or two).
+  const size = 32;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">` +
-    `<rect width="64" height="64" rx="14" fill="${bg}"/>` +
+    `<rect width="64" height="64" rx="16" fill="${bg}"/>` +
     `<text x="32" y="${32 + size * 0.36}" font-family="Arial, Helvetica, sans-serif" ` +
     `font-size="${size}" font-weight="700" fill="${fg}" text-anchor="middle">${key}</text></svg>`
   );

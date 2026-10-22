@@ -1,6 +1,7 @@
 import {
   IconArrowDown,
   IconArrowUp,
+  IconChevronDown,
   IconChevronRight,
   IconComponents,
   IconDots,
@@ -125,7 +126,7 @@ export function PagesSidebar({
       {/* The design's rhythm: 4px between a section's header and its rows. */}
       <div className="flex flex-col gap-1 p-2">
         <Collapsible {...pagesSection} className="flex flex-col gap-1">
-          <div className="flex items-center">
+          <div className="flex items-center pr-1">
             <SectionTrigger>Страницы</SectionTrigger>
             {canEdit && (
               <Tooltip>
@@ -141,7 +142,7 @@ export function PagesSidebar({
                     />
                   }
                 >
-                  <Icon icon={IconPlus} />
+                  <Icon icon={IconPlus} className="size-3.5" />
                 </TooltipTrigger>
                 <TooltipContent>Добавить страницу</TooltipContent>
               </Tooltip>
@@ -271,7 +272,11 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-2 self-stretch outline-none focus-visible:underline"
       >
-        <Icon icon={IconFile} className={cn("size-3.5 shrink-0", active && "text-primary")} />
+        <Icon
+          icon={IconFile}
+          stroke={1.75}
+          className={cn("size-3.5 shrink-0", active && "text-primary")}
+        />
         <span className="truncate">{page.name}</span>
       </Link>
       {canEdit && (
@@ -481,9 +486,16 @@ function ComponentsSection({ projectId, canEdit }: { projectId: string; canEdit:
 function SectionTrigger({ children, count }: { children: string; count?: number }) {
   return (
     <CollapsibleTrigger className="group/section flex h-7 w-full min-w-0 grow items-center gap-1 rounded-md px-1 text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
+      {/* Two glyphs, not a rotated one: a turned chevron blurs at 12px. */}
       <Icon
         icon={IconChevronRight}
-        className="size-3 transition-transform group-aria-expanded/section:rotate-90"
+        stroke={2.25}
+        className="size-3 shrink-0 group-aria-expanded/section:hidden"
+      />
+      <Icon
+        icon={IconChevronDown}
+        stroke={2.25}
+        className="hidden size-3 shrink-0 group-aria-expanded/section:block"
       />
       <span className="flex-1 text-left text-foreground">{children}</span>
       {count !== undefined && <span className="font-medium tabular-nums">{count}</span>}

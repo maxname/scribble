@@ -2,7 +2,6 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCircle,
-  IconFrame,
   IconListNumbers,
   IconMessage2,
   IconNote,
@@ -40,6 +39,7 @@ import { useProjectComponents } from "@/canvas/use-components";
 import {
   IconOutlineBlock,
   IconOutlineContainer,
+  IconOutlineFrame,
   IconOutlineLine,
   IconOutlineMessage,
   IconOutlineMindmap,
@@ -52,14 +52,14 @@ import { Icon } from "@/components/icon";
 import { useOpenLayers, useOutline } from "./outline-store";
 
 // The design's outline glyphs by row type (every block form is a block).
-const TYPE_ICONS: Record<LayerRow["type"], typeof IconFrame> = {
+const TYPE_ICONS: Record<LayerRow["type"], typeof IconOutlineFrame> = {
   group: IconOutlineContainer,
   lines: IconOutlineLine,
   rect: IconOutlineBlock,
   ellipse: IconCircle,
   triangle: IconTriangle,
   shape: IconOutlineBlock,
-  frame: IconFrame,
+  frame: IconOutlineFrame,
   line: IconOutlineLine,
   sticker: IconNote,
   steps: IconListNumbers,
@@ -306,7 +306,10 @@ export function LayersList({ projectId }: { projectId: string }) {
             >
               <Icon
                 icon={icon}
-                className={cn("size-3.5 shrink-0", active ? "text-ring" : "text-muted-foreground")}
+                className={cn(
+                  "mr-px size-[13px] shrink-0",
+                  active ? "text-ring" : "text-muted-foreground",
+                )}
               />
               <span className="truncate">{part.name}</span>
             </button>
@@ -370,7 +373,7 @@ export function LayersList({ projectId }: { projectId: string }) {
                 <Icon
                   icon={TYPE_ICONS[row.type]}
                   className={cn(
-                    "size-3.5 shrink-0",
+                    "mr-px size-[13px] shrink-0",
                     active ? "text-ring" : "text-muted-foreground",
                   )}
                 />
@@ -415,7 +418,7 @@ function OutlineRow({
       data-layer={layer}
       data-kind={kind}
       className={cn(
-        "flex h-6.5 items-center gap-1.5 rounded-md pr-2 text-[12.5px]",
+        "flex h-6.5 items-center gap-1.5 rounded-[6px] pr-2 text-[12.5px]",
         active
           ? "bg-ring/12 font-medium text-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-accent/60",
@@ -435,7 +438,13 @@ function OutlineRow({
         onClick={fold?.toggle}
         className="flex w-3 shrink-0 justify-center text-muted-foreground outline-none focus-visible:text-foreground"
       >
-        {fold && <Icon icon={fold.open ? IconChevronDown : IconChevronRight} className="size-3" />}
+        {fold && (
+          <Icon
+            icon={fold.open ? IconChevronDown : IconChevronRight}
+            className="size-3"
+            stroke={2.25}
+          />
+        )}
       </button>
       {children}
       {count > 0 && (
