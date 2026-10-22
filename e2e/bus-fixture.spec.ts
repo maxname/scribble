@@ -4,7 +4,7 @@
 // в пучок». The routes themselves are checked by bus-fixture.test.ts; here
 // the gathering through the UI and how it looks. With BUS_SHOTS=<dir> the
 // sheet is saved before and after as bus-before.png, bus-after.png,
-// bus-selected.png and bus-metro.png.
+// bus-after-zoom.png, bus-selected.png, bus-sharp.png and bus-metro.png.
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Locator } from "@playwright/test";
@@ -24,7 +24,7 @@ async function shot(target: Locator, name: string) {
   await target.screenshot({ path: resolve(SHOTS, `bus-${name}.png`) });
 }
 
-test("six links selected in the outline gather into one bus with its count", async ({
+test("six links selected in the outline gather into one bus, its elbows rounded or sharp", async ({
   page,
   api,
   createProject,
@@ -60,13 +60,26 @@ test("six links selected in the outline gather into one bus with its count", asy
   await page.keyboard.press("Escape");
   await expect(canvas.host).not.toHaveAttribute("aria-description", /пучок/);
   await shot(canvas.host, "after");
-  // Closer: the trunk, thicker than its links, and its count.
+  // Closer: the trunk as wide as its links, each branch curving off it.
   const zoomIn = page
     .getByRole("toolbar", { name: "Панель холста" })
     .getByRole("button", { name: "Приблизить" });
   await zoomIn.click();
   await zoomIn.click();
   await shot(canvas.host, "after-zoom");
+
+  const bundleOf = async () =>
+    (await stored()).find((node) => node.id === BUS_SOURCE)?.bundle as
+      | { mode?: string; elbow?: string }
+      | undefined;
+  // Sharp elbows: square T-junctions.
+  await canvas.layer("Пучок · Источник").click();
+  await canvas.panel.getByRole("button", { name: "Острые отводы" }).click();
+  await expect.poll(async () => (await bundleOf())?.elbow, STORED).toBe("sharp");
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Escape");
+  await shot(canvas.host, "sharp");
 
   // The same as a metro.
   await canvas.layer("Пучок · Источник").click();
