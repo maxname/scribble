@@ -102,11 +102,12 @@ describe("reading a data model", () => {
     expect(er.relations).toHaveLength(1);
     expect(er.relations[0]?.cardinality).toBe("1:1");
     const doc = new Y.Doc();
-    addNode(doc, { type: "datamodel", x: 120, y: 80, ...layoutEr(er), er, scale: 1.5 }, "diagram");
+    const room = { x: 0, y: 0, width: 1200, height: 800 };
+    addNode(doc, { type: "datamodel", x: 120, y: 80, ...layoutEr(er), er, room }, "diagram");
     const node = readNodes(doc)[0];
-    expect(node).toMatchObject({ type: "datamodel", er, scale: 1.5 });
+    expect(node).toMatchObject({ type: "datamodel", er, room });
     const copied = readClipboard(serializeNodes([present(node)])).nodes;
-    expect(copied[0]).toMatchObject({ er, scale: 1.5 });
+    expect(copied[0]).toMatchObject({ er, room });
     doc.destroy();
   });
 
@@ -415,9 +416,20 @@ describe("the object's box", () => {
       [400, 0],
       [400, 160],
     ]);
-    const written = erWrite(er, { x: 100, y: 100 }, 2);
-    expect(written).toMatchObject({ x: 164, y: 196 });
-    expect(written.width).toBe(layoutEr(written.er).width * 2);
+    const written = erWrite(er, { x: 100, y: 100 });
+    expect(written).toMatchObject({ x: 132, y: 148, room: undefined });
+    expect(written.width).toBe(layoutEr(written.er).width);
+    // The room the box was given stays where it was on the canvas, round
+    // the tables: from the corner, now 32 and 48 further on.
+    const room = { x: 0, y: 0, width: 2000, height: 1000 };
+    const roomy = erWrite(er, { x: 100, y: 100 }, room);
+    expect(roomy).toMatchObject({
+      x: 100,
+      y: 100,
+      width: 2000,
+      height: 1000,
+      room: { x: -32, y: -48, width: 2000, height: 1000 },
+    });
   });
 
   it("moves a dragged table on the world grid, the others staying where they are", () => {
@@ -428,22 +440,22 @@ describe("the object's box", () => {
       return [at.x + ER_PAD + t.x, at.y + ER_PAD + t.y];
     };
     // Dragged above and left of the corner (off the grid): the box grows.
-    const placed = placeErTable(er, node, 1, "dim", { x: 21, y: -7 });
+    const placed = placeErTable(er, node, null, "dim", { x: 21, y: -7 });
     expect(world(placed.er, placed, "dim")).toEqual([16, 0]);
     expect(world(placed.er, placed, "fact")).toEqual(world(er, node, "fact"));
     expect(world(placed.er, placed, "product")).toEqual(world(er, node, "product"));
     expect({ x: placed.x, y: placed.y }).toEqual({ x: 16 - ER_PAD, y: -ER_PAD });
     // Back right: the box shrinks to the tables again.
-    const back = placeErTable(placed.er, placed, 1, "dim", { x: 512, y: 112 });
+    const back = placeErTable(placed.er, placed, null, "dim", { x: 512, y: 112 });
     expect({ x: back.x, y: back.y }).toEqual(node);
     expect(back.er).toEqual(er);
-    // At a scale, in the world too.
-    const big = placeErTable(er, node, 2, "product", { x: 900, y: 600 });
-    expect(world2(big, "product")).toEqual([896, 608]);
-    function world2(p: typeof big, id: string) {
-      const t = present(p.er.tables.find((t) => t.id === id));
-      return [p.x + (ER_PAD + t.x) * 2, p.y + (ER_PAD + t.y) * 2];
-    }
+    // In a box with room: the tables from the content's corner, the box
+    // holding them and the room.
+    const room = { x: -64, y: 0, width: 3000, height: 2000 };
+    const corner = { x: node.x + 64, y: node.y };
+    const roomy = placeErTable(er, corner, room, "product", { x: 900, y: 600 });
+    expect(world(roomy.er, corner, "product")).toEqual([896, 608]);
+    expect(roomy).toMatchObject({ x: node.x, y: node.y, width: 3000, height: 2000, room });
   });
 });
 

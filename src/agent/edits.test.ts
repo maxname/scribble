@@ -641,18 +641,19 @@ describe("diagrams from text", () => {
     expect(map.mindmap?.root.children[0]?.children[0]?.text).toBe("Выручка");
   });
 
-  it("rewrites a scaled diagram at its scale", () => {
+  it("rewrites a diagram keeping the room its box was given", () => {
     const doc = page();
     const root = { id: "r", text: "Цели", children: [] };
-    const box = { x: 0, y: 500, width: 16, height: 16 };
-    addNode(doc, { type: "mindmap", ...box, scale: 2, mindmap: { root } }, "m-id");
+    const room = { x: -64, y: 0, width: 2000, height: 1200 };
+    const box = { x: 0, y: 500, width: 2000, height: 1200 };
+    addNode(doc, { type: "mindmap", ...box, room, mindmap: { root } }, "m-id");
     writeEdits(doc, [{ op: "set", id: "m-id", outline: "# Цели\n- Рост\n- Качество" }], {});
     const map = readNodes(doc).find((node) => node.id === "m-id");
     if (map?.type !== "mindmap" || !map.mindmap) throw new Error("no map");
     const laid = layoutMindmap(map.mindmap, map);
-    expect(map.scale).toBe(2);
-    expect(map.width).toBeCloseTo(laid.width * 2);
-    expect(map.height).toBeCloseTo(laid.height * 2);
+    expect(laid.width).toBeLessThan(2000);
+    // The content's corner stays 64 in; the box is the room, bigger than it.
+    expect(map).toMatchObject({ x: 0, y: 500, width: 2000, height: 1200, room });
   });
 });
 

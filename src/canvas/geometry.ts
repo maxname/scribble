@@ -6,6 +6,7 @@ import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
 import type { ContainerSettings } from "./container";
 import { curveOf } from "./curve";
+import type { DiagramRoom } from "./diagram";
 import type { ErSettings } from "./er-diagram";
 import type { Orientation, SheetFormat } from "./frames";
 import type { IconLook } from "./icon-look";
@@ -101,9 +102,10 @@ export interface ShapeNode extends Box {
   mindmap?: MindmapSettings;
   // Data models (type "datamodel"): tables and relations (er-diagram.ts).
   er?: ErSettings;
-  // Sequence diagrams and mind maps: how big their layout is drawn (absent:
-  // 1; diagram.ts). The box is the scaled one.
-  scale?: number;
+  // Diagrams (sequence, mind map, data model): the room their box was given
+  // round their content, from the content's corner (absent: the box is the
+  // content's own; @shared/diagram-room, diagram.ts).
+  room?: DiagramRoom;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).

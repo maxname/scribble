@@ -10,7 +10,7 @@ const SEQUENCE = {
   height: 420,
   parent: "sheet",
   text: "Оплата заказа",
-  scale: 0.5,
+  room: { x: 0, y: 0, width: 660, height: 420 },
   sequence: {
     participants: [
       { id: "a", name: "Клиент", kind: "actor", tone: "blue" },
@@ -23,14 +23,14 @@ const SEQUENCE = {
 };
 
 describe("a template's copy", () => {
-  it("keeps the diagram's size, name, content and scale — not its id, place or frame", () => {
+  it("keeps the diagram's size, name, content and room — not its id, place or frame", () => {
     const copy = templateCopy(SEQUENCE, "p1", "p1");
     expect(copy).toMatchObject({
       type: "sequence",
       width: 660,
       height: 420,
       text: "Оплата заказа",
-      scale: 0.5,
+      room: { x: 0, y: 0, width: 660, height: 420 },
     });
     expect(copy).not.toHaveProperty("id");
     expect(copy).not.toHaveProperty("x");

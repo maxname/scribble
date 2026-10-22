@@ -6,7 +6,7 @@ import { parsePorts } from "./block-ports";
 import { isBundleBlock, memberOf, parseBundle, parseBundleRef } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
 import { parseContainer } from "./container";
-import { parseDiagramScale } from "./diagram";
+import { parseDiagramRoom } from "./diagram";
 import { parseEr } from "./er-diagram";
 import { parseOrientation, parsePrintMargins, parseSheetFormat } from "./frames";
 import {
@@ -288,7 +288,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
         ...(type === "datamodel" && { er: parseEr(get("er")) }),
         ...((type === "sequence" || type === "mindmap" || type === "datamodel") &&
-          parseDiagramScale(get("scale")) !== 1 && { scale: parseDiagramScale(get("scale")) }),
+          parseDiagramRoom(get("room")) && { room: parseDiagramRoom(get("room")) ?? undefined }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }
@@ -554,7 +554,10 @@ function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): vo
   }
   doc.transact(() => {
     for (const [key, value] of Object.entries(patch)) {
-      if (!sameValue(map.get(key), value)) {
+      // `undefined` takes the field away.
+      if (value === undefined) {
+        if (map.has(key)) map.delete(key);
+      } else if (!sameValue(map.get(key), value)) {
         map.set(key, value);
       }
     }
