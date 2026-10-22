@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  boxHolds,
   diagramHoverChip,
   NO_PLUS,
   nextPlus,
@@ -132,4 +133,15 @@ it("names the diagram and how to go in", () => {
   expect(diagramHoverChip("Последовательность")).toBe(
     "Последовательность · двойной клик — редактировать",
   );
+});
+
+describe("a backdrop block", () => {
+  it("holds a block lying in it, so it is kept clear of as a border, not a neighbour", () => {
+    const backdrop = { x: 40, y: 40, width: 400, height: 300 };
+    expect(boxHolds(backdrop, BLOCK)).toBe(true);
+    expect(boxHolds(BLOCK, backdrop)).toBe(false);
+    // As a neighbour it takes every side; as a border none.
+    expect(plusPlaces(BLOCK, SIZE, { ...NONE, blocks: [backdrop] })).toEqual({});
+    expect(Object.keys(plusPlaces(BLOCK, SIZE, { ...NONE, borders: [backdrop] }))).toHaveLength(4);
+  });
 });

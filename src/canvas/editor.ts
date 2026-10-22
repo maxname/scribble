@@ -298,6 +298,7 @@ import {
 import { type GuideSnap, guideTargets, snapToGuides } from "./guides";
 import { History } from "./history";
 import {
+  boxHolds,
   diagramHoverChip,
   NO_PLUS,
   nextPlus,
@@ -9197,7 +9198,11 @@ export class CanvasEditor {
         const tag = containerTagBox(other, this.containers.draws.get(other.id)?.below ?? false);
         if (tag) boxes.push(this.screenBox(tag));
       } else {
-        blocks.push(this.screenBox(nodeBounds(other)));
+        // A block the block lies on (a plain rectangle used as a backdrop,
+        // as draw.io imports draw them) is kept clear of like a container's
+        // border, not as a neighbour: its every side would be taken.
+        const otherBox = this.screenBox(nodeBounds(other));
+        (boxHolds(otherBox, box) ? borders : blocks).push(otherBox);
       }
     }
     const places = plusPlaces(box, size, { paths, boxes, blocks, borders }, skip);

@@ -75,6 +75,17 @@ function distanceToBorder(p: Point, box: Box): number {
   return Math.min(...corners.map((a, i) => distanceToSegment(p, a, corners[(i + 1) % 4] as Point)));
 }
 
+// Whether `inner` lies wholly in `outer` (a block on a backdrop block: that
+// one is kept clear of by its border, like a container's).
+export function boxHolds(outer: Box, inner: Box): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  );
+}
+
 // Whether a ring of radius `r` at `c` would cover something drawn.
 export function plusBlocked(c: Point, r: number, obstacles: PlusObstacles): boolean {
   for (const path of obstacles.paths) {
