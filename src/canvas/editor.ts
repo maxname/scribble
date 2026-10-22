@@ -40,7 +40,7 @@ import {
 // page's CSP forbids (no 'unsafe-eval', docker/web-config.sh); this swaps in its
 // eval-free versions.
 import "pixi.js/unsafe-eval";
-import { ZONE_NAMES } from "@shared/containers";
+import { containerInk, DEFAULT_CONTAINER_COLOR, ZONE_NAMES } from "@shared/containers";
 import type { ProjectPageBlocks } from "@shared/page-blocks";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -67,6 +67,7 @@ import {
   type BundleSelection,
   type BundleSettings,
   bundleAt,
+  bundleBand,
   bundleChip,
   bundleSelection,
   emptyBundles,
@@ -463,7 +464,7 @@ import {
   type TextError,
   toMermaid,
 } from "./sequence-text";
-import { type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
+import { mixRgb, type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
 import { type SmartOption, smartChoiceKey, smartChoices } from "./smart-block";
@@ -871,6 +872,8 @@ export type AgentWriter = (doc: Y.Doc) => AgentWriteResult;
 const SELECTION_WIDTH = 1.5; // screen px
 // The dashed box round several selected nodes stands this far off them.
 const MULTI_PAD = 4; // screen px
+// Round a selected bundle's band (screen px).
+const BAND_PAD = 10;
 const END_HANDLE_SIZE = 9; // screen px
 // Under a selected shape: its size, in a small ring-coloured chip (its
 // font is loaded with the others, canvas-fonts.ts).
@@ -1141,7 +1144,7 @@ export class CanvasEditor {
   private wrapPreview = false;
   private readonly wrapTag = new Text({
     text: "Новый контейнер · ⌥⌘G",
-    style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 10.5, fontWeight: "600" }),
+    style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 11, fontWeight: "600" }),
   });
   // The two hints' pills: white, tinted with the desk's hint tone.
   private readonly hintPills: Graphics[] = [];
@@ -6191,32 +6194,32 @@ export class CanvasEditor {
     this.render();
   }
 
-  // The container «В контейнер» would make: its box dashed with «Новый
-  // контейнер» under its corner, the blocks it would take veiled.
+  // The container «В контейнер» would make (the design's 4.2): its box in
+  // the new container's tint over the blocks it would take, dashed in its
+  // colour, «Новый контейнер · ⌥⌘G» in its corner where its name will be.
   private renderWrapPreview(): void {
     this.wrapTag.visible = false;
     if (!this.wrapPreview || this.locked || this.interaction.kind !== "idle") return;
     const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
     if (!plan || "notice" in plan) return;
-    for (const id of plan.members) {
-      const node = this.nodes.find((other) => other.id === id);
-      if (!node) continue;
-      const b = this.screenBox(nodeBounds(node));
-      this.overlay.roundRect(b.x, b.y, b.width, b.height, 4).fill({ color: 0xffffff, alpha: 0.55 });
-    }
-    this.dashScreenBox(plan.box, 0, 8, this.ring, SELECTION_WIDTH);
-    const box = this.screenBox(plan.box);
-    // A ring chip under the box (its top is where the mini bar over the
-    // selection sits), readable over whatever lies there.
-    this.wrapTag.style.fill = 0xffffff;
-    this.wrapTag.resolution = window.devicePixelRatio || 1;
-    const x = Math.round(box.x);
-    const y = Math.round(box.y + box.height + 6);
+    const color = resolveColor(DEFAULT_CONTAINER_COLOR, false);
+    const b = this.screenBox(plan.box);
     this.overlay
-      .roundRect(x, y, Math.ceil(this.wrapTag.width) + 12, 18, 5)
-      .fill({ color: this.ring });
-    this.wrapTag.position.set(x + 6, y + Math.round((18 - this.wrapTag.height) / 2));
+      .roundRect(b.x, b.y, b.width, b.height, 7)
+      .fill({ color: mixRgb(color, 0xffffff, 0.8), alpha: 0.55 });
+    this.dashScreenBox(plan.box, 0, 7, color, 1.5);
+    this.wrapTag.style.fill = resolveColor(containerInk(DEFAULT_CONTAINER_COLOR), false);
+    this.wrapTag.resolution = window.devicePixelRatio || 1;
+    this.wrapTag.position.set(Math.round(b.x + 8), Math.round(b.y + 7));
     this.wrapTag.visible = true;
+  }
+
+  // The box «В контейнер» would make, on screen (the selection's mini bar
+  // sits over it, so the preview never runs under the bar); null when the
+  // selection cannot go into one.
+  wrapScreenBox(): Box | null {
+    const plan = wrapPlan(this.nodes, this.tree, this.selectedIds);
+    return plan && !("notice" in plan) ? this.screenBox(plan.box) : null;
   }
 
   // «В контейнер» (⌘/Ctrl+Alt+G): the selected blocks — a group's too — in
@@ -8671,7 +8674,8 @@ export class CanvasEditor {
       const node = this.draftNode(interaction);
       const draft = node.type === "line" ? resolveConnectors([...this.nodes, node]).at(-1) : node;
       if (draft) {
-        this.preview.draw(draft, false, { alpha: 0.6 });
+        // A container is drawn as it will be (it is see-through already).
+        this.preview.draw(draft, false, { alpha: draft.type === "container" ? 1 : 0.6 });
       }
     }
   }
@@ -9482,9 +9486,11 @@ export class CanvasEditor {
     }
     const nodes = this.selectedNodes();
     const single = nodes.length === 1;
-    // A selected group is drawn as one box (its members are not outlined).
+    // A selected group is drawn as one box (its members are not outlined);
+    // so is a bundle selected whole (its band, below).
     const group = this.selectedGroupId();
-    for (const node of group ? [] : nodes) {
+    const whole = this.wholeBundle();
+    for (const node of group || whole ? [] : nodes) {
       // A picked port is the selection: a ring round it (screen-sized, so it
       // shows at any zoom), not its block's outline and handles.
       if (this.selectedPort?.nodeId === node.id) {
@@ -9555,9 +9561,33 @@ export class CanvasEditor {
       }
     }
     const shapes = nodes.filter((node) => node.type !== "line");
-    // A bundle selected whole: its links outlined, a chip naming it, no box.
-    const whole = this.wholeBundle();
-    const many = !whole && (nodes.length > 1 || group) ? unionBounds(nodes.map(nodeBounds)) : null;
+    // A bundle selected whole (the design's 6.3–6.4): its links as they are,
+    // the band where they leave the block outlined with corner handles and a
+    // chip naming it under that band.
+    const band = whole && bundleBand(whole, this.bundles.paths);
+    if (band) {
+      const b = this.screenBox(band);
+      const x = b.x - BAND_PAD;
+      const y = b.y - BAND_PAD;
+      const width = b.width + 2 * BAND_PAD;
+      const height = b.height + 2 * BAND_PAD;
+      this.overlay.roundRect(x, y, width, height, 6).stroke({ width: 1.5, color: this.ring });
+      for (const corner of [
+        { x, y },
+        { x: x + width, y },
+        { x, y: y + height },
+        { x: x + width, y: y + height },
+      ]) {
+        this.drawHandle(corner);
+      }
+    }
+    // Several lines alone (the design's 5.9, 6.2): outlined, no box round
+    // them, no handles and no chip.
+    const linesOnly = nodes.length > 1 && !group && shapes.length === 0;
+    const many =
+      !whole && !linesOnly && (nodes.length > 1 || group)
+        ? unionBounds(nodes.map(nodeBounds))
+        : null;
     if (many) {
       // Several nodes: a dashed box round them all (solid round a group),
       // with handles that scale them together.
@@ -9589,18 +9619,19 @@ export class CanvasEditor {
     const zone =
       single && only?.type === "container" ? zoneName(parseContainer(only.container)) : null;
     if (draft) {
-      this.renderSizeChip(nodeBounds(draft), 1, "Контейнер");
+      // Its size alone while it is drawn (the design's 4.1).
+      this.renderSizeChip(nodeBounds(draft), 1, null);
     } else {
       this.renderSizeChip(
         editingBlock || this.diagramEditing || guiding || this.selectedPort
           ? null
           : whole
-            ? whole.extent
+            ? (band ?? whole.extent)
             : (many ??
               (shapes.length === nodes.length && shapes.length > 0
                 ? unionBounds(shapes.map(nodeBounds))
                 : null)),
-        many ? MULTI_PAD : 1,
+        many ? MULTI_PAD : band ? BAND_PAD : 1,
         chipTitle({
           nodes,
           group: group ? groupName(this.nodes, group) : null,
@@ -10218,10 +10249,13 @@ export class CanvasEditor {
   }
 
   // The box round the selection when several nodes are selected.
-  // (None round a bundle selected whole: its links are not scaled.)
+  // (None round a bundle selected whole, nor round lines alone: they follow
+  // their blocks, not a box — the design's 5.9, 6.2.)
   private multiBox(): Box | null {
     const nodes = this.selectedNodes();
-    return (nodes.length > 1 || this.selectedGroupId()) && !this.wholeBundle()
+    const group = this.selectedGroupId();
+    const linesOnly = !group && nodes.every((node) => node.type === "line");
+    return (nodes.length > 1 || group) && !this.wholeBundle() && !linesOnly
       ? unionBounds(nodes.map(nodeBounds))
       : null;
   }

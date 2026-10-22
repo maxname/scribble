@@ -17,7 +17,7 @@ import {
 import { cn } from "cn";
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  IconOutlineContainer,
+  IconContainerNew,
   IconOutlineMindmap,
   IconOutlineSequence,
   IconOutlineTable,
@@ -60,11 +60,13 @@ const Divider = () => <span aria-hidden className="mx-0.5 h-4.5 w-px flex-none b
 // Keeps a bar over the selection's top-left, placed again whenever the
 // canvas is drawn (pan, zoom, the selection moved), hidden while something
 // is dragged.
-function useOverSelection(editor: CanvasEditor) {
+// `wrap`: over the container «В контейнер» would make, when there is one
+// (the selection's bar, the design's 1.6 and 4.2), so its preview is clear.
+function useOverSelection(editor: CanvasEditor, wrap = false) {
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const place = () => {
-      const box = editor.selectionScreenBox();
+      const box = (wrap && editor.wrapScreenBox()) || editor.selectionScreenBox();
       const bar = barRef.current;
       const host = bar?.offsetParent;
       if (box && bar && host instanceof HTMLElement) {
@@ -79,7 +81,7 @@ function useOverSelection(editor: CanvasEditor) {
     };
     place();
     return editor.onFrame(place);
-  }, [editor]);
+  }, [editor, wrap]);
   return barRef;
 }
 
@@ -320,7 +322,7 @@ export function SelectionMiniBar({
   editor: CanvasEditor;
   selection: Selection;
 }) {
-  const barRef = useOverSelection(editor);
+  const barRef = useOverSelection(editor, true);
   const blocks = selection.kinds.filter(isConvertBlockType).length;
   return (
     <div ref={barRef} role="toolbar" aria-label="Действия с выделением" className={barClass}>
@@ -328,17 +330,21 @@ export function SelectionMiniBar({
         {unitsLabel(selection.shapes, selection.kinds)}
       </span>
       <Divider />
-      {/* Hovered or focused, the canvas previews the container (4.2). */}
+      {/* Hovered or focused, the canvas previews the container (4.2) and
+          the button is tinted as the design draws it then. */}
       <button
         type="button"
-        className={button}
+        className={cn(
+          button,
+          "hover:bg-primary/13 hover:text-primary focus-visible:bg-primary/13 focus-visible:text-primary",
+        )}
         onClick={() => editor.wrapInContainer()}
         onPointerEnter={() => editor.previewWrap(true)}
         onPointerLeave={() => editor.previewWrap(false)}
         onFocus={() => editor.previewWrap(true)}
         onBlur={() => editor.previewWrap(false)}
       >
-        <Icon icon={IconOutlineContainer} className="size-3.75 flex-none" />В контейнер
+        <Icon icon={IconContainerNew} className="size-3.75 flex-none" />В контейнер
       </button>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={button} />}>

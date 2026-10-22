@@ -20,7 +20,7 @@
 // they carry). A link may stay in its bundle on its own route (`bundleFree`
 // on the line, «Вести по пучку» off).
 import { plural } from "@/lib/plural";
-import { containerTagBox } from "./container";
+import { captionsBelow, containerTagBox } from "./container";
 import type { StyledNode } from "./doc";
 import { ancestors, type FrameTree } from "./frames";
 import {
@@ -451,10 +451,42 @@ export function bundleSummary(selection: Extract<BundleSelection, { kind: "bundl
   };
 }
 
-// The chip on a selected bundle: «Пучок · 10 связей · шина».
+// The chip on a selected bundle: «пучок · 10 связей · шина» (lower case, as
+// the design's 6.3–6.4 write it).
 export function bundleChip(links: number, mode: BundleMode): string {
   const word = plural(links, ["связь", "связи", "связей"]);
-  return `Пучок · ${links} ${word} · ${mode === "bus" ? "шина" : "метро"}`;
+  return `пучок · ${links} ${word} · ${mode === "bus" ? "шина" : "метро"}`;
+}
+
+// The band a selected bundle is outlined by (the design's 6.3–6.4): where its
+// links run together out of the block — each route's first run, from the
+// block to its first turn —, so the outline and its chip sit by the source,
+// not over the targets. Null without routes.
+export function bundleBand(
+  bundle: Pick<Bundle, "members">,
+  paths: ReadonlyMap<string, readonly Point[]>,
+): Box | null {
+  let band: Box | null = null;
+  for (const id of bundle.members) {
+    const path = paths.get(id);
+    const [a, b] = path ?? [];
+    if (!a || !b) continue;
+    const run = {
+      x: Math.min(a.x, b.x),
+      y: Math.min(a.y, b.y),
+      width: Math.abs(b.x - a.x),
+      height: Math.abs(b.y - a.y),
+    };
+    band = band
+      ? {
+          x: Math.min(band.x, run.x),
+          y: Math.min(band.y, run.y),
+          width: Math.max(band.x + band.width, run.x + run.width) - Math.min(band.x, run.x),
+          height: Math.max(band.y + band.height, run.y + run.height) - Math.min(band.y, run.y),
+        }
+      : run;
+  }
+  return band;
 }
 
 // --- the hint ---
@@ -737,8 +769,10 @@ export function bundleRoutes(
   // through or along one (the design's 6.4: «Поиск и CRM» is never crossed).
   let tagged: Box[] | null = null;
   const tags = () => {
+    // Names at the bottom where links come down onto the blocks (as drawn).
+    const below = tagged ? null : captionsBelow(nodes, tree);
     tagged ??= nodes.flatMap((node) => {
-      const box = node.type === "container" ? containerTagBox(node) : null;
+      const box = node.type === "container" ? containerTagBox(node, !!below?.has(node.id)) : null;
       return box
         ? [
             {

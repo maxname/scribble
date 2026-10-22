@@ -408,9 +408,9 @@ describe("gathering", () => {
   });
 
   it("names a selected bundle on its chip", () => {
-    expect(bundleChip(10, "bus")).toBe("Пучок · 10 связей · шина");
-    expect(bundleChip(2, "metro")).toBe("Пучок · 2 связи · метро");
-    expect(bundleChip(21, "bus")).toBe("Пучок · 21 связь · шина");
+    expect(bundleChip(10, "bus")).toBe("пучок · 10 связей · шина");
+    expect(bundleChip(2, "metro")).toBe("пучок · 2 связи · метро");
+    expect(bundleChip(21, "bus")).toBe("пучок · 21 связь · шина");
   });
 });
 

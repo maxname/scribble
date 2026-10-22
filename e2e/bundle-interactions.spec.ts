@@ -114,7 +114,7 @@ test("the first click picks the whole bundle, the second the nearest 5px metro l
   await expect(canvas.layer("Пучок · Источник")).toHaveAttribute("aria-pressed", "true");
   await expect(canvas.layer("Связь a")).toHaveAttribute("aria-pressed", "false");
   // Its chip names it (the canvas host reads it out).
-  await expect(canvas.host).toHaveAttribute("aria-description", "Пучок · 3 связи · метро");
+  await expect(canvas.host).toHaveAttribute("aria-description", "пучок · 3 связи · метро");
   await expect(canvas.panel.getByRole("button", { name: "Разобрать пучок" })).toBeVisible();
   await page.mouse.click(at.x, at.y);
   await expect(canvas.layer("Связь a")).toHaveAttribute("aria-pressed", "true");
@@ -223,7 +223,7 @@ test("«Разобрать пучок» gives each link its own route back, and 
   const canvas = await openPage(page, project.id, project.pageId);
   const at = await canvas.world({ x: 290, y: 248 });
   await page.mouse.click(at.x, at.y);
-  await expect(canvas.host).toHaveAttribute("aria-description", "Пучок · 3 связи · шина");
+  await expect(canvas.host).toHaveAttribute("aria-description", "пучок · 3 связи · шина");
   await canvas.panel.getByRole("button", { name: "Разобрать пучок" }).click();
   const stored = () => api.storedNodes(project.id, project.pageId);
   await expect.poll(async () => memberIds(await stored()), STORED).toEqual([]);
@@ -530,7 +530,7 @@ test("an older page's bundle comes in converted: its links on their lines", asyn
   const canvas = await openPage(page, project.id, project.pageId);
   const at = await canvas.world({ x: 290, y: 248 });
   await page.mouse.click(at.x, at.y);
-  await expect(canvas.host).toHaveAttribute("aria-description", "Пучок · 3 связи · шина");
+  await expect(canvas.host).toHaveAttribute("aria-description", "пучок · 3 связи · шина");
 });
 
 // No control in the panel spills over its box (the segments' words fit).
