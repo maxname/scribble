@@ -64,10 +64,11 @@ function oldScale(value: unknown): number {
 // Schema step: a scaled diagram's content goes back to its natural size at
 // the same corner (the box was the layout × scale, so the layout is the box
 // ÷ scale); the box stays as big as it was when that was bigger (a room as
-// large as the old box), else shrinks to the content. `scale` goes. Reads
-// only the node itself: the same on every replica, a second run finds no
-// scale and changes nothing.
-export function diagramScaleIntoRoom({ list, write }: MigrationContext): void {
+// large as the old box), else shrinks to the content, and its frame grows
+// to keep that content. `scale` goes. Reads only the node and its frame:
+// the same on every replica, a second run finds no scale and changes
+// nothing.
+export function diagramScaleIntoRoom({ list, write, fields }: MigrationContext): void {
   for (const [id, node] of list()) {
     if (!DIAGRAM_TYPES.has(node.get("type") as string) || !node.has("scale")) continue;
     const scale = oldScale(node.get("scale"));
@@ -85,7 +86,28 @@ export function diagramScaleIntoRoom({ list, write }: MigrationContext): void {
     } else {
       patch.width = content.width;
       patch.height = content.height;
+      // Back at its natural size it may reach past its frame, which would
+      // cut it: the frame grows to keep it, as when a diagram grows
+      // (frames.ts grownFrame), unless it is a sheet of a format.
+      const x = node.get("x");
+      const y = node.get("y");
+      const parent = node.get("parent");
+      const frame = typeof parent === "string" ? fields(parent) : null;
+      if (finite(x) && finite(y) && frame?.type === "frame" && !frame.format) {
+        const { x: fx, y: fy, width: fw, height: fh } = frame;
+        if (finite(fx) && finite(fy) && finite(fw) && finite(fh)) {
+          const right = gridUp(x + content.width + FRAME_CLEAR);
+          const bottom = gridUp(y + content.height + FRAME_CLEAR);
+          const grown = { width: Math.max(fw, right - fx), height: Math.max(fh, bottom - fy) };
+          if (grown.width > fw || grown.height > fh) write(parent as string, grown);
+        }
+      }
     }
     write(id, patch);
   }
 }
+
+// How far a frame grown round a converted diagram keeps clear of it, and
+// the grid it lands on (as frames.ts grownFrame).
+const FRAME_CLEAR = 32;
+const gridUp = (value: number): number => Math.ceil(value / 16) * 16;

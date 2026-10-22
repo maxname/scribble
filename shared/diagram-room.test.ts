@@ -77,6 +77,24 @@ describe("schema step: diagrams keep their natural size in a box of their own", 
     expect(node).toEqual({ ...diagram("mindmap"), width: 1200, height: 800 });
   });
 
+  it("grows its frame to keep the content, unless the frame is a sheet of a format", () => {
+    const frame = (extra: Record<string, unknown> = {}): RawNode => ({
+      id: "f",
+      type: "frame",
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      ...extra,
+    });
+    const scaled = diagram("sequence", { scale: 0.5, parent: "f" });
+    const nodes = migrateNodes([frame(), scaled], BEFORE);
+    // 32 + 1200 + 32 → 1264, 64 + 800 + 32 → 896, on the grid.
+    expect(nodes[0]).toEqual(frame({ width: 1264, height: 896 }));
+    const sheet = migrateNodes([frame({ format: "a4" }), scaled], BEFORE);
+    expect(sheet[0]).toEqual(frame({ format: "a4" }));
+  });
+
   it("reads the old scale as that version did: within 0.25–4, nonsense as 1", () => {
     const nodes = migrateNodes(
       [
