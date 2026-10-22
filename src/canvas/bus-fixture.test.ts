@@ -1,0 +1,161 @@
+// The bus on the sheet it once went wrong on (bus-fixture.ts): six links from
+// a block in a tall column to blocks in three rectangles stacked on its left.
+import { pageDoc } from "@shared/page-doc";
+import { describe, expect, it } from "vitest";
+import { BUS_EXTRA, bundleRoutes } from "./bundle";
+import { BUS_CONTOURS, BUS_SOURCE, BUS_TARGETS, busFixture } from "./bus-fixture";
+import { readNodes, type StyledNode } from "./doc";
+import { frameTree } from "./frames";
+import { type Box, GRID, nodeBounds, type Point } from "./geometry";
+
+const sheet = (mode: "bus" | "metro", extra: object[] = []) => {
+  const nodes = readNodes(pageDoc([...busFixture(true, mode), ...extra] as never));
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return { nodes, byId, result: bundleRoutes(nodes, frameTree(nodes), byId) };
+};
+const boxOf = (byId: ReadonlyMap<string, StyledNode>, id: string) =>
+  nodeBounds(byId.get(id) as StyledNode);
+const segments = (path: readonly Point[]) =>
+  path.slice(1).map((b, i) => [path[i] as Point, b] as const);
+// Whether a segment passes through a box's inside (1px in).
+const cuts = ([a, b]: readonly [Point, Point], box: Box) =>
+  Math.max(a.x, b.x) > box.x + 1 &&
+  Math.min(a.x, b.x) < box.x + box.width - 1 &&
+  Math.max(a.y, b.y) > box.y + 1 &&
+  Math.min(a.y, b.y) < box.y + box.height - 1;
+// Whether a segment runs along one of a box's edges, closer than `band`.
+const along = ([a, b]: readonly [Point, Point], box: Box, band: number) => {
+  const right = box.x + box.width;
+  const bottom = box.y + box.height;
+  if (a.x === b.x) {
+    const overlaps = Math.max(a.y, b.y) > box.y && Math.min(a.y, b.y) < bottom;
+    return overlaps && [box.x, right].some((x) => Math.abs(a.x - x) < band);
+  }
+  const overlaps = Math.max(a.x, b.x) > box.x && Math.min(a.x, b.x) < right;
+  return overlaps && [box.y, bottom].some((y) => Math.abs(a.y - y) < band);
+};
+// The rectangle holding a target.
+const contourOf = (byId: ReadonlyMap<string, StyledNode>, target: string) =>
+  BUS_CONTOURS.find((id) => {
+    const outer = boxOf(byId, id);
+    const inner = boxOf(byId, target);
+    return (
+      inner.x >= outer.x &&
+      inner.y >= outer.y &&
+      inner.x + inner.width <= outer.x + outer.width &&
+      inner.y + inner.height <= outer.y + outer.height
+    );
+  }) as string;
+
+describe("a bus to blocks in rectangles drawn round them", () => {
+  for (const mode of ["bus", "metro"] as const) {
+    it(`leaves the block once, towards the targets, and crosses no block (${mode})`, () => {
+      const { nodes, byId, result } = sheet(mode);
+      const source = boxOf(byId, BUS_SOURCE);
+      for (const target of BUS_TARGETS) {
+        const path = result.paths.get(`link-${target}`) ?? [];
+        // Out of the block's left side, towards the targets.
+        expect(path[0]?.x).toBe(source.x);
+        expect(path[1]?.x).toBeLessThan(source.x);
+        const own = [target, contourOf(byId, target), BUS_SOURCE, "support", "sheet"];
+        for (const segment of segments(path)) {
+          const crossed = nodes.filter(
+            (node) =>
+              node.type === "rect" && !own.includes(node.id) && cuts(segment, nodeBounds(node)),
+          );
+          expect(
+            crossed.map((node) => node.id),
+            `${target}: ${JSON.stringify(segment)}`,
+          ).toEqual([]);
+        }
+      }
+    });
+
+    it(`keeps every route off the rectangles' borders, each target its own branch (${mode})`, () => {
+      const { byId, result } = sheet(mode);
+      for (const target of BUS_TARGETS) {
+        const path = result.paths.get(`link-${target}`) ?? [];
+        const contour = boxOf(byId, contourOf(byId, target));
+        const end = boxOf(byId, target);
+        // Into the block's right side, the side facing the spine.
+        const [a, b] = path.slice(-2) as [Point, Point];
+        expect(b.x).toBe(end.x + end.width);
+        expect(a.y).toBe(b.y);
+        // Its last run starts a grid step at least outside the border.
+        expect(a.x).toBeGreaterThanOrEqual(contour.x + contour.width + GRID);
+        // Nothing before it runs along a rectangle's border.
+        for (const segment of segments(path.slice(0, -1))) {
+          for (const id of BUS_CONTOURS) {
+            expect(along(segment, boxOf(byId, id), GRID), `${target} along ${id}`).toBe(false);
+          }
+        }
+      }
+    });
+  }
+
+  it("draws one trunk, thicker than its links, with how many it carries", () => {
+    const { byId, result } = sheet("bus");
+    const bundle = result.bundles.get(BUS_SOURCE);
+    const source = boxOf(byId, BUS_SOURCE);
+    const trunks = bundle?.bus?.trunks ?? [];
+    // One leaves the block: the others start on it.
+    const fromBlock = trunks.filter((trunk) => trunk.points[0]?.x === source.x);
+    expect(fromBlock).toHaveLength(1);
+    expect(trunks.every((trunk) => trunk.width === 2 + BUS_EXTRA)).toBe(true);
+    // The links themselves keep their width.
+    expect(bundle?.bus?.width).toBe(2);
+    // «6» on the trunk, between the block and the spine.
+    expect(bundle?.bus?.counts).toHaveLength(1);
+    const [count] = bundle?.bus?.counts ?? [];
+    expect(count?.n).toBe(6);
+    expect(count?.y).toBe(source.y + source.height / 2);
+    expect(count?.x).toBeLessThan(source.x);
+    expect(count?.x).toBeGreaterThan(boxOf(byId, "dev").x + boxOf(byId, "dev").width);
+    // Each link drawn on its own is only its short last run.
+    for (const target of BUS_TARGETS) {
+      expect(result.lines.get(`link-${target}`)?.points).toEqual([]);
+    }
+    expect(bundle?.containers).toBe(3);
+  });
+
+  // Blocks put in the way: one on the trunk's level between the block and
+  // the spine, one where the spine would run.
+  const walls = [
+    { id: "w1", type: "rect", x: 720, y: 816, width: 96, height: 48, parent: "sheet", text: "w1" },
+    { id: "w2", type: "rect", x: 592, y: 1000, width: 32, height: 32, parent: "sheet", text: "w2" },
+  ];
+  for (const mode of ["bus", "metro"] as const) {
+    it(`goes round blocks in the way of its trunk and spine (${mode})`, () => {
+      const { byId, result } = sheet(mode, walls);
+      const paths = [
+        ...BUS_TARGETS.map((target) => result.paths.get(`link-${target}`) ?? []),
+        ...(result.bundles.get(BUS_SOURCE)?.bus?.trunks ?? []).map((trunk) => trunk.points),
+      ];
+      for (const path of paths) {
+        for (const segment of segments(path)) {
+          for (const id of ["w1", "w2"]) {
+            expect(cuts(segment, boxOf(byId, id)), `${id}: ${JSON.stringify(segment)}`).toBe(false);
+          }
+        }
+      }
+      // Still one way out of the block, every target still reached.
+      const starts = new Set(
+        BUS_TARGETS.map((t) => JSON.stringify(result.paths.get(`link-${t}`)?.[0])),
+      );
+      expect(starts.size).toBe(mode === "bus" ? 1 : BUS_TARGETS.length);
+    });
+  }
+
+  it("leaves a labelled link's words a run long enough to show its line round them", () => {
+    const { result } = sheet("bus");
+    // «JDBC» on db4: about 34px of mono words on a patch, a grid step of
+    // line on either side.
+    const drawn = result.lines.get("link-db4");
+    expect(Math.abs((drawn?.x2 ?? 0) - (drawn?.x1 ?? 0))).toBeGreaterThanOrEqual(
+      34 + 16 + 2 * GRID,
+    );
+    // The spine is shared: every branch is as long.
+    const unlabelled = result.lines.get("link-db1");
+    expect(unlabelled?.x1).toBe(drawn?.x1);
+  });
+});

@@ -3107,6 +3107,7 @@ export class CanvasEditor {
             color: resolveColor(bus.color, false),
             width: bus.width,
             radius: bus.radius,
+            counts: bus.counts,
           },
         }
       : {};

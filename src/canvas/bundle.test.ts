@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   anyCross,
+  BUS_EXTRA,
   bundleAt,
   bundleBand,
   bundleChip,
@@ -248,14 +249,14 @@ describe("bundleRoutes", () => {
   });
 
   for (const mode of ["bus", "metro"] as const) {
-    it(`moves its ${mode} trunk, keeps the ends, never into the block`, () => {
+    it(`moves its ${mode} trunk, keeps the ends, never into the block nor past the borders ahead`, () => {
       const list = nodes(mode);
       const before = routesOf(list);
       const moved = (offset: Point) =>
         routesOf(patched(list, "kafka", { bundle: { ...settings(mode), offset } }));
-      const after = moved({ x: 64, y: 48 });
+      const after = moved({ x: -64, y: 48 });
       expect(after.bundles.get("kafka")?.handle).toEqual({
-        x: (before.bundles.get("kafka")?.handle.x ?? 0) + 64,
+        x: (before.bundles.get("kafka")?.handle.x ?? 0) - 64,
         y: (before.bundles.get("kafka")?.handle.y ?? 0) + 48,
       });
       for (const [id, path] of before.paths) {
@@ -270,6 +271,10 @@ describe("bundleRoutes", () => {
           ).toBe(true);
         }
       }
+      // Pushed into the frames ahead, the fork stays a grid step (and a
+      // metro's lanes) short of their border: every link keeps a branch.
+      const pushed = moved({ x: 400, y: 0 });
+      expect(pushed.bundles.get("kafka")?.handle.x).toBeLessThanOrEqual(400 - 16);
       // Pulled far back over the block, the fork stays a stub out of it.
       const back = moved({ x: -400, y: 0 });
       expect(back.bundles.get("kafka")?.handle.x).toBe(96 + 24);
@@ -803,10 +808,13 @@ describe("the Kafka fan (6.3–6.4)", () => {
     ).toBe(true);
     expect(weightedWidth(1, 1)).toBe(1);
     expect(weightedWidth(1, 100)).toBe(12);
-    // A bus is never weighted.
+    // A bus is never weighted: its shared part is BUS_EXTRA thicker than
+    // its links all along.
     const plain = routesOf(fan({ ...NEW_BUNDLE, mode: "bus", weighted: true }));
     const trunks = plain.bundles.get("kafka")?.bus?.trunks ?? [];
-    expect(trunks.every((trunk) => trunk.width === undefined)).toBe(true);
+    expect(trunks.every((trunk) => trunk.width === DEFAULT_STYLE.strokeWidth + BUS_EXTRA)).toBe(
+      true,
+    );
   });
 
   it("leaves a link on its own route, still in the bundle («Вести по пучку» off)", () => {
