@@ -628,8 +628,8 @@ function removeNodes(doc: Y.Doc, doomed: ReadonlySet<string>): Set<string> {
 }
 
 // Takes apart the bundles at these blocks that have fewer than two links
-// left (bundle.ts): the last link's `bundle` and the block's settings go —
-// whether its hint was closed stays —, in the caller's transaction. Reads
+// left (bundle.ts): the last link's `bundle` and the block's settings go,
+// in the caller's transaction. Reads
 // only the lines' bundle fields and ends, in one pass.
 export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
   if (blocks.size === 0) return;
@@ -664,13 +664,7 @@ export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
       }
       const settings = nodes.get(block);
       if (!(settings instanceof Y.Map) || !settings.has("bundle")) continue;
-      if (parseBundle(settings.get("bundle"))?.hintOff) {
-        if (!sameValue(settings.get("bundle"), { hintOff: true })) {
-          settings.set("bundle", { hintOff: true });
-        }
-      } else {
-        settings.delete("bundle");
-      }
+      settings.delete("bundle");
     }
   });
 }

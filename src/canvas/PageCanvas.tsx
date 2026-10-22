@@ -48,7 +48,7 @@ import { useOutline } from "@/project/outline-store";
 import { PROPERTIES_WIDTH } from "@/project/workspace-layout";
 import { useActivePage } from "./active-page";
 import { BlockMiniBar, BundleLinkMiniBar, LinesMiniBar, SelectionMiniBar } from "./BlockMiniBar";
-import { BundleGrip, BundleHint } from "./BundleHint";
+import { BundleGrip } from "./BundleGrip";
 import { bundleHeading } from "./bundle";
 import { CanvasMenu } from "./CanvasMenu";
 import { CanvasStatus } from "./CanvasStatus";
@@ -278,7 +278,6 @@ export function PageCanvas({
     tool: "select",
     shapeKind: "database",
     sheetHover: null,
-    bundleHints: [],
     diagram: null,
     deleteUsed: null,
     mindEdit: null,
@@ -838,9 +837,6 @@ export function PageCanvas({
           state.selection?.er &&
           editorRef.current &&
           !locked && <ErOverlay editor={editorRef.current} er={state.selection.er} />}
-        {state.bundleHints.length > 0 && !locked && editorRef.current && (
-          <BundleHint editor={editorRef.current} hints={state.bundleHints} />
-        )}
         {state.selection?.bundle?.kind === "bundle" && !locked && editorRef.current && (
           <BundleGrip key={state.selection.bundle.block} editor={editorRef.current} />
         )}

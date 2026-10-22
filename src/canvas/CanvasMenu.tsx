@@ -29,7 +29,8 @@ import type { Selection } from "./editor";
 
 // What the menu does with edge bundles (editor.ts).
 export interface BundleActions {
-  // The selected lines, or the selected block's links, into a bundle.
+  // The selected lines into a bundle (a block's links are gathered only
+  // as selected lines).
   gather(patch: Partial<BundleSettings>): void;
   change(patch: Partial<BundleSettings>): void;
   dissolve(): void;
@@ -81,16 +82,11 @@ function BundleItems({
     case "block":
       return (
         <>
-          {bundle.loose >= 2 && gather("Собрать связи в пучок")}
-          {bundle.links > 0 && (
-            <>
-              <ContextMenuItem onClick={actions.select}>
-                <Icon icon={IconArrowsSplit2} />
-                Выделить пучок связей
-              </ContextMenuItem>
-              <ContextMenuItem onClick={actions.dissolve}>Разобрать пучок</ContextMenuItem>
-            </>
-          )}
+          <ContextMenuItem onClick={actions.select}>
+            <Icon icon={IconArrowsSplit2} />
+            Выделить пучок связей
+          </ContextMenuItem>
+          <ContextMenuItem onClick={actions.dissolve}>Разобрать пучок</ContextMenuItem>
         </>
       );
     case "bundle":

@@ -1,6 +1,6 @@
 // The «+» after the view moves, the ⌥/Alt marquee (whatever it touches), and
-// bundling a block's links from its menu, from its selected lines (the panel)
-// or from the mini bar over them.
+// bundling a block's links from its selected lines (the panel) or from the
+// mini bar over them — never from the block itself.
 
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
@@ -157,18 +157,22 @@ test("the mini bar over several lines gathers them as a metro, collecting new on
   expect(settings).toMatchObject({ autoCollect: true });
 });
 
-test("a block's menu bundles its links", async ({ page, api, createProject }) => {
+// Bundles are made only from links the user selects (the user's decision):
+// a block's menu and B on a block gather nothing.
+test("a block's menu and B do not bundle its links", async ({ page, api, createProject }) => {
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
   await blockWithLinks(canvas);
 
   const block = await canvas.world({ x: centre(A).x, y: centre(A).y - 24 });
+  await page.mouse.click(block.x, block.y);
+  await page.keyboard.press("b");
   await page.mouse.click(block.x, block.y, { button: "right" });
-  await page.getByRole("menuitem", { name: "Собрать связи в пучок" }).hover();
-  await page.getByRole("menuitem", { name: "Метро", exact: true }).click();
-  await expect
-    .poll(async () => bundleOf(await api.storedNodes(project.id, project.pageId), "A"), STORED)
-    .toBe("metro");
-  expect(linksOf(await api.storedNodes(project.id, project.pageId), "A")).toBe(2);
+  await expect(page.getByRole("menuitem", { name: /^Дублировать/ }).first()).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /в пучок/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await canvas.waitReady();
+  expect(bundleOf(await api.storedNodes(project.id, project.pageId), "A")).toBeNull();
+  expect(linksOf(await api.storedNodes(project.id, project.pageId), "A")).toBe(0);
 });

@@ -608,11 +608,7 @@ export function writeEdits(
         settling ||= settings.layout !== "free";
       }
       if (node.type === "line" && edit.bundle === null) takeOutOfBundle(doc, [id]);
-      if (block) {
-        const blockNode = nodeAt(block);
-        const stored = blockNode?.type !== "line" ? blockNode?.bundle : undefined;
-        gatherBundle(doc, block, [id], gatherSettings(bundles().get(block), stored));
-      }
+      if (block) gatherBundle(doc, block, [id], gatherSettings(bundles().get(block)));
       if (node.type === "line" && edit.bundle !== undefined) bundleCache = null;
       if (edit.text !== undefined) {
         const words = node.type === "frame" ? edit.text.replace(/\s+/g, " ").trim() : edit.text;
@@ -925,7 +921,7 @@ export function writeEdits(
     }
     const members = new Set([...(current?.members ?? []), ...links]);
     if (members.size < 2) return "invalid";
-    const settings = gatherSettings(current, node.bundle, edit.mode ? { mode: edit.mode } : {});
+    const settings = gatherSettings(current, edit.mode ? { mode: edit.mode } : {});
     const watched = snapshot([block, ...bundled(), ...links]);
     gatherBundle(doc, block, links, settings);
     bundleCache = null;

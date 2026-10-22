@@ -1,8 +1,8 @@
 // Edge bundles (the design's 6.1–6.5): membership lives on the lines (each
 // names the block its bundle gathers at), the block keeps the settings.
 // Selecting a bundle and one of its links, taking a link out and putting it
-// back, B on lines sharing a block at either end, the hint, «Собирать
-// автоматически», «Разобрать пучок» with undo, the trunk's grip, the PNG,
+// back, B on lines sharing a block at either end, no hint for a block,
+// «Собирать автоматически», «Разобрать пучок» with undo, the trunk's grip, the PNG,
 // and a bundle of an older page converted on import.
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
@@ -457,58 +457,18 @@ const crossing = (id: string, name: string, x: number): StoredNode[] => [
   })),
 ];
 
-test("the hint shows by a visible block with crossing links, follows the canvas, and closes for good", async ({
-  page,
-  api,
-  createProject,
-}, testInfo) => {
+// The hint «N связей из X — собрать в пучок?» is gone (the user's decision:
+// bundles are made from links the user selects, never offered for a block).
+test("a block with crossing links is offered no bundle", async ({ page, api, createProject }) => {
   const project = await createProject({
-    pages: [
-      {
-        name: "Подсказки",
-        nodes: [...crossing("hidden", "Скрытый", -1800), ...crossing("visible", "Видимый", 100)],
-      },
-    ],
+    pages: [{ name: "Без подсказки", nodes: crossing("visible", "Видимый", 100) }],
   });
   const canvas = await openPage(page, project.id, project.pageId);
-  const hint = page.getByRole("status").filter({ hasText: "Видимый" });
-  await expect(hint).toContainText("3 связи из Видимый — собрать в пучок?");
-  const before = await hint.boundingBox();
-  // Panned, it stays by its block.
-  await page.mouse.move(400, 400);
-  await page.mouse.wheel(0, 64);
-  await expect
-    .poll(async () => ((await hint.boundingBox())?.y ?? 0) - (before?.y ?? 0))
-    .toBeLessThan(-32);
-  await page.screenshot({ path: testInfo.outputPath("bundle-hint.png") });
-  await hint.getByRole("button", { name: "Больше не предлагать для этого блока" }).click();
-  await expect(hint).toBeHidden();
-  await expect
-    .poll(
-      async () => settingsOf(await api.storedNodes(project.id, project.pageId), "visible")?.hintOff,
-      STORED,
-    )
-    .toBe(true);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  await expect(page.getByText("собрать в пучок?")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Собрать", exact: true })).toHaveCount(0);
   await canvas.waitReady();
-});
-
-test("the hint's «Собрать» gathers the block's links in a bus", async ({
-  page,
-  api,
-  createProject,
-}) => {
-  const project = await createProject({
-    pages: [{ name: "Собрать", nodes: crossing("visible", "Видимый", 100) }],
-  });
-  await openPage(page, project.id, project.pageId);
-  const hint = page.getByRole("status").filter({ hasText: "Видимый" });
-  await hint.getByRole("button", { name: "Собрать" }).click();
-  await expect(hint).toBeHidden();
-  const stored = () => api.storedNodes(project.id, project.pageId);
-  await expect
-    .poll(async () => memberIds(await stored(), "visible"), STORED)
-    .toEqual(["visible-line0", "visible-line1", "visible-line2"]);
-  await expect.poll(async () => settingsOf(await stored(), "visible")?.mode, STORED).toBe("bus");
+  expect(memberIds(await api.storedNodes(project.id, project.pageId), "visible")).toEqual([]);
 });
 
 // Converted on import (a v1 file: page schema 0, shared/page-bundles.ts —
