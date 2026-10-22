@@ -59,11 +59,18 @@
   --color-background: var(--background);
   /* The canvas: half a tone darker than the chrome. */
   --color-canvas: color-mix(in oklab, var(--background), var(--foreground) 4.5%);
-  /* The page canvas as the diagram's paper: light in both themes, with ink
-     that reads on it (src/canvas/surface.ts). */
+  /* Light paper for print-coloured pictures (thumbnails, previews): light in
+     both themes, with ink that reads on it. */
   --color-document: var(--document);
   --color-document-foreground: var(--document-foreground);
   --color-document-muted-foreground: var(--document-muted-foreground);
+  /* The page canvas: the desk sheets lie on, light or dark with the theme
+     (src/canvas/surface.ts). */
+  --color-desk: var(--desk);
+  --color-desk-foreground: var(--desk-foreground);
+  --color-desk-muted-foreground: var(--desk-muted-foreground);
+  /* What a search matched (the «+ Вставить» palette). */
+  --color-mark: var(--mark);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -98,6 +105,7 @@
   --border: #e3dedc;
   --input: #d6d1ce;
   --ring: #6d28d9;
+  --mark: color-mix(in oklab, #f2c811 30%, transparent);
   --chart-1: #6d28d9;
   --chart-2: #2c8c86;
   --chart-3: #2fa757;
@@ -119,13 +127,19 @@
   --float-shadow: 0 16px 40px -16px rgb(40 33 29 / 0.3);
   /* The floating canvas toolbar: a softer drop than popovers. */
   --toolbar-shadow: 0 8px 24px -12px rgb(40 33 29 / 0.18);
-  /* The page canvas (src/canvas/surface.ts): diagrams keep their print
-     colours, so the canvas is paper in both themes. */
+  /* Light paper for print-coloured pictures: diagrams keep their print
+     colours, so it is paper in both themes. */
   --document: #f3eeeb;
   --document-foreground: #28211d;
-  /* Frame names and other quiet words on it. */
+  /* Quiet words on it. */
   --document-muted-foreground: #706762;
   --document-ring: #6d28d9;
+  /* The page canvas's desk (src/canvas/surface.ts): the light paper here;
+     its words, frame names and the selection on it and on white sheets. */
+  --desk: #f3eeeb;
+  --desk-foreground: #28211d;
+  --desk-muted-foreground: #706762;
+  --desk-ring: #6d28d9;
 }
 
 .dark {
@@ -154,6 +168,7 @@
   --border: #3b3430;
   --input: #463f3b;
   --ring: #8b5cf6;
+  --mark: color-mix(in oklab, #f2c811 26%, transparent);
   --chart-1: #8b5cf6;
   --chart-2: #57c4b4;
   --chart-3: #49c46b;
@@ -180,15 +195,20 @@
   --document-foreground: #28211d;
   --document-muted-foreground: #655c57;
   --document-ring: #6d28d9;
+  /* A dark desk a step above the chrome (decision R1): sheets stay light on
+     it, what lies on it outside them is drawn in light ink. */
+  --desk: #1c1713;
+  --desk-foreground: #ece6e3;
+  --desk-muted-foreground: #a59d98;
+  --desk-ring: #7c3aed;
 }
 
 /* DOM pieces drawn on the page canvas (the editor's text overlays, the
-   paragraph gaps): on paper in both themes, so light form controls and the
-   selection violet that reads on it. Chrome over the canvas (toolbar,
-   popovers, panels) stays outside this scope and follows the theme. */
+   paragraph gaps): the selection violet that reads on the desk and on white
+   sheets. Chrome over the canvas (toolbar, popovers, panels) stays outside
+   this scope and follows the theme. */
 .document-surface {
-  color-scheme: light;
-  --ring: var(--document-ring);
+  --ring: var(--desk-ring);
 }
 
 @utility shadow-float {

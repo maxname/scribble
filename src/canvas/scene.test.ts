@@ -1,6 +1,7 @@
 import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { containerLayoutPatches } from "./container";
 import {
   addNode,
   deleteNode,
@@ -43,6 +44,7 @@ describe("deriveScene", () => {
       let scene = deriveScene(reader.read(), crossings);
       let scenes = 0;
       let crossed = 0;
+      let bundled = 0;
       const stop = observeNodes(doc, (transaction) => {
         reader.forget(transaction);
         scene = deriveScene(reader.read(), crossings);
@@ -96,9 +98,15 @@ describe("deriveScene", () => {
             }
             break;
           case 8:
-            writeNodeFields(doc, shape.id, {
-              bundle: next() < 0.6 ? { mode: pick(["tree", "metro"]), groupBy: "contour" } : null,
-            });
+            // A bundle's settings change, a link joins or leaves one.
+            if (next() < 0.4) {
+              writeNodeFields(doc, shape.id, {
+                bundle: next() < 0.7 ? { mode: pick(["bus", "metro"]), groupBy: "contour" } : null,
+              });
+            } else if (line) {
+              const ends = [line.startBinding?.nodeId, line.endBinding?.nodeId, shape.id];
+              writeNodeFields(doc, line.id, { bundle: next() < 0.8 ? pick(ends) : null });
+            }
             break;
           case 9:
             if (line) {
@@ -136,10 +144,49 @@ describe("deriveScene", () => {
         // In the same order too.
         expect([...scene.gaps]).toEqual([...fresh.gaps]);
         crossed += scene.gaps.size;
+        bundled += scene.bundles.bundles.size;
       }
       expect(scenes).toBeGreaterThan(40);
       expect(crossed).toBeGreaterThan(50);
+      expect(bundled).toBeGreaterThan(10);
       stop();
     }
+  });
+});
+
+describe("containers in the scene", () => {
+  it("are drawn as stored: one settling leaves a random page laid out, nothing moved", () => {
+    let laidOut = 0;
+    for (const seed of [3, 4, 5, 6, 7]) {
+      const next = seededRandom(seed);
+      const doc = new Y.Doc();
+      doc.transact(() => {
+        for (const node of randomScene(next, { shapes: 60, lines: 30, span: 1200 })) {
+          write(doc, node);
+        }
+      });
+      // The editor's settling (editor.ts settleLayouts), once.
+      const first = deriveScene(readNodes(doc));
+      const patches = containerLayoutPatches(first.nodes, first.tree);
+      laidOut += patches.size;
+      doc.transact(() => {
+        for (const [id, patch] of patches) updateNode(doc, id, patch);
+      });
+      const read = readNodes(doc);
+      const scene = deriveScene(read);
+      expect(containerLayoutPatches(scene.nodes, scene.tree).size).toBe(0);
+      for (const node of read) {
+        if (node.type === "line") continue;
+        const drawn = scene.nodes.find((other) => other.id === node.id);
+        expect(drawn).toMatchObject({
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+        });
+      }
+    }
+    // Some rows did have containers to lay out.
+    expect(laidOut).toBeGreaterThan(0);
   });
 });

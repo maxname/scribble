@@ -1,3 +1,14 @@
+import { containerInk, ROW_LABEL_WIDTH, ROWS_HEADER } from "@shared/containers";
+import { plural } from "@/lib/plural";
+import {
+  type BoundaryMark,
+  CAPTION_INSET,
+  type ContainerDraw,
+  containerCaption,
+  labelInMarks,
+  parseContainer,
+} from "./container";
+import type { Participant } from "./sequence";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/400-italic.css";
 import "@fontsource/ibm-plex-mono/600.css";
@@ -20,7 +31,6 @@ import {
   TextStyle,
   type Texture,
 } from "pixi.js";
-import { plural } from "@/lib/plural";
 import {
   type BadgeTone,
   CRITICAL_TONE,
@@ -29,26 +39,20 @@ import {
   stackDepth,
   VERSION_TONE,
 } from "./block-meta";
-import { portLabel } from "./block-ports";
-import { type Trunk, trunkWidth } from "./bundle";
+import { portChipBox, portLabel, portTagDistance, portTagPlace } from "./block-ports";
+import type { Trunk } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
+import { curveOf } from "./curve";
+import { diagramInk } from "./desk-diagrams";
+import { diagramInset } from "./diagram";
 import type { StyledNode } from "./doc";
-import {
-  parseTable,
-  type Relation,
-  relationMarks,
-  TABLE_COLORS,
-  TABLE_HEADER,
-  TABLE_ROW,
-  tableTone,
-  visibleColumns,
-} from "./er";
+import { type ErPick, type ErSettings, erDrawnColumn, layoutEr, parseEr } from "./er-diagram";
+import { lineStampWidth, type SheetCorner, type SheetPart, sheetDecorBoxes } from "./frames";
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
 import { lineLabelPatch, TEXT_RENDERING } from "./label-layout";
-import { LANE_COLORS, laneBoxes, parseLanes } from "./lanes";
 import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
 import { layoutMindmap, parseMindmap } from "./mindmap";
@@ -60,6 +64,7 @@ import {
   dotGrid,
   dotSpacing,
   dotsAlong,
+  FRAME_RADIUS,
   fadeRuns,
   type HeadShape,
   hatchLines,
@@ -69,10 +74,9 @@ import {
   offsetPolyline,
   PATTERN_SPACING,
   roundedPolyline,
-  TABLE_RADIUS,
-  ZONE_RADIUS,
 } from "./outline";
 import { RefCache } from "./ref-cache";
+import { ErDrawing } from "./render-er";
 import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
@@ -87,7 +91,7 @@ import { layoutSequence, parseSequence } from "./sequence";
 import { mixRgb, shapeDrawing, shapeTones } from "./shapes";
 import { jumpDirection } from "./sheet-links";
 import { STAMP_STATUS_INFO, type StampStatus, type StampValues } from "./stamp";
-import type { StepRow } from "./steps";
+import { lineStepPlace, type StepRow } from "./steps";
 import {
   hasFooter,
   parseNote,
@@ -112,10 +116,8 @@ import {
   toCss,
   type VerticalAlign,
 } from "./style";
-import { parsePath } from "./svg-path";
 import {
   blockOrigin,
-  ellipsize,
   iconBoxes,
   labelBox,
   labelVerticalAlign,
@@ -123,24 +125,32 @@ import {
   pointAlongPath,
   underlineSegments,
 } from "./text";
-import { parseZone, ZONE_INFO } from "./zone";
+import { textSize } from "./text-element";
 
-// Font faces a label may use. Canvas text does not trigger font loading, so
-// the editor loads these explicitly and redraws once they are ready.
-export const LABEL_FONTS = (["sans", "mono", "serif"] as const).flatMap((family) =>
-  ["400", "600"].flatMap((weight) =>
-    ["normal", "italic"].map((style) => `${style} ${weight} 16px ${FONT_STACKS[family]}`),
-  ),
-);
+// Font faces a label may use (loaded by the editor, see canvas-fonts.ts).
+export { LABEL_FONTS } from "./canvas-fonts";
 
 // --- label layout (the canvas and the field editing a label share it) ---
+
+// A number per parsed data model (doc.ts parses one per change): what a
+// view's keys hold instead of the model itself, which may be big.
+const identities = new WeakMap<ErSettings, number>();
+let lastIdentity = 0;
+function identity(settings: ErSettings): number {
+  let id = identities.get(settings);
+  if (id === undefined) {
+    id = ++lastIdentity;
+    identities.set(settings, id);
+  }
+  return id;
+}
 
 // Whether a label is drawn as formatted text: formatted, or plain with space
 // between its paragraphs (stickers always: their task boxes). Lines never.
 export function usesRichLabel(node: StyledNode): boolean {
   if (node.type === "line") return false;
   const spaced = node.style.paragraphSpacing > 0 && node.text.includes("\n");
-  return Boolean(node.rich) || spaced || node.type === "sticker";
+  return Boolean(node.rich) || spaced || node.type === "sticker" || node.type === "text";
 }
 
 // Where a label is placed (world px): the box it wraps in and how it is
@@ -300,6 +310,20 @@ export function labelLayout(node: StyledNode): {
   return plainLabelLayout(node);
 }
 
+// The box a text element's words take as the canvas lays them out
+// (text-element.ts `textSize`: auto width — the longest line —, else wrapped
+// at its width; as tall as the words).
+export function textElementSize(node: StyledNode & ShapeNode): { width: number; height: number } {
+  const rich = node.rich ?? richFromPlain(node.text);
+  return textSize(node, node.style, (width) => {
+    const laid = richLabelLayout({ ...node, width: width ?? UNWRAPPED }, rich).layout;
+    return { width: laid.width, height: laid.height };
+  });
+}
+
+// Wide enough that no line of a label wraps (an auto-width text measured).
+const UNWRAPPED = 100_000;
+
 let unhinted = false;
 
 // Words are measured and drawn on the canvas unhinted, as the fields editing
@@ -387,8 +411,26 @@ export function baselineShift(style: TextStyle, zoom: number, kind: LabelField =
   return canvas * zoom - domBaseline(fontStringFromTextStyle(shown), line * zoom, kind);
 }
 
+// A frame as a sheet (frames.ts): its print margins (`inset`, px — where the
+// stamp and the legend keep inside), the band tinted while its bounds are
+// shown (`band`, px: the print margins, else the
+// default ones; 0 when hidden — an editing aid, never in a PNG), and its
+// stamp and legend — what they show (the stamp's fields with
+// the frame's and project's names and the sheet's number; the legend's rows
+// gathered by the editor) and the corner they are pinned to. They are drawn
+// over the frame's content (NodeView.overlay).
+export interface SheetDraw {
+  inset: number;
+  band: number;
+  stamp: (StampValues & { line: boolean; corner: SheetCorner }) | null;
+  legend: { rows: readonly LegendRow[]; brief: boolean; corner: SheetCorner } | null;
+}
+
 export interface DrawOptions {
   alpha?: number;
+  // A container's place in its parent's layout, its weight and count
+  // (container.ts containerScene).
+  container?: ContainerDraw;
   // Label texture resolution (see textResolution).
   textResolution?: number;
   // The label is being edited in an HTML overlay.
@@ -405,14 +447,14 @@ export interface DrawOptions {
   // element it is attached to.
   byline?: string;
   tie?: { from: Point; to: Point } | null;
-  // Legends: the rows to show (gathered by the editor from the frame).
-  legend?: { rows: readonly LegendRow[]; narrow: boolean };
+  // Frames: the sheet's print margins, its stamp and its legend.
+  sheet?: SheetDraw;
   // Blocks with ports: the ones a line uses (drawn filled), and the one
   // selected.
   ports?: { used: readonly string[]; selected: string | null };
-  // Stamps: what they show (their fields, the frame's and project's names,
-  // the sheet's number).
-  stamp?: StampValues & { line: boolean };
+  // Lines on block ports: the number to show on the line by each such end
+  // («:5432», block-ports.ts `portTag`).
+  portTags?: { start?: string; end?: string };
   // Step lists: the frame's steps with their words.
   steps?: readonly StepRow[];
   // Callouts: the leader from the block (none for a footnote) and, for a
@@ -422,23 +464,43 @@ export interface DrawOptions {
   footnotes?: readonly string[];
   // A link to another sheet: «Лист 3 · Дашборды», or the sheet is gone.
   sheetLink?: { label: string; broken: boolean };
-  // Tables: the relations from their foreign keys, and the columns to
-  // highlight (a selected relation's two ends).
-  table?: { relations: readonly Relation[]; highlight: readonly string[] };
   // Sequence diagrams: participants' names from their blocks, and what is
   // picked in it.
-  sequence?: { names: Readonly<Record<string, string>>; selection: SequenceSelection | null };
+  sequence?: {
+    names: Readonly<Record<string, string>>;
+    participants?: readonly Participant[];
+    selection: SequenceSelection | null;
+  };
   // Lines in a metro bundle: a white casing under them.
   casing?: boolean;
-  // A bundle's source: its tree's trunk and branches, in the links' colour.
-  bundle?: { trunks: readonly Trunk[]; color: number };
+  // A bus's shared part (on its block's view; in a picture without the
+  // block, on its first link's): in the links' colour, each run in its own
+  // width (else the links'), with the head they have at the block drawn once.
+  bundle?: {
+    trunks: readonly Trunk[];
+    color: number;
+    width: number;
+    radius: number;
+    // Where lines over it cross each run (by the run's index): it fades
+    // there as a line does (jumps.ts; bundle.ts crossingLines).
+    gaps?: readonly (readonly Gap[] | undefined)[];
+  };
+  // A bundle's own words on its shared trunk (on its block's view): drawn as
+  // a line's label is (`line`: bundle.ts bundleLabelLine), on a patch of
+  // `surface`; `hidden` while they are typed (the patch stays, the field
+  // over it shows them).
+  bundleLabel?: { line: StyledNode; surface: number; hidden: boolean };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
-  // Swimlanes: the lane picked on the canvas (a violet frame and its
+  // Sequence diagrams and mind maps lying on the dark desk outside a sheet:
+  // their lines and words on the bare desk are lifted (desk-diagrams.ts).
+  onDesk?: boolean;
+  // Data models: what is picked in the one being edited.
+  er?: ErPick | null;
   // height handle).
-  lanes?: { selected: number | null };
-  // Lines: locks where they cross a security zone's boundary.
-  locks?: readonly { x: number; y: number; label: string }[];
+  // Lines: protocol pills (and locks) where they cross an encrypted
+  // container's boundary.
+  locks?: readonly BoundaryMark[];
 }
 
 // Shadows (world px): blocks and frames get a sheet's shadow like Tailwind's
@@ -461,11 +523,18 @@ const GROUND_SHADOW = 0x28211d;
 const LEGEND_BORDER = 0xddd8d5;
 // A full stamp's width (three columns).
 const STAMP_WIDTH = 400;
+// The band of a sheet's print margins while its bounds are shown: a warm
+// tint of the paper, the same in both themes (the sheet keeps its print
+// colours).
+const SHEET_MARGIN_TINT = 0xfdf8f5;
 // Replicas: how far each copy behind a block steps down and right.
 const STACK_STEP = 6;
-// A port's dot, and its colour when selected (the selection violet).
-const PORT_RADIUS = 5;
+// A port's dot (about 7px across), and its colour when selected (the
+// selection violet).
+const PORT_RADIUS = 3.5;
 const PORT_SELECTED = 0x6d28d9;
+// Where a port is picked: a box this wide round its dot.
+const PORT_HIT = 14;
 // A sticker's far shadow (the design's drop-shadow 0 7px 9px at 15%).
 const STICKER_SHADOW = { y: 7, blur: 4.5, alpha: 0.15 };
 
@@ -496,6 +565,15 @@ const CODE_BACKGROUND = 0xf2efed;
 // The patch under a line's label (world px): rounded, with a hairline border.
 const LABEL_PATCH_RADIUS = 4;
 const LABEL_PATCH_BORDER = 0xe3dedc;
+// «Ряды» as a table of lanes (the design's 3.6): its edge, the rules between
+// lanes, every other lane's tone, the header column and its words; a
+// treemap's block count.
+const TABLE_EDGE = 0xddd8d5;
+const LANE_RULE = 0xe9e4e0;
+const LANE_TINT = 0xfbfaf9;
+const LANE_HEADER = 0xf4f1ef;
+const LANE_INK = 0x3b3430;
+const CAPTION_MUTED = 0x706762;
 const PATTERN_WIDTH = 1;
 
 // Gradient start → end in the shape's local 0..1 box; the end gets the gradient color.
@@ -582,6 +660,15 @@ export class NodeView {
   // and footer (over them).
   private readonly tieLine = new Graphics();
   private readonly decor = new Container();
+  // Frames: the band of the print margins (under the content), and the
+  // sheet's stamp and legend — drawn over the content: the editor puts
+  // `overlay` after the frame's content (placeViews).
+  private readonly sheetTint = new Graphics();
+  readonly overlay = new Container();
+  // Where the stamp and the legend are (world), for picking the frame by them.
+  sheetBoxes: Box[] = [];
+  // The same by part, for picking (and outlining) the stamp or the legend.
+  sheetParts: Partial<Record<SheetPart, Box>> = {};
   private blur: BlurFilter | null = null;
   private shadowBlur = 0;
   // The shared gradients (their keys) its shape and its decor (sequence
@@ -595,16 +682,20 @@ export class NodeView {
   private shapeKey = "";
   // The line being drawn has a white casing (a metro bundle).
   private casing = false;
+  // The container being drawn is a lane of a «Ряды» table or a treemap tile.
+  private containerRole: ContainerDraw["role"] | null = null;
   // Where the label was drawn (world), for hit testing; null without one.
   labelRect: Box | null = null;
   // A line label's patch (world), for the selection drawn round it.
   labelPatch: Box | null = null;
+  // A bundle's own words' patch (world, drawBundleLabel), for hit testing;
+  // null without words.
+  bundleLabelRect: Box | null = null;
   // Links in a formatted label (world boxes), for ⌘/Ctrl+click.
   links: { box: Box; href: string }[] = [];
   // Task boxes in a sticker (world), for ticking them with a click.
   tasks: { box: Box; paragraph: number }[] = [];
-  // A legend's size for its rows (world), for the editor to fit its box to;
-  // a stamp's too.
+  // A step list's size for its rows (world), for the editor to fit its box to.
   legendSize: { width: number; height: number } | null = null;
   // Where the block's ports are (world), for picking one.
   portBoxes: { id: string; box: Box }[] = [];
@@ -612,14 +703,23 @@ export class NodeView {
   sheetLinkBox: Box | null = null;
   private labelKey = "";
   private iconKey = "";
+  // A data model's drawing (render-er.ts), kept across redraws.
+  private erDrawing: ErDrawing | null = null;
+
+  // The soft drop shadow of a block being dragged (`setLifted`).
+  private readonly liftShadow = new Graphics();
+  private liftBlur: BlurFilter | null = null;
 
   constructor() {
+    this.liftShadow.visible = false;
     this.root.addChild(
+      this.liftShadow,
       this.tieLine,
       this.shadow,
       this.fill,
       this.pattern,
       this.patternMask,
+      this.sheetTint,
       this.stroke,
       this.labelBackground,
       this.underline,
@@ -665,14 +765,22 @@ export class NodeView {
   draw(node: StyledNode, dark: boolean, options: DrawOptions = {}): void {
     const { alpha = 1, textResolution = 1, hideLabel = false, gaps = [], image } = options;
     this.root.alpha = alpha;
-    const { text: _text, ...shape } = node;
+    // What was drawn is told by the node's fields; a data model's (big) by
+    // the identity of its parsed model (a change parses a new one).
+    const keyed = node.type === "datamodel" && node.er ? { ...node, er: identity(node.er) } : node;
+    const { text: _text, ...shape } = keyed;
     const tie = options.tie ?? null;
     const leader = options.callout?.leader ?? null;
     const casing = !!options.casing;
-    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing]);
+    // A curved line's path also follows the directions its ends leave in.
+    const curve = curveOf(node);
+    const bearing = curve ? [curve.start, curve.end] : null;
+    const role = options.container?.role ?? null;
+    const shapeKey = JSON.stringify([shape, dark, gaps, tie, leader, casing, bearing, role]);
     if (shapeKey !== this.shapeKey) {
       this.shapeKey = shapeKey;
       this.casing = casing;
+      this.containerRole = role;
       this.shapeGradients = this.redraw(this.shapeGradients, () => {
         this.drawShape(node, dark, gaps);
         this.drawTie(node, tie);
@@ -681,66 +789,110 @@ export class NodeView {
     }
     const surface = options.surface ?? canvasBackground(dark);
     const byline = options.byline ?? "";
-    const legend = options.legend ?? null;
+    const sheet = options.sheet ?? null;
     const ports = options.ports ?? null;
-    const stamp = options.stamp ?? null;
+    const portTags = options.portTags ?? null;
     const steps = options.steps ?? null;
     const callout = options.callout ?? null;
     const footnotes = options.footnotes ?? null;
     const sheetLink = options.sheetLink ?? null;
     const locks = options.locks ?? null;
-    const selectedLane = options.lanes?.selected ?? null;
-    const tableExtras = options.table ?? null;
     const sequenceExtras = options.sequence ?? null;
     const mindExtras = options.mindmap ?? null;
+    const onDesk = options.onDesk === true;
     const bundleExtras = options.bundle ?? null;
+    const bundleLabel = options.bundleLabel ?? null;
+    const sequenceIcons =
+      node.type === "sequence"
+        ? (sequenceExtras?.participants ?? node.sequence?.participants ?? []).map(
+            (participant) => participant.icons?.map((id) => image?.(id)?.uid ?? null) ?? [],
+          )
+        : [];
     const labelKey = JSON.stringify([
-      node,
+      keyed,
+      bearing,
       dark,
       textResolution,
       hideLabel,
       surface,
       byline,
-      legend,
+      sheet,
       ports,
-      stamp,
+      portTags,
       steps,
       callout,
       footnotes,
       sheetLink,
       locks,
-      selectedLane,
-      tableExtras,
       sequenceExtras,
+      sequenceIcons,
       mindExtras,
+      options.er,
+      options.container,
       bundleExtras,
+      bundleLabel,
+      onDesk,
     ]);
     if (labelKey !== this.labelKey) {
       this.labelKey = labelKey;
-      this.drawLabel(node, dark, textResolution, hideLabel, surface);
+      this.legendSize = null;
+      this.drawLabel(
+        node,
+        dark,
+        textResolution,
+        hideLabel,
+        surface,
+        node.type === "line" && labelInMarks(node.text, locks),
+      );
       this.drawDecor(node, textResolution, byline);
-      this.drawLegend(node, textResolution, legend);
+      this.drawSheet(node, textResolution, sheet);
       this.drawPorts(node, textResolution, ports);
+      this.drawPortTags(node, textResolution, portTags);
       this.drawMeta(node, textResolution);
-      this.drawStamp(node, textResolution, stamp);
-      this.drawStepMarker(node, textResolution);
+      this.drawStepMarker(node, textResolution, locks);
       this.drawStepsList(node, textResolution, steps);
       this.drawCalloutDecor(node, textResolution, callout);
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
-      this.drawZoneTag(node, textResolution);
-      this.drawLaneHeaders(node, textResolution, selectedLane);
-      this.drawTableContent(node, textResolution, tableExtras);
-      if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
+      this.drawContainerTag(node, textResolution, options.container);
+      if (bundleExtras) this.drawTrunks(bundleExtras);
+      this.bundleLabelRect = null;
+      if (bundleLabel) this.drawBundleLabel(bundleLabel, textResolution);
+      // A diagram is laid out from its corner and drawn where its content
+      // sits in its box (diagram.ts), at its natural size.
+      const diagram =
+        node.type === "sequence" || node.type === "mindmap" || node.type === "datamodel"
+          ? node
+          : null;
+      const inset = diagram ? diagramInset(diagram) : { x: 0, y: 0 };
+      this.decor.position.set(inset.x, inset.y);
+      const decorResolution = textResolution;
       // (Their old drawing went with the decor's children in drawDecor.)
       this.decorGradients = this.redraw(this.decorGradients, () => {
+        if (node.type === "datamodel") {
+          const settings = node.er ?? parseEr(null);
+          const picked = options.er ?? null;
+          this.erDrawing ??= new ErDrawing();
+          this.decor.addChild(this.erDrawing.root);
+          this.erDrawing.draw(
+            settings,
+            layoutEr(settings, undefined, erDrawnColumn(picked)),
+            node,
+            decorResolution,
+            picked,
+          );
+        } else if (this.erDrawing) {
+          this.erDrawing.destroy();
+          this.erDrawing = null;
+        }
         if (node.type === "mindmap") {
           drawMindmap(
             this.decor,
             layoutMindmap(node.mindmap ?? parseMindmap(null), node),
-            textResolution,
+            decorResolution,
             mindExtras ?? { selection: null, editing: null, links: {} },
             this.gradient,
+            diagramInk(onDesk),
           );
         }
         if (node.type === "sequence") {
@@ -748,16 +900,19 @@ export class NodeView {
           const names = sequenceExtras?.names ?? {};
           const named = {
             ...settings,
-            participants: settings.participants.map((p) =>
-              names[p.id] ? { ...p, name: names[p.id] as string } : p,
-            ),
+            participants: sequenceExtras?.participants
+              ? [...sequenceExtras.participants]
+              : settings.participants.map((p) =>
+                  names[p.id] ? { ...p, name: names[p.id] as string } : p,
+                ),
           };
           drawSequence(
             this.decor,
             layoutSequence(named, node),
-            textResolution,
+            decorResolution,
             sequenceExtras?.selection ?? null,
             this.gradient,
+            diagramInk(onDesk),
           );
         }
       });
@@ -841,6 +996,8 @@ export class NodeView {
     resolution: number,
     hidden: boolean,
     surface: number,
+    // A line's label its protocol pills already show (labelInMarks).
+    said = false,
   ): void {
     this.underline.clear();
     this.labelBackground.clear();
@@ -848,19 +1005,19 @@ export class NodeView {
     this.labelRect = null;
     this.labelPatch = null;
     // A frame's text is its name, drawn above it by the editor (screen size);
-    // a zone's is on its tag (drawZoneTag).
+    // a container's is in its corner (drawContainerTag).
     // A line's label being edited keeps its patch (sized to the words typed
     // so far): the field over it is clear (editor.ts).
     const editingLine = hidden && node.type === "line";
     if (
       (node.text.trim() === "" && !editingLine) ||
       (hidden && !editingLine) ||
+      (said && !editingLine) ||
       node.type === "frame" ||
-      node.type === "zone" ||
-      node.type === "lanes" ||
-      node.type === "table" ||
+      node.type === "container" ||
       node.type === "sequence" ||
-      node.type === "mindmap"
+      node.type === "mindmap" ||
+      node.type === "datamodel"
     ) {
       this.label.visible = false;
       return;
@@ -1038,24 +1195,15 @@ export class NodeView {
       this.drawCalloutBox(node);
       return;
     }
-    if (node.type === "zone") {
-      this.drawZone(node);
-      return;
-    }
-    if (node.type === "lanes") {
-      this.drawLanes(node);
-      return;
-    }
-    if (node.type === "table") {
-      this.drawTableBox(node);
+    if (node.type === "container") {
+      this.drawContainer(node);
       return;
     }
     if (
-      node.type === "legend" ||
-      node.type === "stamp" ||
       node.type === "steps" ||
       node.type === "sequence" ||
-      node.type === "mindmap"
+      node.type === "mindmap" ||
+      node.type === "datamodel"
     ) {
       for (const graphics of [
         this.shadow,
@@ -1072,12 +1220,6 @@ export class NodeView {
       this.fill.alpha = 1;
       this.stroke.alpha = 1;
       this.fill.rect(node.x, node.y, node.width, node.height).fill(0xffffff);
-      // A stamp draws its own rules (drawStamp), a step list has none.
-      if (node.type === "legend") {
-        this.stroke
-          .rect(node.x, node.y, node.width, node.height)
-          .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
-      }
       return;
     }
     const { style } = node;
@@ -1183,7 +1325,7 @@ export class NodeView {
     const inOrder =
       opaque && colorAlpha(style.fillColor) === 1 && colorAlpha(style.strokeColor) === 1;
     const fills = inOrder ? this.stroke : this.fill;
-    if (opaque) {
+    if (opaque && drawing.shadow.rx > 0) {
       const { x, y, rx, ry } = drawing.shadow;
       fills.ellipse(x, y, rx, ry).fill({ color: GROUND_SHADOW, alpha: 0.07 });
     }
@@ -1303,8 +1445,9 @@ export class NodeView {
   // A sticker's «Агент» label and its footer: the author's initial on a
   // light disc and «Ирина К. · вчера».
   private drawDecor(node: StyledNode, resolution: number, byline: string): void {
+    // A data model's drawing is kept (its words reused): drawn again after.
     for (const child of this.decor.removeChildren()) {
-      child.destroy();
+      if (child !== this.erDrawing?.root) child.destroy();
     }
     if (node.type !== "sticker") {
       return;
@@ -1347,351 +1490,238 @@ export class NodeView {
     }
   }
 
-  // A security zone: its kind's tint inside a dashed boundary.
-  private drawZone(node: StyledNode & ShapeNode): void {
-    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
+  // A container (the design's 3.6, 4.1–4.4): a zone is a dashed tinted
+  // field with rounder corners; a «Ряды» table a white sheet with a
+  // hairline, its lanes edge to edge — alternating tones, a header column
+  // on the left —; a treemap tile a stronger tint with a thin edge; any
+  // other a light tint in its colour.
+  private drawContainer(node: StyledNode & ShapeNode): void {
+    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke])
       graphics.clear();
-    }
     this.shadow.visible = false;
     this.pattern.mask = null;
     this.patternMask.visible = false;
     this.fill.alpha = 1;
     this.stroke.alpha = 1;
-    const info = ZONE_INFO[(node.zone ?? parseZone(null)).kind];
-    const outline = nodeOutline(node, ZONE_RADIUS);
-    this.fill.poly(flat(outline.points)).fill(resolveColor(info.fill, false));
-    for (const dash of dashSegments(outline, [5, 4])) {
-      this.stroke.poly(flat(dash), false);
-    }
-    this.stroke.stroke({ width: 1.5, color: resolveColor(info.border, false), cap: "butt" });
-  }
-
-  // A bundle's tree: the trunk and the branches, as thick as the links they
-  // carry, with the count on each.
-  private drawTrunks(
-    bundle: { trunks: readonly Trunk[]; color: number },
-    resolution: number,
-  ): void {
-    const g = new Graphics();
-    const chips = new Graphics();
-    const texts: Text[] = [];
-    for (const trunk of bundle.trunks) {
-      g.poly(flat(trunk.points), false).stroke({
-        width: trunkWidth(trunk.count),
-        color: bundle.color,
-        join: "round",
-        cap: "round",
-      });
-    }
-    for (const trunk of bundle.trunks) {
-      const a = trunk.points.at(-2) ?? trunk.points[0];
-      const b = trunk.points.at(-1);
-      if (!a || !b || trunk.count < 2) continue;
-      const t = new Text({
-        text: String(trunk.count),
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.mono,
-          fontSize: 10,
-          fontWeight: "600",
-          fill: bundle.color,
-        }),
-      });
-      t.resolution = resolution;
-      const at = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      chips
-        .roundRect(at.x - t.width / 2 - 5, at.y - 8, t.width + 10, 16, 8)
-        .fill(0xffffff)
-        .stroke({ width: 1, color: bundle.color });
-      t.position.set(at.x - t.width / 2, at.y - t.height / 2);
-      texts.push(t);
-    }
-    this.decor.addChild(g, chips, ...texts);
-  }
-
-  // A table: white with a tinted header, hairlines between the rows, a
-  // faint shadow.
-  private drawTableBox(node: StyledNode & ShapeNode): void {
-    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
-      graphics.clear();
-    }
-    this.shadow.visible = false;
-    this.pattern.mask = null;
-    this.patternMask.visible = false;
-    this.fill.alpha = 1;
-    this.stroke.alpha = 1;
-    const table = node.table ?? parseTable(null);
-    const tone = tableTone(table);
-    const outline = nodeOutline(node, TABLE_RADIUS);
-    this.fill.poly(flat(outline.points)).fill(0xffffff);
-    // The header: the box's top, rounded at its corners only.
-    const r = TABLE_RADIUS;
-    const header = Math.min(TABLE_HEADER, node.height);
-    this.fill
-      .moveTo(node.x, node.y + header)
-      .lineTo(node.x, node.y + r)
-      .arcTo(node.x, node.y, node.x + r, node.y, r)
-      .lineTo(node.x + node.width - r, node.y)
-      .arcTo(node.x + node.width, node.y, node.x + node.width, node.y + r, r)
-      .lineTo(node.x + node.width, node.y + header)
-      .closePath()
-      .fill(resolveColor(tone.header, false));
-    const rule = resolveColor(TABLE_COLORS.rule, false);
-    const rows = Math.round((node.height - header) / TABLE_ROW);
-    for (let i = 1; i < rows; i++) {
-      const y = node.y + header + i * TABLE_ROW;
-      this.fill.rect(node.x + 1, y - 0.5, node.width - 2, 1).fill(rule);
-    }
-    this.fill
-      .rect(node.x, node.y + header - 0.5, node.width, 1)
-      .fill(resolveColor(tone.border, false));
-    this.stroke.poly(flat(outline.points), true).stroke({
-      width: 1,
-      color: resolveColor(tone.border, false),
-      alignment: 0.5,
-    });
-  }
-
-  // A table's words (the name, the schema, the columns with their keys and
-  // types, «+ ещё N колонок») and the relations from its foreign keys.
-  private drawTableContent(
-    node: StyledNode,
-    resolution: number,
-    extras: { relations: readonly Relation[]; highlight: readonly string[] } | null,
-  ): void {
-    if (node.type !== "table") return;
-    const table = node.table ?? parseTable(null);
-    const mono = FONT_STACKS.mono;
-    const ink = resolveColor(TABLE_COLORS.text, false);
-    const muted = resolveColor(TABLE_COLORS.muted, false);
-    const back = new Graphics();
-    const g = new Graphics();
-    this.decor.addChild(back, g);
-    const label = (value: string, size: number, weight: string, color: number, family = mono) => {
-      const t = new Text({
-        text: value,
-        style: new TextStyle({
-          fontFamily: family,
-          fontSize: size,
-          fontWeight: weight as "400",
-          fill: color,
-        }),
-      });
-      t.resolution = resolution;
-      this.decor.addChild(t);
-      return t;
-    };
-    // The header: a table glyph, the name, the schema on the right.
-    const hx = node.x + 10;
-    const hy = node.y + TABLE_HEADER / 2;
-    g.roundRect(hx, hy - 5.5, 11, 11, 1.5)
-      .moveTo(hx, hy - 1.5)
-      .lineTo(hx + 11, hy - 1.5)
-      .moveTo(hx + 4, hy - 1.5)
-      .lineTo(hx + 4, hy + 5.5)
-      .stroke({ width: 1.3, color: ink });
-    const schema = table.schema ? label(table.schema, 10.5, "400", muted, FONT_STACKS.sans) : null;
-    const room = node.width - 37 - (schema ? schema.width + 16 : 10);
-    const name = label(
-      ellipsize(table.name, room, (value) => value.length * 7.6),
-      12.5,
-      "600",
-      ink,
-    );
-    name.position.set(node.x + 27, hy - name.height / 2);
-    if (schema)
-      schema.position.set(node.x + node.width - 10 - schema.width, hy - schema.height / 2);
-    const { columns, more } = visibleColumns(table);
-    const highlight = new Set(extras?.highlight ?? []);
-    columns.forEach((column, i) => {
-      const top = node.y + TABLE_HEADER + i * TABLE_ROW;
-      const mid = top + TABLE_ROW / 2;
-      if (highlight.has(column.id)) {
-        back
-          .rect(node.x + 1, top + 0.5, node.width - 2, TABLE_ROW - 1)
-          .fill(resolveColor(TABLE_COLORS.highlight, false));
-      }
-      const type = label(column.type, 11.5, "400", muted);
-      const typeWidth = Math.max(62, type.width);
-      type.position.set(node.x + node.width - 10 - type.width, mid - type.height / 2);
-      let right = node.x + node.width - 10 - typeWidth - 6;
-      for (const key of [column.fk ? "FK" : null, column.pk ? "PK" : null]) {
-        if (!key) continue;
-        const colors = key === "PK" ? TABLE_COLORS.pk : TABLE_COLORS.fk;
-        const badge = label(key, 9.5, "600", resolveColor(colors.text, false));
-        const width = badge.width + 8 + (key === "PK" ? 13 : 0);
-        right -= width;
-        back.roundRect(right, mid - 8, width, 16, 3).fill(resolveColor(colors.fill, false));
-        badge.position.set(right + width - 4 - badge.width, mid - badge.height / 2);
-        if (key === "PK") {
-          // A key: its bow and its bit.
-          const kx = right + 4;
-          const ky = mid - 5.5;
-          const k = 11 / 24;
-          g.circle(kx + 8 * k, ky + 15 * k, 4 * k)
-            .moveTo(kx + 11 * k, ky + 12 * k)
-            .lineTo(kx + 20 * k, ky + 3 * k)
-            .moveTo(kx + 17 * k, ky + 6 * k)
-            .lineTo(kx + 20 * k, ky + 9 * k)
-            .stroke({ width: 1.1, color: resolveColor(colors.text, false), cap: "round" });
-        }
-        right -= 6;
-      }
-      const nameRoom = right - (node.x + 10);
-      const columnName = label(
-        ellipsize(column.name, nameRoom, (value) => value.length * 6.9),
-        11.5,
-        column.pk ? "700" : "500",
-        ink,
-      );
-      columnName.position.set(node.x + 10, mid - columnName.height / 2);
-    });
-    if (more > 0 || table.collapsed) {
-      const top = node.y + TABLE_HEADER + columns.length * TABLE_ROW;
-      const count = table.columns.length;
-      const words = table.collapsed
-        ? `${count} ${plural(count, ["колонка", "колонки", "колонок"])} · развернуть`
-        : `+ ещё ${more} ${plural(more, ["колонка", "колонки", "колонок"])}`;
-      const t = label(words, 11, "400", muted, FONT_STACKS.sans);
-      t.position.set(node.x + 10, top + (TABLE_ROW - t.height) / 2);
-    }
-    // The relations from this table's foreign keys.
-    const relations = extras?.relations ?? [];
-    if (relations.length > 0) {
-      const lines = new Graphics();
-      for (const relation of relations) {
-        lines.poly(flat(relation.path), false);
-        for (const [a, b] of relationMarks(relation)) lines.moveTo(a.x, a.y).lineTo(b.x, b.y);
-      }
-      lines.stroke({
-        width: 1.5,
-        color: resolveColor(TABLE_COLORS.relation, false),
-        join: "round",
-      });
-      this.decor.addChild(lines);
-    }
-  }
-
-  // Swimlanes: alternating rows (columns) with a tinted header, hairlines.
-  private drawLanes(node: StyledNode & ShapeNode): void {
-    for (const graphics of [this.shadow, this.fill, this.pattern, this.patternMask, this.stroke]) {
-      graphics.clear();
-    }
-    this.shadow.visible = false;
-    this.pattern.mask = null;
-    this.patternMask.visible = false;
-    this.fill.alpha = 1;
-    this.stroke.alpha = 1;
-    const settings = node.lanes ?? parseLanes(null);
-    const border = resolveColor(LANE_COLORS.border, false);
-    for (const lane of laneBoxes(node, settings)) {
-      const { box, header } = lane;
+    const settings = parseContainer(node.container);
+    const color = resolveColor(settings.color, false);
+    const role = this.containerRole;
+    const { x, y, width, height } = node;
+    if (role && role !== "tile") {
+      // A lane: its tone, the header column and the rules between lanes.
+      const header = settings.ownColor ? mixRgb(color, 0xffffff, 0.86) : LANE_HEADER;
       this.fill
-        .rect(box.x, box.y, box.width, box.height)
-        .fill(resolveColor(lane.index % 2 === 0 ? LANE_COLORS.odd : LANE_COLORS.even, false));
-      this.fill
-        .rect(header.x, header.y, header.width, header.height)
-        .fill(resolveColor(LANE_COLORS.header, false));
-      this.stroke.rect(box.x, box.y, box.width, box.height);
-      if (settings.vertical) {
+        .rect(x, y, width, height)
+        .fill(role.row % 2 === 0 ? LANE_TINT : 0xffffff)
+        .rect(x, y, Math.min(ROW_LABEL_WIDTH, width), height)
+        .fill(header);
+      if (settings.border !== "none") {
+        const label = Math.min(ROW_LABEL_WIDTH, width);
         this.stroke
-          .moveTo(header.x, header.y + header.height)
-          .lineTo(header.x + header.width, header.y + header.height);
-      } else {
-        this.stroke
-          .moveTo(header.x + header.width, header.y)
-          .lineTo(header.x + header.width, header.y + header.height);
+          .moveTo(x + label - 0.5, y)
+          .lineTo(x + label - 0.5, y + height)
+          // The rule under a lane runs past the header column only (3.6).
+          .moveTo(x + label, y + height - 0.5)
+          .lineTo(x + width, y + height - 0.5)
+          .stroke({ width: 1, color: LANE_RULE });
       }
+      return;
     }
-    this.stroke.stroke({ width: 1, color: border, alignment: 0.5 });
+    const table = settings.layout === "rows";
+    const zone = settings.zone !== "none";
+    const radius = table ? 0 : role === "tile" ? 5 : zone ? 10 : 6;
+    const outline = nodeOutline({ ...node, type: "rect" }, radius);
+    if (table) {
+      this.fill.poly(flat(outline.points)).fill(0xffffff);
+      this.fill
+        .rect(x, y + ROWS_HEADER - 1, width, 1)
+        .fill({ color: LANE_RULE, alpha: settings.border === "none" ? 0 : 1 });
+    } else if (settings.fill) {
+      this.fill
+        .poly(flat(outline.points))
+        .fill({ color, alpha: role === "tile" ? 0.2 : zone ? 0.08 : 0.07 });
+    }
+    const stroke = table ? TABLE_EDGE : color;
+    if (settings.border === "dashed") {
+      for (const dash of dashSegments(outline, [6, 4])) this.stroke.poly(flat(dash), false);
+    } else if (settings.border === "solid") this.stroke.poly(flat(outline.points), true);
+    if (settings.border !== "none") {
+      this.stroke.stroke({ width: table || role === "tile" ? 1 : 1.5, color: stroke, cap: "butt" });
+    }
   }
 
-  // The lanes' titles and owners in their headers; the picked lane's frame
-  // and its height handle.
-  private drawLaneHeaders(node: StyledNode, resolution: number, selected: number | null): void {
-    if (node.type !== "lanes") return;
-    const settings = node.lanes ?? parseLanes(null);
-    for (const lane of laneBoxes(node, settings)) {
-      const { header } = lane;
-      const width = Math.max(1, header.width - 24);
-      const title = new Text({
-        text: lane.lane.title || `Дорожка ${lane.index + 1}`,
+  // A container's name: a zone's on a white tag over its top edge with the
+  // zone's sign; a «Ряды» table's in its title band; a lane's in its header
+  // column; any other's in its top-left corner — in its colour's deep tone,
+  // a treemap tile's weight and a treemap's block count after it, fainter.
+  private drawContainerTag(node: StyledNode, resolution: number, draw?: ContainerDraw): void {
+    if (node.type !== "container") return;
+    const settings = parseContainer(node.container);
+    const role = draw?.role;
+    const lane = role !== undefined && role !== "tile";
+    if (!settings.cornerLabel && !lane) return;
+    const ink = resolveColor(containerInk(settings.color), false);
+    const words = (text: string, size: number, weight: "500" | "600", fill: number) => {
+      const piece = new Text({
+        text,
         style: new TextStyle({
           fontFamily: FONT_STACKS.sans,
-          fontSize: 13,
-          fontWeight: "600",
-          fill: resolveColor(LANE_COLORS.title, false),
-          wordWrap: true,
-          wordWrapWidth: width,
-          breakWords: true,
+          fontSize: size,
+          fontWeight: weight,
+          fill,
         }),
       });
-      title.resolution = resolution;
-      title.position.set(header.x + 12, header.y + (settings.vertical ? 8 : 12));
-      this.decor.addChild(title);
-      if (lane.lane.subtitle) {
-        const subtitle = new Text({
-          text: lane.lane.subtitle,
-          style: new TextStyle({
-            fontFamily: FONT_STACKS.sans,
-            fontSize: 11,
-            fill: resolveColor(LANE_COLORS.subtitle, false),
-            wordWrap: true,
-            wordWrapWidth: width,
-            breakWords: true,
-          }),
-        });
-        subtitle.resolution = resolution;
-        subtitle.position.set(header.x + 12, title.y + title.height + 2);
-        this.decor.addChild(subtitle);
+      piece.resolution = resolution;
+      piece.eventMode = "none";
+      return piece;
+    };
+    const cut = (piece: Text, room: number) => {
+      while (piece.width > room && piece.text.length > 2)
+        piece.text = `${piece.text.slice(0, -2)}…`;
+    };
+    const name = containerCaption(node.text);
+    if (lane) {
+      const text = words(name, 12, "600", settings.ownColor ? ink : LANE_INK);
+      text.style.wordWrap = true;
+      text.style.breakWords = true;
+      text.style.wordWrapWidth = Math.max(24, Math.min(ROW_LABEL_WIDTH, node.width) - 28);
+      text.style.lineHeight = 16;
+      // Whole lines only, within the lane.
+      const lines = Math.max(1, Math.floor((node.height - 24) / 16));
+      const all = text.text;
+      while (text.height > lines * 16 + 1 && text.text.length > 2) {
+        text.text = `${text.text.slice(0, -2)}…`;
       }
-      if (lane.index === selected) {
-        const { box } = lane;
-        const ring = PORT_SELECTED;
-        const g = new Graphics()
-          .rect(box.x, box.y, box.width, box.height)
-          .stroke({ width: 2, color: ring, alignment: 0.5 });
-        if (settings.vertical) {
-          g.roundRect(box.x + box.width - 2, box.y + box.height / 2 - 14, 4, 28, 2).fill(ring);
-        } else {
-          g.roundRect(box.x + header.width / 2 - 14, box.y + box.height - 2, 28, 4, 2).fill(ring);
-        }
-        this.decor.addChild(g);
+      if (text.text !== all && text.text.length <= 2) text.text = all.slice(0, 1);
+      text.position.set(node.x + 14, node.y + 14);
+      this.decor.addChild(text);
+      return;
+    }
+    if (settings.zone !== "none") {
+      const color = resolveColor(settings.color, false);
+      const text = words(name, 11, "600", ink);
+      cut(text, Math.max(24, node.width - 24 - 33));
+      const width = text.width + 33;
+      const left = node.x + 12;
+      const top = node.y - 10;
+      const tag = new Graphics()
+        .roundRect(left, top, width, 20, 5)
+        .fill(0xffffff)
+        .stroke({ width: 1, color, alignment: 1 });
+      // The sign, 12px: a globe for the internet, a shield for the others.
+      const cx = left + 14;
+      const cy = top + 10;
+      if (settings.zone === "internet") {
+        tag
+          .circle(cx, cy, 4.5)
+          .moveTo(cx - 4.5, cy)
+          .lineTo(cx + 4.5, cy)
+          .moveTo(cx, cy - 4.5)
+          .quadraticCurveTo(cx + 3, cy, cx, cy + 4.5)
+          .moveTo(cx, cy - 4.5)
+          .quadraticCurveTo(cx - 3, cy, cx, cy + 4.5);
+      } else {
+        tag
+          .moveTo(cx, cy - 4.5)
+          .lineTo(cx + 4, cy - 3)
+          .lineTo(cx + 4, cy)
+          .bezierCurveTo(cx + 4, cy + 2.5, cx + 2.25, cy + 4, cx, cy + 4.5)
+          .bezierCurveTo(cx - 2.25, cy + 4, cx - 4, cy + 2.5, cx - 4, cy)
+          .lineTo(cx - 4, cy - 3)
+          .closePath();
       }
+      tag.stroke({ width: 1.1, color: ink, join: "round", cap: "round" });
+      text.position.set(left + 23, top + (20 - text.height) / 2);
+      this.decor.addChild(tag, text);
+      return;
+    }
+    const tile = role === "tile";
+    const size = tile ? 11.5 : 12;
+    const text = words(name, size, "600", ink);
+    const suffix =
+      draw?.weight !== undefined
+        ? ` · ${draw.weight}`
+        : draw?.blocks !== undefined
+          ? ` · ${draw.blocks} ${plural(draw.blocks, ["блок", "блока", "блоков"])}`
+          : "";
+    const extra = suffix
+      ? words(suffix, size, "500", draw?.weight !== undefined ? ink : CAPTION_MUTED)
+      : null;
+    if (extra && draw?.weight !== undefined) extra.alpha = 0.7;
+    const room = Math.max(24, node.width - 20 - (extra?.width ?? 0));
+    cut(text, room);
+    const left = node.x + 10;
+    // Links coming down onto its blocks' tops take the bottom-left corner
+    // (container.ts captionsBelow).
+    const top =
+      settings.layout === "rows"
+        ? node.y + (ROWS_HEADER - text.height) / 2
+        : draw?.below
+          ? node.y + node.height - CAPTION_INSET - text.height
+          : node.y + CAPTION_INSET;
+    text.position.set(left, top);
+    this.decor.addChild(text);
+    if (extra) {
+      extra.position.set(left + text.width, top);
+      this.decor.addChild(extra);
     }
   }
 
-  // A zone's tag over its top-left edge: its icon and name.
-  private drawZoneTag(node: StyledNode, resolution: number): void {
-    if (node.type !== "zone") return;
-    const info = ZONE_INFO[(node.zone ?? parseZone(null)).kind];
-    const color = resolveColor(info.text, false);
-    const text = new Text({
-      text: node.text.trim().split("\n")[0] || info.name,
-      style: new TextStyle({
-        fontFamily: FONT_STACKS.sans,
-        fontSize: 11,
-        fontWeight: "600",
-        fill: color,
-      }),
+  // A bus: its shared runs as wide as its links (a weighted bundle's each in
+  // its own width — bundle.ts weightedWidth), corners rounded with the
+  // bundle's radius (the arcs where runs leave it come as patches —
+  // bundle.ts roundJunctions), a head at the block where its links have one
+  // there; no junction dots, no count (the spec's «Шина»).
+  // Lines crossing over a run make it fade there as a line does (drawLine).
+  private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
+    const g = new Graphics();
+    const { color } = bundle;
+    bundle.trunks.forEach((trunk, i) => {
+      if (trunk.points.length < 2) return;
+      const style: NodeStyle = {
+        ...DEFAULT_STYLE,
+        strokeWidth: trunk.width ?? bundle.width,
+        strokeStyle: "solid",
+        routing: "orthogonal",
+        radius: bundle.radius,
+        startArrow: trunk.arrow ?? "none",
+        endArrow: "none",
+      };
+      drawLine(g, { points: trunk.points, closed: false }, style, color, bundle.gaps?.[i] ?? []);
     });
+    this.decor.addChild(g);
+  }
+
+  // A bundle's own words, as a line's label is drawn (drawLabel): on a patch
+  // of what is under them, centred on the trunk's stretch.
+  private drawBundleLabel(
+    { line, surface, hidden }: NonNullable<DrawOptions["bundleLabel"]>,
+    resolution: number,
+  ): void {
+    if (line.type !== "line" || line.text.trim() === "") return;
+    const { style } = line;
+    const color = resolveColor(style.textColor, false);
+    const laid = plainLabelLayout(line, color);
+    const patch = lineLabelPatch(
+      laid.origin,
+      laid.width,
+      laid.height,
+      style.fontSize,
+      style.lineHeight,
+    );
+    this.bundleLabelRect = patch;
+    this.decor.addChild(
+      new Graphics()
+        .roundRect(patch.x, patch.y, patch.width, patch.height, LABEL_PATCH_RADIUS)
+        .fill(surface)
+        .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 }),
+    );
+    if (hidden) return;
+    const text = new Text({ text: line.text, style: laid.style });
     text.resolution = resolution;
-    const x = node.x + 12;
-    const y = node.y - 11;
-    const width = text.width + 16 + 17;
-    const g = new Graphics()
-      .roundRect(x, y, width, 20, 5)
-      .fill(0xffffff)
-      .stroke({ width: 1, color: resolveColor(info.border, false), alignment: 1 });
-    const scale = 12 / 24;
-    for (const path of parsePath(info.icon)) {
-      g.poly(
-        path.points.flatMap((p) => [x + 8 + p.x * scale, y + 4 + p.y * scale]),
-        path.closed,
-      );
-    }
-    g.stroke({ width: 1.1, color, join: "round", cap: "round" });
-    text.position.set(x + 25, y + (20 - text.height) / 2);
-    this.decor.addChild(g, text);
+    text.position.set(laid.origin.x, laid.origin.y);
+    text.alpha = colorAlpha(style.textColor);
+    this.decor.addChild(text);
   }
 
   // Locks where a line crosses a zone's boundary: a white pill with a
@@ -1699,7 +1729,7 @@ export class NodeView {
   private drawLocks(
     node: StyledNode,
     resolution: number,
-    locks: readonly { x: number; y: number; label: string }[] | null,
+    locks: readonly BoundaryMark[] | null,
   ): void {
     if (node.type !== "line" || !locks?.length) return;
     const green = resolveColor("#2f8f5b", false);
@@ -1715,7 +1745,7 @@ export class NodeView {
         }),
       });
       text.resolution = resolution;
-      const width = text.width + 23;
+      const width = text.width + (lock.lock === false ? 12 : 23);
       const x = lock.x - width / 2;
       const y = lock.y - 9;
       const g = new Graphics()
@@ -1723,13 +1753,14 @@ export class NodeView {
         .fill(0xffffff)
         .stroke({ width: 1, color: green, alignment: 1 });
       // The padlock: a body and its shackle.
-      g.roundRect(x + 6.5, y + 8.5, 7, 5, 1)
-        .moveTo(x + 8, y + 8.5)
-        .lineTo(x + 8, y + 7)
-        .arc(x + 10, y + 7, 2, Math.PI, 0)
-        .lineTo(x + 12, y + 8.5)
-        .stroke({ width: 1.2, color: dark, cap: "round" });
-      text.position.set(x + 17, y + (18 - text.height) / 2);
+      if (lock.lock !== false)
+        g.roundRect(x + 6.5, y + 8.5, 7, 5, 1)
+          .moveTo(x + 8, y + 8.5)
+          .lineTo(x + 8, y + 7)
+          .arc(x + 10, y + 7, 2, Math.PI, 0)
+          .lineTo(x + 12, y + 8.5)
+          .stroke({ width: 1.2, color: dark, cap: "round" });
+      text.position.set(x + (lock.lock === false ? 6 : 17), y + (18 - text.height) / 2);
       this.decor.addChild(g, text);
     }
   }
@@ -1970,15 +2001,29 @@ export class NodeView {
     this.decor.addChild(g, text);
   }
 
-  // A line's step in the middle of it (a quarter along when its label is
-  // there); a block's at its top-left corner.
-  private drawStepMarker(node: StyledNode, resolution: number): void {
+  // A line's step beside its middle — above a level run, left of an
+  // upright one; over its label when the label is there (the design's 4.1,
+  // steps.ts lineStepPlace) —; a block's at its top-left corner.
+  private drawStepMarker(
+    node: StyledNode,
+    resolution: number,
+    locks: readonly BoundaryMark[] | null,
+  ): void {
     if (!node.step) return;
     if (node.type === "line") {
       const path = linePath(node);
-      const labelled = node.text.trim() !== "" && Math.abs((node.labelT ?? 0.5) - 0.5) < 0.2;
-      const { point } = pointAlongPath(path, labelled ? 0.22 : 0.5);
-      this.stepMarker(node.step, point.x, point.y, resolution);
+      const patch = this.labelPatch;
+      const { point, normal } = pointAlongPath(path, patch ? (node.labelT ?? 0.5) : 0.5);
+      // A protocol pill near the middle (18 tall) is cleared like a label.
+      const pill = locks?.some((lock) => Math.hypot(lock.x - point.x, lock.y - point.y) < 40);
+      const at = patch
+        ? lineStepPlace(
+            { x: patch.x + patch.width / 2, y: patch.y + patch.height / 2 },
+            normal,
+            (Math.abs(normal.x) * patch.width + Math.abs(normal.y) * patch.height) / 2,
+          )
+        : lineStepPlace(point, normal, pill ? 9 : node.style.strokeWidth / 2);
+      this.stepMarker(node.step, at.x, at.y, resolution);
     } else {
       this.stepMarker(node.step, node.x, node.y, resolution);
     }
@@ -2038,144 +2083,65 @@ export class NodeView {
     this.legendSize = { width: node.width, height: Math.ceil(y - 7 - node.y) };
   }
 
-  // A stamp: the full table (a heavy rule along its top and left — the
-  // frame's edges close it —, hairlines between the cells, small-caps
-  // labels over the values, the status as a chip) or one line under a
-  // heavy rule.
-  private drawStamp(
-    node: StyledNode,
-    resolution: number,
-    values: (StampValues & { line: boolean }) | null,
-  ): void {
-    if (node.type !== "stamp" || !values) return;
-    const ink = resolveColor("#28211d", false);
-    const muted = resolveColor("#706762", false);
-    const rules = new Graphics();
-    this.decor.addChild(rules);
-    const text = (words: string, size: number, weight: string, fill: number, upper = false) => {
-      const piece = new Text({
-        text: upper ? words.toUpperCase() : words,
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.sans,
-          fontSize: size,
-          fontWeight: weight as "400",
-          fill,
-          letterSpacing: upper ? size * 0.05 : 0,
-        }),
-      });
-      piece.resolution = resolution;
-      this.decor.addChild(piece);
-      return piece;
-    };
-    const chip = (status: StampStatus, x: number, y: number, dot: boolean) => {
-      const info = STAMP_STATUS_INFO[status];
-      const words = text(info.name, 11, "600", resolveColor(info.text, false));
-      const width = words.width + 12 + (dot ? 11 : 0);
-      rules.roundRect(x, y, width, 18, 4).fill(resolveColor(info.fill, false));
-      if (dot) rules.circle(x + 9, y + 9, 3).fill(resolveColor(info.dot, false));
-      words.position.set(x + 6 + (dot ? 11 : 0), y + (18 - words.height) / 2);
-      return width;
-    };
-    const sheet = values.sheet ? `${values.sheet.n} из ${values.sheet.of}` : "";
-    if (values.line) {
-      const height = 30;
-      let x = node.x + 12;
-      const mid = node.y + height / 2;
-      const put = (piece: Text) => {
-        piece.position.set(x, mid - piece.height / 2);
-        x += piece.width + 14;
+  // A frame as a sheet: the band of its print margins tinted (under its
+  // content, while its bounds are shown), its stamp and its legend in their
+  // corners (over its content: `overlay`), inside the margins.
+  private drawSheet(node: StyledNode, resolution: number, sheet: SheetDraw | null): void {
+    this.sheetTint.clear();
+    for (const child of this.overlay.removeChildren()) child.destroy();
+    this.sheetBoxes = [];
+    this.sheetParts = {};
+    if (node.type !== "frame" || !sheet) return;
+    const { inset, band } = sheet;
+    if (band > 0 && node.width > 2 * band && node.height > 2 * band) {
+      const inner = {
+        x: node.x + band,
+        y: node.y + band,
+        width: node.width - 2 * band,
+        height: node.height - 2 * band,
       };
-      put(text(values.title, 11.5, "700", ink));
-      const sub = [values.project, values.version && `v${values.version}`]
-        .filter(Boolean)
-        .join(" · ");
-      if (sub) put(text(sub, 11.5, "400", muted));
-      if (values.status) x += chip(values.status, x, mid - 9, false) + 14;
-      const tail = [values.date, values.sheet && `лист ${values.sheet.n}/${values.sheet.of}`]
-        .filter(Boolean)
-        .join(" · ");
-      const right = tail ? text(tail, 11.5, "400", muted) : null;
-      const width = Math.max(node.width, x - node.x + (right ? right.width + 12 : 0));
-      right?.position.set(node.x + width - 12 - right.width, mid - right.height / 2);
-      rules
-        .moveTo(node.x, node.y)
-        .lineTo(node.x + width, node.y)
-        .stroke({ width: 1.5, color: ink });
-      this.legendSize = { width, height };
-      return;
+      this.sheetTint
+        .roundRect(node.x, node.y, node.width, node.height, FRAME_RADIUS)
+        .fill(SHEET_MARGIN_TINT)
+        .rect(inner.x, inner.y, inner.width, inner.height)
+        .cut();
     }
-    const width = STAMP_WIDTH;
-    const col = width / 3;
-    // A cell: the value under its small-caps label; returns the value's height.
-    type Cell = { label: string; span: number; value(x: number, top: number): number };
-    const plain = (words: string) => (x: number, top: number) => {
-      const value = text(words || "—", 12, "500", words ? ink : resolveColor("#a8a09b", false));
-      value.position.set(x + 10, top);
-      return value.height;
-    };
-    const rows: Cell[][] = [
-      [
-        {
-          label: "Схема",
-          span: 3,
-          value: (x, top) => {
-            const value = text(values.title || "—", 15, "600", ink);
-            value.style.wordWrap = true;
-            value.style.wordWrapWidth = width - 20;
-            value.position.set(x + 10, top);
-            return value.height;
-          },
-        },
-      ],
-      [
-        { label: "Проект", span: 2, value: plain(values.project) },
-        { label: "Версия", span: 1, value: plain(values.version) },
-      ],
-      [
-        {
-          label: "Статус",
-          span: 2,
-          value: (x, top) => {
-            if (!values.status) return plain("")(x, top);
-            chip(values.status, x + 10, top + 1, true);
-            return 19;
-          },
-        },
-        { label: "Дата", span: 1, value: plain(values.date) },
-      ],
-      [
-        { label: "Автор", span: 1, value: plain(values.author) },
-        { label: "Согласовал", span: 1, value: plain(values.approver) },
-        { label: "Лист", span: 1, value: plain(sheet) },
-      ],
-    ];
-    let y = node.y;
-    for (const row of rows) {
-      let x = node.x;
-      let height = 0;
-      for (const item of row) {
-        const head = text(item.label, 9.5, "400", muted, true);
-        head.position.set(x + 10, y + 6);
-        const valueTop = y + 6 + head.height + 2;
-        height = Math.max(height, valueTop - y + item.value(x, valueTop) + 6);
-        x += col * item.span;
-      }
-      // Hairlines: under the row, and after each of its cells.
-      rules.moveTo(node.x, y + height).lineTo(node.x + width, y + height);
-      let cx = node.x;
-      for (const item of row) {
-        cx += col * item.span;
-        rules.moveTo(cx, y).lineTo(cx, y + height);
-      }
-      rules.stroke({ width: 1, color: LEGEND_BORDER });
-      y += height;
+    const stamp = sheet.stamp && new Container();
+    const legend = sheet.legend && new Container();
+    const stampWidth = sheet.stamp?.line ? lineStampWidth(node.width, inset) : STAMP_WIDTH;
+    // The stamp stands in from the sheet's edges (frames.ts decorInset): a
+    // heavy rule along its top and left side, hairlines closing the others
+    // (the design's 5.1).
+    const stampSize =
+      stamp && sheet.stamp
+        ? drawStampTable(stamp, stampWidth, resolution, sheet.stamp, {
+            left: true,
+            right: false,
+            bottom: false,
+          })
+        : null;
+    const legendSize =
+      legend && sheet.legend
+        ? drawLegendSheet(legend, resolution, sheet.legend.rows, sheet.legend.brief)
+        : null;
+    const boxes = sheetDecorBoxes(
+      node,
+      inset,
+      sheet.stamp && stampSize
+        ? { corner: sheet.stamp.corner, line: sheet.stamp.line, ...stampSize }
+        : null,
+      sheet.legend && legendSize ? { corner: sheet.legend.corner, ...legendSize } : null,
+    );
+    for (const [part, view, box] of [
+      ["stamp", stamp, boxes.stamp],
+      ["legend", legend, boxes.legend],
+    ] as const) {
+      if (!view || !box) continue;
+      view.position.set(box.x, box.y);
+      this.overlay.addChild(view);
+      this.sheetBoxes.push(box);
+      this.sheetParts[part] = box;
     }
-    rules
-      .moveTo(node.x, y)
-      .lineTo(node.x, node.y)
-      .lineTo(node.x + width, node.y)
-      .stroke({ width: 1.5, color: ink });
-    this.legendSize = { width, height: Math.ceil(y - node.y) };
   }
 
   // A block's replica counter (a dark pill at its top-right corner) and its
@@ -2274,8 +2240,10 @@ export class NodeView {
     if (badges.version) chip(badges.version, VERSION_TONE, { right, y });
   }
 
-  // A block's ports: a dot on its outline (filled when a line uses it, ring
-  // coloured when selected) and a mono chip just outside («:5432 SQL»).
+  // A block's ports: a small dot on its outline — white ringed in the
+  // block's border tone when free, filled when a line uses it, violet with a
+  // halo when selected —; a free one has a mono chip just outside («:5432
+  // SQL»), a used one's number is on its line (drawPortTags).
   private drawPorts(
     node: StyledNode,
     resolution: number,
@@ -2284,171 +2252,124 @@ export class NodeView {
     this.portBoxes = [];
     if (node.type === "line" || !node.ports?.length) return;
     const used = new Set(state?.used ?? []);
-    const ink = resolveColor("#57504b", false);
+    const tone =
+      node.style.strokeStyle === "none"
+        ? resolveColor("#57504b", false)
+        : resolveColor(node.style.strokeColor, false);
     const dots = new Graphics();
     const chips = new Graphics();
     this.decor.addChild(chips, dots);
     for (const port of node.ports) {
       const at = sidePoint(node, port.side, port.t);
       const selected = state?.selected === port.id;
-      const color = selected ? PORT_SELECTED : ink;
-      if (selected) dots.circle(at.x, at.y, 9).fill({ color: PORT_SELECTED, alpha: 0.18 });
+      const taken = used.has(port.id);
+      const color = selected ? PORT_SELECTED : tone;
+      if (selected) dots.circle(at.x, at.y, 8).fill({ color: PORT_SELECTED, alpha: 0.18 });
       dots
         .circle(at.x, at.y, PORT_RADIUS)
-        .fill(used.has(port.id) || selected ? color : 0xffffff)
+        .fill(taken || selected ? color : 0xffffff)
         .stroke({ width: 1.5, color, alignment: 0.5 });
       this.portBoxes.push({
         id: port.id,
-        box: { x: at.x - 7, y: at.y - 7, width: 14, height: 14 },
+        box: { x: at.x - PORT_HIT / 2, y: at.y - PORT_HIT / 2, width: PORT_HIT, height: PORT_HIT },
       });
-      const words = portLabel(port, used.has(port.id));
+      if (taken) continue;
+      const words = portLabel(port, false);
       if (!words) continue;
-      const text = new Text({
-        text: words,
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.mono,
-          fontSize: 10.5,
-          fontWeight: "500",
-          fill: resolveColor("#28211d", false),
-        }),
-      });
-      text.resolution = resolution;
-      const width = text.width + 10;
-      const height = 18;
-      const gap = PORT_RADIUS + 4;
-      // Outside the block; a used port's chip steps aside (above a side
-      // port, right of a top/bottom one) to keep clear of its line.
-      const across = used.has(port.id);
-      const box =
-        port.side === "left" || port.side === "right"
-          ? across
-            ? { x: at.x - width / 2, y: at.y - gap - height }
-            : port.side === "left"
-              ? { x: at.x - gap - width, y: at.y - height / 2 }
-              : { x: at.x + gap, y: at.y - height / 2 }
-          : across
-            ? { x: at.x + gap, y: at.y - height / 2 }
-            : port.side === "top"
-              ? { x: at.x - width / 2, y: at.y - gap - height }
-              : { x: at.x - width / 2, y: at.y + gap };
+      const text = portText(words, resolution);
+      const box = portChipBox(
+        at,
+        port.side,
+        { width: text.width + 10, height: 18 },
+        PORT_RADIUS + 5,
+      );
       chips
-        .roundRect(box.x, box.y, width, height, 4)
+        .roundRect(box.x, box.y, box.width, box.height, 4)
         .fill(0xffffff)
         .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
-      text.position.set(box.x + 5, box.y + (height - text.height) / 2);
+      text.position.set(box.x + 5, box.y + (box.height - text.height) / 2);
       this.decor.addChild(text);
     }
   }
 
-  // A legend's rows: «Условные обозначения», then each section (its name in
-  // small caps, then its rows: a colour sample or a line sample and the
-  // words) — side by side, or stacked when narrow.
-  private drawLegend(
+  // A line on block ports: each such port's number on the line, centred on
+  // it just out from the block (block-ports.ts `portTagPlace`), on a small
+  // white patch like a label's.
+  private drawPortTags(
     node: StyledNode,
     resolution: number,
-    legend: { rows: readonly LegendRow[]; narrow: boolean } | null,
+    tags: { start?: string; end?: string } | null,
   ): void {
-    this.legendSize = null;
-    if (node.type !== "legend" || !legend) return;
-    const ink = resolveColor("#28211d", false);
-    const muted = resolveColor("#706762", false);
-    const text = (words: string, size: number, weight: string, fill: number, spacing = 0) => {
-      const piece = new Text({
-        text: words,
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.sans,
-          fontSize: size,
-          fontWeight: weight as "400",
-          fill,
-          letterSpacing: spacing,
-        }),
-      });
-      piece.resolution = resolution;
-      this.decor.addChild(piece);
-      return piece;
-    };
-    const [padY, padX] = [12, 16];
-    const title = text(LEGEND_TITLE, 12, "600", ink);
-    title.position.set(node.x + padX, node.y + padY);
-    let width = title.width;
-    const top = node.y + padY + title.height + 10;
-    const sections = LEGEND_SECTIONS.map((section) => ({
-      section,
-      rows: legend.rows.filter((row) => row.section === section.id),
-    })).filter((group) => group.rows.length > 0);
-    let x = node.x + padX;
-    let y = top;
-    let bottom = top;
-    const samples = new Graphics();
-    this.decor.addChild(samples);
-    for (const group of sections) {
-      const head = text(group.section.name.toUpperCase(), 10, "700", muted, 0.6);
-      head.position.set(x, y);
-      let rowY = y + head.height + 6;
-      let column = head.width;
-      for (const row of group.rows) {
-        const words = text(row.label, 11.5, "400", ink);
-        const lineHeight = Math.max(15, words.height);
-        const sampleWidth = row.swatch.kind === "line" ? 40 : 18;
-        if (row.swatch.kind === "port") {
-          samples
-            .circle(x + 9, rowY + lineHeight / 2, PORT_RADIUS)
-            .fill(resolveColor("#57504b", false));
-        } else if (row.swatch.kind === "box") {
-          samples
-            .roundRect(x, rowY + (lineHeight - 12) / 2, 18, 12, row.swatch.radius)
-            .fill(resolveColor(row.swatch.fill, false))
-            .stroke({ width: 1, color: resolveColor(row.swatch.stroke, false), alignment: 1 });
-        } else {
-          const style = {
-            ...DEFAULT_STYLE,
-            ...LINE_KIND_INFO[row.swatch.line].style,
-            radius: 0,
-          };
-          const midY = rowY + lineHeight / 2;
-          drawLine(
-            samples,
-            {
-              points: [
-                { x: x + 4, y: midY },
-                { x: x + 36, y: midY },
-              ],
-              closed: false,
-            },
-            style,
-            resolveColor("#57504b", false),
-            [],
-          );
-        }
-        words.position.set(x + sampleWidth + 8, rowY + (lineHeight - words.height) / 2);
-        column = Math.max(column, sampleWidth + 8 + words.width);
-        rowY += lineHeight + 6;
-      }
-      rowY -= 6;
-      if (legend.narrow) {
-        width = Math.max(width, column);
-        y = rowY + 10;
-        bottom = rowY;
-      } else {
-        x += column + 28;
-        bottom = Math.max(bottom, rowY);
-      }
+    if (node.type !== "line" || !tags) return;
+    const path = linePath(node);
+    const patches = new Graphics();
+    this.decor.addChild(patches);
+    for (const end of ["start", "end"] as const) {
+      const words = tags[end];
+      if (!words) continue;
+      const text = portText(words, resolution);
+      const width = text.width + 8;
+      const height = 16;
+      const at = portTagPlace(path, end, portTagDistance(path, end, { width, height }));
+      const box = { x: at.x - width / 2, y: at.y - height / 2, width, height };
+      patches
+        .roundRect(box.x, box.y, width, height, LABEL_PATCH_RADIUS)
+        .fill(0xffffff)
+        .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 });
+      text.position.set(box.x + 4, box.y + (height - text.height) / 2);
+      this.decor.addChild(text);
     }
-    if (!legend.narrow && sections.length > 0) {
-      width = Math.max(width, x - 28 - (node.x + padX));
-    }
-    this.legendSize = {
-      width: Math.ceil(width + 2 * padX),
-      height: Math.ceil((sections.length > 0 ? bottom : top - 10) - node.y + padY),
-    };
   }
 
   // What is actually drawn (world): strokes with their width, arrowheads,
   // labels, the shadow with its blur; hidden and empty parts left out.
+  // The sheet's stamp and legend (world), drawn over the frame's content.
+  overlayBounds(): Box | null {
+    const [first, ...rest] = this.sheetBoxes;
+    if (!first) return null;
+    return rest.reduce((all, box) => {
+      const x = Math.min(all.x, box.x);
+      const y = Math.min(all.y, box.y);
+      return {
+        x,
+        y,
+        width: Math.max(all.x + all.width, box.x + box.width) - x,
+        height: Math.max(all.y + all.height, box.y + box.height) - y,
+      };
+    }, first);
+  }
+
+  // Lifts the view off the page while it is dragged (the design's 3.4: a
+  // soft shadow below it, like CSS 0 10px 26px -8px at 30%) — `box` is its
+  // world box —, or puts it back (null). Not part of what it draws.
+  setLifted(box: Box | null): void {
+    this.liftShadow.clear();
+    this.liftShadow.visible = !!box;
+    if (!box) {
+      this.liftShadow.filters = [];
+      return;
+    }
+    // The -8px spread: the shadow's shape is the box drawn in by 8 a side,
+    // pushed 10 down.
+    const inset = Math.min(8, box.width / 4, box.height / 4);
+    this.liftShadow
+      .roundRect(
+        box.x + inset,
+        box.y + inset + 10,
+        box.width - 2 * inset,
+        box.height - 2 * inset,
+        6,
+      )
+      .fill({ color: 0x28211d, alpha: 0.3 });
+    this.liftBlur ??= new BlurFilter({ strength: 13, quality: 3 });
+    this.liftBlur.padding = 40;
+    this.liftShadow.filters = [this.liftBlur];
+  }
+
   contentBounds(): Box | null {
     let box: Box | null = null;
     for (const child of this.root.children) {
-      if (!child.visible) continue;
+      if (!child.visible || child === this.liftShadow) continue;
       const b = child.getBounds();
       if (b.width <= 0 && b.height <= 0) continue;
       const blur =
@@ -2476,11 +2397,284 @@ export class NodeView {
     // keeps it otherwise, and the renderer holds on to it and its buffers).
     // Textures stay: icons and gradients are shared.
     this.root.destroy({ children: true, context: true });
+    this.overlay.destroy({ children: true, context: true });
+    this.erDrawing = null;
     this.blur?.destroy();
+    this.liftBlur?.destroy();
     gradients.release([...this.shapeGradients, ...this.decorGradients]);
     this.shapeGradients = [];
     this.decorGradients = [];
   }
+}
+
+// A stamp at (0, 0), `width` wide: the full table (a heavy rule along its
+// top and the sides in `rules`, hairlines closing the rest and between the
+// cells, small-caps labels over the values, the status as a chip) or one
+// line under a heavy rule. Returns its size.
+function drawStampTable(
+  target: Container,
+  width: number,
+  resolution: number,
+  values: StampValues & { line: boolean },
+  rules: { left: boolean; right: boolean; bottom: boolean },
+): { width: number; height: number } {
+  const ink = resolveColor("#28211d", false);
+  const muted = resolveColor("#706762", false);
+  const lines = new Graphics();
+  const paper = new Graphics();
+  target.addChild(paper, lines);
+  const text = (words: string, size: number, weight: string, fill: number, upper = false) => {
+    const piece = new Text({
+      text: upper ? words.toUpperCase() : words,
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: size,
+        fontWeight: weight as "400",
+        fill,
+        letterSpacing: upper ? size * 0.05 : 0,
+      }),
+    });
+    piece.resolution = resolution;
+    target.addChild(piece);
+    return piece;
+  };
+  const chip = (status: StampStatus, x: number, y: number, dot: boolean) => {
+    const info = STAMP_STATUS_INFO[status];
+    const words = text(info.name, 11, "600", resolveColor(info.text, false));
+    const chipWidth = words.width + 12 + (dot ? 11 : 0);
+    lines.roundRect(x, y, chipWidth, 18, 4).fill(resolveColor(info.fill, false));
+    if (dot) lines.circle(x + 9, y + 9, 3).fill(resolveColor(info.dot, false));
+    words.position.set(x + 6 + (dot ? 11 : 0), y + (18 - words.height) / 2);
+    return chipWidth;
+  };
+  const sheet = values.sheet ? `${values.sheet.n} из ${values.sheet.of}` : "";
+  if (values.line) {
+    const height = 30;
+    let x = 12;
+    const mid = height / 2;
+    const put = (piece: Text) => {
+      piece.position.set(x, mid - piece.height / 2);
+      x += piece.width + 14;
+    };
+    put(text(values.title, 11.5, "700", ink));
+    const sub = [values.project, values.version && `v${values.version}`]
+      .filter(Boolean)
+      .join(" · ");
+    if (sub) put(text(sub, 11.5, "400", muted));
+    if (values.status) x += chip(values.status, x, mid - 9, false) + 14;
+    const tail = [values.date, values.sheet && `лист ${values.sheet.n}/${values.sheet.of}`]
+      .filter(Boolean)
+      .join(" · ");
+    const right = tail ? text(tail, 11.5, "400", muted) : null;
+    const full = Math.max(width, x + (right ? right.width + 12 : 0));
+    right?.position.set(full - 12 - right.width, mid - right.height / 2);
+    paper.rect(0, 0, full, height).fill(0xffffff);
+    lines.moveTo(0, 0).lineTo(full, 0).stroke({ width: 1.5, color: ink });
+    return { width: full, height };
+  }
+  const col = width / 3;
+  // A cell: the value under its small-caps label; returns the value's height.
+  type Cell = { label: string; span: number; value(x: number, top: number): number };
+  const plain = (words: string) => (x: number, top: number) => {
+    const value = text(words || "—", 12, "500", words ? ink : resolveColor("#a8a09b", false));
+    value.position.set(x + 10, top);
+    return value.height;
+  };
+  const rows: Cell[][] = [
+    [
+      {
+        label: "Схема",
+        span: 3,
+        value: (x, top) => {
+          const value = text(values.title || "—", 15, "600", ink);
+          value.style.wordWrap = true;
+          value.style.wordWrapWidth = width - 20;
+          value.position.set(x + 10, top);
+          return value.height;
+        },
+      },
+    ],
+    [
+      { label: "Проект", span: 2, value: plain(values.project) },
+      { label: "Версия", span: 1, value: plain(values.version) },
+    ],
+    [
+      {
+        label: "Статус",
+        span: 2,
+        value: (x, top) => {
+          if (!values.status) return plain("")(x, top);
+          chip(values.status, x + 10, top + 1, true);
+          return 19;
+        },
+      },
+      { label: "Дата", span: 1, value: plain(values.date) },
+    ],
+    [
+      { label: "Автор", span: 1, value: plain(values.author) },
+      { label: "Согласовал", span: 1, value: plain(values.approver) },
+      { label: "Лист", span: 1, value: plain(sheet) },
+    ],
+  ];
+  let y = 0;
+  const hairlines = new Graphics();
+  target.addChildAt(hairlines, 1);
+  for (const row of rows) {
+    let x = 0;
+    let height = 0;
+    for (const item of row) {
+      const head = text(item.label, 9.5, "400", muted, true);
+      head.position.set(x + 10, y + 6);
+      const valueTop = y + 6 + head.height + 2;
+      height = Math.max(height, valueTop - y + item.value(x, valueTop) + 6);
+      x += col * item.span;
+    }
+    // Hairlines: under the row (not the last, whose rule is the sheet's or
+    // a heavy one), and between its cells.
+    if (row !== rows.at(-1)) hairlines.moveTo(0, y + height).lineTo(width, y + height);
+    let cx = 0;
+    for (const item of row.slice(0, -1)) {
+      cx += col * item.span;
+      hairlines.moveTo(cx, y).lineTo(cx, y + height);
+    }
+    y += height;
+  }
+  if (!rules.right) hairlines.moveTo(width - 0.5, 0).lineTo(width - 0.5, y);
+  if (!rules.bottom) hairlines.moveTo(0, y - 0.5).lineTo(width, y - 0.5);
+  hairlines.stroke({ width: 1, color: LEGEND_BORDER });
+  paper.rect(0, 0, width, y).fill(0xffffff);
+  lines.moveTo(0, 0).lineTo(width, 0);
+  if (rules.left) lines.moveTo(0, 0).lineTo(0, y);
+  if (rules.right) lines.moveTo(width, 0).lineTo(width, y);
+  if (rules.bottom) lines.moveTo(0, y).lineTo(width, y);
+  lines.stroke({ width: 1.5, color: ink });
+  return { width, height: Math.ceil(y) };
+}
+
+// A legend at (0, 0): a white sheet with a hairline, «Условные
+// обозначения», then each section — its name in small caps, then its rows:
+// a colour, port or line sample and the words —, side by side; «Краткая»
+// (`brief`): the rows in one compact column, no section names. Returns its
+// size.
+function drawLegendSheet(
+  target: Container,
+  resolution: number,
+  rows: readonly LegendRow[],
+  brief: boolean,
+): { width: number; height: number } {
+  const ink = resolveColor("#28211d", false);
+  const muted = resolveColor("#706762", false);
+  const paper = new Graphics();
+  const samples = new Graphics();
+  target.addChild(paper, samples);
+  const text = (words: string, size: number, weight: string, fill: number, spacing = 0) => {
+    const piece = new Text({
+      text: words,
+      style: new TextStyle({
+        fontFamily: FONT_STACKS.sans,
+        fontSize: size,
+        fontWeight: weight as "400",
+        fill,
+        letterSpacing: spacing,
+      }),
+    });
+    piece.resolution = resolution;
+    target.addChild(piece);
+    return piece;
+  };
+  const [padY, padX] = brief ? [10, 12] : [12, 16];
+  const rowGap = brief ? 3 : 6;
+  const title = text(LEGEND_TITLE, brief ? 11.5 : 12, "600", ink);
+  title.position.set(padX, padY);
+  let width = title.width;
+  const top = padY + title.height + (brief ? 6 : 10);
+  const sections = LEGEND_SECTIONS.map((section) => ({
+    section,
+    rows: rows.filter((row) => row.section === section.id),
+  })).filter((group) => group.rows.length > 0);
+  let x = padX;
+  let y = top;
+  let bottom = top;
+  for (const group of sections) {
+    let rowY = y;
+    let column = 0;
+    if (!brief) {
+      const head = text(group.section.name.toUpperCase(), 10, "700", muted, 0.6);
+      head.position.set(x, y);
+      rowY = y + head.height + 6;
+      column = head.width;
+    }
+    for (const row of group.rows) {
+      const words = text(row.label, brief ? 11 : 11.5, "400", ink);
+      const lineHeight = Math.max(brief ? 14 : 15, words.height);
+      const sampleWidth = row.swatch.kind === "line" ? (brief ? 32 : 40) : 18;
+      if (row.swatch.kind === "port") {
+        // A port as the sheet shows a free one: white, ringed (the design's 5.1).
+        samples
+          .circle(x + 9, rowY + lineHeight / 2, PORT_RADIUS)
+          .fill(0xffffff)
+          .stroke({ width: 1.2, color: resolveColor("#57504b", false) });
+      } else if (row.swatch.kind === "box") {
+        samples
+          .roundRect(x, rowY + (lineHeight - 12) / 2, 18, 12, row.swatch.radius)
+          .fill(resolveColor(row.swatch.fill, false))
+          .stroke({ width: 1, color: resolveColor(row.swatch.stroke, false), alignment: 1 });
+      } else {
+        const style = { ...DEFAULT_STYLE, ...LINE_KIND_INFO[row.swatch.line].style, radius: 0 };
+        const midY = rowY + lineHeight / 2;
+        drawLine(
+          samples,
+          {
+            points: [
+              { x: x + 4, y: midY },
+              { x: x + sampleWidth - 4, y: midY },
+            ],
+            closed: false,
+          },
+          style,
+          resolveColor("#57504b", false),
+          [],
+        );
+      }
+      words.position.set(x + sampleWidth + 8, rowY + (lineHeight - words.height) / 2);
+      column = Math.max(column, sampleWidth + 8 + words.width);
+      rowY += lineHeight + rowGap;
+    }
+    rowY -= rowGap;
+    if (brief) {
+      width = Math.max(width, column);
+      y = rowY + rowGap;
+      bottom = rowY;
+    } else {
+      x += column + 28;
+      bottom = Math.max(bottom, rowY);
+    }
+  }
+  if (!brief && sections.length > 0) width = Math.max(width, x - 28 - padX);
+  const size = {
+    width: Math.ceil(width + 2 * padX),
+    height: Math.ceil((sections.length > 0 ? bottom : top - 10) + padY),
+  };
+  paper
+    .rect(0, 0, size.width, size.height)
+    .fill(0xffffff)
+    .stroke({ width: 1, color: LEGEND_BORDER, alignment: 1 });
+  return size;
+}
+
+// A port's words («:5432 SQL»): mono, in ink.
+function portText(words: string, resolution: number): Text {
+  const text = new Text({
+    text: words,
+    style: new TextStyle({
+      fontFamily: FONT_STACKS.mono,
+      fontSize: 10.5,
+      fontWeight: "500",
+      fill: resolveColor("#28211d", false),
+    }),
+  });
+  text.resolution = resolution;
+  return text;
 }
 
 function strokeOutline(g: Graphics, outline: Outline, style: NodeStyle, color: number): void {
@@ -2532,7 +2726,8 @@ function drawLine(
   const startHead = arrowHead(style.startArrow, start, path[1] as Point, style.strokeWidth);
   const endHead = arrowHead(style.endArrow, end, path.at(-2) as Point, style.strokeWidth);
   const trimmed = insetPath(path, startHead.inset, endHead.inset);
-  const drawn = roundedPolyline(trimmed, style.radius);
+  // A curve's samples are not rounded.
+  const drawn = style.routing === "curved" ? trimmed : roundedPolyline(trimmed, style.radius);
   if (lineStyle.strokeStyle === "solid") {
     // Under crossing lines a solid line fades to a faint trace and back.
     for (const piece of cutPath(drawn, gaps)) {

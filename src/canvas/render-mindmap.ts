@@ -3,9 +3,19 @@
 // nodes by level (the dark centre, pills, words on a line), their marks, and
 // what is picked.
 import { type Container, type FillGradient, Graphics, Text, TextStyle } from "pixi.js";
+import { type DiagramInk, PRINT_INK } from "./desk-diagrams";
 import type { Point } from "./geometry";
-import { MIND_TEXT, mindMarksX, mindTextPlace } from "./label-layout";
-import { type LaidMindNode, MIND_COLOR_INFO, type MindEdge, type MindmapLayout } from "./mindmap";
+import { MIND_SUBTITLE, MIND_TEXT, mindMarksX, mindTextPlace } from "./label-layout";
+import {
+  type LaidMindNode,
+  MIND_COLOR_INFO,
+  MIND_PLUS_RADIUS,
+  type MindEdge,
+  type MindmapLayout,
+  mindPlusButtons,
+  mindSubtitle,
+} from "./mindmap";
+import { roundedPolyline } from "./outline";
 import { FONT_STACKS, resolveColor } from "./style";
 
 const VIOLET = 0x6d28d9;
@@ -19,6 +29,9 @@ export interface MindDecor {
   editing: string | null;
   // Links to sheets: «Лист 3» by node.
   links: Readonly<Record<string, string>>;
+  // The «+» round the picked node (a child, a sibling): only where it can be
+  // edited.
+  plus?: boolean;
 }
 
 export function drawMindmap(
@@ -27,13 +40,18 @@ export function drawMindmap(
   resolution: number,
   extras: MindDecor,
   gradient: Gradient,
+  // Lying on the dark desk outside a sheet: branches and the words on a
+  // line are lifted to read there (desk-diagrams.ts).
+  ink: DiagramInk = PRINT_INK,
 ): void {
   const branches = new Graphics();
   const shapes = new Graphics();
   const marks = new Graphics();
   decor.addChild(branches, shapes);
   const words: Text[] = [];
-  for (const edge of layout.edges) drawEdge(branches, edge);
+  for (const edge of layout.edges) {
+    drawEdge(branches, edge, layout.roundedBranches !== false, ink);
+  }
   const label = (value: string, size: number, weight: string, fill: number) => {
     const t = new Text({
       text: value,
@@ -60,6 +78,13 @@ export function drawMindmap(
         .roundRect(box.x, box.y, box.width, box.height, 20)
         .fill(gradient("south", 0x463d38, 0x28211d))
         .stroke({ width: 1.5, color: 0x28211d });
+    } else if (level === "pill" && editing) {
+      // Its words typed in place: the pill turns white paper ringed in
+      // violet, the field over it bare (the design's 2.8).
+      shapes
+        .roundRect(box.x, box.y, box.width, box.height, box.height / 2)
+        .fill(0xffffff)
+        .stroke({ width: 2, color: VIOLET });
     } else if (level === "pill") {
       shapes
         .roundRect(box.x, box.y + 3, box.width, box.height, box.height / 2)
@@ -70,7 +95,10 @@ export function drawMindmap(
         .stroke({ width: 1.5, color: color(tone.line) });
     }
     const font = MIND_TEXT[level];
-    const text = label(node.text || " ", font.size, font.weight, color(font.color));
+    // Words on a line lie on the desk; a pill's and the centre's on their own.
+    const onLine = level === "line" || level === "small";
+    const fill = onLine ? ink.words(color(font.color)) : color(font.color);
+    const text = label(node.text || " ", font.size, font.weight, fill);
     // The words and the marks after them, centred in a pill or the centre,
     // from the left on a line (label-layout.ts: the field typing them goes
     // there too).
@@ -83,12 +111,30 @@ export function drawMindmap(
       shapes
         .moveTo(box.x, box.y + box.height)
         .lineTo(box.x + Math.max(box.width, content + 10), box.y + box.height)
-        .stroke({ width: level === "small" ? 1.3 : 2, color: color(tone.line), cap: "round" });
+        .stroke({
+          width: level === "small" ? 1.3 : 2,
+          color: ink.line(color(tone.line)),
+          cap: "round",
+        });
     }
     text.position.set(place.x, place.y);
     text.visible = !editing;
-    if (marksWidth > 0) {
-      markRow({ g: marks, label }, laid, marksX, place.y + text.height / 2, extras.links);
+    const subtitle = mindSubtitle(node, laid.depth);
+    if (subtitle) {
+      // The centre's second line, under its words (stays while they are typed).
+      const sub = label(
+        subtitle,
+        MIND_SUBTITLE.size,
+        MIND_SUBTITLE.weight,
+        color(MIND_SUBTITLE.color),
+      );
+      sub.position.set(
+        box.x + box.width / 2 - sub.width / 2,
+        place.y + text.height + MIND_SUBTITLE.gap,
+      );
+    }
+    if (marksWidth > 0 && !(editing && level === "pill")) {
+      markRow({ g: marks, label, ink }, laid, marksX, place.y + text.height / 2, extras.links);
     }
     if (laid.ownLayout) {
       // Its own structure: a small branching glyph at the corner.
@@ -106,18 +152,47 @@ export function drawMindmap(
         .stroke({ width: 1.1, color: color(tone.line), cap: "round" });
     }
     if (extras.selection === node.id) {
-      shapes
-        .roundRect(
-          box.x - 4,
-          box.y - 4,
-          box.width + 8,
-          box.height + 8,
-          level === "pill" ? box.height / 2 + 4 : level === "center" ? 24 : 6,
-        )
-        .stroke({ width: 1.5, color: VIOLET });
+      // A white gap, then the violet ring (2 px each), as round as the node.
+      const ring = (inset: number, tone: number) =>
+        shapes
+          .roundRect(
+            box.x - inset,
+            box.y - inset,
+            box.width + inset * 2,
+            box.height + inset * 2,
+            level === "pill" ? box.height / 2 + inset : level === "center" ? 20 + inset : 4 + inset,
+          )
+          .stroke({ width: 2, color: tone });
+      if (!(editing && level === "pill")) {
+        ring(1.75, 0xffffff);
+        ring(3.75, VIOLET);
+      }
+      if (extras.plus) plusButtons(marks, laid);
     }
   }
   decor.addChild(marks, ...words);
+}
+
+// The picked node's «+» (mindmap.ts `mindPlusButtons`): a filled violet
+// one for a child, an outlined one for a sibling.
+function plusButtons(g: Graphics, laid: LaidMindNode): void {
+  for (const { kind, at } of mindPlusButtons(laid)) {
+    const r = MIND_PLUS_RADIUS;
+    if (kind === "child") {
+      g.circle(at.x, at.y + 2, r).fill({ color: VIOLET, alpha: 0.18 });
+      g.circle(at.x, at.y, r).fill(VIOLET);
+    } else {
+      g.circle(at.x, at.y, r - 0.75)
+        .fill(0xffffff)
+        .stroke({ width: 1.5, color: VIOLET });
+    }
+    const tone = kind === "child" ? 0xffffff : VIOLET;
+    g.moveTo(at.x - 4.5, at.y)
+      .lineTo(at.x + 4.5, at.y)
+      .moveTo(at.x, at.y - 4.5)
+      .lineTo(at.x, at.y + 4.5)
+      .stroke({ width: 1.8, color: tone, cap: "round" });
+  }
 }
 
 type Label = (value: string, size: number, weight: string, fill: number) => Text;
@@ -131,7 +206,7 @@ export function mindMarksWidth(laid: LaidMindNode, links: MindDecor["links"]): n
 // The marks after a node's words (done, priority, progress, note, link,
 // folded count) drawn at (x, y-middle) — or only measured when `draw` is null.
 function markRow(
-  draw: { g: Graphics; label: Label } | null,
+  draw: { g: Graphics; label: Label; ink: DiagramInk } | null,
   laid: LaidMindNode,
   x: number,
   y: number,
@@ -156,14 +231,15 @@ function markRow(
   }
   if (node.priority) {
     if (draw) {
+      // A round badge (the design's 2.7: «Kafka CDC ①»).
       const { g, label } = draw;
-      g.roundRect(at, y - 8, 17, 16, 4).fill(
-        color(node.priority === 1 ? "#d4302b" : node.priority === 2 ? "#e39a62" : "#a8a09b"),
+      g.circle(at + 7.5, y, 7.5).fill(
+        color(node.priority === 1 ? "#dc2626" : node.priority === 2 ? "#e39a62" : "#a8a09b"),
       );
-      const t = label(`${node.priority}`, 10, "700", 0xffffff);
-      t.position.set(at + 8.5 - t.width / 2, y - t.height / 2);
+      const t = label(`${node.priority}`, 9, "700", 0xffffff);
+      t.position.set(at + 7.5 - t.width / 2, y - t.height / 2);
     }
-    step(17);
+    step(15);
   }
   if (node.progress !== undefined) {
     if (draw) {
@@ -184,17 +260,18 @@ function markRow(
     }
     step(14);
   }
-  if (node.note) {
+  if (node.note && !mindSubtitle(node, laid.depth)) {
     if (draw) {
       const { g } = draw;
-      g.roundRect(at, y - 6.5, 11, 13, 2).stroke({ width: 1.2, color: color("#8a817c") });
+      const tone = draw.ink.line(color("#8a817c"));
+      g.roundRect(at, y - 6.5, 11, 13, 2).stroke({ width: 1.2, color: tone });
       g.moveTo(at + 2.5, y - 2.5)
         .lineTo(at + 8.5, y - 2.5)
         .moveTo(at + 2.5, y + 0.5)
         .lineTo(at + 8.5, y + 0.5)
         .moveTo(at + 2.5, y + 3.5)
         .lineTo(at + 6.5, y + 3.5)
-        .stroke({ width: 1, color: color("#8a817c") });
+        .stroke({ width: 1, color: tone });
     }
     step(11);
   }
@@ -238,8 +315,8 @@ function bezier(a: Point, b: Point, steps = 16): Point[] {
   return points;
 }
 
-function drawEdge(g: Graphics, edge: MindEdge): void {
-  const tone = color(MIND_COLOR_INFO[edge.color].line);
+function drawEdge(g: Graphics, edge: MindEdge, rounded: boolean, ink: DiagramInk): void {
+  const tone = ink.line(color(MIND_COLOR_INFO[edge.color].line));
   switch (edge.kind) {
     case "taper": {
       const [wa, wb] = edge.widths;
@@ -255,11 +332,11 @@ function drawEdge(g: Graphics, edge: MindEdge): void {
       break;
     }
     case "line":
-      g.poly(flat(edge.points), false).stroke({
+      g.poly(flat(roundedPolyline(edge.points, rounded ? 8 : 0)), false).stroke({
         width: edge.width,
         color: tone,
-        join: "round",
-        cap: "round",
+        join: rounded ? "round" : "miter",
+        cap: rounded ? "round" : "butt",
       });
       break;
     case "brace": {

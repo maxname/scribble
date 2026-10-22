@@ -1,11 +1,12 @@
-import { IconChevronDown, IconInfoCircle, IconSearch, IconX } from "@tabler/icons-react";
+import { IconChevronDown, IconSearch, IconSelector, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { KeyCap } from "./palette-ui";
+import { panelAnchor } from "./panel-anchor";
 import { ShapeGlyph, useRecentShapes } from "./ShapeGlyph";
-import { KeyCap } from "./ShapeLibrary";
 import { SHAPE_CATEGORIES, type ShapeId, searchShapes, shapeInfo } from "./shapes";
 
 // The panel's «Форма» for blocks: the current form, and a popover with every
@@ -26,11 +27,14 @@ export function ShapeFormField({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // In the panel: beside the panel, as the design draws it.
+  const anchor = useMemo(() => panelAnchor(() => trigger.current), []);
   const addRecent = useRecentShapes((state) => state.add);
   const matches = searchShapes(query);
   return (
     <div className="flex items-center gap-2">
-      {!bar && <span className="w-15 shrink-0 text-muted-foreground text-xs">Форма</span>}
+      {!bar && <span className="w-18 flex-none text-muted-foreground text-xs">Форма</span>}
       <Popover
         open={open}
         onOpenChange={(next) => {
@@ -43,6 +47,7 @@ export function ShapeFormField({
             <button
               type="button"
               disabled={disabled}
+              ref={trigger}
               aria-label={`Форма блока: ${shapeInfo(value).name}`}
               title={bar ? `Форма: ${shapeInfo(value).name}` : undefined}
               className={cn(
@@ -54,23 +59,28 @@ export function ShapeFormField({
             />
           }
         >
+          {/* The form's outline, then (in the panel) its name — cut when
+              long, whole in the tooltip — and the chevron (the design). */}
           <ShapeGlyph
             id={value}
-            width={bar ? 18 : 20}
-            height={bar ? 11 : 14}
+            width={18}
+            height={11}
             mono
-            className={bar ? "text-foreground" : "text-secondary-foreground"}
+            className="flex-none text-foreground"
           />
           {!bar && (
-            <span className="min-w-0 flex-1 truncate text-left">{shapeInfo(value).name}</span>
+            <span title={shapeInfo(value).name} className="min-w-0 flex-1 truncate text-left">
+              {shapeInfo(value).name}
+            </span>
           )}
           <Icon
-            icon={IconChevronDown}
-            className={cn("text-muted-foreground", bar ? "size-2.5" : "size-3.5")}
+            icon={bar ? IconChevronDown : IconSelector}
+            className={cn("flex-none text-muted-foreground", bar ? "size-2.5" : "size-3.5")}
           />
         </PopoverTrigger>
         <PopoverContent
           side={bar ? "bottom" : "left"}
+          anchor={bar ? undefined : anchor}
           align="start"
           sideOffset={8}
           className="w-68 gap-2 rounded-xl p-3"
@@ -138,13 +148,6 @@ export function ShapeFormField({
                 </div>
               );
             })}
-          </div>
-          <div className="flex gap-2 rounded-lg bg-muted px-2.5 py-2 text-muted-foreground text-xs leading-[1.45]">
-            <Icon icon={IconInfoCircle} className="mt-px size-3.5 shrink-0" />
-            <span>
-              Текст, иконки, связи и стиль сохранятся. Точки привязки линий переедут на новый
-              контур.
-            </span>
           </div>
         </PopoverContent>
       </Popover>

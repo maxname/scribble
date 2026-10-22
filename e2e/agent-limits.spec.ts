@@ -1,6 +1,7 @@
 // The agent's limits and the shared chat (audit S4, U4): a question over
-// the rate limit is answered with when to ask again, and the composer says
-// that the project's members see the conversation, and which model answers.
+// the rate limit is answered with when to ask again, and the window's
+// subtitle says (on hover) that the project's members see the conversation,
+// and which model answers.
 
 import { AgentWindow } from "./support/agent.ts";
 import { openPage } from "./support/canvas.ts";
@@ -16,7 +17,11 @@ test("over the rate limit the answer says when to ask again; the chat says who s
   await openPage(page, project.id, project.pageId);
   const chat = new AgentWindow(page);
   await chat.open();
-  await expect(chat.text("Диалог виден всем участникам проекта · Claude Sonnet 5.5")).toBeVisible();
+  await expect(
+    chat.window.getByTitle("Диалог виден всем участникам проекта · Claude Sonnet 5.5", {
+      exact: true,
+    }),
+  ).toBeVisible();
 
   // As the server refuses a question over AGENT_RATE_PER_MINUTE.
   agent.refuse(
@@ -50,5 +55,7 @@ test("the shared note names the model the administrator picked", async ({
   await openPage(page, project.id, project.pageId);
   const chat = new AgentWindow(page);
   await chat.open();
-  await expect(chat.text("Диалог виден всем участникам проекта · GPT-5")).toBeVisible();
+  await expect(
+    chat.window.getByTitle("Диалог виден всем участникам проекта · GPT-5", { exact: true }),
+  ).toBeVisible();
 });

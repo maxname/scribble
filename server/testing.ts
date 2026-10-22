@@ -11,7 +11,7 @@ import {
 // never stored).
 export interface StoredProject extends ExportStyles {
   name: string;
-  pages: { name: string; state: Uint8Array | null }[];
+  pages: { id?: string; name: string; state: Uint8Array | null }[];
   assets: ExportAsset[];
 }
 
@@ -23,7 +23,7 @@ let planned = 0;
 // not as planned, and only what fits the room asked for —, each read counted
 // in `reads`.
 export function memoryExport(project: StoredProject, sliceBytes = EXPORT_SLICE_BYTES) {
-  const pageIds = project.pages.map(() => `page-${++planned}`);
+  const pageIds = project.pages.map((page) => page.id ?? `page-${++planned}`);
   const reads = { slices: 0, assetBatches: 0 };
   const plan: ExportPlan = {
     name: project.name,

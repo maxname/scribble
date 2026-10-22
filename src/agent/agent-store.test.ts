@@ -1,3 +1,4 @@
+import { META, migratePage, PAGE_SCHEMA, pageSchema, SCHEMA_KEY } from "@shared/page-schema";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { type ApiClient, ApiError } from "@/api/client";
@@ -7,11 +8,14 @@ import {
   type AgentMessage,
   type Applier,
   canRollBack,
+  currentPageSchema,
   keepsConversation,
   loadedMessages,
   outgoing,
   pendingAsk,
+  reapplyBlocked,
   registerApplier,
+  STALE_EDITS,
   savedMessages,
   setPageOpener,
   upstreamMessage,
@@ -371,6 +375,83 @@ describe("answers' edits", () => {
   });
 });
 
+// The page schema (shared/page-schema.ts) the edits were made for: an
+// answer is applied again only on a page at it.
+describe("answers' edits and the page schema", () => {
+  const stamped = (schema: number) => {
+    const doc = new Y.Doc();
+    doc.getMap(META).set(SCHEMA_KEY, schema);
+    return doc;
+  };
+  const two =
+    '<edits>[{"op":"add","key":"a","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"A"},' +
+    '{"op":"add","key":"b","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"B"}]</edits>';
+
+  it("records the schema of the page the edits were written into", async () => {
+    const pageId = "schema-recorded";
+    const unmount = registerApplier(pageId, docApplier(stamped(PAGE_SCHEMA)));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
+    send(two);
+    await end();
+    unmount();
+    const answer = lastAnswer(pageId);
+    expect(answer?.proposal?.schema).toBe(PAGE_SCHEMA);
+    expect(reapplyBlocked(answer as AgentMessage, PAGE_SCHEMA)).toBeNull();
+    // Saved with it, and read back with it.
+    const saved = savedMessages(useAgent.getState().conversations[pageId] ?? []);
+    expect(loadedMessages(saved).at(-1)?.proposal?.schema).toBe(PAGE_SCHEMA);
+  });
+
+  it("counts answers from before schemas were recorded as made for schema 0", () => {
+    const [old] = loadedMessages([
+      { id: "a", role: "assistant", text: "", proposal, decision: "rolledback" },
+    ]);
+    expect(old?.proposal).not.toHaveProperty("schema");
+    expect(reapplyBlocked(old as AgentMessage, 0)).toBeNull();
+    expect(reapplyBlocked(old as AgentMessage, 1)).toBe(STALE_EDITS);
+    expect(STALE_EDITS).toBe("Правки сделаны для прежней версии страницы");
+  });
+
+  it("takes the open page's schema once synced, this tab's before", () => {
+    expect(currentPageSchema(null)).toBe(PAGE_SCHEMA);
+    expect(currentPageSchema(new Y.Doc())).toBe(PAGE_SCHEMA);
+    expect(currentPageSchema(stamped(PAGE_SCHEMA + 2))).toBe(PAGE_SCHEMA + 2);
+  });
+
+  // The page was converted since the answer (a newer server loaded it): its
+  // edits are not applied again, but rolled back while their elements are
+  // there.
+  it("rolls back, but does not apply again, edits made before the page was converted", async () => {
+    const pageId = "schema-converted";
+    const doc = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(doc));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true });
+    send(two);
+    await end();
+    const id = lastAnswer(pageId)?.id as string;
+    expect(lastAnswer(pageId)?.proposal?.schema).toBe(0);
+    expect(migratePage(doc)).toBe(true);
+
+    useAgent.getState().rollBack(pageId, id, "Ирина");
+    expect(readNodes(doc)).toEqual([]);
+    expect(lastAnswer(pageId)?.decision).toBe("rolledback");
+    expect(reapplyBlocked(lastAnswer(pageId) as AgentMessage, pageSchema(doc))).toBe(STALE_EDITS);
+    useAgent.getState().reapply(pageId, id);
+    expect(readNodes(doc)).toEqual([]);
+    expect(lastAnswer(pageId)).toMatchObject({
+      decision: "rolledback",
+      error: "Правки сделаны для прежней версии страницы.",
+    });
+    unmount();
+  });
+});
+
 describe("rollback records", () => {
   // One answer adding a block on the page; returns the answer's id.
   async function answer(pageId: string) {
@@ -628,7 +709,11 @@ describe("edits while the page is not on the canvas", () => {
       error: "Правки не применены: нет доступа к странице.",
     });
     expect(answer?.proposal?.edits).toHaveLength(1);
+    // Never written: made for the page as this tab has pages; the canvas'
+    // page has the schema the server gives every page it loads.
+    expect(answer?.proposal?.schema).toBe(PAGE_SCHEMA);
     const canvas = new Y.Doc();
+    canvas.getMap(META).set(SCHEMA_KEY, PAGE_SCHEMA);
     const unmount = registerApplier(pageId, docApplier(canvas));
     useAgent.getState().reapply(pageId, answer?.id as string);
     unmount();

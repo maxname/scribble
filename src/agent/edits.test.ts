@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { parseContainer } from "@/canvas/container";
 import {
   addNode,
   readNodes,
@@ -8,7 +9,9 @@ import {
   updateNodeText,
   writeNodeFields,
 } from "@/canvas/doc";
+import { layoutMindmap } from "@/canvas/mindmap";
 import {
+  agentEditSchema,
   describeProposal,
   type Proposal,
   resolver,
@@ -18,6 +21,7 @@ import {
   writeEdits,
   writeProposal,
 } from "./edits";
+import { resultFrameId } from "./result-frame";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -222,6 +226,60 @@ describe("describeProposal", () => {
 });
 
 describe("rollbackEdits", () => {
+  it("lays out a row the agent adds, and rolls it back as laid out", () => {
+    const doc = new Y.Doc();
+    addNode(
+      doc,
+      {
+        type: "container",
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 296,
+        container: parseContainer({ layout: "rows" }),
+        text: "Ряды",
+      },
+      "rows",
+    );
+    addNode(
+      doc,
+      {
+        type: "container",
+        x: 0,
+        y: 32,
+        width: 640,
+        height: 264,
+        parent: "rows",
+        container: parseContainer(null),
+        text: "Ряд 1",
+      },
+      "row1",
+    );
+    const { records, skipped } = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "n",
+          type: "container",
+          x: 100,
+          y: 400,
+          width: 200,
+          height: 96,
+          parent: "rows",
+          text: "Ряд 2",
+        },
+      ],
+      { n: "row2" },
+    );
+    expect(skipped).toEqual([]);
+    // Written where the rows put it, under the first one.
+    expect(byId(doc).get("row2")).toMatchObject({ x: 0, width: 640, y: 32 + 264 });
+    const result = rollbackEdits(doc, records);
+    expect(result.conflicts).toEqual([]);
+    expect(byId(doc).has("row2")).toBe(false);
+  });
+
   it("undoes chosen edits only, restoring deleted elements in place", () => {
     const doc = page();
     const before = readNodes(doc);
@@ -507,14 +565,73 @@ describe("stickers", () => {
   });
 });
 
-describe("new frame types", () => {
-  it("adds a sequence frame from Mermaid, its participants linked to blocks", () => {
+describe("texts", () => {
+  it("adds words alone in a frame, 14 px from the top-left, whatever style it was given", () => {
+    const doc = page();
+    const { skipped } = writeEdits(
+      doc,
+      [
+        agentEditSchema.parse({
+          op: "add",
+          key: "t",
+          type: "text",
+          text: "Схема DEV",
+          parent: F.slice(0, 8),
+          x: 32,
+          y: 160,
+          width: 320,
+          height: 24,
+          style: { bold: true, fillStyle: "solid", strokeColor: "#ff0000" },
+        }),
+      ],
+      { t: "text-id" },
+    );
+    expect(skipped).toEqual([]);
+    const text = byId(doc).get("text-id");
+    expect(text).toMatchObject({ type: "text", parent: F, text: "Схема DEV", width: 320 });
+    expect(text?.style).toMatchObject({
+      fontSize: 14,
+      textAlign: "left",
+      verticalAlign: "top",
+      bold: true,
+      fillStyle: "none",
+      strokeStyle: "none",
+    });
+  });
+
+  it("never joins a text by a line", () => {
+    const doc = page();
+    writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "t",
+          type: "text",
+          text: "Примечание",
+          x: 0,
+          y: 200,
+          width: 96,
+          height: 16,
+        },
+        { op: "connect", key: "l", from: "t", to: A },
+      ],
+      { t: "text-id", l: "line-id" },
+    );
+    expect(byId(doc).has("text-id")).toBe(true);
+    expect(byId(doc).has("line-id")).toBe(false);
+  });
+});
+
+describe("diagrams from text", () => {
+  it("adds a sequence diagram on a new frame from Mermaid, its participants linked to blocks", () => {
     const doc = page();
     const ids = { f2: "f2-id", q: "q-id" };
     writeEdits(
       doc,
       [
-        {
+        // An old answer's frame type is dropped: frames are sheets.
+        agentEditSchema.parse({
           op: "add",
           key: "f2",
           type: "frame",
@@ -524,7 +641,7 @@ describe("new frame types", () => {
           y: 0,
           width: 800,
           height: 600,
-        },
+        }),
         {
           op: "add",
           key: "q",
@@ -542,7 +659,8 @@ describe("new frame types", () => {
     );
     const nodes = readNodes(doc);
     const frame = nodes.find((node) => node.id === "f2-id");
-    expect(frame?.type === "frame" && frame.frameType).toBe("sequence");
+    expect(frame?.type).toBe("frame");
+    expect(doc.getMap<Y.Map<unknown>>("nodes").get("f2-id")?.has("frameType")).toBe(false);
     const diagram = nodes.find((node) => node.id === "q-id");
     if (diagram?.type !== "sequence") throw new Error("no diagram");
     expect(diagram.parent).toBe("f2-id");
@@ -579,5 +697,190 @@ describe("new frame types", () => {
     if (map?.type !== "mindmap") throw new Error("no map");
     expect(map.mindmap?.root.children.map((c) => c.text)).toEqual(["Рост", "Качество"]);
     expect(map.mindmap?.root.children[0]?.children[0]?.text).toBe("Выручка");
+  });
+
+  it("rewrites a diagram keeping the room its box was given", () => {
+    const doc = page();
+    const root = { id: "r", text: "Цели", children: [] };
+    const room = { x: -64, y: 0, width: 2000, height: 1200 };
+    const box = { x: 0, y: 500, width: 2000, height: 1200 };
+    addNode(doc, { type: "mindmap", ...box, room, mindmap: { root } }, "m-id");
+    writeEdits(doc, [{ op: "set", id: "m-id", outline: "# Цели\n- Рост\n- Качество" }], {});
+    const map = readNodes(doc).find((node) => node.id === "m-id");
+    if (map?.type !== "mindmap" || !map.mindmap) throw new Error("no map");
+    const laid = layoutMindmap(map.mindmap, map);
+    expect(laid.width).toBeLessThan(2000);
+    // The content's corner stays 64 in; the box is the room, bigger than it.
+    expect(map).toMatchObject({ x: 0, y: 500, width: 2000, height: 1200, room });
+  });
+});
+
+describe("agent result frames", () => {
+  it("expands an explicitly supplied result frame to the added diagram and rolls the growth back", () => {
+    const doc = new Y.Doc();
+    writeEdits(
+      doc,
+      [{ op: "add", key: "f", type: "frame", text: "Result", x: 0, y: 0, width: 160, height: 160 }],
+      { f: "frame" },
+    );
+    const before = readNodes(doc);
+    const made = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "s",
+          type: "sequence",
+          parent: "frame",
+          x: 32,
+          y: 48,
+          width: 16,
+          height: 16,
+          mermaid: "sequenceDiagram\nparticipant A\nparticipant B\nA->>B: Hello",
+        },
+      ],
+      { s: "diagram" },
+    );
+    const diagram = byId(doc).get("diagram"),
+      frame = byId(doc).get("frame");
+    if (!diagram || diagram.type === "line" || frame?.type !== "frame")
+      throw new Error("missing result");
+    expect(frame.width).toBeGreaterThan(diagram.x + diagram.width);
+    expect(frame.height).toBeGreaterThan(diagram.y + diagram.height);
+    expect(made.records[0]?.changes).toHaveLength(2);
+    expect(rollbackEdits(doc, made.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual(before);
+    doc.destroy();
+  });
+  it("wraps a new diagram beside the existing context and rolls back both as one edit", () => {
+    const doc = page();
+    const before = readNodes(doc);
+    const { records, touched } = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "diagram",
+          type: "mindmap",
+          x: 32,
+          y: 32,
+          width: 16,
+          height: 16,
+          outline: "# Итог\n- Первый\n- Второй",
+        },
+      ],
+      { diagram: "result-map" },
+    );
+    const diagram = byId(doc).get("result-map");
+    if (diagram?.type !== "mindmap" || !diagram.parent) throw new Error("no framed result");
+    const frame = byId(doc).get(diagram.parent);
+    if (frame?.type !== "frame") throw new Error("no frame");
+    // Its id is the diagram's result frame's, unlike the diagram's from the
+    // start (the agent sees ids cut to 8 characters); nothing marks it as
+    // the agent's in the page.
+    expect(frame.id).toBe(resultFrameId("result-map"));
+    expect(frame.id.slice(0, 8)).not.toBe("result-m");
+    expect(doc.getMap<Y.Map<unknown>>("nodes").get(frame.id)?.has("agentCreated")).toBe(false);
+    expect(frame.x >= 864 || frame.y >= 464).toBe(true);
+    expect(diagram.x + diagram.width).toBeLessThan(frame.x + frame.width);
+    expect(diagram.y + diagram.height).toBeLessThan(frame.y + frame.height);
+    expect(touched).toContain(frame.id);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.changes).toHaveLength(2);
+    expect(rollbackEdits(doc, records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual(before);
+  });
+
+  it("grows an agent frame with its diagram and includes the growth in rollback", () => {
+    const doc = new Y.Doc();
+    const made = writeEdits(
+      doc,
+      [
+        {
+          op: "add",
+          key: "diagram",
+          type: "mindmap",
+          x: 32,
+          y: 48,
+          width: 16,
+          height: 16,
+          outline: "# Итог",
+        },
+      ],
+      { diagram: "result-map" },
+    );
+    const before = readNodes(doc);
+    const changed = writeEdits(
+      doc,
+      [
+        {
+          op: "set",
+          id: "result-map",
+          outline: "# Итог\n- Очень длинное название первой ветки\n  - Ещё один узел\n- Вторая",
+        },
+      ],
+      {},
+    );
+    const diagram = byId(doc).get("result-map");
+    if (diagram?.type !== "mindmap" || !diagram.parent) throw new Error("no diagram");
+    const frame = byId(doc).get(diagram.parent);
+    if (frame?.type !== "frame") throw new Error("no frame");
+    expect(diagram.x + diagram.width).toBeLessThan(frame.x + frame.width);
+    expect(changed.records[0]?.changes).toHaveLength(2);
+    expect(rollbackEdits(doc, changed.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual(before);
+    expect(rollbackEdits(doc, made.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual([]);
+  });
+
+  it("creates a data model from DDL and rejects empty replacements atomically", () => {
+    const doc = new Y.Doc();
+    const result = writeEdits(
+      doc,
+      [
+        agentEditSchema.parse({
+          op: "add",
+          key: "er",
+          type: "datamodel",
+          x: 32,
+          y: 48,
+          width: 16,
+          height: 16,
+          ddl: "CREATE TABLE users (id bigint PRIMARY KEY, name text);",
+        }),
+      ],
+      { er: "result-er" },
+    );
+    expect(result.skipped).toEqual([]);
+    expect(byId(doc).get("result-er")).toMatchObject({
+      type: "datamodel",
+      er: { tables: [{ table: { name: "users" } }] },
+    });
+    const before = readNodes(doc);
+    expect(
+      writeEdits(doc, [{ op: "set", id: "result-er", x: 900, text: "Bad", ddl: "bad input" }], {})
+        .skipped,
+    ).toMatchObject([{ reason: "invalid" }]);
+    expect(readNodes(doc)).toEqual(before);
+    const changed = writeEdits(
+      doc,
+      [
+        {
+          op: "set",
+          id: "result-er",
+          ddl: "CREATE TABLE accounts (id bigint PRIMARY KEY, name varchar(80));",
+        },
+      ],
+      {},
+    );
+    const renamed = byId(doc).get("result-er");
+    if (renamed?.type !== "datamodel") throw new Error("missing ER");
+    const original = before.find((n) => n.id === "result-er");
+    if (original?.type !== "datamodel") throw new Error("missing original ER");
+    expect(renamed.er?.tables[0]?.id).toBe(original.er?.tables[0]?.id);
+    expect(renamed.er?.tables[0]?.table.name).toBe("accounts");
+    rollbackEdits(doc, changed.records);
+    expect(rollbackEdits(doc, result.records).conflicts).toEqual([]);
+    expect(readNodes(doc)).toEqual([]);
   });
 });

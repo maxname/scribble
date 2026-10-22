@@ -10,7 +10,8 @@ import { type AgentEdit, agentEditSchema, MAX_EDITS } from "./edits";
 //   >> Вариант 1
 //   >> Вариант 2
 //   </ask>
-// and words around them. Pure: parsed again on every streamed piece.
+// and words around them; a first answer starts with the conversation's
+// name, <title>…</title> (shared/agent-history.ts reads it), never shown. Pure: parsed again on every streamed piece.
 
 export interface EditsBlock {
   // 1-based plan step (0: none given).
@@ -37,7 +38,7 @@ export interface AgentWorkText {
   open: boolean;
 }
 
-const BLOCK = /<(plan|edits|ask)(?:\s+step="(\d+)")?\s*>([\s\S]*?)(?:<\/\1>|$)/g;
+const BLOCK = /<(title|plan|edits|ask)(?:\s+step="(\d+)")?\s*>([\s\S]*?)(?:<\/\1>|$)/g;
 
 function parseEditsBody(body: string): { edits: AgentEdit[]; skipped: number } {
   const json = body
@@ -83,8 +84,10 @@ export function parseWork(answer: string): AgentWorkText {
     text += answer.slice(at, match.index);
     at = (match.index ?? 0) + whole.length;
     const closed = whole.endsWith(`</${kind}>`);
-    if (!closed) open = true;
-    if (kind === "plan") {
+    if (!closed && kind !== "title") open = true;
+    if (kind === "title") {
+      // The conversation's name (the window's title), not the answer's words.
+    } else if (kind === "plan") {
       plan.push(...listItems(body).slice(0, 12));
     } else if (kind === "edits") {
       const parsed = closed ? parseEditsBody(body) : null;

@@ -1,8 +1,8 @@
-// Flowcharts (pure, the design's sheet 17.10 and the «Блок-схема» frame):
-// steps of four kinds — a step, a decision, a document, a start or an end —
-// in the flowchart look (a light gradient in their tone, a 1.5px edge, bold
-// words), lanes for who does what, right-angle links; a decision's way out
-// is labelled «да», then «нет», by itself.
+// Flowcharts (pure, the design's sheet 17.10): not a diagram of their own but
+// blocks and links on any sheet. Steps of four kinds — a step, a decision, a
+// document, a start or an end — come from the shape library in the flowchart
+// look (a light tone, a 1.5px edge, bold words); a decision's way out is
+// labelled «да», then «нет», by itself.
 import type { ShapeKind } from "./shapes";
 import type { NodeStyle } from "./style";
 
@@ -13,21 +13,17 @@ export const FLOW_INFO: Record<
   FlowKind,
   {
     name: string;
-    // The toolbar's key (none for the document and the ends).
-    key?: string;
     size: [number, number];
     tone: { fill: string; border: string; text: string };
   }
 > = {
   process: {
     name: "Шаг",
-    key: "p",
     size: [144, 48],
     tone: { fill: "#e6eefb", border: "#7fa0da", text: "#1e3a6e" },
   },
   decision: {
     name: "Решение",
-    key: "d",
     size: [160, 64],
     tone: { fill: "#fcf3d2", border: "#d2ae3c", text: "#5c4500" },
   },
@@ -67,20 +63,6 @@ export function flowStyle(kind: FlowKind): Partial<NodeStyle> {
     shadow: false,
   };
 }
-
-// A link's look on a flowchart: right angles, an arrow at its end.
-export const FLOW_LINK: Partial<NodeStyle> = {
-  strokeColor: "#57504b",
-  strokeStyle: "solid",
-  textColor: "#57504b",
-  fontFamily: "mono",
-  fontSize: 10,
-  bold: false,
-  routing: "orthogonal",
-  endArrow: "arrow",
-  startArrow: "none",
-  strokeWidth: 1.5,
-};
 
 // The label of a decision's next way out: «да», then «нет» (none after).
 export function decisionLabel(labels: readonly string[]): string | null {

@@ -24,8 +24,13 @@ export interface Gap {
 
 // Gaps per line id, for the lines that pass under another one. Crossings near
 // a line's own ends are ignored (lines meeting at a port, arrowheads).
-export function lineGaps(nodes: readonly StyledNode[]): Map<string, readonly Gap[]> {
-  return new LineCrossings().gaps(nodes);
+// `groupOf`: lines of one group never fade under one another (a bundle's
+// links and its shared runs: bundle.ts crossingLines).
+export function lineGaps(
+  nodes: readonly StyledNode[],
+  groupOf?: (line: StyledNode) => string | undefined,
+): Map<string, readonly Gap[]> {
+  return new LineCrossings().gaps(nodes, groupOf);
 }
 
 // Up to this many lines to test again are each tested against all the others
@@ -49,7 +54,10 @@ export class LineCrossings {
   // The keys in z-order, as at the last call.
   private order: string[] = [];
 
-  gaps(nodes: readonly StyledNode[]): Map<string, readonly Gap[]> {
+  gaps(
+    nodes: readonly StyledNode[],
+    groupOf: (line: StyledNode) => string | undefined = () => undefined,
+  ): Map<string, readonly Gap[]> {
     const lines = nodes.filter((node) => node.type === "line");
     const count = lines.length;
     const previous = this.lines;
@@ -65,8 +73,14 @@ export class LineCrossings {
       for (let n = 1; next.has(key); n++) key = `${line.id}\u0000${n}`;
       const traced = pathOf(line);
       const width = line.style.strokeWidth;
+      const group = groupOf(line);
       let entry = previous.get(key);
-      if (entry && (entry.traced === traced || samePath(entry.traced.path, traced.path))) {
+      // (A line joining or leaving a group is tested again, as one moved.)
+      if (
+        entry &&
+        entry.group === group &&
+        (entry.traced === traced || samePath(entry.traced.path, traced.path))
+      ) {
         entry.traced = traced;
         if (!Object.is(entry.width, width)) {
           // Its gaps keep clear of its ends by its width; the gaps it makes
@@ -80,7 +94,7 @@ export class LineCrossings {
         }
       } else {
         if (entry) detach(key, entry, previous);
-        entry = { traced, width, index: i, partners: new Map(), gaps: null };
+        entry = { traced, width, group, index: i, partners: new Map(), gaps: null };
         changed[i] = 1;
         changedCount++;
       }
@@ -131,6 +145,8 @@ export class LineCrossings {
 interface Crossed {
   traced: Traced;
   width: number;
+  // Lines of one group do not fade under one another (undefined: none).
+  group: string | undefined;
   // Its place among the lines in z-order.
   index: number;
   // The lines crossing it (by key), each pair's crossings shared by both.
@@ -217,6 +233,7 @@ function discover(
     const pair = { along: keys[lower] as string, points };
     const a = entries[lower] as Crossed;
     const b = entries[upper] as Crossed;
+    if (a.group !== undefined && a.group === b.group) return;
     a.partners.set(keys[upper] as string, pair);
     b.partners.set(keys[lower] as string, pair);
     a.gaps = null;

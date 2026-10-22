@@ -1,4 +1,5 @@
-import { DEFAULT_STYLE } from "@/canvas/style";
+import type { ComponentIndex } from "@/canvas/components";
+import { DEFAULT_STYLE, type StylePreset } from "@/canvas/style";
 import { openPageDoc } from "@/collab/open-page";
 import type { ZipSink } from "@/lib/stored-zip";
 import {
@@ -10,8 +11,20 @@ import {
 
 export type { ArchivePage, ArchiveProgress };
 
+// The project as its stamps and links between sheets see it: its name and
+// every page's sheets, from the thumbnails (no other page is opened).
+export interface ArchiveProject {
+  name: string;
+  pages: { id: string; frames: { id: string; name: string }[] }[];
+}
+
 interface ArchiveOptions<T> {
   pages: readonly ArchivePage[];
+  project?: ArchiveProject;
+  // The project's named styles (a legend lists the blocks wearing one).
+  presets?: readonly StylePreset[];
+  // The project's components: instances drawn as their masters (components.ts).
+  components?: ComponentIndex;
   // Stickers in the pictures too (else only the ones marked for print).
   stickers?: boolean;
   // Pixels per world px (export-size.ts; 2× by default).
@@ -40,6 +53,9 @@ interface ArchiveOptions<T> {
 // PNG export, and written to `sink` one by one.
 export function buildPngArchive<T>({
   pages,
+  project,
+  presets,
+  components,
   stickers = false,
   scale,
   frames,
@@ -59,7 +75,8 @@ export function buildPngArchive<T>({
     onProgress,
     onSaving,
     signal,
-    open: (page, stop) => openHidden(page, { stickers, scale, token, loadAsset }, stop),
+    open: (page, stop) =>
+      openHidden(page, { project, presets, components, stickers, scale, token, loadAsset }, stop),
   });
 }
 
@@ -67,7 +84,10 @@ export function buildPngArchive<T>({
 // `data-png-archive` while it is open); `signal` stops it while it opens.
 async function openHidden(
   page: ArchivePage,
-  options: Pick<ArchiveOptions<unknown>, "stickers" | "scale" | "token" | "loadAsset">,
+  options: Pick<
+    ArchiveOptions<unknown>,
+    "project" | "presets" | "components" | "stickers" | "scale" | "token" | "loadAsset"
+  >,
   signal?: AbortSignal,
 ): Promise<OpenedPage> {
   const { CanvasEditor } = await import("@/canvas/editor");
@@ -96,6 +116,9 @@ async function openHidden(
     close();
   };
   try {
+    if (options.project) editor.setProjectInfo({ ...options.project, pageId: page.id });
+    if (options.presets) editor.setPresets(options.presets);
+    if (options.components) editor.setComponents(options.components);
     await editor.mount();
     signal?.throwIfAborted();
   } catch (error) {

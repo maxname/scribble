@@ -59,15 +59,22 @@ const EDGES = 2;
 // on the canvas weigh about three times as much.
 const WEIGHT = [0.8, 1.25] as const;
 
-// What the field's words are hidden with for «blank» (their decorations,
-// list markers and task boxes too; patches behind code stay).
+// What the field's words are hidden with for «chrome» (their decorations,
+// list markers and task boxes too; patches behind code stay): what is left is
+// the field itself — a mind map node's white ringed field (2.8).
 const CLEAR_WORDS = `
   .rich-editor, .rich-editor *, .rich-editor *::before,
   textarea, input[aria-label="Текст узла"] {
     color: transparent !important;
     -webkit-text-fill-color: transparent !important;
     text-decoration-color: transparent !important;
+  }`;
+// And with the field itself for «blank»: the canvas as it is under it.
+const CLEAR_FIELD = `${CLEAR_WORDS}
+  textarea, input[aria-label="Текст узла"] {
     border-color: transparent !important;
+    background: transparent !important;
+    box-shadow: none !important;
   }`;
 
 interface Case {
@@ -81,8 +88,12 @@ interface Case {
   // Where a press reaches it (world px).
   at: Point;
   // A block is edited from unselected (a double-click); a line, a frame and
-  // a mind map node are picked first, then a key starts editing.
+  // a mind map node are picked first (inside the map: its edit mode), then a
+  // key starts editing.
   start: "dblclick" | "Enter" | "F2";
+  // Picked inside a diagram: its edit mode is entered first (Enter on the
+  // diagram, picked whole by the first press).
+  diagram?: boolean;
   // Leaving: Escape; a mind map node is kept with Enter (unchanged).
   leave: "Escape" | "Enter";
   // The field's own checks at a zoom.
@@ -161,6 +172,42 @@ function lineCase(title: string, fields: Omit<StoredNode, "id" | "type">, lines:
 
 const FRAME = { x: 64, y: 128, width: 320, height: 160 };
 
+// A text element: words alone from its box's corner, no padding
+// (text-element.ts); its editing ring is out of the box.
+function textCase(
+  title: string,
+  fields: { width: number; height: number; textAlign: string },
+  autoWidth = false,
+): Case {
+  const box = { ...BLOCK, width: fields.width, height: fields.height };
+  return {
+    title,
+    nodes: [
+      {
+        id: "text",
+        type: "text",
+        ...BLOCK,
+        ...fields,
+        ...(autoWidth && { autoWidth: true }),
+        text: autoWidth ? "Заголовок\nВторая строка" : "Сервис отвечает за приём платежей",
+        verticalAlign: "top",
+        fillStyle: "none",
+        strokeStyle: "none",
+      },
+    ],
+    focus: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    region: (view) => screenBox(view, box),
+    at: { x: box.x + 24, y: box.y + 8 },
+    start: "dblclick",
+    leave: "Escape",
+    async check(field) {
+      expect(await field.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe(
+        autoWidth ? "pre" : "pre-wrap",
+      );
+    },
+  };
+}
+
 // A mind map: the centre, a pill to each side, short words under each.
 const MIND_ROOT = {
   id: "root",
@@ -182,7 +229,6 @@ const mindNodes: StoredNode[] = [
   {
     id: "frame",
     type: "frame",
-    frameType: "mindmap",
     text: "Карта",
     x: MIND_AT.x - 32,
     y: MIND_AT.y - 32,
@@ -216,20 +262,33 @@ function mindCase(title: string, item: string, weight: string, side?: 1 | -1): C
     region: (view) => screenBox(view, box),
     at: centre,
     start: "F2",
+    diagram: true,
     leave: "Enter",
     async check(field, view) {
-      // Clear, in the canvas' weight, no wider than the node (short words
-      // are not widened).
+      // White with the selection ring (the design's 2.8), in the canvas'
+      // weight; its words no wider than the node (short words are not
+      // widened: the field is their width and its padding round them).
       const style = await field.evaluate((el) => {
         const css = getComputedStyle(el);
         return {
           background: css.backgroundColor,
-          border: css.borderTopWidth,
+          ringed: Number.parseFloat(css.borderTopWidth) > 0,
           weight: css.fontWeight,
+          frame:
+            Number.parseFloat(css.paddingLeft) +
+            Number.parseFloat(css.paddingRight) +
+            Number.parseFloat(css.borderLeftWidth) +
+            Number.parseFloat(css.borderRightWidth),
         };
       });
-      expect(style).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", weight });
-      expect((await field.boundingBox())?.width).toBeLessThanOrEqual(box.width * view.zoom);
+      expect({ ...style, frame: undefined }).toEqual({
+        background: "rgb(255, 255, 255)",
+        ringed: true,
+        weight,
+        frame: undefined,
+      });
+      const width = (await field.boundingBox())?.width ?? 0;
+      expect(width - style.frame).toBeLessThanOrEqual(box.width * view.zoom);
     },
   };
 }
@@ -418,11 +477,11 @@ const CASES: Case[] = [
   lineCase("a line's label", { text: "Метка" }, 1),
   lineCase("a line's two-line label, line height 2", { text: "Первая\nВторая", lineHeight: 2 }, 2),
   {
-    title: "a frame's name after its type icon",
+    title: "a frame's name",
     nodes: [{ id: "frame", type: "frame", text: "Фрейм параметров", ...FRAME }],
     focus: { x: FRAME.x, y: FRAME.y },
-    // The name above the frame, screen-sized, the type icon before it
-    // (stays while renamed), 4 px over the frame's edge.
+    // The name above the frame, screen-sized, from its left edge, 4 px over
+    // the frame's edge.
     region: (view) => {
       const corner = screen(view, FRAME);
       return { x: corner.x - 2, y: corner.y - 24, width: 200, height: 21 };
@@ -437,14 +496,16 @@ const CASES: Case[] = [
         .getByRole("application", { name: "Холст страницы" })
         .boundingBox();
       const box = await field.boundingBox();
-      // After the icon (12 + 6 px), as wide as the words, painting nothing.
-      expect((box?.x ?? 0) - (host?.x ?? 0) - corner.x).toBeCloseTo(18, 1);
+      // At the frame's left edge, as wide as the words, painting nothing.
+      expect((box?.x ?? 0) - (host?.x ?? 0) - corner.x).toBeCloseTo(0, 1);
       expect(box?.width).toBeLessThan(140);
       expect(await field.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
         "rgba(0, 0, 0, 0)",
       );
     },
   },
+  textCase("a text's wrapped words", { width: 160, height: 54, textAlign: "left" }),
+  textCase("an auto-width text, centred", { width: 240, height: 36, textAlign: "center" }, true),
   mindCase("a mind map's centre", "root", "600"),
   mindCase("short words on a right branch", "goal", "500", 1),
   mindCase("short words on a left branch", "risk", "500", -1),
@@ -500,7 +561,7 @@ interface Inks {
 // `threshold`: how much a pixel must differ to be ink (see INK).
 function inks(
   page: Page,
-  shots: { view: string; field: string; blank: string; after: string },
+  shots: { view: string; field: string; chrome: string; blank: string; after: string },
   threshold = INK,
 ) {
   return page.evaluate(
@@ -516,9 +577,10 @@ function inks(
         context.drawImage(image, 0, 0);
         return context.getImageData(0, 0, image.width, image.height);
       };
-      const [view, field, blank, after] = await Promise.all([
+      const [view, field, chrome, blank, after] = await Promise.all([
         pixels(shots.view),
         pixels(shots.field),
+        pixels(shots.chrome),
         pixels(shots.blank),
         pixels(shots.after),
       ]);
@@ -562,7 +624,7 @@ function inks(
       for (let i = 0; i < view.data.length; i += 4) {
         if (difference(after, view, i) > threshold) changed++;
       }
-      return { view: ink(view, blank), field: ink(field, blank), changed };
+      return { view: ink(view, blank), field: ink(field, chrome), changed };
     },
     { shots, threshold },
   ) as Promise<Inks>;
@@ -609,8 +671,15 @@ for (const item of CASES) {
         const region = item.region(view, nodes);
         const at = screen(view, item.at);
         const press = { x: host.x + at.x, y: host.y + at.y };
-        // The view: a block unselected, the rest picked.
+        // The view: a block unselected, the rest picked (in a diagram, its
+        // edit mode entered first: the first press picks the diagram whole).
         if (item.start !== "dblclick") await page.mouse.click(press.x, press.y);
+        const crumbs = page.getByRole("button", { name: /Esc — выйти/ });
+        if (item.diagram && !(await crumbs.isVisible())) {
+          await page.keyboard.press("Enter");
+          await expect(crumbs).toBeVisible();
+          await page.mouse.click(press.x, press.y);
+        }
         await page.mouse.move(empty.x, empty.y);
         // Labels are drawn sharp again a moment after a zoom.
         await page.waitForTimeout(400);
@@ -624,7 +693,12 @@ for (const item of CASES) {
         await expect(field).toBeFocused();
         await item.check?.(field, view);
         const fieldShot = await shot(page, host, region);
-        const clear = await page.addStyleTag({ content: CLEAR_WORDS });
+        // The words are compared with the field's own look under them, the
+        // canvas' words with the canvas under the field.
+        const words = await page.addStyleTag({ content: CLEAR_WORDS });
+        const chromeShot = await shot(page, host, region);
+        await words.evaluate((style) => (style as Element).remove());
+        const clear = await page.addStyleTag({ content: CLEAR_FIELD });
         const blankShot = await shot(page, host, region);
         await clear.evaluate((style) => (style as Element).remove());
         await page.keyboard.press(item.leave);
@@ -636,7 +710,13 @@ for (const item of CASES) {
 
         const found = await inks(
           page,
-          { view: viewShot, field: fieldShot, blank: blankShot, after: afterShot },
+          {
+            view: viewShot,
+            field: fieldShot,
+            chrome: chromeShot,
+            blank: blankShot,
+            after: afterShot,
+          },
           item.ink,
         );
         const { view: drawn, field: typed } = found;
@@ -657,7 +737,12 @@ for (const item of CASES) {
         const allowed = item.edges ?? EDGES;
         if (moved > allowed || shifted > CENTRE) {
           // What was compared, to look at.
-          for (const [name, data] of Object.entries({ viewShot, fieldShot, blankShot })) {
+          for (const [name, data] of Object.entries({
+            viewShot,
+            fieldShot,
+            chromeShot,
+            blankShot,
+          })) {
             await test.info().attach(`${zoom * 100}% ${name}.png`, {
               body: Buffer.from(data, "base64"),
               contentType: "image/png",
@@ -1032,7 +1117,7 @@ test("a ticked task keeps its highlight and box while edited", async ({ page, ap
 });
 
 // A frame's name far longer than the frame: drawn cut with an ellipsis to the
-// frame's width (after its type icon), it is renamed in a field no wider than
+// frame's width, it is renamed in a field no wider than
 // that, which scrolls to keep the caret in view (editor.ts positionFrameName,
 // label-layout.ts frameNameFieldWidth) — so the next frame's name stays
 // clear — and holds the whole name, not the ellipsis.
@@ -1093,12 +1178,11 @@ test("a long frame name is renamed within its frame's width, scrolling", async (
       await expect(field).toBeFocused();
       await expect(field).toHaveValue(name);
 
-      // Within the room the drawn name has: after the icon, to the frame's
+      // Within the room the drawn name has: from the frame's left edge to its
       // right edge (the next frame's name starts further on).
       const box = (await field.boundingBox()) as Box;
-      const iconRoom = width >= 64 ? 18 : 0;
       const where = `at ${zoom * 100}%: field [${box.x - host.x}, ${box.x - host.x + box.width}], frame [${corner.x}, ${corner.x + width}]`;
-      expect(box.x - host.x, where).toBeCloseTo(corner.x + iconRoom, 0);
+      expect(box.x - host.x, where).toBeCloseTo(corner.x, 0);
       expect(box.x - host.x + box.width, where).toBeLessThanOrEqual(corner.x + width + 0.5);
       // The caret at the end, in view; Home and End scroll to either end.
       const start = await scroll();
@@ -1123,6 +1207,7 @@ test("a long frame name is renamed within its frame's width, scrolling", async (
       const covered = await inks(page, {
         view: theirView,
         field: theirEdit,
+        chrome: theirEdit,
         blank: theirEdit,
         after: theirEdit,
       });
@@ -1130,6 +1215,7 @@ test("a long frame name is renamed within its frame's width, scrolling", async (
       const restored = await inks(page, {
         view: viewShot,
         field: afterShot,
+        chrome: afterShot,
         blank: afterShot,
         after: afterShot,
       });

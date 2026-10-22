@@ -1,9 +1,13 @@
 import { BUDGET_UNAVAILABLE } from "@shared/collab-limits";
+import { META, PAGE_SCHEMA, SCHEMA_KEY } from "@shared/page-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as Y from "yjs";
+import { NEWER_PAGE } from "./newer-page";
 import { openPageDoc } from "./open-page";
 
 type Close = { event: { code: number } };
 interface Options {
+  document: Y.Doc;
   onSynced(): void;
   onDisconnect(data: Close): void;
   onClose(data: Close): void;
@@ -62,6 +66,29 @@ describe("openPageDoc", () => {
       controller.signal.reason,
     );
     expect(providers).toHaveLength(0);
+  });
+
+  // The agent's background writes, the diagram import's new page, the PNG
+  // archive: none of them on a page this tab may misread.
+  it("refuses a page saved by a newer scribble", async () => {
+    const opening = openPageDoc("p1", () => "token");
+    const provider = providers[0];
+    if (!provider) throw new Error("no provider");
+    provider.options.document.getMap(META).set(SCHEMA_KEY, PAGE_SCHEMA + 1);
+    provider.options.onSynced();
+    await expect(opening).rejects.toThrow(NEWER_PAGE);
+    expect(provider.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("opens a page at this tab's schema", async () => {
+    const opening = openPageDoc("p1", () => "token");
+    const provider = providers[0];
+    if (!provider) throw new Error("no provider");
+    provider.options.document.getMap(META).set(SCHEMA_KEY, PAGE_SCHEMA);
+    provider.options.onSynced();
+    const page = await opening;
+    expect(page.doc).toBe(provider.options.document);
+    page.close();
   });
 
   it("is the caller's once opened: the signal no longer closes it", async () => {

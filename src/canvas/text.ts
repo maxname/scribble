@@ -19,18 +19,18 @@ export function textBox(node: ShapeNode): Box {
       return stickerTextBox(node, node.note ?? parseNote(null));
     case "callout":
       return calloutTextBox(node, node.callout ?? parseCallout(null));
-    case "legend":
-    case "stamp":
+    case "text":
+      // Words alone, from the box's corner (text-element.ts).
+      return node;
     case "steps":
-    case "table":
     case "sequence":
     case "mindmap":
+    case "datamodel":
       // Drawn from their rows and fields, no label of their own.
       return node;
     case "rect":
     case "frame":
-    case "zone":
-    case "lanes":
+    case "container":
       box = node;
       break;
     case "ellipse": {
@@ -66,6 +66,8 @@ export function textBox(node: ShapeNode): Box {
 
 // Gap between icons in a row, and between the row and the text.
 export const ICON_GAP = 4;
+// The smallest an icon is drawn in a block too low for its size (world px).
+export const ICON_SHOWN_MIN = 10;
 
 // A position's column and row in the 3×3 grid (0 = left/top, 2 = right/bottom).
 export function iconCell(position: IconCorner): [column: number, row: number] {
@@ -76,8 +78,9 @@ export function iconCell(position: IconCorner): [column: number, row: number] {
 
 // Where a shape's icons go, in its text area: from `position`, a row (or,
 // with flow "column", a stack) running inwards from a corner or edge, or
-// centred on the middle of a side / the centre. Icons that do not fit are
-// left out.
+// centred on the middle of a side / the centre. Icons taller (or wider) than
+// the area across the run are drawn as large as it allows; icons that do
+// not fit along it are left out.
 export function iconBoxes(
   node: ShapeNode,
   count: number,
@@ -88,11 +91,14 @@ export function iconBoxes(
   // A label under the block leaves the icons in the block itself.
   const area = labelsBelow(node) ? padded(node) : textBox(node);
   const [column, row] = iconCell(position);
-  const step = size + ICON_GAP;
   const along = flow === "row" ? area.width : area.height;
   const across = flow === "row" ? area.height : area.width;
-  const fits = Math.max(0, Math.floor((along + ICON_GAP) / step));
-  const n = Math.min(count, size <= across ? fits : 0);
+  // A block too low (or narrow) for the icons draws them smaller, down to
+  // ICON_SHOWN_MIN, rather than leaving them out without a word.
+  size = size <= across ? size : across >= ICON_SHOWN_MIN ? Math.floor(across) : 0;
+  const step = size + ICON_GAP;
+  const fits = size > 0 ? Math.max(0, Math.floor((along + ICON_GAP) / step)) : 0;
+  const n = Math.min(count, fits);
   const span = n * step - ICON_GAP;
   // Start of the run along its axis, and the place across it.
   const place = (cell: number, start: number, length: number, extent: number) =>

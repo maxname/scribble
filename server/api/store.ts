@@ -1,4 +1,7 @@
 import type { Pool } from "pg";
+import type { ProjectPageBlocks } from "../../shared/page-blocks.ts";
+import type { ProjectTemplate } from "../../shared/page-diagrams.ts";
+import type { RawNode } from "../../shared/preview.ts";
 import type { NodeStyleInput } from "../../shared/schemas.ts";
 import type { AssetMime } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
@@ -41,6 +44,8 @@ import {
 } from "../db/export.ts";
 import { type ImportEvent, type ImportResult, importProject } from "../db/import.ts";
 import { changeMember, getProjectRole, listMembers, type MemberRecord } from "../db/members.ts";
+import { listProjectBlocks } from "../db/page-blocks.ts";
+import { getProjectTemplate, listProjectTemplates } from "../db/page-diagrams.ts";
 import {
   createPage,
   deletePage,
@@ -106,6 +111,12 @@ export interface ApiStore {
   renamePage(projectId: string, pageId: string, name: string): Promise<PageRecord | null>;
   reorderPages(projectId: string, ids: readonly string[]): Promise<PageRecord[]>;
   deletePage(projectId: string, pageId: string): Promise<string>;
+  // Every page's referable blocks (shared/page-blocks.ts), in page order.
+  listProjectBlocks(projectId: string): Promise<ProjectPageBlocks[]>;
+  // Every page's diagrams as templates (shared/page-diagrams.ts), summaries
+  // in page order; one template's stored node (null: no such page or diagram).
+  listProjectTemplates(projectId: string): Promise<ProjectTemplate[]>;
+  getProjectTemplate(projectId: string, pageId: string, id: string): Promise<RawNode | null>;
 
   listComponents(projectId: string): Promise<ComponentRecord[]>;
   createComponent(projectId: string, name: string, userId: string): Promise<ComponentRecord>;
@@ -166,6 +177,8 @@ export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore 
     planExport: (projectId, options) => planExport(pool, projectId, options),
     exportSource: (projectId) => ({
       page: (pageId, room, each) => readPageDocument(pool, pageId, room, each),
+      component: (componentId, room, each) =>
+        readPageDocument(pool, componentId, room, each, undefined, "component"),
       assets: (ids, room) => readAssets(pool, projectId, ids, room),
     }),
     importProject: (userId, file, name, onEvent, cancelled) =>
@@ -181,6 +194,9 @@ export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore 
     renamePage: (projectId, pageId, name) => renamePage(pool, projectId, pageId, name),
     reorderPages: (projectId, ids) => reorderPages(pool, projectId, ids),
     deletePage: (projectId, pageId) => deletePage(pool, projectId, pageId),
+    listProjectBlocks: (projectId) => listProjectBlocks(pool, projectId),
+    listProjectTemplates: (projectId) => listProjectTemplates(pool, projectId),
+    getProjectTemplate: (projectId, pageId, id) => getProjectTemplate(pool, projectId, pageId, id),
 
     listComponents: (projectId) => listComponents(pool, projectId),
     createComponent: (projectId, name, userId) => createComponent(pool, projectId, name, userId),

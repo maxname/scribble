@@ -84,8 +84,8 @@ export interface NodeStyle {
   // Corner radius in world px (rectangles and triangles), clamped to the shape.
   radius: number;
   shadow: boolean;
-  // Line ends.
-  // Lines: manual bends or an automatic right-angle route.
+  // Lines: manual bends, an automatic right-angle route or a smooth curve
+  // through the bends (curve.ts).
   routing: Routing;
   startArrow: ArrowHead;
   endArrow: ArrowHead;
@@ -200,6 +200,17 @@ export const PALETTE: readonly Swatch[] = [
   { value: "#4c1d95", name: "Тёмно-фиолетовый" },
 ];
 
+// The colour popover's «Палитра схем» (8 columns, one hue each): the pastel
+// fills first, then the borders' mid tones, then the deep tones — graphite
+// above ink in the first column, as the design orders them.
+export const PALETTE_GRID: readonly string[] = [
+  ...PALETTE.slice(8, 16),
+  ...PALETTE.slice(16, 17),
+  ...PALETTE.slice(1, 8),
+  ...PALETTE.slice(0, 1),
+  ...PALETTE.slice(17, 24),
+].map((swatch) => swatch.value);
+
 export interface StylePreset {
   id: string;
   name: string;
@@ -240,6 +251,41 @@ export const BUILT_IN_PRESETS: readonly StylePreset[] = [
     },
   })),
 ];
+
+// The built-in style a block wears by its border when it matches no preset
+// whole (a white block with the blue presets' border is «Голубой» — the
+// design's 3.1): the solid preset with that border colour, else null.
+export function presetFamily(style: Pick<NodeStyle, "strokeColor">): StylePreset | null {
+  const border = style.strokeColor.toLowerCase();
+  return (
+    BUILT_IN_PRESETS.find(
+      (preset) =>
+        preset.id.startsWith("solid-") && preset.style.strokeColor?.toLowerCase() === border,
+    ) ?? null
+  );
+}
+
+// The built-in solid preset whose fill is closest to a #rrggbb colour (the
+// diagram import's «Цвета: палитра», a mind map's branches made blocks).
+export function nearestPreset(color: string): Partial<NodeStyle> {
+  const rgb = (hex: string) => {
+    const n = Number.parseInt(hex.slice(1, 7), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const;
+  };
+  const target = rgb(color);
+  let best = BUILT_IN_PRESETS[0]?.style ?? {};
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const preset of BUILT_IN_PRESETS) {
+    if (preset.style.fillStyle !== "solid" || !preset.style.fillColor?.startsWith("#")) continue;
+    const c = rgb(preset.style.fillColor);
+    const d = (c[0] - target[0]) ** 2 + (c[1] - target[1]) ** 2 + (c[2] - target[2]) ** 2;
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = preset.style;
+    }
+  }
+  return best;
+}
 
 // #rrggbb, or #rrggbbaa with transparency.
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
@@ -293,8 +339,9 @@ export function toCss(color: number): string {
   return `#${color.toString(16).padStart(6, "0")}`;
 }
 
-// The canvas: the diagram's paper, light in both themes (surface.ts), half a
-// tone off white so frames (white sheets by default) stand out from it.
+// The canvas: the desk sheets lie on (surface.ts) — light paper half a tone
+// off white in the light theme, dark in the dark one; views draw in print
+// colours (`dark = false`), so they get the light one.
 export function canvasBackground(dark: boolean): number {
   return documentSurface(dark).canvas;
 }

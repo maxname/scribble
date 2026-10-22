@@ -7,6 +7,7 @@ import * as Y from "yjs";
 import { type AccessRetry, accessRetry } from "./access-retry";
 import { type BudgetRetry, budgetRetry } from "./budget-retry";
 import { leaveGuard } from "./leave-guard";
+import { NEWER_PAGE, watchNewerPage } from "./newer-page";
 import { collabRefusal, REFUSAL_MESSAGES } from "./refusal";
 import { type SavePill, saveTracker } from "./save-status";
 
@@ -16,7 +17,11 @@ interface CollabState {
   doc: Y.Doc | null;
   status: CollabStatus;
   // Viewers get a read-only connection: the server ignores their updates.
+  // A page saved by a newer scribble (`newer`) is read-only here too.
   readOnly: boolean;
+  // The page was saved by a newer scribble than this tab's
+  // (newer-page.ts): not to be written until the tab is reloaded.
+  newer: boolean;
   // Presence (who is here, cursors); read-only connections share it too.
   awareness: Awareness | null;
   // Whether my changes reached the server, for a status pill (save-status.ts):
@@ -29,6 +34,7 @@ const INITIAL: CollabState = {
   doc: null,
   status: "connecting",
   readOnly: false,
+  newer: false,
   awareness: null,
   save: null,
 };
@@ -48,7 +54,9 @@ const INITIAL: CollabState = {
 // toast says what was lost. When it cannot check a change's size for now
 // (its replicas' shared budget does not answer), the copy is kept with the
 // change, shown as not saved, and connected again later each time
-// (budget-retry.ts) until the change is in.
+// (budget-retry.ts) until the change is in. A page saved by a newer scribble
+// than this tab's is read-only, with a toast saying to reload
+// (newer-page.ts).
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -86,6 +94,8 @@ export function useCollabDoc(name: string, url: string): CollabState {
     // pill changes.
     let mine = false;
     let readOnly = false;
+    // A page of a newer schema: read-only whatever the connection.
+    let newer = false;
     let closed = false;
     let release: (() => void) | undefined;
     const saves = saveTracker((save) => update({ save }));
@@ -120,7 +130,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
         deniedRef.current = false;
         retry?.authenticated();
         readOnly = scope === "readonly";
-        update({ readOnly });
+        update({ readOnly: readOnly || newer });
       },
       onSynced: () => online("synced"),
       onAuthenticationFailed: ({ reason }) => {
@@ -173,10 +183,24 @@ export function useCollabDoc(name: string, url: string): CollabState {
       unsynced(provider.unsyncedChanges);
     };
     doc.on("update", onUpdate);
+    // Pages only: one saved by a newer scribble is not written from here.
+    const stopWatching = name.startsWith("page:")
+      ? watchNewerPage(doc, (now) => {
+          if (closed) return;
+          newer = now;
+          update({ newer, readOnly: readOnly || newer });
+          if (newer) {
+            toast.warning(NEWER_PAGE, {
+              action: { label: "Обновить", onClick: () => window.location.reload() },
+            });
+          }
+        })
+      : undefined;
 
     return () => {
       // Closing (another page, the tab): the guard and the pill go with it.
       closed = true;
+      stopWatching?.();
       retry?.stop();
       again?.stop();
       doc.off("update", onUpdate);

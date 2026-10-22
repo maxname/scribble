@@ -20,28 +20,41 @@ export interface ExportSummary {
   documentBytes: number;
 }
 
-// A page's top-level frame, from its stored thumbnail.
+// A page's top-level frame, from its stored thumbnail (thumbnails stored
+// while frames had types may still carry one: it is not read).
 export interface SummaryFrame {
   id: string;
   name: string;
-  type?: string;
+  // Its place (thumbnails stored before format 3 have none).
+  x?: number;
+  y?: number;
   width?: number;
   height?: number;
+  // The sheet's format and orientation (shared/preview.ts; absent: «Свой
+  // размер»).
+  format?: string;
+  orientation?: string;
 }
 
 const summaryFrames = (value: unknown): SummaryFrame[] =>
   Array.isArray(value)
     ? value.flatMap((frame) => {
         if (typeof frame !== "object" || frame === null) return [];
-        const { id, name, type, width, height } = frame as Record<string, unknown>;
+        const { id, name, x, y, width, height, format, orientation } = frame as Record<
+          string,
+          unknown
+        >;
         if (typeof id !== "string") return [];
         return [
           {
             id,
             name: typeof name === "string" ? name : "",
-            ...(typeof type === "string" && { type }),
+            ...(typeof x === "number" && { x }),
+            ...(typeof y === "number" && { y }),
             ...(typeof width === "number" && { width }),
             ...(typeof height === "number" && { height }),
+            ...(typeof format === "string" && { format }),
+            ...(typeof orientation === "string" && { orientation }),
           },
         ];
       })
@@ -133,12 +146,20 @@ export async function planExport(
         [projectId],
       )
     : { rows: [] };
+  const components = await db.query<{ id: string; name: string; bytes: number; deleted: boolean }>(
+    `select c.id, c.name, coalesce(octet_length(d.data), 0) as bytes,
+       c.deleted_at is not null as deleted
+     from components c left join documents d on d.name = 'component:' || c.id
+     where c.project_id = $1 order by c.created_at, c.id`,
+    [projectId],
+  );
   return {
     name,
     pages: pages.rows,
     assets: assets.rows,
     presets: presets.rows,
     colors: colors.rows.map((row) => row.color),
+    ...(components.rows.length && { components: components.rows }),
   };
 }
 
@@ -158,8 +179,9 @@ export async function readPageDocument(
   room: number,
   each: (slice: Uint8Array, size: number) => Promise<void>,
   sliceBytes = EXPORT_SLICE_BYTES,
+  documentKind: "page" | "component" = "page",
 ): Promise<number> {
-  const name = `page:${pageId}`;
+  const name = `${documentKind}:${pageId}`;
   const whole = await pool.query<{ size: number | null; data: Buffer | null }>(
     `select octet_length(data) as size,
        case when octet_length(data) <= least($2::bigint, $3::bigint) then data end as data

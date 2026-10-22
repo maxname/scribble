@@ -6,6 +6,7 @@ import {
   channelFraction,
   channelFrame,
   channelPositions,
+  cornerSides,
   facingSide,
   linesBoundTo,
   orthogonalRoute,
@@ -17,7 +18,7 @@ import {
 } from "./connectors";
 import type { StyledNode } from "./doc";
 import type { Point } from "./geometry";
-import { countCrossings, RoutedSegments } from "./routing";
+import { countCrossings, pathCrosses, RoutedSegments } from "./routing";
 import { DEFAULT_STYLE } from "./style";
 
 const shape = (
@@ -108,7 +109,7 @@ describe("resolveConnectors", () => {
     expect(resolveConnectors([l])[0]).toMatchObject({ x1: 0, y1: 0 });
   });
 
-  it("routes orthogonal connectors between facing sides", () => {
+  it("routes orthogonal connectors between diagonal blocks as an L", () => {
     const lower = { ...b, y: 200 };
     const nodes: StyledNode[] = [
       a,
@@ -120,9 +121,10 @@ describe("resolveConnectors", () => {
       }),
     ];
     const resolved = resolveConnectors(nodes)[2] as StyledLine;
-    // Relative to their size the shapes are further apart vertically: a's bottom → b's top.
-    expect(resolved).toMatchObject({ x1: 50, y1: 62, x2: 350, y2: 198 });
-    const path = [{ x: 50, y: 62 }, ...(resolved.points ?? []), { x: 350, y: 198 }];
+    // Apart on both axes: out of a's right, sideways, then down into b's top (one bend).
+    expect(resolved).toMatchObject({ x1: 102, y1: 30, x2: 350, y2: 198 });
+    expect(resolved.points).toEqual([{ x: 350, y: 30 }]);
+    const path = [{ x: 102, y: 30 }, ...(resolved.points ?? []), { x: 350, y: 198 }];
     for (let i = 1; i < path.length; i++) {
       const p = path[i - 1] as { x: number; y: number };
       const q = path[i] as { x: number; y: number };
@@ -276,6 +278,25 @@ describe("orthogonalRoute", () => {
       { x: 429, y: 900 },
       { x: 429, y: 470 },
     ]);
+  });
+
+  it("squeezes through gaps narrower than two clearances instead of crossing blocks", () => {
+    // Blocks a grid row apart (30px, like the mockup's columns): the start's
+    // stub ends within the clearance of the block above it, and a column of
+    // blocks stands between the ends.
+    const column = (x: number) => [100, 182, 264].map((y) => ({ x, y, width: 200, height: 52 }));
+    const left = column(0);
+    const middle = column(280);
+    const target = { x: 560, y: 100, width: 200, height: 52 };
+    const blocks = [...left, ...middle, target];
+    const start = { x: 100, y: 264 }; // the lowest left block's top
+    const end = { x: 660, y: 152 }; // the target's bottom
+    const points = orthogonalRoute(start, "top", end, "bottom", blocks);
+    const path = [start, ...points, end];
+    expect(axisAligned(path)).toBe(true);
+    // Leaves through the gap above its block, crosses no block on the way.
+    const inner = path.slice(1, -1);
+    expect(pathCrosses(inner, blocks)).toBe(false);
   });
 
   it("goes round another line when that is cheaper than crossing it", () => {
@@ -488,6 +509,56 @@ describe("obstacle avoidance", () => {
     { x: l.x2, y: l.y2 },
   ];
 
+  describe("blocks stacked closer than two stubs", () => {
+    // 100 × 60 blocks one above the other, `gap` px apart, bound by floating
+    // ends (the mockup's ETL chain: 26.5 px apart).
+    const stacked = (gap: number, shift = 0) => {
+      const top = shape("top", 0, 0);
+      const bottom = shape("bottom", shift, 60 + gap);
+      const link = line({
+        style: orthogonal,
+        x1: 50,
+        y1: 30,
+        x2: 50 + shift,
+        y2: 90 + gap,
+        startBinding: { nodeId: "top", side: null },
+        endBinding: { nodeId: "bottom", side: null },
+      });
+      return resolveConnectors([top, bottom, link])[2] as StyledLine;
+    };
+
+    it("goes straight down instead of looping round a block", () => {
+      for (const gap of [8, 16, 26.5]) {
+        const resolved = stacked(gap);
+        expect(resolved.points).toEqual([]);
+        // The ends at the facing sides (a small attach gap off them).
+        expect(resolved.y1).toBeGreaterThanOrEqual(60);
+        expect(resolved.y2).toBeLessThanOrEqual(60 + gap);
+        expect(resolved.y1).toBeLessThan(resolved.y2);
+      }
+    });
+
+    it("steps across in the middle of the gap when the ends are not in line", () => {
+      const resolved = stacked(24, 32);
+      const path = pathOf(resolved);
+      // Down, across at the gap's middle, down: never above or below the gap.
+      expect(resolved.points).toEqual([
+        { x: resolved.x1, y: 72 },
+        { x: resolved.x2, y: 72 },
+      ]);
+      for (const p of path) expect(p.y).toBeGreaterThanOrEqual(60);
+      for (const p of path) expect(p.y).toBeLessThanOrEqual(84);
+    });
+
+    it("keeps full stubs once the gap fits them", () => {
+      const resolved = stacked(48, 32);
+      expect(resolved.points).toEqual([
+        { x: resolved.x1, y: 84 },
+        { x: resolved.x2, y: 84 },
+      ]);
+    });
+  });
+
   it("keeps the straight route when nothing is in the way", () => {
     const resolved = resolveConnectors([left, right, connector])[2] as StyledLine;
     expect(resolved.points).toEqual([]);
@@ -596,5 +667,35 @@ describe("placed runs (channels)", () => {
     // At x = 240 the run is right of the wall; the horizontals cross it anyway.
     const placed = orthogonalRoute(start, "right", end, "left", [], undefined, [wall], { x: 240 });
     expect(placed.some((p) => p.x === 240)).toBe(true);
+  });
+});
+
+describe("cornerSides", () => {
+  const box = (x: number, y: number, width = 120, height = 40) => ({ x, y, width, height });
+
+  it("goes sideways first, then into the near edge (the design's 3.6)", () => {
+    // «Заявка» → «Проверить заказ»: right, then down into its top.
+    expect(cornerSides(box(171, 66), box(266, 263, 150, 46))).toEqual({
+      start: "right",
+      end: "top",
+    });
+    // «Ручная проверка» back up to «Проверить заказ»: left, then up into its bottom.
+    expect(cornerSides(box(479, 489, 150, 46), box(266, 263, 150, 46))).toEqual({
+      start: "left",
+      end: "bottom",
+    });
+  });
+
+  it("goes down first when sideways leaves no stub before the turn", () => {
+    // b's middle only 8 past a's right edge: down out of a, then into b's left.
+    expect(cornerSides(box(0, 0, 100, 40), box(102, 200, 12, 40))).toEqual({
+      start: "bottom",
+      end: "left",
+    });
+  });
+
+  it("leaves blocks with no room for an L to the facing sides", () => {
+    expect(cornerSides(box(0, 0), box(60, 200))).toBeNull();
+    expect(cornerSides(box(0, 0), box(300, 20))).toBeNull();
   });
 });

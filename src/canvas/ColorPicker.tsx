@@ -1,6 +1,14 @@
-import { IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import { cn } from "cn";
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -24,11 +32,13 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
+import { panelAnchor } from "./panel-anchor";
 import {
   colorAlpha,
   colorToCss,
   normalizeHex,
   PALETTE,
+  PALETTE_GRID,
   resolveColor,
   toCss,
   withAlpha,
@@ -141,23 +151,36 @@ function Sample({ value, className }: { value: string; className?: string }) {
 // recent colours, the project's colours and a custom colour (area, hue,
 // transparency, eyedropper, HEX). Values are print colours ("ink", "paper",
 // #rrggbb or #rrggbbaa). With `autoCss`, an «Авто» choice (value "auto") is
-// offered, previewed as `autoCss`.
+// offered, previewed as `autoCss`. `mixed`: the selection has several
+// colours (the field reads «Смешано» until one is picked); `hex`: the field
+// writes the colour as HEX (the text colour, as in the design).
 export function ColorPicker({
   label,
   value,
   autoCss,
+  mixed = false,
+  hex = false,
   disabled,
   onChange,
 }: {
   label: string;
   value: string;
   autoCss?: string;
+  mixed?: boolean;
+  hex?: boolean;
   disabled?: boolean;
   onChange(value: string): void;
 }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const anchor = useMemo(() => panelAnchor(() => trigger.current), []);
   const addRecent = useRecentColors((state) => state.add);
   const atOpen = useRef(value);
+  const shown = mixed
+    ? "Смешано"
+    : hex && value !== "auto"
+      ? colorToCss(value, false).toUpperCase()
+      : colorName(value);
 
   // Closing after a change remembers the colour among the recent ones.
   const onOpenChange = (next: boolean) => {
@@ -175,12 +198,12 @@ export function ColorPicker({
       addRecent(next);
       atOpen.current = next;
     }
-    if (next !== value) {
+    if (next !== value || mixed) {
       onChange(next);
     }
   };
   const pickCustom = (next: string) => {
-    if (next !== value) {
+    if (next !== value || mixed) {
       onChange(next);
     }
   };
@@ -190,15 +213,18 @@ export function ColorPicker({
       <PopoverTrigger
         render={
           <Button
+            ref={trigger}
             variant="outline"
             className="w-full justify-start gap-1.75 border-input bg-background px-2 font-normal text-[13px] inset-shadow-field hover:bg-background aria-expanded:border-ring aria-expanded:bg-background dark:border-input dark:bg-background dark:hover:bg-background"
-            aria-label={`${label}: ${colorName(value)}`}
-            title={colorName(value)}
+            aria-label={`${label}: ${shown}`}
+            title={shown}
             disabled={disabled}
           />
         }
       >
-        {value === "auto" && autoCss ? (
+        {mixed ? (
+          <span className="size-4 shrink-0 rounded-[4px] border border-foreground/25 border-dashed" />
+        ) : value === "auto" && autoCss ? (
           <span
             className="size-4 shrink-0 rounded-[4px] border border-foreground/15"
             style={{ background: autoCss }}
@@ -206,11 +232,36 @@ export function ColorPicker({
         ) : (
           <Sample value={value} className="size-4 rounded-[4px]" />
         )}
-        <span className={cn("truncate", isCustom(value) && "font-mono text-xs")}>
-          {colorName(value)}
+        <span
+          className={cn(
+            "truncate",
+            mixed
+              ? "text-muted-foreground"
+              : (hex || isCustom(value)) && value !== "auto" && "font-mono text-xs",
+          )}
+        >
+          {shown}
         </span>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-63 gap-3 p-3">
+      {/* Beside the panel, as the design draws it (panel-anchor.ts). */}
+      <PopoverContent
+        side="left"
+        align="center"
+        sideOffset={10}
+        anchor={anchor}
+        className="w-62.5 gap-3 rounded-xl p-3"
+      >
+        <div className="-mb-0.5 flex items-center justify-between gap-2">
+          <span className="font-semibold text-[13px]">{label}</span>
+          <button
+            type="button"
+            aria-label="Закрыть"
+            onClick={() => onOpenChange(false)}
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <Icon icon={IconX} className="size-4" />
+          </button>
+        </div>
         {autoCss && (
           <Button
             variant={value === "auto" ? "secondary" : "outline"}
@@ -222,12 +273,9 @@ export function ColorPicker({
             Авто
           </Button>
         )}
-        <Swatches
-          label={label}
-          colors={PALETTE.map((swatch) => swatch.value)}
-          value={value}
-          onPick={pick}
-        />
+        <Section title="Палитра схем">
+          <Swatches label={label} colors={PALETTE_GRID} value={value} onPick={pick} />
+        </Section>
         <RecentColors value={value} onPick={pick} />
         <ProjectColors value={value} onPick={pick} />
         <CustomColor value={value} onChange={pickCustom} />
@@ -321,11 +369,7 @@ function RecentColors({ value, onPick }: { value: string; onPick(color: string):
 
 // No recent colours yet: what will appear here.
 export function RecentEmpty() {
-  return (
-    <p className="text-[11px] text-muted-foreground leading-[1.4]">
-      Здесь появятся цвета, которые вы выбирали.
-    </p>
-  );
+  return <p className="text-[11px] text-muted-foreground">Пока нет</p>;
 }
 
 function ProjectColors({ value, onPick }: { value: string; onPick(color: string): void }) {
@@ -406,9 +450,7 @@ function ProjectColorsList({
           )}
         </div>
       ) : (
-        <p className="text-[11px] text-muted-foreground">
-          {canEdit ? "Сохраните цвет, чтобы он был под рукой у всех в проекте." : "Пока нет."}
-        </p>
+        <p className="text-[11px] text-muted-foreground">Пока нет</p>
       )}
     </Section>
   );

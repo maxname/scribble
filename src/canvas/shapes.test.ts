@@ -103,3 +103,16 @@ describe("searchShapes", () => {
     expect(iconFitsShape("Keycloak", shapeInfo("database"))).toBe(false);
   });
 });
+
+describe("flowchart forms", () => {
+  it("are flat: one gradient outline, no highlights, no ground shadow (the design's 3.6)", () => {
+    for (const kind of ["process", "decision", "document", "terminator", "manual-input"] as const) {
+      const drawing = shapeDrawing(kind, box);
+      expect(drawing.marks).toHaveLength(1);
+      expect(drawing.marks[0]).toMatchObject({ fill: "fill", gradient: true, body: true });
+      expect(drawing.shadow.rx).toBe(0);
+    }
+    // Library pictures keep theirs.
+    expect(shapeDrawing("database", box).shadow.rx).toBeGreaterThan(0);
+  });
+});

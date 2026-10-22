@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
-import { outcomeOf } from "../../../shared/agent-history.ts";
+import { conversationTitle, outcomeOf } from "../../../shared/agent-history.ts";
 import { type ImageSize, rasterSize } from "../../../shared/image-size.ts";
 import type { RawNode } from "../../../shared/preview.ts";
 import {
@@ -22,7 +22,7 @@ import {
   LlmError,
   MAX_OUTPUT_TOKENS,
 } from "../../agent/llm.ts";
-import { describePage } from "../../agent/page-text.ts";
+import { blockElsewhere, describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
 import { can } from "../../permissions.ts";
@@ -128,8 +128,23 @@ export function registerAgentRoutes(
     }
     // Editors get proposals (applied in the browser, through their own
     // connection, so the collab permissions still hold).
+    const nodes = await agent.readPage(pageId);
+    // Participants standing for blocks of other pages are named from the
+    // project's block index (read only when the page has any).
+    const crossPage = nodes.some(
+      (node) =>
+        node.type === "sequence" && JSON.stringify(node.sequence ?? null).includes('"refPage"'),
+    );
+    const index = crossPage ? await store.listProjectBlocks(projectId) : [];
     const system = agentSystem(
-      describePage(page.name, await agent.readPage(pageId), selection),
+      describePage(
+        page.name,
+        nodes,
+        selection,
+        blockElsewhere(index),
+        // Instances are described as their components show them.
+        await store.listComponents(projectId),
+      ),
       can(role, "page:edit"),
     );
     const sent = messages.map(({ role, text, attachments = [] }) => {
@@ -297,11 +312,9 @@ export function registerAgentRoutes(
           if (attachedText(messages) > MAX_SAVED_AGENT_ATTACHED) {
             throw new ValidationError("messages", "Вложения слишком большие");
           }
-          const first = messages.find((message) => message.role === "user")?.text;
+          // Named by the agent's first answer, else by the first question.
           return {
-            title:
-              stored?.title ??
-              (typeof first === "string" ? first.trim().slice(0, 200) : body.title),
+            title: conversationTitle(messages) || body.title,
             messages,
             ...outcomeOf(messages),
           };

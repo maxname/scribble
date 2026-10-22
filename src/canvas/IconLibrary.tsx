@@ -9,7 +9,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useAssets, useAssetUrl, useDeleteAsset, useUploadAssets } from "@/api/queries";
@@ -28,6 +28,7 @@ import { IconSettings } from "./IconSettings";
 import type { IconLook } from "./icon-look";
 import { saveIconStyle } from "./icon-style";
 import { iconifyEnabled } from "./iconify";
+import { panelAnchor } from "./panel-anchor";
 import type { NodeStyle } from "./style";
 
 // Drag payload: an asset id dropped onto a shape on the canvas.
@@ -199,6 +200,9 @@ export function ShapeIcons({
   const add = (added: readonly string[]) =>
     onChange([...ids, ...added.filter((id) => !ids.includes(id))]);
   const picker = useUploadPicker(projectId, (records) => add(records.map((record) => record.id)));
+  // «+»: its picker opens beside the panel, as the design draws it.
+  const addButton = useRef<HTMLButtonElement>(null);
+  const addAnchor = useMemo(() => panelAnchor(() => addButton.current), []);
   const [editing, setEditing] = useState<string | null>(null);
   const [replacing, setReplacing] = useState(false);
   const [everywhere, setEverywhere] = useState(true);
@@ -311,6 +315,7 @@ export function ShapeIcons({
             <Button
               variant="ghost"
               size="icon"
+              ref={addButton}
               aria-label="Добавить иконку"
               className="border border-input border-dashed text-muted-foreground hover:border-ring/60 aria-expanded:border-ring aria-expanded:bg-primary/10 aria-expanded:text-primary"
               disabled={disabled}
@@ -319,7 +324,13 @@ export function ShapeIcons({
         >
           <Icon icon={IconPlus} />
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-auto gap-0 overflow-hidden p-0">
+        <PopoverContent
+          side="left"
+          align="start"
+          sideOffset={10}
+          anchor={addAnchor}
+          className="w-auto gap-0 overflow-hidden rounded-xl p-0"
+        >
           <div className="pt-3">
             <IconPicker
               projectId={projectId}
@@ -378,7 +389,7 @@ export function IconLibrarySection({
           onClick={picker.open}
           className="mx-1 mt-2 flex h-8 w-[calc(100%-0.5rem)] items-center justify-center gap-1.5 rounded-lg border border-input border-dashed text-[13px] text-muted-foreground outline-none transition-colors hover:border-ring/60 hover:bg-card hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
         >
-          <Icon icon={IconPhotoPlus} className="size-4" />
+          <Icon icon={IconUpload} className="size-3.5" />
           Загрузить
         </button>
       )}

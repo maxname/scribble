@@ -26,7 +26,7 @@ export const LINE_KIND_INFO: Record<LineKind, LineKindInfo> = {
   },
   async: {
     id: "async",
-    name: "Асинхронно",
+    name: "Событие",
     hint: "события и сообщения через очередь",
     style: { strokeStyle: "dashed", strokeWidth: 1.5, startArrow: "none", endArrow: "arrow" },
   },

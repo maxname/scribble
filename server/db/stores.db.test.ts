@@ -1,11 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { strToU8, zipSync } from "fflate";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { PAGE_SCHEMA, pageSchema } from "../../shared/page-schema.ts";
+import { type PagePreview, PREVIEW_VERSION } from "../../shared/preview.ts";
 import type { AuthUser } from "../auth.ts";
 import { formatDocumentName } from "../documents.ts";
-import { buildProjectFile } from "../export.ts";
+import { buildProjectFile, exportLimits, joinChunks, packProjectFile } from "../export.ts";
 import { readProjectFile } from "../import.ts";
-import { stateNodes } from "../page-doc.ts";
+import { nodesState, stateNodes } from "../page-doc.ts";
 import { createDocumentStore } from "../storage.ts";
 import { getDocumentAccess, listProjectDocumentNames } from "./access.ts";
 import {
@@ -552,6 +556,73 @@ describe("project import", () => {
     expect((await listColors(pool, result.projectId)).map((c) => c.color)).toEqual(["#e6eefb"]);
   });
 
+  it("keeps the file's order of icons in the library", async () => {
+    const owner = await newUser();
+    const names = Array.from({ length: 12 }, (_, i) => `icon-${String(i).padStart(2, "0")}.svg`);
+    const many = readProjectFile(
+      buildProjectFile({
+        name: "Icons",
+        pages: [{ name: "Схема", nodes: [] }],
+        assets: names.map((name, i) => ({ id: `i${i}`, name, mime: "image/svg+xml", data: svg })),
+        presets: [],
+        colors: [],
+      }),
+    );
+    const result = await importProject(
+      pool,
+      owner.id,
+      many,
+      "Icons",
+      () => {},
+      () => false,
+    );
+    expect((await listAssets(pool, result.projectId)).map((asset) => asset.name)).toEqual(names);
+  });
+
+  // A version 1 file (before page schemas): its pages are schema 0, stored
+  // converted, with their thumbnails at the current version.
+  it("converts the pages of a version 1 file", async () => {
+    const owner = await newUser();
+    const manifest = {
+      format: "scribble",
+      version: 1,
+      exportedAt: "",
+      project: { name: "Old" },
+      pages: [{ name: "Схема", file: "pages/1.json" }],
+      assets: [],
+      presets: [],
+      colors: [],
+    };
+    const frame = { id: "f", type: "frame", x: 0, y: 0, width: 200, height: 100, text: "Вход" };
+    const legacy = zipSync({
+      "manifest.json": strToU8(JSON.stringify(manifest)),
+      "pages/1.json": strToU8(JSON.stringify({ nodes: [{ ...frame, frameType: "sequence" }] })),
+    });
+    const result = await importProject(
+      pool,
+      owner.id,
+      readProjectFile(legacy),
+      "Old",
+      () => {},
+      () => false,
+    );
+    expect(result).toMatchObject({ pages: 1, frames: 1 });
+    const [page] = await listPages(pool, result.projectId);
+    const doc = await pool.query<{ data: Buffer }>("select data from documents where name = $1", [
+      `page:${page?.id}`,
+    ]);
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, doc.rows[0]?.data as Buffer);
+    expect(pageSchema(stored)).toBe(PAGE_SCHEMA);
+    expect(stateNodes(doc.rows[0]?.data as Buffer)).toEqual([frame]);
+    const preview = await pool.query<{ preview: PagePreview }>(
+      "select preview from pages where id = $1",
+      [page?.id],
+    );
+    expect(preview.rows[0]?.preview.version).toBe(PREVIEW_VERSION);
+    expect(preview.rows[0]?.preview.frames?.[0]).not.toHaveProperty("type");
+  });
+
   it("refuses a page whose document would be over the document limit", async () => {
     const owner = await newUser();
     await expect(
@@ -608,6 +679,190 @@ describe("project import", () => {
 });
 
 describe("project export", () => {
+  it("round trips masters, nested icons, cross-page references and new canvas entities", async () => {
+    const owner = await newUser();
+    const { project, firstPage } = await newProject(owner);
+    const second = await createPage(pool, project.id, "Ссылки", owner.id);
+    const component = await createComponent(pool, project.id, "Компонент", owner.id);
+    const svg = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"></svg>',
+    );
+    const asset = await createAsset(pool, project.id, "a.svg", "image/svg+xml", svg, owner.id);
+    const block = randomUUID(),
+      frame = randomUUID(),
+      master = randomUUID();
+    const docs = createDocumentStore(pool);
+    await docs.store(
+      `page:${firstPage.id}`,
+      nodesState([
+        { id: frame, type: "frame", x: 0, y: 0, width: 800, height: 600 },
+        {
+          id: block,
+          type: "rect",
+          text: "Source",
+          x: 40,
+          y: 60,
+          width: 120,
+          height: 80,
+          parent: frame,
+          icons: [asset.id],
+        },
+      ]),
+    );
+    const entities = [
+      {
+        id: "er",
+        type: "datamodel",
+        er: {
+          tables: [
+            {
+              id: "table",
+              table: {
+                name: "users",
+                columns: [{ id: "column", name: "id", type: "uuid", pk: true }],
+              },
+            },
+          ],
+          relations: [],
+          notation: "uml",
+          showTypes: true,
+          keysOnly: false,
+        },
+      },
+      {
+        id: "container",
+        type: "container",
+        container: { layout: "treemap", showWeight: true, treemapWeight: "edges" },
+      },
+      {
+        id: "bundle",
+        type: "rect",
+        bundle: { mode: "tree", edges: ["edge"], radius: 10 },
+        parent: "container",
+      },
+    ];
+    await docs.store(
+      `page:${second.id}`,
+      nodesState([
+        {
+          id: "seq",
+          type: "sequence",
+          sequence: {
+            participants: [
+              {
+                id: "participant",
+                name: "Source",
+                ref: block,
+                refPage: firstPage.id,
+                icons: [asset.id],
+              },
+            ],
+            items: [],
+          },
+        },
+        {
+          id: "copy",
+          type: "rect",
+          componentRef: component.id,
+          text: "Cached component",
+          icons: [asset.id],
+          iconLooks: { [asset.id]: { scale: 80 } },
+        },
+        {
+          id: "mind",
+          type: "mindmap",
+          mindmap: {
+            root: {
+              id: "root",
+              text: "Link",
+              children: [
+                { id: "child", text: "Target", link: { page: firstPage.id, frame }, children: [] },
+              ],
+            },
+          },
+        },
+        ...entities,
+      ]),
+    );
+    await docs.store(
+      `component:${component.id}`,
+      nodesState([{ id: master, type: "rect", text: "Master", icons: [asset.id] }]),
+    );
+    await deleteComponent(pool, project.id, component.id);
+    const plan = await planExport(pool, project.id, { icons: true, styles: true });
+    if (!plan) throw new Error("missing export plan");
+    expect(plan.components).toMatchObject([{ id: component.id, deleted: true }]);
+    const archive = readProjectFile(
+      joinChunks(
+        await packProjectFile(
+          plan,
+          {
+            page: (id, room, each) => readPageDocument(pool, id, room, each),
+            component: (id, room, each) =>
+              readPageDocument(pool, id, room, each, undefined, "component"),
+            assets: (ids, room) => readAssets(pool, project.id, ids, room),
+          },
+          { limits: exportLimits(20) },
+        ),
+      ),
+    );
+    expect(archive.manifest.version).toBe(3);
+    const imported = await importProject(
+      pool,
+      owner.id,
+      archive,
+      "Portable",
+      () => {},
+      () => false,
+    );
+    const pages = await listPages(pool, imported.projectId);
+    const icons = await listAssets(pool, imported.projectId);
+    const newPage = pages[0]?.id,
+      newIcon = icons[0]?.id;
+    const masters = await pool.query<{ id: string; deleted: boolean }>(
+      "select id, deleted_at is not null as deleted from components where project_id = $1",
+      [imported.projectId],
+    );
+    const newComponent = masters.rows[0]?.id;
+    expect(newComponent).not.toBe(component.id);
+    expect(masters.rows[0]?.deleted).toBe(true);
+    const document = async (name: string) =>
+      stateNodes(
+        (await pool.query<{ data: Buffer }>("select data from documents where name = $1", [name]))
+          .rows[0]?.data as Buffer,
+      );
+    const nodes = await document(`page:${pages[1]?.id}`);
+    expect(nodes.find((n) => n.id === "seq")).toMatchObject({
+      sequence: {
+        participants: [{ id: "participant", ref: block, refPage: newPage, icons: [newIcon] }],
+      },
+    });
+    expect(nodes.find((n) => n.id === "copy")).toMatchObject({
+      componentRef: newComponent,
+      icons: [newIcon],
+      iconLooks: { [newIcon ?? ""]: { scale: 80 } },
+    });
+    expect(nodes.find((n) => n.id === "mind")).toMatchObject({
+      mindmap: { root: { children: [{ link: { page: newPage, frame } }] } },
+    });
+    expect(await document(`component:${newComponent}`)).toEqual([
+      { id: master, type: "rect", text: "Master", icons: [newIcon] },
+    ]);
+    // Its master is derived on import, as the collab store would.
+    const stored = await pool.query<{ master: unknown }>(
+      "select master from components where id = $1",
+      [newComponent],
+    );
+    expect(stored.rows[0]?.master).toEqual({
+      id: master,
+      type: "rect",
+      text: "Master",
+      icons: [newIcon],
+    });
+    for (const entity of entities) expect(nodes.find((n) => n.id === entity.id)).toEqual(entity);
+    expect(imported.iconsReplaced).toBe(0);
+  });
+
   it("plans with the stored sizes, reads big documents in slices from one snapshot", async () => {
     const owner = await newUser();
     const { project, firstPage } = await newProject(owner);

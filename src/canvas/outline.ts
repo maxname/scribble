@@ -98,10 +98,8 @@ export function ellipsePoints(box: Box): Point[] {
 
 // Frames are sheets with a light, fixed rounding (their radius is not edited).
 export const FRAME_RADIUS = 3;
-// Security zones' corners.
-export const ZONE_RADIUS = 10;
-// Tables' corners (er.ts).
-export const TABLE_RADIUS = 6;
+// Containers' corners (container.ts).
+export const CONTAINER_RADIUS = 8;
 
 export function nodeOutline(node: CanvasNode, radius: number): Outline {
   switch (node.type) {
@@ -116,12 +114,12 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       return { points: roundedPolygon(trianglePoints(node), radius), closed: true };
     case "sticker":
       return { points: stickerOutline(node), closed: true };
-    case "legend":
-    case "stamp":
+    case "text":
     case "steps":
     case "callout":
     case "sequence":
     case "mindmap":
+    case "datamodel":
       return {
         points: [
           { x: node.x, y: node.y },
@@ -133,9 +131,7 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
       };
     case "rect":
     case "frame":
-    case "zone":
-    case "lanes":
-    case "table": {
+    case "container": {
       const right = node.x + node.width;
       const bottom = node.y + node.height;
       const corners = [
@@ -149,11 +145,9 @@ export function nodeOutline(node: CanvasNode, radius: number): Outline {
           corners,
           node.type === "frame"
             ? FRAME_RADIUS
-            : node.type === "zone"
-              ? ZONE_RADIUS
-              : node.type === "table"
-                ? TABLE_RADIUS
-                : radius,
+            : node.type === "container"
+              ? CONTAINER_RADIUS
+              : radius,
         ),
         closed: true,
       };

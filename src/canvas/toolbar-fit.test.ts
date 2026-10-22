@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { fitToolbar, reachesCorner, type ToolbarSlot, toolbarWidth } from "./toolbar-fit";
+import {
+  fitToolbar,
+  guessWidth,
+  reachesCorner,
+  TOOLBAR_METRICS,
+  type ToolbarSlot,
+  toolbarWidth,
+} from "./toolbar-fit";
 
-// The schema sheet's bar, as the toolbar builds it (tools 36 px wide, the
-// shape buttons 32, «100%» 48, «PNG» 68).
+// The page's bar, as the toolbar builds it (every control 32 px, «100%»
+// 60): the tools and «+ Вставить» in one group, then undo/redo, zoom and
+// «Экспорт».
 const SLOTS: ToolbarSlot[] = [
   { id: "select", group: "tools", priority: Number.POSITIVE_INFINITY },
   { id: "frame", group: "tools", priority: 63 },
@@ -11,31 +19,55 @@ const SLOTS: ToolbarSlot[] = [
   { id: "triangle", group: "tools", priority: 61 },
   { id: "line", group: "tools", priority: 65 },
   { id: "sticker", group: "tools", priority: 60 },
-  { id: "library", group: "shapes", priority: 50 },
-  { id: "last", group: "shapes", priority: 40 },
+  { id: "insert", group: "tools", priority: 64 },
   { id: "undo", group: "history", unit: "history", priority: 20 },
   { id: "redo", group: "history", unit: "history", priority: 20 },
   { id: "zoom-out", group: "zoom", unit: "zoom", priority: 10 },
   { id: "zoom", group: "zoom", unit: "zoom", priority: 10 },
   { id: "zoom-in", group: "zoom", unit: "zoom", priority: 10 },
-  { id: "png", group: "export", priority: 30 },
+  { id: "export", group: "export", priority: 30 },
 ];
-const WIDTHS: Record<string, number> = { library: 32, last: 32, zoom: 48, png: 68 };
-const TOOLS = new Set(["select", "frame", "rect", "ellipse", "triangle", "line", "sticker"]);
-const width = (id: string) => WIDTHS[id] ?? (TOOLS.has(id) ? 36 : 32);
+const width = (id: string) => guessWidth(id);
+
+describe("guessWidth", () => {
+  it("is 32 for every icon control, 60 for the zoom", () => {
+    expect(guessWidth("tool:rect")).toBe(32);
+    expect(guessWidth("insert")).toBe(32);
+    expect(guessWidth("export")).toBe(32);
+    expect(guessWidth("zoom")).toBe(60);
+  });
+
+  it("grows with the words of a diagram's tool", () => {
+    // 7 + 16 icon + 6 + 8 letters × 7 + 9.
+    expect(guessWidth("seq:participant", "Участник")).toBe(94);
+    expect(guessWidth("er:link", "Связь колонок")).toBeGreaterThan(
+      guessWidth("er:table", "Таблица"),
+    );
+  });
+});
 
 describe("toolbarWidth", () => {
   it("adds controls, gaps, separators and the bar's padding", () => {
-    // 7 tools, 2 shapes, 2 history, 3 zoom, 1 PNG; 4 separators.
-    const controls = 7 * 36 + 2 * 32 + 2 * 32 + 32 + 48 + 32 + 68;
-    expect(toolbarWidth(SLOTS, width, new Set())).toBe(10 + controls + 4 * 9 + (15 + 4 - 1) * 2);
+    // 8 in the tools' group, 2 history, 3 zoom, «Экспорт»; 3 separators.
+    const controls = 8 * 32 + 2 * 32 + 32 + 60 + 32 + 32;
+    expect(toolbarWidth(SLOTS, width, new Set())).toBe(10 + controls + 3 * 9 + (14 + 3 - 1) * 2);
   });
 
   it("counts «⋯» and its separator once something is in the menu", () => {
     const all = toolbarWidth(SLOTS, width, new Set());
     const hidden = new Set(["zoom-out", "zoom", "zoom-in"]);
     // −3 controls and their separator, + «⋯» and its separator.
-    expect(toolbarWidth(SLOTS, width, hidden)).toBe(all - (32 + 48 + 32) - 3 * 2 + 32 + 2);
+    expect(toolbarWidth(SLOTS, width, hidden)).toBe(all - (32 + 60 + 32) - 3 * 2 + 32 + 2);
+  });
+
+  it("counts «⋯» when the menu is there anyway, once", () => {
+    const all = toolbarWidth(SLOTS, width, new Set());
+    // + «⋯», its separator and the gaps round them.
+    expect(toolbarWidth(SLOTS, width, new Set(), TOOLBAR_METRICS, true)).toBe(all + 32 + 9 + 2 * 2);
+    const hidden = new Set(["zoom-out", "zoom", "zoom-in"]);
+    expect(toolbarWidth(SLOTS, width, hidden, TOOLBAR_METRICS, true)).toBe(
+      toolbarWidth(SLOTS, width, hidden),
+    );
   });
 });
 
@@ -46,26 +78,34 @@ describe("fitToolbar", () => {
     expect(fitToolbar(SLOTS, width, full).size).toBe(0);
   });
 
+  it("makes room for a menu that is there anyway", () => {
+    expect(fitToolbar(SLOTS, width, full, TOOLBAR_METRICS, true).size).toBeGreaterThan(0);
+    const room = toolbarWidth(SLOTS, width, new Set(), TOOLBAR_METRICS, true);
+    expect(fitToolbar(SLOTS, width, room, TOOLBAR_METRICS, true).size).toBe(0);
+  });
+
   it("sends zoom first, whole", () => {
     expect([...fitToolbar(SLOTS, width, full - 1)]).toEqual(["zoom-out", "zoom", "zoom-in"]);
   });
 
-  it("then undo and redo, then «PNG», then the shapes", () => {
+  it("then undo and redo, then «Экспорт», then the rarer tools", () => {
     const at = (available: number) => fitToolbar(SLOTS, width, available);
     // A 768 px window: the canvas is 519 px, less the gutters.
-    expect([...at(503)].sort()).toEqual(["redo", "undo", "zoom", "zoom-in", "zoom-out"]);
-    expect(at(400).has("png")).toBe(true);
-    expect(at(400).has("library")).toBe(false);
+    expect([...at(503)].sort()).toEqual(["zoom", "zoom-in", "zoom-out"]);
+    expect([...at(400)].sort()).toEqual(["redo", "undo", "zoom", "zoom-in", "zoom-out"]);
+    expect(at(340).has("export")).toBe(true);
+    expect(at(340).has("sticker")).toBe(false);
     const narrow = at(300);
-    expect(narrow.has("last")).toBe(true);
-    expect(narrow.has("library")).toBe(true);
+    expect(narrow.has("sticker")).toBe(true);
+    expect(narrow.has("insert")).toBe(false);
     expect(narrow.has("rect")).toBe(false);
   });
 
-  it("then the rarer tools, never the pointer", () => {
+  it("then the rest, never the pointer", () => {
     const hidden = fitToolbar(SLOTS, width, 150);
     expect(hidden.has("sticker")).toBe(true);
     expect(hidden.has("triangle")).toBe(true);
+    expect(hidden.has("insert")).toBe(true);
     expect(hidden.has("select")).toBe(false);
     expect(toolbarWidth(SLOTS, width, hidden)).toBeLessThanOrEqual(150);
   });

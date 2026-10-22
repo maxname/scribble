@@ -1,15 +1,22 @@
 import { describe, expect, it } from "vitest";
+import type { Point } from "./geometry";
 import {
   addChild,
   addSibling,
   countNodes,
   findNode,
+  type LaidMindNode,
   layoutMindmap,
   MIND_LAYOUTS,
   type MindNode,
+  mindColors,
   mindHit,
   mindNeighbour,
+  mindPlusAt,
+  mindPlusButtons,
+  mindSubtitle,
   moveNode,
+  nodeSize,
   outdent,
   parseMindmap,
   removeNode,
@@ -88,6 +95,25 @@ describe("layoutMindmap", () => {
     expect(layout.edges.filter((edge) => edge.kind === "taper")).toHaveLength(countNodes(root));
   });
 
+  it("puts the first half of the branches on the right, the rest on the left, in order", () => {
+    const five = parseMindmap({
+      root: n("Центр", [n("a", [n("a1"), n("a2"), n("a3")]), n("b"), n("c"), n("d"), n("e")]),
+    });
+    const layout = layoutMindmap(five, { x: 0, y: 0 });
+    const branches = layout.nodes.filter((node) => node.depth === 1);
+    expect(branches.map((node) => [node.node.id, node.side])).toEqual([
+      ["a", 1],
+      ["b", 1],
+      ["c", 1],
+      ["d", -1],
+      ["e", -1],
+    ]);
+    // Each side from the top in order.
+    const d = branches.find((node) => node.node.id === "d");
+    const e = branches.find((node) => node.node.id === "e");
+    expect(d?.box.y ?? 0).toBeLessThan(e?.box.y ?? 0);
+  });
+
   it("draws every structure without overlapping nodes", () => {
     for (const layout of MIND_LAYOUTS) {
       const laid = layoutMindmap({ root: { ...root, layout } }, { x: 0, y: 0 });
@@ -149,5 +175,114 @@ describe("outline", () => {
     expect(back.settings.root.text).toBe("План");
     expect(back.settings.root.children.map((c) => c.text)).toEqual(["Цели", "Риски", "Сроки"]);
     expect(back.settings.root.children[0]?.children[0]?.text).toBe("Рост");
+  });
+});
+
+describe("global mind map appearance", () => {
+  it("validates options and keeps previous documents' colourful rounded defaults", () => {
+    expect(parseMindmap({ root, colorByBranch: false, roundedBranches: false })).toMatchObject({
+      colorByBranch: false,
+      roundedBranches: false,
+    });
+    expect(parseMindmap({ root, colorByBranch: "false", roundedBranches: 0 })).not.toHaveProperty(
+      "colorByBranch",
+    );
+    const layout = layoutMindmap(parseMindmap({ root }), { x: 0, y: 0 });
+    expect(new Set(layout.nodes.map((node) => node.color)).size).toBeGreaterThan(1);
+    expect(layout.edges.some((edge) => edge.kind === "taper")).toBe(true);
+  });
+
+  it("uses neutral colours across every structure without losing explicit branch colours", () => {
+    const coloredRoot = {
+      ...root,
+      children: root.children.map((node) => ({ ...node, color: "orange" as const })),
+    };
+    for (const layout of MIND_LAYOUTS) {
+      const settings = { root: { ...coloredRoot, layout }, colorByBranch: false };
+      const laid = layoutMindmap(settings, { x: 0, y: 0 });
+      expect(laid.nodes.every((node) => node.color === "grey")).toBe(true);
+      expect(laid.edges.every((edge) => edge.color === "grey")).toBe(true);
+      expect(settings.root.children[0]?.color).toBe("orange");
+      const enabled = layoutMindmap({ ...settings, colorByBranch: true }, { x: 0, y: 0 });
+      expect(enabled.nodes.some((node) => node.color === "orange")).toBe(true);
+    }
+  });
+
+  it("turns curved branches into sharp right angles without moving nodes", () => {
+    const rounded = layoutMindmap({ root }, { x: 0, y: 0 });
+    const sharp = layoutMindmap({ root, roundedBranches: false }, { x: 0, y: 0 });
+    expect(sharp.nodes).toEqual(rounded.nodes);
+    expect(sharp.roundedBranches).toBe(false);
+    expect(sharp.edges.some((edge) => edge.kind === "taper")).toBe(false);
+    expect(sharp.edges.some((edge) => edge.kind === "line" && edge.points.length === 4)).toBe(true);
+  });
+
+  it("preserves both settings when the text outline is edited", () => {
+    const previous = { root, colorByBranch: false, roundedBranches: false };
+    const parsed = parseOutline(`${toOutline(previous).text}\n- Новая ветка`, previous);
+    expect(parsed.settings).toMatchObject({ colorByBranch: false, roundedBranches: false });
+    expect(countNodes(parsed.settings.root)).toBe(countNodes(root) + 1);
+  });
+});
+
+describe("the picked node's «+»", () => {
+  const laid = layoutMindmap(settings, { x: 0, y: 0 });
+  const of = (id: string) => laid.nodes.find((node) => node.node.id === id) as LaidMindNode;
+
+  it("puts a child's past the outer side and a sibling's under the middle", () => {
+    const node = of("Загрузка");
+    const [child, sibling] = mindPlusButtons(node);
+    const { box } = node;
+    expect(child?.kind).toBe("child");
+    expect(child?.at.y).toBe(box.y + box.height / 2);
+    if (node.side > 0) expect(child?.at.x).toBeGreaterThan(box.x + box.width);
+    else expect(child?.at.x).toBeLessThan(box.x);
+    expect(sibling?.kind).toBe("sibling");
+    expect(sibling?.at.x).toBe(box.x + box.width / 2);
+    expect(sibling?.at.y).toBeGreaterThan(box.y + box.height);
+  });
+
+  it("gives the centre a child's only", () => {
+    expect(mindPlusButtons(of("Платформа")).map((b) => b.kind)).toEqual(["child"]);
+  });
+
+  it("finds which one a point is on", () => {
+    const [child, sibling] = mindPlusButtons(of("Загрузка"));
+    expect(mindPlusAt(laid, "Загрузка", child?.at as Point)).toBe("child");
+    expect(mindPlusAt(laid, "Загрузка", sibling?.at as Point)).toBe("sibling");
+    expect(mindPlusAt(laid, "Загрузка", { x: -999, y: -999 })).toBeNull();
+    expect(mindPlusAt(laid, "нет", child?.at as Point)).toBeNull();
+  });
+});
+
+describe("the centre's subtitle", () => {
+  it("is the first line of the centre's note, cut when long", () => {
+    expect(mindSubtitle(n("c", [], { note: "\nИС ПАД · 2027\nещё" }), 0)).toBe("ИС ПАД · 2027");
+    expect(mindSubtitle(n("c", [], { note: "x".repeat(80) }), 0)).toHaveLength(48);
+    expect(mindSubtitle(n("c"), 0)).toBeNull();
+    expect(mindSubtitle(n("c", [], { note: "заметка" }), 1)).toBeNull();
+  });
+
+  it("widens the centre for a long one", () => {
+    const plain = nodeSize(n("Тема"), 0).width;
+    const note = "Длинная подпись под темой карты";
+    expect(nodeSize(n("Тема", [], { note }), 0).width).toBeGreaterThan(plain);
+  });
+});
+
+describe("branch colours", () => {
+  it("keeps the colours given round the circle as before white and red came", () => {
+    const colors = mindColors(settings);
+    expect(root.children.map((child) => colors.get(child.id))).toEqual([
+      "blue",
+      "green",
+      "violet",
+      "orange",
+    ]);
+  });
+
+  it("lets a branch take white or red", () => {
+    const red = parseMindmap({ root: n("r", [n("a", [], { color: "red" })]) });
+    expect(mindColors(red).get("a")).toBe("red");
   });
 });

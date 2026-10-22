@@ -1,4 +1,5 @@
 import { IconFileImport, IconX } from "@tabler/icons-react";
+import { cn } from "cn";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
@@ -12,9 +13,11 @@ import { followsDiagram, type TextPanel, textFooter, typeText } from "./text-pan
 export function SequenceText({
   title = "Текст · Mermaid",
   format = "mermaid",
+  below = false,
   text,
   lines,
   picked,
+  notice = null,
   readOnly,
   onChange,
   onImport,
@@ -24,9 +27,13 @@ export function SequenceText({
   text: string;
   lines: Readonly<Record<string, number>>;
   picked: string | null;
+  // What the last text read lost (a data model's limits), told under it.
+  notice?: string | null;
   readOnly: boolean;
   title?: string;
-  format?: "mermaid" | "markdown";
+  format?: "mermaid" | "markdown" | "ddl";
+  // Under the breadcrumbs of a diagram being edited (both sit top-left).
+  below?: boolean;
   onChange(text: string): TextError[];
   // A PlantUML import (sequence diagrams only).
   onImport?(text: string): TextError[];
@@ -47,10 +54,16 @@ export function SequenceText({
   const byLine = new Map(Object.entries(lines).map(([id, line]) => [line, id]));
   const active = picked ? lines[picked] : undefined;
   return (
-    <div className="absolute top-3 left-3 z-10 flex h-[min(560px,calc(100%-96px))] w-[380px] flex-col gap-2 rounded-[14px] border bg-card p-3 shadow-float">
-      <div className="flex items-center gap-2">
+    <section
+      aria-label={importing ? "Импорт PlantUML" : title}
+      className={cn(
+        "absolute left-3 z-30 flex w-[380px] max-w-[calc(100%-24px)] flex-col gap-2 rounded-[14px] border bg-card p-3 shadow-float",
+        below ? "top-14 h-[min(560px,calc(100%-140px))]" : "top-3 h-[min(560px,calc(100%-96px))]",
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold text-sm">{importing ? "Импорт PlantUML" : title}</span>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {!readOnly && onImport && (
             <Button
               variant={importing ? "secondary" : "ghost"}
@@ -104,12 +117,17 @@ export function SequenceText({
           Заменить сценарий
         </Button>
       ) : (
-        !footer.error && (
+        !footer.error &&
+        (notice ? (
+          <span role="status" className="text-[11.5px] text-warning">
+            {notice}
+          </span>
+        ) : (
           <span className="text-[11.5px] text-muted-foreground">
             {active ? `Синхронизировано · строка ${active}` : "Правка в тексте сразу меняет схему"}
           </span>
-        )
+        ))
       )}
-    </div>
+    </section>
   );
 }

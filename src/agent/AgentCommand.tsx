@@ -1,7 +1,7 @@
 import { IconMessageQuestion, IconSparkles } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { KeyCap } from "@/canvas/ShapeLibrary";
+import { KeyCap } from "@/canvas/palette-ui";
 import { Icon } from "@/components/icon";
 
 const FOR_SELECTION = [

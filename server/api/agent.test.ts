@@ -28,6 +28,9 @@ function setup(role: Role | null, agent?: AgentDeps, user = ME) {
     upsertUser: async () => {},
     getProjectRole: async () => role,
     getPage: async (_: string, id: string) => (id === PAGE ? { id, name: "Page 1" } : null),
+    listComponents: async () => [
+      { id: "c1", name: "Postgres", master: { id: "m", type: "shape", kind: "database" } },
+    ],
     listConversations: async (projectId: string, filter: { userId?: string }) =>
       [...saved.entries()]
         .filter(([, item]) => item.projectId === projectId)
@@ -116,6 +119,16 @@ function fakeAgent(
     chat,
     readPage: async () => [
       { id: "n1", type: "rect", x: 0, y: 0, width: 10, height: 10, text: "API" },
+      {
+        id: "n2",
+        type: "rect",
+        x: 20,
+        y: 0,
+        width: 10,
+        height: 10,
+        componentRef: "c1",
+        text: "old",
+      },
     ],
     limiter: memoryLimiter(UNLIMITED),
     ...more,
@@ -168,6 +181,10 @@ describe("agent routes", () => {
     expect(seen?.messages).toEqual(ask.messages);
     expect(seen?.system).toContain("n1 · прямоугольник «API»");
     expect(seen?.system).toContain("Выделено: n1.");
+    // An instance as its component shows it.
+    const instance = seen?.system.split("\n").find((line) => line.includes("n2 ·"));
+    expect(instance).toContain("database");
+    expect(instance).toContain("компонент «Postgres»");
     // Viewers get no edits.
     expect(seen?.system).not.toContain("<edits");
   });

@@ -3,13 +3,15 @@
 // workerData; pages (their stored documents, in slices) and icons as
 // messages, each answered with `ready` once written; the file goes back in
 // pieces of ~1 MB (their buffers moved, not copied), and `done` after the
-// last. Only the page at hand is held. It holds itself to the job's limits
+// last. Pages are written converted to the current schema (migratedPage).
+// Only the page at hand is held. It holds itself to the job's limits
 // too, whatever it is handed: a page document is counted whole before room
 // is made for it, icons as they come, the file as it is written; past one,
 // it answers `refused` and does nothing more (the caller ends it). Anything
 // else going wrong crashes the worker and reaches the caller as an "error"
 // event.
 import { parentPort, workerData } from "node:worker_threads";
+import { PAGE_SCHEMA } from "../shared/page-schema.ts";
 import {
   type ExportJob,
   ExportLimitError,
@@ -19,7 +21,7 @@ import {
   joinChunks,
   projectFileWriter,
 } from "./export.ts";
-import { stateNodes } from "./page-doc.ts";
+import { migratedPage } from "./page-doc.ts";
 
 const PIECE_BYTES = 1024 * 1024;
 
@@ -65,10 +67,14 @@ function take(part: ExportPart) {
     filled += part.slice.length;
   } else if ("page" in part) {
     if (state && filled !== state.length) throw new Error("page document is incomplete");
-    const nodes = state ? stateNodes(state) : [];
+    // Read converted (a page not opened since a schema step is stored as it
+    // was), with the schema it follows then.
+    const { schema, nodes } = state ? migratedPage(state) : { schema: PAGE_SCHEMA, nodes: [] };
     state = null;
     filled = 0;
-    writer.page(part.page, nodes);
+    if (part.component && part.id)
+      writer.component(part.id, part.page, nodes, schema, part.deleted);
+    else writer.page(part.page, nodes, schema, part.id);
   } else if ("assets" in part) {
     read.take(part.assets.reduce((sum, asset) => sum + asset.data.length, 0));
     for (const asset of part.assets) writer.asset(asset);

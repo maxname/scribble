@@ -186,11 +186,18 @@ export class CollabSockets {
     holdIncoming: boolean;
     found: (socket: CollabSocket) => void;
   }[] = [];
+  private readonly opened: CollabSocket[] = [];
 
   static async install(page: Page): Promise<CollabSockets> {
     const sockets = new CollabSockets();
     await page.routeWebSocket(isCollabSocket, (route) => sockets.connect(route));
     return sockets;
+  }
+
+  // The documents of the sockets opened so far (`page:<id>`, `project:<id>`;
+  // one per socket, a reconnect adds it again).
+  names(): string[] {
+    return this.opened.flatMap((socket) => (socket.name ? [socket.name] : []));
   }
 
   next(name: string, { holdUpdates = false, holdIncoming = false } = {}): Promise<CollabSocket> {
@@ -200,6 +207,7 @@ export class CollabSockets {
   private connect(route: WebSocketRoute): void {
     const server = route.connectToServer();
     const socket = new CollabSocket(route, server);
+    this.opened.push(socket);
     route.onMessage((message) => {
       if (socket.name === null) {
         socket.name = header(message)?.name ?? "";

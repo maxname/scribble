@@ -1,6 +1,8 @@
-// PNG export's scale: the canvas' «PNG» popover (1× / 2× / 3×, the size it
-// comes out at, «Сохранить»; ⇧⌘E saves at the remembered scale) and the
-// project's PNG archive, the pictures checked by their own size; the archive
+// PNG export's scale: the canvas toolbar's «Экспорт» opens the export
+// dialog (the design's 1.9: its frames in reading order, «Масштаб» 1× / 2× /
+// 3×, «Скачать ZIP»); ⇧⌘E saves the page or the selection at once at the
+// scale picked there; the project's PNG archive, the pictures checked by
+// their own size; the archive
 // of several pages (a picture per frame, a folder per page), saved both ways
 // — straight into the file picked in «Save as» (Chromium) or built in memory
 // and downloaded (no picker: Firefox, Safari) —, stopping it, and the size
@@ -13,7 +15,13 @@ import { unzipSync } from "fflate";
 import { openPage } from "./support/canvas.ts";
 import { CollabNetwork } from "./support/collab.ts";
 import { expect, test } from "./support/fixtures.ts";
-import { blocks, blocksExtent, type FilePage, framesPage } from "./support/project-file.ts";
+import {
+  BLOCK_SIZE,
+  blocks,
+  blocksExtent,
+  type FilePage,
+  framesPage,
+} from "./support/project-file.ts";
 
 // A PNG's size from its header (IHDR: width, height at bytes 16 and 20).
 function pngSize(bytes: Uint8Array): { width: number; height: number } {
@@ -111,101 +119,122 @@ async function savedFiles(page: Page): Promise<Record<string, Uint8Array>> {
   );
 }
 
+// The PNG archive's button.
+const DOWNLOAD_ZIP = { name: "Скачать ZIP", exact: true } as const;
+
 // Exports the PNG archive and returns its name and files, in its order.
 async function exportArchive(
   page: Page,
   dialog: Locator,
   via: Saving,
 ): Promise<{ name: string; files: [string, Uint8Array][] }> {
-  const start = () => dialog.getByRole("button", { name: "Экспортировать" }).click();
+  const start = () => dialog.getByRole("button", DOWNLOAD_ZIP).click();
   if (via === "download") {
     const archive = await downloaded(page, start);
     const bytes = new Uint8Array(await readFile(await archive.path()));
     return { name: archive.suggestedFilename(), files: Object.entries(unzipSync(bytes)) };
   }
   await start();
-  // Done: the dialog closes once the file is in place.
-  await expect(dialog).toBeHidden({ timeout: 30_000 });
+  // Done: the dialog closes once the file is in place (a dozen pictures
+  // take some 30 s on CI's software renderer).
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
   const saved = Object.entries(await savedFiles(page));
   expect(saved, "one file, no swap file left").toHaveLength(1);
   const [name, bytes] = saved[0] as [string, Uint8Array];
   return { name, files: Object.entries(unzipSync(bytes)) };
 }
 
-// «3200 × 1800 px» as numbers.
-function shownSize(text: string): { width: number; height: number } {
-  const match = /(\d+) × (\d+) px/.exec(text);
-  if (!match) throw new Error(`no size in «${text}»`);
-  return { width: Number(match[1]), height: Number(match[2]) };
+// The canvas toolbar's «Экспорт»: the export dialog straight away.
+async function openCanvasExport(page: Page) {
+  await page
+    .getByRole("toolbar", { name: "Панель холста" })
+    .getByRole("button", { name: "Экспорт", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Экспорт «" });
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
-// Opens «PNG», picks the scale and returns the size it says.
-async function pickScale(page: Page, scale: string) {
-  const popover = page.getByRole("dialog").filter({ hasText: "Сохранить в PNG" });
-  if (!(await popover.isVisible())) {
-    await page.getByRole("button", { name: "Сохранить в PNG" }).click();
-  }
-  await popover.getByRole("button", { name: scale, exact: true }).click();
-  await expect(popover.getByRole("button", { name: scale, exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await expect(popover.getByTestId("png-size")).toHaveText(/\d+ × \d+ px/);
-  return { popover, size: shownSize(await popover.getByTestId("png-size").innerText()) };
-}
+// A borderless block of BLOCK_SIZE: its picture is exactly its box.
+const ONE_BLOCK: FilePage = { name: "Блок", nodes: blocks(1, 0, 0) };
 
-test("the canvas PNG comes out at the picked scale, the size it says", async ({
+test("«Экспорт» opens the export dialog; its PNGs' scale is what ⇧⌘E saves at", async ({
   page,
   createProject,
 }) => {
-  const project = await createProject();
-  const canvas = await openPage(page, project.id, project.pageId);
-  await canvas.drawRect();
-  await page.keyboard.press("Escape");
-
-  const three = await pickScale(page, "3×");
-  const one = await pickScale(page, "1×");
-  // Thirds, give or take the pixel each edge is rounded out to.
-  expect(Math.abs(three.size.width - 3 * one.size.width)).toBeLessThanOrEqual(3);
-
-  const picked = await pickScale(page, "3×");
-  const saved = await downloaded(page, () =>
-    picked.popover.getByRole("button", { name: /^Сохранить/ }).click(),
-  );
-  expect(saved.suggestedFilename()).toMatch(/\.png$/);
-  expect(pngSize(await readFile(await saved.path()))).toEqual(picked.size);
-
-  // Remembered: ⇧⌘E saves at 3× without asking; the popover opens on 3×.
-  await expect(picked.popover).toBeHidden();
-  const quick = await downloaded(page, () => page.keyboard.press("ControlOrMeta+Shift+E"));
-  expect(pngSize(await readFile(await quick.path()))).toEqual(picked.size);
-  await page.getByRole("button", { name: "Сохранить в PNG" }).click();
-  await expect(
-    page.getByRole("dialog").getByRole("button", { name: "3×", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
-});
-
-test("the project's PNG archive is drawn at the picked scale", async ({ page, createProject }) => {
   await saving(page, "file");
-  const project = await createProject();
-  const canvas = await openPage(page, project.id, project.pageId);
-  await canvas.drawRect();
-  await page.keyboard.press("Escape");
-  const { popover, size } = await pickScale(page, "3×");
-  await page.keyboard.press("Escape");
-  await expect(popover).toBeHidden();
+  const project = await createProject({ pages: [ONE_BLOCK] });
+  await openPage(page, project.id, project.pageId);
 
-  const dialog = await openPngExport(page);
-  // The scale is the one picked on the canvas (one setting in this browser).
+  // No menu: the dialog, on the project file (the design's pop-export).
+  let dialog = await openCanvasExport(page);
+  await expect(dialog.getByText("Файл проекта можно импортировать")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Экспортировать", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: /Изображения PNG/ }).click();
+  // The pictures (1.9): their own subtitle, no pages switch, «Масштаб», «Скачать ZIP».
+  await expect(dialog.getByText("Каждый фрейм — отдельная картинка")).toBeVisible();
+  await expect(dialog.getByText("Страницы", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("checkbox", { name: "Вся страница" })).toBeChecked();
+  await dialog.getByRole("button", { name: "3×", exact: true }).click();
+  await expect(dialog.getByText("1 PNG · 3×")).toBeVisible();
+  const { files } = await exportArchive(page, dialog, "file");
+  expect(pngSize((files[0] as [string, Uint8Array])[1])).toEqual({
+    width: 3 * BLOCK_SIZE.width,
+    height: 3 * BLOCK_SIZE.height,
+  });
+
+  // Remembered: ⇧⌘E saves the page at 3× without asking…
+  const quick = await downloaded(page, () => page.keyboard.press("ControlOrMeta+Shift+E"));
+  expect(quick.suggestedFilename()).toMatch(/\.png$/);
+  expect(pngSize(await readFile(await quick.path()))).toEqual({
+    width: 3 * BLOCK_SIZE.width,
+    height: 3 * BLOCK_SIZE.height,
+  });
+  // …and the dialog opens on it again; at 1× the picture is a third.
+  dialog = await openCanvasExport(page);
+  await dialog.getByRole("button", { name: /Изображения PNG/ }).click();
   await expect(dialog.getByRole("button", { name: "3×", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await expect(dialog.getByText("· 1 PNG · 3×")).toBeVisible();
-  const { files } = await exportArchive(page, dialog, "file");
-  const pictures = files.filter(([name]) => name.endsWith(".png"));
-  expect(pictures).toHaveLength(1);
-  expect(pngSize((pictures[0] as [string, Uint8Array])[1])).toEqual(size);
+  await dialog.getByRole("button", { name: "1×", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  const small = await downloaded(page, () => page.keyboard.press("ControlOrMeta+Shift+E"));
+  expect(pngSize(await readFile(await small.path()))).toEqual(BLOCK_SIZE);
+});
+
+test("the dialog lists the frames in reading order, the open page's first", async ({
+  page,
+  createProject,
+}) => {
+  // Drawn in another order than they are read: «Б» first, then «А» on its left,
+  // «В» below them.
+  const frame = (text: string, x: number, y: number) => ({
+    id: randomUUID(),
+    type: "frame",
+    x,
+    y,
+    width: 320,
+    height: 240,
+    text,
+  });
+  const project = await createProject({
+    pages: [
+      { name: "Листы", nodes: [frame("Б", 400, 0), frame("В", 0, 400), frame("А", 0, 0)] },
+      { name: "Другая", nodes: [frame("Г", 0, 0)] },
+    ],
+  });
+  await openPage(page, project.id, project.pageId);
+  const dialog = await openCanvasExport(page);
+  await dialog.getByRole("button", { name: /Изображения PNG/ }).click();
+  await expect(dialog.getByRole("checkbox")).toHaveCount(5);
+  const rows = dialog.locator("label").filter({ has: page.getByRole("checkbox") });
+  await expect(rows).toHaveText([/^А/, /^Б/, /^В/, /^Г/, /^Стикеры/]);
+  await expect(dialog.getByText("Фреймы на «Листы»")).toBeVisible();
+  // Unticked: one picture fewer.
+  await dialog.getByRole("checkbox", { name: /^Б/ }).click();
+  await expect(dialog.getByText("3 PNG · 2×")).toBeVisible();
 });
 
 for (const via of ["file", "download"] as const) {
@@ -223,7 +252,7 @@ for (const via of ["file", "download"] as const) {
     });
     await openPage(page, project.id, project.pageId);
     const dialog = await openPngExport(page);
-    await expect(dialog.getByText("· 4 PNG · 2×")).toBeVisible();
+    await expect(dialog.getByText("4 PNG · 2×")).toBeVisible();
     const { name, files } = await exportArchive(page, dialog, via);
     expect(name).toMatch(/-png\.zip$/);
     await expect(dialog).toBeHidden();
@@ -245,6 +274,8 @@ for (const via of ["file", "download"] as const) {
     page,
     createProject,
   }) => {
+    // Twelve pictures are drawn twice over.
+    test.slow();
     await saving(page, via);
     const project = await createProject({
       pages: [1, 2, 3, 4].map((n) =>
@@ -258,12 +289,12 @@ for (const via of ["file", "download"] as const) {
     const network = await CollabNetwork.install(page);
     await openPage(page, project.id, project.pageId);
     const dialog = await openPngExport(page);
-    await expect(dialog.getByText("· 12 PNG · 2×")).toBeVisible();
+    await expect(dialog.getByText("12 PNG · 2×")).toBeVisible();
     const downloads: Download[] = [];
     page.on("download", (download) => downloads.push(download));
     const idle = network.connections;
 
-    await dialog.getByRole("button", { name: "Экспортировать" }).click();
+    await dialog.getByRole("button", DOWNLOAD_ZIP).click();
     // The first page is being drawn; the next ones wait for their documents
     // (held), so the archive cannot finish before it is stopped.
     await dialog.getByText(/^Страница 1 из 4/).waitFor();
@@ -288,8 +319,8 @@ for (const via of ["file", "download"] as const) {
     await expect(stop).toBeHidden();
     await expect(progress).toBeHidden();
     await expect(dialog.getByRole("button", { name: "Отмена" })).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "Экспортировать" })).toBeEnabled();
-    await expect(dialog.getByText("· 12 PNG · 2×")).toBeVisible();
+    await expect(dialog.getByRole("button", DOWNLOAD_ZIP)).toBeEnabled();
+    await expect(dialog.getByText("12 PNG · 2×")).toBeVisible();
     // Nothing saved: the swap file dropped. The empty file the picker made
     // stays — a picked file is never removed (it may have been there).
     await expect
@@ -323,9 +354,10 @@ test("too late to stop once the archive's file is being saved: the file picked t
   });
   await openPage(page, project.id, project.pageId);
   const dialog = await openPngExport(page);
-  await expect(dialog.getByText("· 2 PNG · 2×")).toBeVisible();
+  await expect(dialog.getByText("2 PNG · 2×")).toBeVisible();
   // A file of that name is there already: picked, it is to be replaced.
-  const name = await dialog.getByText(/-png\.zip$/).innerText();
+  // (The footer names the file in its tooltip.)
+  const name = (await dialog.getByTitle(/-png\.zip$/).getAttribute("title")) ?? "";
   await page.evaluate(async (name) => {
     const root = await navigator.storage.getDirectory();
     const writable = await (await root.getFileHandle(name, { create: true })).createWritable();
@@ -333,7 +365,7 @@ test("too late to stop once the archive's file is being saved: the file picked t
     await writable.close();
   }, name);
 
-  await dialog.getByRole("button", { name: "Экспортировать" }).click();
+  await dialog.getByRole("button", DOWNLOAD_ZIP).click();
   // Every picture is in, the file is being put in place (held here).
   await page.waitForFunction(() => typeof (window as SaveHold).saveFile === "function");
   await expect(dialog.getByText("Сохраняю файл…")).toBeVisible();
@@ -369,7 +401,6 @@ function bigFrames(name: string, count: number, size: number): FilePage {
     nodes: Array.from({ length: count }, (_, index) => ({
       id: randomUUID(),
       type: "frame",
-      frameType: "schema",
       x: index * (size + 64),
       y: 0,
       width: size,
@@ -390,10 +421,12 @@ test("an archive too big for memory is refused before anything is drawn, unless 
   });
   await openPage(page, project.id, project.pageId);
   let dialog = await openPngExport(page);
-  const start = dialog.getByRole("button", { name: "Экспортировать" });
+  const start = dialog.getByRole("button", DOWNLOAD_ZIP);
   const refusal = dialog.getByRole("alert");
-  await expect(dialog.getByText("· 60 PNG · 2×")).toBeVisible();
-  await expect(dialog.getByText("≈ 8192 × 8192 px").first()).toBeVisible();
+  await expect(dialog.getByText("60 PNG · 2× · ≈ 576 МБ")).toBeVisible();
+  // Each frame's row: its format and its size on the canvas.
+  await expect(dialog.getByText("Свой размер").first()).toBeVisible();
+  await expect(dialog.getByText("4096 × 4096").first()).toBeVisible();
   await expect(refusal).toHaveText(
     "Архив получится около 576 МБ — больше, чем можно собрать в памяти браузера (до 512 МБ). " +
       "Выберите меньше фреймов или масштаб 1×.",
@@ -410,7 +443,7 @@ test("an archive too big for memory is refused before anything is drawn, unless 
   await expect(start).toBeDisabled();
   const others = dialog.locator("div").filter({ hasText: /^Фреймы на «Ещё»/ });
   await others.getByRole("button", { name: "Снять все" }).click();
-  await expect(dialog.getByText("· 50 PNG · 2×")).toBeVisible();
+  await expect(dialog.getByText("50 PNG · 2×")).toBeVisible();
   await expect(refusal).toBeHidden();
   await expect(start).toBeEnabled();
 
@@ -421,9 +454,9 @@ test("an archive too big for memory is refused before anything is drawn, unless 
   await page.reload();
   await page.getByRole("button", { name: "Действия с проектом" }).waitFor();
   dialog = await openPngExport(page);
-  await expect(dialog.getByText("· 60 PNG · 2×")).toBeVisible();
+  await expect(dialog.getByText("60 PNG · 2×")).toBeVisible();
   await expect(dialog.getByRole("alert")).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "Экспортировать" })).toBeEnabled();
+  await expect(dialog.getByRole("button", DOWNLOAD_ZIP)).toBeEnabled();
 });
 
 test("«Остановить» cancels a project file export on its way", async ({ page, createProject }) => {
@@ -455,4 +488,49 @@ test("«Остановить» cancels a project file export on its way", async 
   await expect(dialog.getByRole("button", { name: "Экспортировать", exact: true })).toBeEnabled();
   expect(downloaded).toBe(false);
   await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+// A selected frame's mini bar: «PNG» saves its content as ⇧⌘E does, named
+// after it; the right-click menu's «Сохранить в PNG» too; no frame bar over
+// a block or several units.
+test("a selected frame's «PNG» and the menu's «Сохранить в PNG» save its content", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [framesPage("Схема", ["Контекст", "Потоки"], 4)],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const frameBar = page.getByRole("toolbar", { name: "Действия с фреймом" });
+  await expect(frameBar).toHaveCount(0);
+
+  // Picked by its name: the bar sits over the name, clear of it.
+  const name = await canvas.world({ x: 12, y: -10 });
+  await page.mouse.click(name.x, name.y);
+  const png = frameBar.getByRole("button", { name: "PNG", exact: true });
+  await expect(png).toBeVisible();
+  const bar = await frameBar.boundingBox();
+  expect((bar?.y ?? 0) + (bar?.height ?? 0)).toBeLessThan(name.y - 6);
+  await png.hover();
+  await expect(page.getByText("Сохранить фрейм в PNG · ⇧⌘E · 2×")).toBeVisible();
+  const saved = await downloaded(page, () => png.click());
+  expect(saved.suggestedFilename()).toBe("Контекст.png");
+  expect(pngSize(await readFile(await saved.path()))).toEqual(atTwice(4));
+
+  // The right-click menu on the frame (it stays the selection).
+  await page.mouse.click(name.x, name.y, { button: "right" });
+  const item = page.getByRole("menuitem", { name: /Сохранить в PNG/ });
+  const fromMenu = await downloaded(page, () => item.click());
+  expect(fromMenu.suggestedFilename()).toBe("Контекст.png");
+  expect(pngSize(await readFile(await fromMenu.path()))).toEqual(atTwice(4));
+
+  // A block: its own bar, no frame bar.
+  const block = await canvas.world({ x: 104, y: 104 });
+  await page.mouse.click(block.x, block.y);
+  await expect(page.getByRole("toolbar", { name: "Действия с блоком" })).toBeVisible();
+  await expect(frameBar).toHaveCount(0);
+  // Several units: the selection's bar.
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.getByRole("toolbar", { name: "Действия с выделением" })).toBeVisible();
+  await expect(frameBar).toHaveCount(0);
 });

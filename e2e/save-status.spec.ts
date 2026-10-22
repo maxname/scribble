@@ -3,8 +3,9 @@
 // tab asks before closing or reloading over unsaved edits.
 
 import { openPage } from "./support/canvas.ts";
-import { CollabNetwork } from "./support/collab.ts";
+import { CollabNetwork, CollabSockets } from "./support/collab.ts";
 import { expect, test } from "./support/fixtures.ts";
+import { mockupProjectFile } from "./support/mockup-project.ts";
 
 const UNSAVED = "Нет связи · правки не сохранены";
 
@@ -98,4 +99,28 @@ test("with everything saved, the tab closes without asking", async ({
   await page.close({ runBeforeUnload: true });
   await expect.poll(() => page.isClosed()).toBe(true);
   expect(dialogs).toEqual([]);
+});
+
+test("opening a page with diagrams, containers and callouts writes nothing to it", async ({
+  page,
+  createProject,
+}) => {
+  // The mockups' project: a data model, sequences, mind maps, treemap and
+  // rows containers, callouts and step lists, sized by another client.
+  const project = await createProject({ file: (name) => mockupProjectFile(name) });
+  const sockets = await CollabSockets.install(page);
+  const opened = sockets.next(`page:${project.pageId}`, { holdUpdates: true });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const socket = await opened;
+  // A "never happens" check has to wait a while: sizing and layouts write
+  // right after the first render.
+  const wrote = await expect
+    .poll(() => socket.heldUpdates, { timeout: 3000 })
+    .toBeGreaterThan(0)
+    .then(
+      () => true,
+      () => false,
+    );
+  expect(wrote).toBe(false);
+  await expect(canvas.status("Сохраняется…")).toBeHidden();
 });

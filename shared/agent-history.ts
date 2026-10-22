@@ -28,3 +28,23 @@ export function outcomeOf(messages: readonly unknown[]): {
     ? { outcome: "rolledback", edits: 0 }
     : { outcome: "edits", edits };
 }
+
+// The conversation's name: what the agent called it in its first answer
+// (`<title>…</title>`, 2–4 words), else the first question. Derived from
+// the messages, so every save and every tab agree.
+export const MAX_TITLE = 200;
+const TITLE = /<title>([^<]*)<\/title>/;
+
+export function answerTitle(text: string): string | null {
+  const found = TITLE.exec(text)?.[1]?.replace(/\s+/g, " ").trim();
+  return found ? found.slice(0, 80) : null;
+}
+
+export function conversationTitle(messages: readonly unknown[]): string {
+  const list = messages.filter((message): message is Record<string, unknown> => isRecord(message));
+  const firstAnswer = list.find((message) => message.role === "assistant");
+  const named = typeof firstAnswer?.text === "string" ? answerTitle(firstAnswer.text) : null;
+  if (named) return named;
+  const question = list.find((message) => message.role === "user")?.text;
+  return typeof question === "string" ? question.trim().slice(0, MAX_TITLE) : "";
+}

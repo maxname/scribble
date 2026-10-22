@@ -170,6 +170,38 @@ describe("mergeMessages", () => {
     expect(plain).toEqual({ id: "a2", role: "assistant", text: "Ответ" });
   });
 
+  // The page schema an answer's edits were made for (Proposal.schema,
+  // shared/page-schema.ts) decides whether they may be applied again: kept
+  // as the answer brought it, never changed by a later save.
+  it("keeps the page schema an answer's edits were made for", () => {
+    const made = { ...proposal, schema: 1 };
+    const [, fresh] = mergeMessages(
+      [storedQuestion],
+      [{ id: "a1", role: "assistant", text: "Готово.", proposal: made, decision: "applied" }],
+      caller,
+      now,
+    );
+    expect(fresh).toMatchObject({ proposal: made });
+    const saved = [storedQuestion, { ...storedAnswer, proposal: made }];
+    const again = { ...made, ids: { a: "99999999-2222-4333-8444-555555555555" }, schema: 7 };
+    const [, reapplied] = mergeMessages(
+      saved,
+      [{ id: "a1", role: "assistant", text: "", proposal: again, decision: "applied" }],
+      caller,
+      now,
+    );
+    expect(reapplied).toMatchObject({ proposal: { ...again, schema: 1 } });
+    // An answer from before schemas were recorded does not gain one.
+    const [, old] = mergeMessages(
+      stored(),
+      [{ id: "a1", role: "assistant", text: "", proposal: { ...proposal, schema: 1 } }],
+      caller,
+      now,
+    );
+    expect(old).toMatchObject({ proposal });
+    expect(old?.proposal).not.toHaveProperty("schema");
+  });
+
   it("never drops or reorders what is stored; new messages go after it", () => {
     const merged = mergeMessages(
       stored(),

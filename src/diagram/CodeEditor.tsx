@@ -4,9 +4,18 @@ import type { DiagramFormat } from "./detect";
 
 // Token classes (the design's colours): keywords and arrows in the primary
 // colour, brackets muted, labels deep blue, comments muted.
-type CodeFormat = Exclude<DiagramFormat, "drawio"> | "markdown";
+type CodeFormat = Exclude<DiagramFormat, "drawio"> | "markdown" | "ddl";
 
 const RULES: Record<CodeFormat, [RegExp, string][]> = {
+  ddl: [
+    [/--.*$/, "text-muted-foreground italic"],
+    [
+      /\b(CREATE|ALTER|TABLE|ADD|PRIMARY|KEY|FOREIGN|REFERENCES|UNIQUE|NOT|NULL|CONSTRAINT|DEFAULT)\b/i,
+      "font-medium text-primary",
+    ],
+    [/"(?:[^"]|"")*"|'[^']*'/, "text-[#1e3a6e]"],
+    [/[(),;]/, "text-muted-foreground"],
+  ],
   markdown: [
     [/^\s*#.*$/, "font-semibold text-foreground"],
     [/^\s*(?:[-*+•]|\d+[.)])\s/, "font-medium text-primary"],

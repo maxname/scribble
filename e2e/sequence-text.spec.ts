@@ -8,16 +8,17 @@ import { expect, test } from "./support/fixtures.ts";
 test("a failed PlantUML import can be fixed and retried", async ({ page, createProject }) => {
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
-  await canvas.drawTypedFrame("Последовательность", { x: 0.15, y: 0.15 }, { x: 0.75, y: 0.8 });
-  await expect(canvas.layer("Последовательность 1")).toBeVisible();
+  await canvas.showSidebar();
+  // A new diagram starts empty and opens for editing.
+  await canvas.insert("Последовательность");
+  await expect(canvas.crumbs).toBeVisible();
+  await expect(canvas.layer("Последовательность")).toBeVisible();
 
-  // The diagram a new sequence frame starts with, and its text beside it.
-  await canvas.unfoldLayer("Последовательность 1");
-  await canvas.layer("Последовательность").click();
-  await canvas.panel.getByRole("button", { name: "Схема + текст (Mermaid)" }).click();
+  // Its text beside it (the empty diagram's card gives way to it).
+  await canvas.panel.getByRole("button", { name: "Открыть как Mermaid" }).click();
   const code = page.getByRole("textbox", { name: "Код диаграммы" });
-  await expect(code).toHaveValue(/sequenceDiagram/);
-  await expect(code).toHaveValue(/запрос\(\)/);
+  await expect(code).toHaveValue(/^sequenceDiagram/);
+  await expect(page.getByRole("region", { name: "Пустая последовательность" })).toBeHidden();
 
   await page.getByRole("button", { name: "PlantUML", exact: true }).click();
   await expect(page.getByText("Импорт PlantUML", { exact: true })).toBeVisible();
@@ -42,5 +43,4 @@ test("a failed PlantUML import can be fixed and retried", async ({ page, createP
   await expect(code).toHaveValue(/Касса/);
   await expect(code).toHaveValue(/Оплата/);
   await expect(code).toHaveValue(/Готово/);
-  await expect(code).not.toHaveValue(/запрос\(\)/);
 });

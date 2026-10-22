@@ -11,8 +11,9 @@ export type ProjectFile = ProjectArchive;
 // Opens and checks a .scribble file (shared/project-file.ts: two passes, no
 // entry unpacked past its bounds, unlisted ones never inflated). A broken
 // file — not a ZIP, no or a foreign manifest, another version, a missing or
-// invalid page file — is a "bad_file" error; one that unpacks to more than
-// the bounds an "unpacked_too_large" one. Icons are checked when imported.
+// invalid page file, a page saved by a newer scribble — is a "bad_file"
+// error; one that unpacks to more than the bounds an "unpacked_too_large"
+// one. Icons are checked when imported, pages converted (db/import.ts).
 // Synchronous and CPU-bound: the API runs it off the main thread
 // (`unpackProjectFile`).
 export function readProjectFile(bytes: Uint8Array): ProjectFile {
@@ -22,7 +23,9 @@ export function readProjectFile(bytes: Uint8Array): ProjectFile {
     if (!(error instanceof ProjectFileError)) throw error;
     throw error.code === "too_large"
       ? new StoreError("unpacked_too_large", `project file is too large: ${error.message}`)
-      : new StoreError("bad_file", `not a scribble project file: ${error.message}`);
+      : error.code === "too_new"
+        ? new StoreError("bad_file", `project file from a newer scribble: ${error.message}`)
+        : new StoreError("bad_file", `not a scribble project file: ${error.message}`);
   }
 }
 

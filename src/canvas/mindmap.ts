@@ -28,19 +28,44 @@ export const MIND_LAYOUT_INFO: Record<MindLayout, { name: string; hint: string }
   ishikawa: { name: "Исикава", hint: "причины → следствие" },
 };
 
-export const MIND_COLORS = ["blue", "green", "violet", "orange", "yellow", "grey"] as const;
+// The branch colours in the panel's order (the design's 2.7: eight light
+// swatches in a row).
+export const MIND_COLORS = [
+  "white",
+  "grey",
+  "blue",
+  "green",
+  "orange",
+  "yellow",
+  "red",
+  "violet",
+] as const;
 export type MindColor = (typeof MIND_COLORS)[number];
+
+// The colours the centre's children take round the circle when they have
+// none of their own (the six there were before white and red came, in their
+// order: existing maps keep their colours).
+export const MIND_BRANCH_COLORS: readonly MindColor[] = [
+  "blue",
+  "green",
+  "violet",
+  "orange",
+  "yellow",
+  "grey",
+];
 
 export const MIND_COLOR_INFO: Record<
   MindColor,
   { name: string; line: string; light: string; fill: string }
 > = {
-  blue: { name: "синяя", line: "#7fa0da", light: "#f5f8fd", fill: "#e6eefb" },
-  green: { name: "зелёная", line: "#6fb08c", light: "#f4faf7", fill: "#e3f2ea" },
-  violet: { name: "фиолетовая", line: "#a28ae0", light: "#f8f5fd", fill: "#eee7fb" },
-  orange: { name: "оранжевая", line: "#e39a62", light: "#fef7f1", fill: "#fdebdd" },
-  yellow: { name: "жёлтая", line: "#d2ae3c", light: "#fefaed", fill: "#fcf3d2" },
-  grey: { name: "серая", line: "#a8a09b", light: "#f9f8f7", fill: "#f2efed" },
+  white: { name: "белый", line: "#57504b", light: "#ffffff", fill: "#ffffff" },
+  grey: { name: "серый", line: "#a8a09b", light: "#f9f8f7", fill: "#f2efed" },
+  blue: { name: "синий", line: "#7fa0da", light: "#f5f8fd", fill: "#e6eefb" },
+  green: { name: "зелёный", line: "#6fb08c", light: "#f4faf7", fill: "#e3f2ea" },
+  orange: { name: "оранжевый", line: "#e39a62", light: "#fef7f1", fill: "#fdebdd" },
+  yellow: { name: "жёлтый", line: "#d2ae3c", light: "#fefaed", fill: "#fcf3d2" },
+  red: { name: "красный", line: "#de8a84", light: "#fdf4f3", fill: "#fbe4e2" },
+  violet: { name: "фиолетовый", line: "#a28ae0", light: "#f8f5fd", fill: "#eee7fb" },
 };
 
 export interface MindNode {
@@ -62,6 +87,9 @@ export interface MindNode {
 
 export interface MindmapSettings {
   root: MindNode;
+  // Absent in existing documents: both options are enabled.
+  colorByBranch?: boolean;
+  roundedBranches?: boolean;
 }
 
 export const MAX_MIND_NODES = 600;
@@ -75,7 +103,11 @@ const clean = (value: unknown, max: number) =>
     : "";
 
 export function parseMindmap(value: unknown): MindmapSettings {
-  const raw = (typeof value === "object" && value !== null ? value : {}) as { root?: unknown };
+  const raw = (typeof value === "object" && value !== null ? value : {}) as {
+    root?: unknown;
+    colorByBranch?: unknown;
+    roundedBranches?: unknown;
+  };
   const seen = new Set<string>();
   let count = 0;
   const node = (input: unknown, depth: number): MindNode | null => {
@@ -114,7 +146,11 @@ export function parseMindmap(value: unknown): MindmapSettings {
     };
   };
   const root = node(raw.root, 0) ?? { id: "root", text: "Тема", children: [] };
-  return { root: { ...root, layout: root.layout ?? "mindmap" } };
+  return {
+    root: { ...root, layout: root.layout ?? "mindmap" },
+    ...(typeof raw.colorByBranch === "boolean" && { colorByBranch: raw.colorByBranch }),
+    ...(typeof raw.roundedBranches === "boolean" && { roundedBranches: raw.roundedBranches }),
+  };
 }
 
 // --- the tree ---
@@ -215,6 +251,25 @@ export function reparent(root: MindNode, id: string, target: string): MindNode {
   return addChild(removeNode(root, id), target, found.node);
 }
 
+// The colour each node wears, as the map draws it (folded parts too): its
+// own, else its branch's — the centre's children get theirs round the
+// circle —; the centre grey, and every node grey with «Цвет по веткам» off.
+export function mindColors(settings: MindmapSettings): Map<string, MindColor> {
+  const colors = new Map<string, MindColor>();
+  const neutral = settings.colorByBranch === false;
+  const go = (node: MindNode, color: MindColor, depth: number) => {
+    colors.set(node.id, neutral ? "grey" : color);
+    node.children.forEach((child, i) => {
+      const own =
+        child.color ??
+        (depth === 0 ? (MIND_BRANCH_COLORS[i % MIND_BRANCH_COLORS.length] as MindColor) : color);
+      go(child, own, depth + 1);
+    });
+  };
+  go(settings.root, "grey", 0);
+  return colors;
+}
+
 // --- layout ---
 
 export type MindLevel = "center" | "pill" | "line" | "small";
@@ -244,6 +299,7 @@ export interface MindmapLayout {
   height: number;
   nodes: LaidMindNode[];
   edges: MindEdge[];
+  roundedBranches?: boolean;
 }
 
 const LEVEL_FONT: Record<
@@ -260,13 +316,28 @@ export function mindLevel(depth: number): MindLevel {
   return depth === 0 ? "center" : depth === 1 ? "pill" : depth === 2 ? "line" : "small";
 }
 
+// The centre's second line (the design's «ИС ПАД · 2027» under «Платформа
+// данных»): the first line of its note, cut to SUBTITLE_MAX; null for any
+// other node or a centre without a note. The centre then draws no note mark.
+const SUBTITLE_MAX = 48;
+const SUBTITLE_PER_CHAR = 6.2;
+export function mindSubtitle(node: MindNode, depth: number): string | null {
+  if (depth !== 0 || !node.note) return null;
+  const line = node.note
+    .split("\n")
+    .find((part) => part.trim())
+    ?.trim();
+  if (!line) return null;
+  return line.length > SUBTITLE_MAX ? `${line.slice(0, SUBTITLE_MAX - 1)}…` : line;
+}
+
 // The room a node's marks take after its words.
-function marksWidth(node: MindNode, hidden: number): number {
+function marksWidth(node: MindNode, hidden: number, subtitle: boolean): number {
   let width = 0;
   if (node.done) width += 20;
   if (node.priority) width += 22;
   if (node.progress !== undefined) width += 20;
-  if (node.note) width += 18;
+  if (node.note && !subtitle) width += 18;
   if (node.link) width += 64;
   if (hidden > 0) width += 30;
   return width;
@@ -276,10 +347,17 @@ export function nodeSize(node: MindNode, depth: number): { width: number; height
   const level = mindLevel(depth);
   const font = LEVEL_FONT[level];
   const hidden = node.collapsed ? countNodes(node) : 0;
-  const words = Math.max(level === "center" ? 6 : 2, node.text.length) * font.perChar;
+  const subtitle = mindSubtitle(node, depth);
+  const words = Math.max(
+    Math.max(level === "center" ? 6 : 2, node.text.length) * font.perChar,
+    (subtitle?.length ?? 0) * SUBTITLE_PER_CHAR,
+  );
   return {
     width: Math.round(
-      Math.max(level === "center" ? 140 : 40, words + font.pad + marksWidth(node, hidden)),
+      Math.max(
+        level === "center" ? 140 : 40,
+        words + font.pad + marksWidth(node, hidden, subtitle !== null),
+      ),
     ),
     height: font.height,
   };
@@ -323,7 +401,8 @@ export function layoutMindmap(settings: MindmapSettings, origin: Point): Mindmap
   const root = settings.root;
   const out: MindmapLayout = { width: 0, height: 0, nodes: [], edges: [] };
   const rootLayout = root.layout ?? "mindmap";
-  const colorOf = (index: number) => MIND_COLORS[index % MIND_COLORS.length] as MindColor;
+  const colorOf = (index: number) =>
+    MIND_BRANCH_COLORS[index % MIND_BRANCH_COLORS.length] as MindColor;
 
   const visible = (node: MindNode) => (node.collapsed ? [] : node.children);
 
@@ -592,22 +671,16 @@ export function layoutMindmap(settings: MindmapSettings, origin: Point): Mindmap
       color: child.color ?? colorOf(i),
       child,
     }));
-    // Each branch goes to the lighter side, in order (the first to the right).
+    // The first half of the branches (the odd one too) go to the right, the
+    // rest to the left, each side in order from the top (the design's 2.7).
     const sides: { right: typeof kids; left: typeof kids } = { right: [], left: [] };
-    let rightHeight = 0;
-    let leftHeight = 0;
+    const half = Math.ceil(kids.length / 2);
     const blocks = new Map<string, Block>();
     for (const kid of kids) {
-      const toRight = rightHeight <= leftHeight;
+      const toRight = kid.index < half;
       const measured = measure(kid.child, 1, kid.color, toRight ? 1 : -1, "mindmap");
       blocks.set(kid.child.id, measured);
-      if (toRight) {
-        sides.right.push(kid);
-        rightHeight += measured.height + vGap(0);
-      } else {
-        sides.left.push(kid);
-        leftHeight += measured.height + vGap(0);
-      }
+      (toRight ? sides.right : sides.left).push(kid);
     }
     const sideSize = (list: typeof kids) => ({
       width: Math.max(0, ...list.map((k) => (blocks.get(k.child.id) as Block).width)),
@@ -660,6 +733,25 @@ export function layoutMindmap(settings: MindmapSettings, origin: Point): Mindmap
     block = measure(root, 0, "grey", 1, rootLayout === "mindmap" ? "logic" : rootLayout);
   }
   block.emit(origin.x + 16, origin.y + 16, out);
+  if (settings.colorByBranch === false) {
+    // This is a view option: individual colours stay on the nodes so that
+    // re-enabling branch colours restores the author's choices.
+    out.nodes = out.nodes.map((node) => ({ ...node, color: "grey" }));
+    out.edges = out.edges.map((edge) => ({ ...edge, color: "grey" }));
+  }
+  if (settings.roundedBranches === false) {
+    out.roundedBranches = false;
+    out.edges = out.edges.map((edge) => {
+      if (edge.kind !== "taper") return edge;
+      const mid = (edge.from.x + edge.to.x) / 2;
+      return {
+        kind: "line",
+        points: [edge.from, { x: mid, y: edge.from.y }, { x: mid, y: edge.to.y }, edge.to],
+        width: (edge.widths[0] + edge.widths[1]) / 2,
+        color: edge.color,
+      };
+    });
+  }
   out.width = Math.ceil(block.width + 32);
   out.height = Math.ceil(block.height + 32);
   return out;
@@ -793,6 +885,39 @@ export function mindHit(layout: MindmapLayout, p: Point): string | null {
     }
   }
   return null;
+}
+
+// The «+» round the picked node (the design's 2.7, in the map's units): a
+// filled one past its outer side for a child (Tab), an outlined one under
+// its middle for a sibling (Enter; none on the centre, whose Enter adds a
+// child too).
+export const MIND_PLUS_RADIUS = 11;
+const PLUS_OUT = 12 + MIND_PLUS_RADIUS;
+const PLUS_BELOW = 20;
+export type MindPlus = "child" | "sibling";
+
+export function mindPlusButtons(laid: LaidMindNode): { kind: MindPlus; at: Point }[] {
+  const { box, side, depth } = laid;
+  const middle = box.y + box.height / 2;
+  const outer = side > 0 ? box.x + box.width + PLUS_OUT : box.x - PLUS_OUT;
+  const buttons: { kind: MindPlus; at: Point }[] = [{ kind: "child", at: { x: outer, y: middle } }];
+  if (depth > 0) {
+    buttons.push({
+      kind: "sibling",
+      at: { x: box.x + box.width / 2, y: box.y + box.height + PLUS_BELOW },
+    });
+  }
+  return buttons;
+}
+
+// Which «+» of the picked node `item` a point is on (3 px of slack), if any.
+export function mindPlusAt(layout: MindmapLayout, item: string, p: Point): MindPlus | null {
+  const laid = layout.nodes.find((n) => n.node.id === item);
+  if (!laid) return null;
+  const hit = mindPlusButtons(laid).find(
+    ({ at }) => Math.hypot(p.x - at.x, p.y - at.y) <= MIND_PLUS_RADIUS + 3,
+  );
+  return hit?.kind ?? null;
 }
 
 // The node next to one in a direction (keyboard navigation): towards the

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
+import { PAGE_SCHEMA } from "../shared/page-schema.ts";
 import type { RawNode } from "../shared/preview.ts";
 import {
   pageFileSchema,
@@ -84,8 +85,12 @@ function storedProject(nodes: RawNode[] | Uint8Array): StoredProject {
   return {
     name: "Q4 roadmap",
     pages: [
-      { name: "Page 1", state: nodes instanceof Uint8Array ? nodes.slice() : nodesState(nodes) },
-      { name: "Empty", state: null },
+      {
+        id: "page-one",
+        name: "Page 1",
+        state: nodes instanceof Uint8Array ? nodes.slice() : nodesState(nodes),
+      },
+      { id: "page-two", name: "Empty", state: null },
     ],
     assets: [
       { id: "i1", name: "pg.svg", mime: "image/svg+xml", data: new Uint8Array([60, 115]) },
@@ -103,6 +108,7 @@ function previousFile(stored: StoredProject, now: Date): Uint8Array {
     {
       ...stored,
       pages: stored.pages.map((page) => ({
+        id: page.id,
         name: page.name,
         nodes: page.state ? stateNodes(page.state) : [],
       })),
@@ -155,11 +161,18 @@ describe("packProjectFile", () => {
     const packed = unzipSync(await pack(stored, { now }));
     expect(Object.keys(packed).sort()).toEqual(Object.keys(expected).sort());
     expect(packed).toEqual(expected);
-    // A page file is the very text it always was.
+    // A page file is the very text JSON.stringify writes (version 2: with
+    // the page schema).
     expect(strFromU8(packed["pages/1.json"] as Uint8Array)).toBe(
-      JSON.stringify({ nodes: stateNodes(stored.pages[0]?.state as Uint8Array) }),
+      JSON.stringify({
+        schema: PAGE_SCHEMA,
+        nodes: stateNodes(stored.pages[0]?.state as Uint8Array),
+      }),
     );
-    expect(JSON.parse(strFromU8(packed["pages/1.json"] as Uint8Array))).toEqual({ nodes: NODES });
+    expect(JSON.parse(strFromU8(packed["pages/1.json"] as Uint8Array))).toEqual({
+      schema: PAGE_SCHEMA,
+      nodes: NODES,
+    });
   });
 
   it("reads a big page in slices and the icons in batches, each handed over once the last is dealt with", async () => {
@@ -208,7 +221,10 @@ describe("packProjectFile", () => {
 
   it("does not block the event loop while it packs a large project", async () => {
     const stored = storedProject(bigPage());
-    const json = JSON.stringify({ nodes: stateNodes(stored.pages[0]?.state as Uint8Array) });
+    const json = JSON.stringify({
+      schema: PAGE_SCHEMA,
+      nodes: stateNodes(stored.pages[0]?.state as Uint8Array),
+    });
     expect(Buffer.byteLength(json)).toBeGreaterThan(8_000_000);
 
     // The synchronous build of the same project, for scale.

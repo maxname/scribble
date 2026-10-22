@@ -32,6 +32,35 @@ function setup() {
   };
 }
 
+describe("History.discard", () => {
+  it("forgets a step that put something in and took it out again", () => {
+    const { doc, history } = setup();
+    history.step();
+    addNode(doc, square, "a");
+    history.step();
+    addNode(doc, { ...square, type: "text" }, "t");
+    updateNode(doc, "t", { width: 64 });
+    deleteNode(doc, "t");
+    history.discard();
+    history.step();
+    // The step before it is the one undone.
+    expect(history.undo()).toBe(true);
+    expect(readNodes(doc)).toEqual([]);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it("keeps the step when it holds nothing of its own (an earlier step stays)", () => {
+    const { doc, history } = setup();
+    history.step();
+    addNode(doc, square, "a");
+    history.step();
+    history.discard();
+    expect(history.canUndo).toBe(true);
+    history.undo();
+    expect(readNodes(doc)).toEqual([]);
+  });
+});
+
 describe("History", () => {
   it("undoes and redoes whole steps", () => {
     const { doc, history } = setup();

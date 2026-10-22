@@ -3,6 +3,7 @@ import { Redis } from "@hocuspocus/extension-redis";
 import { Server } from "@hocuspocus/server";
 import { serve } from "@hono/node-server";
 import pg from "pg";
+import { componentMaster } from "../shared/component-master.ts";
 import { redisLimiter } from "./agent/limits.ts";
 import { createChatStream } from "./agent/llm.ts";
 import { createApp } from "./api/app.ts";
@@ -18,11 +19,14 @@ import { redisBudgetStore } from "./collab-budget.ts";
 import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
+import { backfillMasters } from "./db/components.ts";
+import { backfillPageBlocks } from "./db/page-blocks.ts";
+import { backfillPageDiagrams } from "./db/page-diagrams.ts";
 import { backfillPreviews } from "./db/previews.ts";
 import type { DocumentRef } from "./documents.ts";
 import { runMigrations } from "./migrate.ts";
-import { documentNodes, stateNodes } from "./page-doc.ts";
-import { documentPreview } from "./preview.ts";
+import { documentNodes, migratedNodes } from "./page-doc.ts";
+import { documentBlocks, documentDiagrams, documentPreview } from "./preview.ts";
 import { createDocumentStore } from "./storage.ts";
 
 // One process, two listeners: the Hocuspocus collab server (WebSocket) and the
@@ -39,6 +43,18 @@ if (applied.length > 0) {
 void backfillPreviews(pool).then(
   (count) => count > 0 && console.log(`page previews computed: ${count}`),
   (error: unknown) => console.error("page previews backfill failed", error),
+);
+void backfillPageBlocks(pool).then(
+  (count) => count > 0 && console.log(`page block indexes computed: ${count}`),
+  (error: unknown) => console.error("page blocks backfill failed", error),
+);
+void backfillPageDiagrams(pool).then(
+  (count) => count > 0 && console.log(`page diagram indexes computed: ${count}`),
+  (error: unknown) => console.error("page diagrams backfill failed", error),
+);
+void backfillMasters(pool).then(
+  (count) => count > 0 && console.log(`component masters computed: ${count}`),
+  (error: unknown) => console.error("component masters backfill failed", error),
 );
 
 const verifyToken = createTokenVerifier(config.oidc);
@@ -76,10 +92,21 @@ const collabServer = new Server<CollabContext>({
       store: ({ documentName, state, document }) => {
         // The exact size for the document limit; big ones are logged.
         collab.documentStored(document, documentName, state.byteLength);
+        // A page's thumbnail and referable blocks are derived here, as it is
+        // stored (never from a client's render or sync path).
+        const page = documentName.startsWith("page:");
         return documents.store(
           documentName,
           state,
-          documentName.startsWith("page:") ? documentPreview(document) : undefined,
+          page ? documentPreview(document) : undefined,
+          // What is derived beside it: a page's referable blocks and its
+          // diagrams (the project's templates), a component's master block
+          // (as a page's thumbnail is).
+          page
+            ? { blocks: documentBlocks(document), diagrams: documentDiagrams(document) }
+            : documentName.startsWith("component:")
+              ? { master: componentMaster(documentNodes(document)) }
+              : undefined,
         );
       },
     }),
@@ -116,7 +143,8 @@ const notifier = createCollabNotifier({
 });
 
 // The agent reads a page from the open document when someone has it open
-// (fresher than what was last stored), else from the database. Its limits
+// (fresher than what was last stored; converted when it was loaded), else
+// from the database (a copy converted in memory: migratedNodes). Its limits
 // are kept in Redis, shared by every instance.
 const agent = config.agent && {
   provider: config.agent.provider,
@@ -128,7 +156,7 @@ const agent = config.agent && {
     const open = collabServer.hocuspocus.documents.get(name);
     if (open) return documentNodes(open);
     const state = await documents.fetch(name);
-    return state ? stateNodes(state) : [];
+    return state ? migratedNodes(state) : [];
   },
 };
 if (config.agent) {

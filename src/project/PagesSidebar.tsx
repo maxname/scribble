@@ -1,7 +1,8 @@
 import {
+  IconArrowDown,
+  IconArrowUp,
   IconChevronDown,
   IconChevronRight,
-  IconChevronUp,
   IconComponents,
   IconDots,
   IconFile,
@@ -17,12 +18,16 @@ import {
   useAssets,
   useComponents,
   useCreatePage,
+  useDeleteComponent,
   useDeletePage,
+  useRenameComponent,
   useRenamePage,
   useReorderPages,
 } from "@/api/queries";
-import type { Page } from "@/api/types";
+import type { Component, Page } from "@/api/types";
+import { useActivePage } from "@/canvas/active-page";
 import { IconLibrarySection, PROJECT_ICONS_ID } from "@/canvas/IconLibrary";
+import { INSERT_DRAG_TYPE } from "@/canvas/palette";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Icon } from "@/components/icon";
 import { LoadErrorInline } from "@/components/load-error";
@@ -118,9 +123,10 @@ export function PagesSidebar({
   const iconsSection = useSection("icons");
   return (
     <ScrollArea className="h-full">
-      <div className="flex flex-col p-2">
-        <Collapsible {...pagesSection}>
-          <div className="flex items-center">
+      {/* The design's rhythm: 4px between a section's header and its rows. */}
+      <div className="flex flex-col gap-1 p-2">
+        <Collapsible {...pagesSection} className="flex flex-col gap-1">
+          <div className="flex items-center pr-1">
             <SectionTrigger>Страницы</SectionTrigger>
             {canEdit && (
               <Tooltip>
@@ -136,7 +142,7 @@ export function PagesSidebar({
                     />
                   }
                 >
-                  <Icon icon={IconPlus} />
+                  <Icon icon={IconPlus} className="size-3.5" />
                 </TooltipTrigger>
                 <TooltipContent>Добавить страницу</TooltipContent>
               </Tooltip>
@@ -176,17 +182,17 @@ export function PagesSidebar({
         </Collapsible>
 
         <SectionDivider />
-        <Collapsible {...layersSection}>
+        <Collapsible {...layersSection} className="flex flex-col gap-1">
           <SectionTrigger>Структура страницы</SectionTrigger>
           <CollapsibleContent>
-            <LayersList />
+            <LayersList projectId={projectId} />
           </CollapsibleContent>
         </Collapsible>
         <SectionDivider />
-        <ComponentsSection projectId={projectId} />
+        <ComponentsSection projectId={projectId} canEdit={canEdit} />
         <SectionDivider />
 
-        <Collapsible {...iconsSection} id={PROJECT_ICONS_ID}>
+        <Collapsible {...iconsSection} id={PROJECT_ICONS_ID} className="flex flex-col gap-1">
           <SectionTrigger count={assets.data?.length}>Иконки проекта</SectionTrigger>
           <CollapsibleContent>
             <IconLibrarySection projectId={projectId} canEdit={canEdit} />
@@ -266,7 +272,11 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-center gap-2 self-stretch outline-none focus-visible:underline"
       >
-        <Icon icon={IconFile} className={cn("size-3.5 shrink-0", active && "text-primary")} />
+        <Icon
+          icon={IconFile}
+          stroke={1.75}
+          className={cn("size-3.5 shrink-0", active && "text-primary")}
+        />
         <span className="truncate">{page.name}</span>
       </Link>
       {canEdit && (
@@ -283,7 +293,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
           >
             <Icon icon={IconDots} />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
+          <DropdownMenuContent align="start" className="min-w-55">
             <PageMenuItems
               kind="dropdown"
               first={first}
@@ -303,7 +313,7 @@ function PageRow({ projectId, page, active, canEdit, first, last, only, onAction
   return (
     <ContextMenu>
       <ContextMenuTrigger>{row}</ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent className="min-w-55">
         <PageMenuItems kind="context" first={first} last={last} only={only} onAction={onAction} />
       </ContextMenuContent>
     </ContextMenu>
@@ -335,11 +345,11 @@ function PageMenuItems({
           Переименовать
         </Item>
         <Item disabled={first} onClick={() => onAction("up")}>
-          <Icon icon={IconChevronUp} />
+          <Icon icon={IconArrowUp} />
           Переместить вверх
         </Item>
         <Item disabled={last} onClick={() => onAction("down")}>
-          <Icon icon={IconChevronDown} />
+          <Icon icon={IconArrowDown} />
           Переместить вниз
         </Item>
       </Group>
@@ -359,35 +369,114 @@ function PageMenuItems({
   );
 }
 
-// Read-only for now: components are created from canvas elements later.
-function ComponentsSection({ projectId }: { projectId: string }) {
+// The project's components (src/canvas/components.ts): made from a block
+// («Сохранить как компонент»); a row dragged onto the canvas puts in an
+// instance; editors rename and delete them (instances keep what they show).
+function ComponentsSection({ projectId, canEdit }: { projectId: string; canEdit: boolean }) {
   const components = useComponents(projectId);
-  const section = useSection("components");
+  const rename = useRenameComponent(projectId);
+  const remove = useDeleteComponent(projectId);
+  const [renaming, setRenaming] = useState<Component | null>(null);
+  const [deleting, setDeleting] = useState<Component | null>(null);
+  // Folded at first (the design's «Компоненты 0»).
+  const section = useSection("components", false);
   return (
-    <Collapsible {...section}>
+    <Collapsible {...section} className="flex flex-col gap-1">
       <SectionTrigger count={components.data?.length}>Компоненты</SectionTrigger>
       <CollapsibleContent>
         {components.isPending ? (
           <Skeleton className="h-7.5" />
         ) : components.data?.length ? (
-          <ul className="flex flex-col gap-px">
+          <ul aria-label="Компоненты проекта" className="flex flex-col gap-px">
             {components.data.map((component) => (
               <li
                 key={component.id}
-                className="flex h-7.5 items-center gap-2 rounded-[7px] pr-2.5 pl-5 text-[13px] text-muted-foreground"
+                draggable={canEdit}
+                title={canEdit ? "Перетащите на холст, чтобы вставить экземпляр" : undefined}
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(INSERT_DRAG_TYPE, `component:${component.id}`);
+                  event.dataTransfer.effectAllowed = "copy";
+                }}
+                className="group/component flex h-7.5 items-center gap-2 rounded-[7px] pr-1 pl-5 text-[13px] text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
               >
                 <Icon icon={IconComponents} className="size-3.5 shrink-0" />
-                <span className="truncate">{component.name}</span>
+                <span className="min-w-0 flex-1 truncate">{component.name}</span>
+                {canEdit && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Действия с компонентом ${component.name}`}
+                          className="rounded-md text-muted-foreground opacity-0 group-hover/component:opacity-100 hover:bg-card focus-visible:opacity-100 aria-expanded:bg-card aria-expanded:opacity-100 aria-expanded:shadow-control [&_svg]:size-3.5"
+                        />
+                      }
+                    >
+                      <Icon icon={IconDots} />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem onClick={() => setRenaming(component)}>
+                        <Icon icon={IconPencil} />
+                        Переименовать
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onClick={() => setDeleting(component)}
+                      >
+                        <Icon icon={IconTrash} />
+                        Удалить компонент
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
               </li>
             ))}
           </ul>
         ) : (
           <p className="px-1 py-1 text-[13px] text-muted-foreground">
-            Компонентов пока нет. Элементы холста можно превратить в компоненты для повторного
-            использования.
+            Компонентов пока нет — выделите блок и сохраните его как компонент.
           </p>
         )}
       </CollapsibleContent>
+      <NameDialog
+        open={renaming !== null}
+        onOpenChange={(open) => !open && setRenaming(null)}
+        title="Переименовать компонент"
+        label="Название компонента"
+        submitLabel="Переименовать"
+        initialName={renaming?.name}
+        pending={rename.isPending}
+        onSubmit={(name) =>
+          renaming &&
+          rename.mutate(
+            { id: renaming.id, name },
+            {
+              onSuccess: () => setRenaming(null),
+              onError: (error) => toastError(error, "Не удалось переименовать компонент"),
+            },
+          )
+        }
+      />
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title={`Удалить компонент «${deleting?.name ?? ""}»?`}
+        description="Экземпляры на схемах проекта останутся блоками с тем, что показывают сейчас."
+        confirmLabel="Удалить компонент"
+        destructive
+        onConfirm={() => {
+          const component = deleting;
+          if (!component) return;
+          // The open page's instances keep what they show now.
+          useActivePage.getState().editor?.keepInstanceCopies(component.id);
+          remove.mutate(component.id, {
+            onSuccess: () => toast.success(`Компонент «${component.name}» удалён`),
+            onError: (error) => toastError(error, "Не удалось удалить компонент"),
+          });
+        }}
+      />
     </Collapsible>
   );
 }
@@ -396,10 +485,17 @@ function ComponentsSection({ projectId }: { projectId: string }) {
 // optional count sits on the right.
 function SectionTrigger({ children, count }: { children: string; count?: number }) {
   return (
-    <CollapsibleTrigger className="group/section flex h-7 w-full min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
+    <CollapsibleTrigger className="group/section flex h-7 w-full min-w-0 grow items-center gap-1 rounded-md px-1 text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
+      {/* Two glyphs, not a rotated one: a turned chevron blurs at 12px. */}
       <Icon
         icon={IconChevronRight}
-        className="size-3 transition-transform group-aria-expanded/section:rotate-90"
+        stroke={2.25}
+        className="size-3 shrink-0 group-aria-expanded/section:hidden"
+      />
+      <Icon
+        icon={IconChevronDown}
+        stroke={2.25}
+        className="hidden size-3 shrink-0 group-aria-expanded/section:block"
       />
       <span className="flex-1 text-left text-foreground">{children}</span>
       {count !== undefined && <span className="font-medium tabular-nums">{count}</span>}

@@ -24,18 +24,52 @@ async function drawBlock(canvas: CanvasPage, at: { x: number; y: number }) {
   await canvas.dragWorld(at, { x: at.x + A.width, y: at.y + A.height });
 }
 
-// Hovers the block (A unless given), then goes over to its right «+» the way
-// a hand does (through the gap between the block and the «+»), and clicks it.
-async function clickRightPlus(canvas: CanvasPage, block = A) {
+// The «+» are white discs with a violet cross: their middle is violet.
+const violet = ([r, g, b]: [number, number, number]) => b - g > 40 && r - g > 20;
+
+// Hovers the block (A unless given) until its «+» show (after a rest, the
+// block not being selected), then goes over to its right «+» the way a hand
+// does (through the gap between the block and the «+»), and clicks it — at
+// the middle of the side unless `along` (a fraction of the side) says where.
+async function clickRightPlus(canvas: CanvasPage, block = A, along = 0.5) {
   await canvas.pickTool("v", "Выделение");
   const centre = await canvas.world({ x: block.x + A.width / 2, y: block.y + A.height / 2 });
-  const plus = await canvas.world({ x: block.x + A.width + PLUS_OUT, y: block.y + A.height / 2 });
+  const plus = await canvas.world({
+    x: block.x + A.width + PLUS_OUT,
+    y: block.y + A.height * along,
+  });
   await canvas.page.mouse.move(centre.x, centre.y);
+  await expect.poll(async () => violet(await canvas.pixel(plus))).toBe(true);
   await canvas.page.mouse.move(plus.x, plus.y, { steps: 12 });
   await canvas.page.mouse.click(plus.x, plus.y);
 }
 
-test("a «+» over a line leaving that side can still be clicked", async ({
+test("the hovered «+» stays a white ring, its hint above and to the right of it (3.3)", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+  await drawBlock(canvas, A);
+  await canvas.pickTool("v", "Выделение");
+  await page.mouse.click(5, 5);
+  const centre = await canvas.world(CENTRE);
+  const plus = await canvas.world({ x: A.x + A.width + PLUS_OUT, y: CENTRE.y });
+  await page.mouse.move(centre.x, centre.y);
+  await page.mouse.move(plus.x, plus.y, { steps: 12 });
+  // Inside the disc, off the cross's arms: white, not filled with the ring colour.
+  await expect
+    .poll(async () => Math.min(...(await canvas.pixel({ x: plus.x + 5, y: plus.y + 5 }))))
+    .toBeGreaterThan(235);
+  // The dark hint (26 px high, 9 px padding): its corner on the disc's box,
+  // up and to the right — its left padding, half way up.
+  await expect
+    .poll(async () => Math.max(...(await canvas.pixel({ x: plus.x + 14, y: plus.y - 23 }))))
+    .toBeLessThan(90);
+});
+
+test("a «+» keeps off a line leaving that side: it moves along the side", async ({
   page,
   api,
   createProject,
@@ -53,7 +87,17 @@ test("a «+» over a line leaving that side can still be clicked", async ({
     .poll(async () => count(await api.storedNodes(project.id, project.pageId)), STORED)
     .toEqual({ blocks: 2, lines: 1 });
 
-  await clickRightPlus(canvas);
+  // Not over the line: 30 % down the side (hover.ts plusPlaces), none at
+  // its middle (the line not selected: drawn in ink).
+  await canvas.pickTool("v", "Выделение");
+  await page.keyboard.press("Escape");
+  const over = await canvas.world(CENTRE);
+  await page.mouse.move(over.x, over.y);
+  const moved = await canvas.world({ x: A.x + A.width + PLUS_OUT, y: A.y + A.height * 0.3 });
+  await expect.poll(async () => violet(await canvas.pixel(moved))).toBe(true);
+  const middle = await canvas.world({ x: A.x + A.width + PLUS_OUT, y: CENTRE.y });
+  expect(violet(await canvas.pixel(middle))).toBe(false);
+  await clickRightPlus(canvas, A, 0.3);
   await expect(page.getByRole("textbox", { name: "Текст блока" })).toBeVisible();
   await page.keyboard.type("Новый");
   await page.keyboard.press("Escape");
@@ -149,8 +193,9 @@ test("a «+» with room in the frame keeps the new block in it", async ({
   ]);
 });
 
-// The hint's dark chip (#28211d) is beside the hovered «+», out from the
-// block: 18 px off the «+» centre (its disc and a gap).
+// The hint's dark chip (#28211d) is off the hovered «+» diagonally, out from
+// the block (plus-hint.ts): its corner on the disc's box (radius 10), 26 px
+// high with 9 px padding.
 const dark = ([r, g, b]: [number, number, number]) => r < 70 && g < 70 && b < 70;
 
 test("the hint shows by the hovered «+», whichever side it is on", async ({
@@ -167,19 +212,19 @@ test("the hint shows by the hovered «+», whichever side it is on", async ({
   const middle = { x: block.x + A.width / 2, y: block.y + A.height / 2 };
   const over = await canvas.world(middle);
 
-  // Bottom «+»: the chip is under it, centred; its top padding row is dark.
+  // Bottom «+»: the chip is below it and to its right; its left padding is dark.
   const bottom = await canvas.world({ x: middle.x, y: block.y + A.height + PLUS_OUT });
   await page.mouse.move(over.x, over.y);
   await page.mouse.move(bottom.x, bottom.y, { steps: 8 });
   await expect
-    .poll(async () => dark(await canvas.pixel({ x: bottom.x, y: bottom.y + 20 })))
+    .poll(async () => dark(await canvas.pixel({ x: bottom.x + 14, y: bottom.y + 23 })))
     .toBe(true);
 
-  // Left «+»: the chip is to its left, centred on it.
+  // Left «+»: the chip is above it and to its left; its right padding is dark.
   const left = await canvas.world({ x: block.x - PLUS_OUT, y: middle.y });
   await page.mouse.move(over.x, over.y);
   await page.mouse.move(left.x, left.y, { steps: 8 });
   await expect
-    .poll(async () => dark(await canvas.pixel({ x: left.x - 21, y: left.y - 11 })))
+    .poll(async () => dark(await canvas.pixel({ x: left.x - 14, y: left.y - 23 })))
     .toBe(true);
 });

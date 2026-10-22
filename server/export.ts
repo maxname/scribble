@@ -1,4 +1,5 @@
 import { strToU8, Zip, ZipDeflate, ZipPassThrough } from "fflate";
+import { PAGE_SCHEMA } from "../shared/page-schema.ts";
 import type { RawNode } from "../shared/preview.ts";
 import {
   PROJECT_FILE_FORMAT,
@@ -22,7 +23,9 @@ export interface ExportStyles {
 
 export interface ExportData extends ExportStyles {
   name: string;
-  pages: { name: string; nodes: RawNode[] }[];
+  // `schema`: the one the nodes follow (PAGE_SCHEMA when not said).
+  pages: { id?: string; name: string; nodes: RawNode[]; schema?: number }[];
+  components?: { id: string; name: string; nodes: RawNode[]; schema?: number; deleted?: boolean }[];
   assets: ExportAsset[];
 }
 
@@ -33,6 +36,7 @@ export interface ExportPlan extends ExportStyles {
   name: string;
   pages: { id: string; name: string; bytes: number }[];
   assets: { id: string; name: string; mime: AssetMime; bytes: number }[];
+  components?: { id: string; name: string; bytes: number; deleted?: boolean }[];
 }
 
 // The stored bytes an export reads, as planned: its pages' documents and its
@@ -40,6 +44,7 @@ export interface ExportPlan extends ExportStyles {
 // read is held to it again — ExportLimits).
 export const exportBytes = (plan: ExportPlan): number =>
   plan.pages.reduce((sum, page) => sum + page.bytes, 0) +
+  (plan.components ?? []).reduce((sum, component) => sum + component.bytes, 0) +
   plan.assets.reduce((sum, asset) => sum + asset.bytes, 0);
 
 // What one export may take, in bytes, whatever its plan said: `read`, the
@@ -99,6 +104,7 @@ export function exportBudget(part: keyof ExportLimits, limit: number) {
 // Where an export reads its big parts, a bounded piece at a time
 // (server/db/export.ts).
 export interface ExportSource {
+  component?: ExportSource["page"];
   // The page's stored document, when it is at most `room` bytes, in slices of
   // at most EXPORT_SLICE_BYTES, all from one snapshot (`size`: the whole
   // document's), each handed to `each`, awaited before the next is read.
@@ -127,10 +133,10 @@ const EXTENSIONS = { "image/png": "png", "image/svg+xml": "svg" } as const;
 // Characters of page JSON compressed at a time.
 const JSON_PIECE = 1024 * 1024;
 
-// A page file, `{"nodes":[…]}`, a piece at a time: the same text as
-// JSON.stringify({ nodes }), never held whole.
-function* pageJson(nodes: readonly RawNode[]): Generator<string> {
-  let piece = '{"nodes":[';
+// A page file, `{"schema":1,"nodes":[…]}`, a piece at a time: the same text
+// as JSON.stringify({ schema, nodes }), never held whole.
+function* pageJson(nodes: readonly RawNode[], schema: number): Generator<string> {
+  let piece = `{"schema":${JSON.stringify(schema)},"nodes":[`;
   for (const [index, node] of nodes.entries()) {
     piece += `${index > 0 ? "," : ""}${JSON.stringify(node) ?? "null"}`;
     if (piece.length >= JSON_PIECE) {
@@ -142,7 +148,15 @@ function* pageJson(nodes: readonly RawNode[]): Generator<string> {
 }
 
 export interface ProjectFileWriter {
-  page(name: string, nodes: readonly RawNode[]): void;
+  // `schema`: the one the nodes follow (the page's, converted).
+  page(name: string, nodes: readonly RawNode[], schema: number, id?: string): void;
+  component(
+    id: string,
+    name: string,
+    nodes: readonly RawNode[],
+    schema: number,
+    deleted?: boolean,
+  ): void;
   asset(asset: ExportAsset): void;
   // The manifest (of what was written), then the end of the archive.
   end(): void;
@@ -163,6 +177,7 @@ export function projectFileWriter(
   });
   const pages: ProjectManifest["pages"] = [];
   const assets: ProjectManifest["assets"] = [];
+  const components: NonNullable<ProjectManifest["components"]> = [];
   // JSON compresses well.
   const deflated = (path: string, pieces: Iterable<string>) => {
     const file = new ZipDeflate(path, { level: 6 });
@@ -172,10 +187,15 @@ export function projectFileWriter(
     file.push(new Uint8Array(0), true);
   };
   return {
-    page(name, nodes) {
+    page(name, nodes, schema, id) {
       const file = `pages/${pages.length + 1}.json`;
-      pages.push({ name, file });
-      deflated(file, pageJson(nodes));
+      pages.push({ name, file, ...(id && { id }) });
+      deflated(file, pageJson(nodes, schema));
+    },
+    component(id, name, nodes, schema, deleted) {
+      const file = `components/${components.length + 1}.json`;
+      components.push({ id, name, file, ...(deleted && { deleted }) });
+      deflated(file, pageJson(nodes, schema));
     },
     asset({ id, name, mime, data }) {
       const path = `icons/${id}.${EXTENSIONS[mime]}`;
@@ -193,6 +213,7 @@ export function projectFileWriter(
         exportedAt: now.toISOString(),
         project: { name: project.name },
         pages,
+        ...(components.length && { components }),
         assets,
         presets: project.presets,
         colors: project.colors,
@@ -218,7 +239,16 @@ export function joinChunks(chunks: readonly Uint8Array[]): Uint8Array {
 export function buildProjectFile(data: ExportData, now = new Date()): Uint8Array {
   const chunks: Uint8Array[] = [];
   const writer = projectFileWriter(data, now, (chunk) => chunks.push(chunk));
-  for (const page of data.pages) writer.page(page.name, page.nodes);
+  for (const page of data.pages)
+    writer.page(page.name, page.nodes, page.schema ?? PAGE_SCHEMA, page.id);
+  for (const component of data.components ?? [])
+    writer.component(
+      component.id,
+      component.name,
+      component.nodes,
+      component.schema ?? PAGE_SCHEMA,
+      component.deleted,
+    );
   for (const asset of data.assets) writer.asset(asset);
   writer.end();
   return joinChunks(chunks);
@@ -236,7 +266,7 @@ export type ExportPart =
   // A piece of the next page's stored document (`size`: the whole one's).
   | { slice: Uint8Array; size: number }
   // That page is complete (no slices before it: it has no document).
-  | { page: string }
+  | { page: string; id?: string; component?: boolean; deleted?: boolean }
   | { assets: ExportAsset[] }
   // Nothing more: the manifest and the end of the file.
   | { end: true };
@@ -335,12 +365,17 @@ export async function packProjectFile(
           file.push(reply.chunk);
         }
       };
-      for (const page of plan.pages) {
+      for (const page of [
+        ...plan.pages.map((page) => ({ ...page, component: false, deleted: false })),
+        ...(plan.components ?? []).map((component) => ({ ...component, component: true })),
+      ]) {
         // The size of the document being read, taken whole with its first
         // slice: the worker makes room for all of it then.
         let size: number | null = null;
         let got = 0;
-        const stored = await source.page(page.id, read.room, (slice, whole) => {
+        const reader = page.component ? source.component : source.page;
+        if (!reader) throw new Error("component document reader is missing");
+        const stored = await reader(page.id, read.room, (slice, whole) => {
           if (size === null) {
             read.take(whole);
             size = whole;
@@ -357,7 +392,12 @@ export async function packProjectFile(
           read.take(stored);
           throw new Error(`page ${page.id}: its document was not read`);
         }
-        await send({ page: page.name });
+        await send({
+          page: page.name,
+          id: page.id,
+          component: page.component,
+          deleted: page.deleted,
+        });
       }
       for (const batch of assetBatches(plan.assets)) {
         const found = await source.assets(

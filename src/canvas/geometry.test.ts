@@ -14,6 +14,7 @@ import {
   resizeBox,
   type ShapeNode,
   snap,
+  snapPoint,
   topmostAt,
 } from "./geometry";
 
@@ -231,5 +232,36 @@ describe("moveLineEnd", () => {
 describe("nodeBounds", () => {
   it("normalizes line bounds", () => {
     expect(nodeBounds(line(64, 32, 0, 0))).toEqual({ x: 0, y: 0, width: 64, height: 32 });
+  });
+});
+
+// «Привязка к сетке» off: the editor passes a step of 1 (whole px).
+describe("without the grid", () => {
+  it("draws, resizes and moves ends to whole px", () => {
+    expect(boxFromDrag({ x: 10.4, y: 7 }, { x: 53, y: 41.6 }, { grid: 1 })).toEqual({
+      x: 10,
+      y: 7,
+      width: 43,
+      height: 35,
+    });
+    expect(lineFromDrag({ x: 3, y: 5 }, { x: 70.2, y: 5 }, { grid: 1 })).toEqual({
+      x1: 3,
+      y1: 5,
+      x2: 70,
+      y2: 5,
+    });
+    expect(resizeBox(rect(0, 0, 96, 64), "se", { x: 101, y: 70 }, { grid: 1 })).toEqual({
+      x: 0,
+      y: 0,
+      width: 101,
+      height: 70,
+    });
+    expect(moveLineEnd(line(0, 0, 64, 0), "end", { x: 37, y: 9 }, { grid: 1 })).toMatchObject({
+      x2: 37,
+      y2: 9,
+    });
+    expect(snapPoint({ x: 37.4, y: 9.6 }, 1)).toEqual({ x: 37, y: 10 });
+    // The default step is still the grid.
+    expect(snapPoint({ x: 37, y: 9 })).toEqual({ x: 32, y: 16 });
   });
 });

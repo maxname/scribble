@@ -11,7 +11,9 @@ export interface FilePage {
   nodes: StoredNode[];
 }
 
-// A .scribble file holding these pages, without icons or styles.
+// A .scribble file holding these pages, without icons or styles. Version 1 on
+// purpose (its pages follow page schema 0 and are converted on import), so
+// the browser tests import an old file too.
 export function projectFile(name: string, pages: readonly FilePage[]): Uint8Array {
   const manifest = {
     format: "scribble",
@@ -99,7 +101,6 @@ export function framesPage(name: string, frames: readonly string[], perFrame: nu
         {
           id,
           type: "frame",
-          frameType: "schema",
           x,
           y: 0,
           width,

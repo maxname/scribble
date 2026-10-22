@@ -2,7 +2,8 @@ import { projectFileName } from "@shared/project-file";
 import {
   IconAlertTriangle,
   IconDownload,
-  IconFileZip,
+  IconFile,
+  IconFrame,
   IconInfoCircle,
   IconPhoto,
 } from "@tabler/icons-react";
@@ -12,7 +13,8 @@ import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import { useApi } from "@/api/ApiProvider";
 import { useExportSummary } from "@/api/queries";
-import type { Project } from "@/api/types";
+import type { Component, Project, StylePresetRecord } from "@/api/types";
+import { componentIndex } from "@/canvas/components";
 import { useExportPrefs } from "@/canvas/export-prefs";
 import {
   EXPORT_MAX_SIDE,
@@ -20,9 +22,10 @@ import {
   exportOutput,
   formatPixels,
 } from "@/canvas/export-size";
-import { FrameTypeIcon } from "@/canvas/FrameTypeMenu";
-import { FRAME_TYPE_INFO, isFrameType } from "@/canvas/frame-types";
+import { formatLabel, frameOrientation, parseOrientation, parseSheetFormat } from "@/canvas/frames";
 import { reducedNote, ScalePicker } from "@/canvas/PngExport";
+import { placedReadingOrder } from "@/canvas/reading-order";
+import { parseStyleObject } from "@/canvas/style";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -65,9 +68,11 @@ const ZIP_FILE = { description: "ZIP-архив", mime: "application/zip", exten
 const isAbortError = (error: unknown) =>
   error instanceof DOMException && error.name === "AbortError";
 
-// «Экспорт»: the .scribble project file (to import here or elsewhere) or a
-// ZIP of PNGs, one per frame. `pageId`: the page open in the project, offered
-// as «Только …».
+// «Экспорт» (the canvas toolbar's button, the project menu, the page panel;
+// the design's pop-export and 1.9): the .scribble project file (to import
+// here or elsewhere) or a ZIP of PNGs, one per frame. `pageId`: the page open
+// in the project — the file offers it alone («Только …»), the pictures list
+// its frames first (every page's frames are listed, all ticked).
 export function ExportDialog({
   project,
   pageId,
@@ -90,8 +95,9 @@ export function ExportDialog({
   const [styles, setStyles] = useState(true);
   // Stickers are working notes: left out of the pictures unless asked.
   const [stickers, setStickers] = useState(false);
-  // Frames left out of the pictures.
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  // What the pictures take: frame ids, and `page:<id>` for a page without
+  // frames (drawn whole). null until something is unticked: everything.
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
   // The pictures' scale, remembered in this browser (the canvas' «PNG» too).
   const scale = useExportPrefs((prefs) => prefs.scale);
   const setScale = useExportPrefs((prefs) => prefs.setScale);
@@ -110,20 +116,44 @@ export function ExportDialog({
       setScope("all");
       setIcons(true);
       setStyles(true);
-      setExcluded(new Set());
+      setPicked(null);
       setProgress(null);
     }
   }, [open]);
 
   const pages = summary.data?.pages ?? project.pages.map((page) => ({ ...page, bytes: 0 }));
   const current = pages.find((page) => page.id === pageId);
-  const chosen = scope === "page" && current ? [current] : pages;
   // Frames from the summary (fresh), else from the project's thumbnails.
-  const chosenPages = chosen.map((page) => {
+  // In reading order, as the page panel lists them (thumbnails stored
+  // without places keep their z-order).
+  const framesOf = (page: (typeof pages)[number]) => {
     const listed = project.pages.find((item) => item.id === page.id);
     const frames = "frames" in page && page.frames ? page.frames : (listed?.preview?.frames ?? []);
-    return { id: page.id, name: page.name, preview: { frames } };
-  });
+    return placedReadingOrder(frames);
+  };
+  // What a page's pictures are ticked by: its frames, or the page itself.
+  const keysOf = (page: (typeof pages)[number]) => {
+    const frames = framesOf(page);
+    return frames.length > 0 ? frames.map((frame) => frame.id) : [`page:${page.id}`];
+  };
+  const isPicked = (key: string) => !picked || picked.has(key);
+  // The file: every page or the open one; the pictures: the pages with
+  // something ticked.
+  const chosen =
+    kind === "png"
+      ? pages.filter((page) => keysOf(page).some((key) => isPicked(key)))
+      : scope === "page" && current
+        ? [current]
+        : pages;
+  const chosenPages = chosen.map((page) => ({
+    id: page.id,
+    name: page.name,
+    preview: {
+      frames: framesOf(page).filter((frame) => isPicked(frame.id)),
+    },
+  }));
+  // The pictures' list: the open page first.
+  const listed = current ? [current, ...pages.filter((page) => page !== current)] : pages;
   // A frame's picture at the scale: about its size (its content, cropped).
   const pictureOf = (frame: { width?: number; height?: number }) =>
     frame.width && frame.height
@@ -134,7 +164,7 @@ export function ExportDialog({
   const pictures = chosenPages.flatMap((page) => {
     const list = page.preview?.frames ?? [];
     if (list.length === 0) return [null];
-    return list.filter((frame) => !excluded.has(frame.id)).map(pictureOf);
+    return list.map(pictureOf);
   });
   const frames = pictures.length;
   // Too big for where it goes: Chromium writes it to a file as it is made
@@ -144,13 +174,15 @@ export function ExportDialog({
     kind === "png" ? archiveTooLargeText(archiveBytes, { toFile: canSaveToFile(), scale }) : null;
   const reduced = chosenPages
     .flatMap((page) => page.preview?.frames ?? [])
-    .filter((frame) => !excluded.has(frame.id) && pictureOf(frame)?.reduced).length;
-  const toggle = (ids: readonly string[], on: boolean) =>
-    setExcluded((current) => {
-      const next = new Set(current);
-      for (const id of ids) {
-        if (on) next.delete(id);
-        else next.add(id);
+    .filter((frame) => pictureOf(frame)?.reduced).length;
+  const toggle = (keys: readonly string[], on: boolean) =>
+    setPicked((before) => {
+      const next = new Set(
+        before ?? pages.flatMap((page) => keysOf(page).filter((key) => isPicked(key))),
+      );
+      for (const key of keys) {
+        if (on) next.add(key);
+        else next.delete(key);
       }
       return next;
     });
@@ -195,16 +227,31 @@ export function ExportDialog({
     // The picker refused after all: the memory's limit applies.
     const tooBig = file ? null : archiveTooLargeText(archiveBytes, { toFile: false, scale });
     if (tooBig) throw new Error(tooBig);
+    // For the stamps and legends: the project's sheets (from the thumbnails)
+    // and named styles. Pages are opened one at a time, only to be drawn.
+    const presets = await api.get<StylePresetRecord[]>(`/projects/${project.id}/presets`);
+    // Instances are drawn as their components' masters.
+    const components = await api.get<Component[]>(`/projects/${project.id}/components`);
+    signal.throwIfAborted();
     const options = {
       pages: chosen,
+      project: {
+        name: project.name,
+        pages: project.pages.map((page) => ({
+          id: page.id,
+          frames: (page.preview?.frames ?? []).map(({ id, name }) => ({ id, name })),
+        })),
+      },
+      presets: presets.map((preset) => ({
+        id: preset.id,
+        name: preset.name,
+        style: parseStyleObject(preset.style),
+      })),
+      components: componentIndex(components),
       stickers,
       scale,
       frames: new Set(
-        chosenPages.flatMap((page) =>
-          (page.preview?.frames ?? []).flatMap((frame) =>
-            excluded.has(frame.id) ? [] : [frame.id],
-          ),
-        ),
+        chosenPages.flatMap((page) => (page.preview?.frames ?? []).map((frame) => frame.id)),
       ),
       token: () => tokenRef.current,
       // Stopped: the icons still loading are dropped.
@@ -292,7 +339,9 @@ export function ExportDialog({
         <DialogHeader className="gap-1 px-5 pt-5 pr-12">
           <DialogTitle className="font-semibold text-[17px]">Экспорт «{project.name}»</DialogTitle>
           <DialogDescription className="text-[13px]">
-            Файл проекта можно импортировать в scribble у себя или у коллеги
+            {kind === "file"
+              ? "Файл проекта можно импортировать в scribble у себя или у коллеги"
+              : "Каждый фрейм — отдельная картинка, как лист при печати"}
           </DialogDescription>
         </DialogHeader>
         {/* Scrolls when there are many frames; left alone while exporting. */}
@@ -307,85 +356,96 @@ export function ExportDialog({
             <KindCard
               selected={kind === "file"}
               onSelect={() => setKind("file")}
-              icon={<Icon icon={IconFileZip} />}
+              icon={<Icon icon={IconFile} />}
               title="Файл проекта"
-              description=".scribble — страницы, фреймы, стили и иконки. Можно редактировать после импорта."
+              description={
+                kind === "file"
+                  ? ".scribble — страницы, фреймы, стили и иконки. Можно редактировать после импорта."
+                  : ".scribble — страницы, фреймы, стили и иконки."
+              }
             />
             <KindCard
               selected={kind === "png"}
               onSelect={() => setKind("png")}
               icon={<Icon icon={IconPhoto} />}
               title="Изображения PNG"
-              description="ZIP-архив, по файлу на каждый фрейм. Для документов и печати."
+              description={
+                kind === "file"
+                  ? "ZIP-архив, по файлу на каждый фрейм. Для документов и печати."
+                  : "ZIP-архив, по файлу на каждый фрейм."
+              }
             />
           </fieldset>
-          <div className="flex flex-col gap-1.5">
-            <span className="font-semibold text-muted-foreground text-xs">Страницы</span>
-            <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5 text-[13px]">
-              <ScopeButton selected={scope === "all"} onClick={() => setScope("all")}>
-                Все · {pages.length}
-              </ScopeButton>
-              <ScopeButton
-                selected={scope === "page"}
-                disabled={!current}
-                onClick={() => setScope("page")}
-              >
-                <span className="truncate">
-                  Только «{current?.name ?? pages[0]?.name ?? "страница"}»
-                </span>
-              </ScopeButton>
-            </div>
-          </div>
-          {kind !== "file" && (
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-semibold text-muted-foreground text-xs">Масштаб</span>
-              <ScalePicker value={scale} onChange={setScale} className="w-44" />
+          {kind === "file" && (
+            <div className="flex flex-col gap-1.5">
+              <span className="font-semibold text-muted-foreground text-xs">Страницы</span>
+              <div className="flex h-8 gap-0.5 rounded-lg bg-muted p-0.5 text-[13px]">
+                <ScopeButton selected={scope === "all"} onClick={() => setScope("all")}>
+                  Все · {pages.length}
+                </ScopeButton>
+                <ScopeButton
+                  selected={scope === "page"}
+                  disabled={!current}
+                  onClick={() => setScope("page")}
+                >
+                  <span className="truncate">
+                    Только «{current?.name ?? pages[0]?.name ?? "страница"}»
+                  </span>
+                </ScopeButton>
+              </div>
             </div>
           )}
-          {kind !== "file" &&
-            chosenPages
-              .filter((page) => (page.preview?.frames?.length ?? 0) > 0)
-              .map((page) => {
-                const list = page.preview?.frames ?? [];
-                const ids = list.map((frame) => frame.id);
-                const all = ids.every((id) => !excluded.has(id));
+          {/* The pictures: every page's frames (a page without any: the page
+              itself), the open page first, ticked one by one; a long list
+              scrolls on its own, so the scale and the stickers stay in view
+              (the design's 1.9). */}
+          {kind !== "file" && (
+            <div className="-mx-1 flex max-h-[min(42dvh,340px)] flex-col gap-4 overflow-y-auto px-1">
+              {listed.map((page) => {
+                const frames = framesOf(page);
+                const keys = keysOf(page);
+                const all = keys.every((key) => isPicked(key));
                 return (
-                  <div key={page.id} className="flex flex-col gap-1">
+                  <div key={page.id} className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-muted-foreground text-xs">
-                        Фреймы на «{page.name}»
+                        {frames.length > 0 ? `Фреймы на «${page.name}»` : `Страница «${page.name}»`}
                       </span>
-                      <button
-                        type="button"
-                        className="text-primary text-xs hover:underline"
-                        onClick={() => toggle(ids, !all)}
-                      >
-                        {all ? "Снять все" : "Выбрать все"}
-                      </button>
-                    </div>
-                    <div className="flex max-h-44 flex-col overflow-y-auto rounded-lg border">
-                      {list.map((frame) => (
-                        // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside
-                        <label
-                          key={frame.id}
-                          className="flex h-9 cursor-pointer items-center gap-2.5 border-b px-2.5 text-[13px] last:border-b-0"
+                      {frames.length > 1 && (
+                        <button
+                          type="button"
+                          className="font-medium text-ring text-xs hover:underline"
+                          onClick={() => toggle(keys, !all)}
                         >
-                          <Checkbox
-                            checked={!excluded.has(frame.id)}
-                            onCheckedChange={(next) => toggle([frame.id], next === true)}
-                          />
-                          <FrameTypeIcon type={isFrameType(frame.type) ? frame.type : "schema"} />
-                          <span className="min-w-0 flex-1 truncate">{frame.name}</span>
-                          <span className="shrink-0 text-muted-foreground text-xs">
-                            {FRAME_TYPE_INFO[isFrameType(frame.type) ? frame.type : "schema"].name}
-                          </span>
-                          <FramePicture picture={pictureOf(frame)} />
-                        </label>
-                      ))}
+                          {all ? "Снять все" : "Выбрать все"}
+                        </button>
+                      )}
                     </div>
+                    {frames.length > 0 ? (
+                      frames.map((frame) => (
+                        <PictureRow
+                          key={frame.id}
+                          checked={isPicked(frame.id)}
+                          onChange={(on) => toggle([frame.id], on)}
+                          icon={IconFrame}
+                          name={frame.name}
+                        >
+                          <FrameSheet frame={frame} picture={pictureOf(frame)} />
+                        </PictureRow>
+                      ))
+                    ) : (
+                      <PictureRow
+                        checked={isPicked(`page:${page.id}`)}
+                        onChange={(on) => toggle([`page:${page.id}`], on)}
+                        icon={IconFile}
+                        name="Вся страница"
+                      />
+                    )}
                   </div>
                 );
               })}
+            </div>
+          )}
           {kind !== "file" && reduced > 0 && (
             <p className="flex items-start gap-1.5 text-warning text-xs leading-snug">
               <Icon icon={IconAlertTriangle} className="mt-px size-3.5 shrink-0" />
@@ -393,6 +453,12 @@ export function ExportDialog({
               {plural(reduced, ["фрейм уменьшен", "фрейма уменьшены", "фреймов уменьшены"])} до{" "}
               {EXPORT_MAX_SIDE} px по длинной стороне
             </p>
+          )}
+          {kind !== "file" && (
+            <div className="flex items-center gap-2.5">
+              <span className="w-15 flex-none text-muted-foreground text-xs">Масштаб</span>
+              <ScalePicker value={scale} onChange={setScale} className="flex-1" />
+            </div>
           )}
           {kind !== "file" && (
             <div className="flex flex-col">
@@ -457,14 +523,16 @@ export function ExportDialog({
                   />
                 )}
               </span>
-            ) : (
+            ) : kind === "file" ? (
               <>
-                {/* The name gives way first: the count and size stay. */}
+                {/* The name gives way first: the size stays. */}
                 <span className="min-w-0 truncate">{fileName}</span>
-                <span className="shrink-0">
-                  {kind === "file" ? `· ≈ ${formatBytes(estimate)}` : `· ${frames} PNG · ${scale}×`}
-                </span>
+                <span className="shrink-0">· ≈ {formatBytes(estimate)}</span>
               </>
+            ) : (
+              <span className="truncate" title={fileName}>
+                {frames} PNG · {scale}× · ≈ {formatBytes(archiveBytes)}
+              </span>
             )}
           </span>
           {running ? (
@@ -490,9 +558,9 @@ export function ExportDialog({
             {busy ? (
               <Spinner data-icon="inline-start" />
             ) : (
-              <Icon icon={IconDownload} data-icon="inline-start" />
+              kind === "file" && <Icon icon={IconDownload} data-icon="inline-start" />
             )}
-            Экспортировать
+            {kind === "file" ? "Экспортировать" : "Скачать ZIP"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -500,21 +568,77 @@ export function ExportDialog({
   );
 }
 
-// A frame's picture size at the scale («≈ 3200 × 1800 px»; the content is
-// cropped, so it may come out smaller), marked when it had to be reduced.
-function FramePicture({ picture }: { picture: ExportOutput | null }) {
-  if (!picture) return null;
+// A frame's sheet: its format («A3 · альбом», «Свой размер») and its size
+// on the canvas («1587 × 1123»); marked when its picture at the scale has to
+// be reduced (the tooltip says to what).
+function FrameSheet({
+  frame,
+  picture,
+}: {
+  frame: { width?: number; height?: number; format?: string; orientation?: string };
+  picture: ExportOutput | null;
+}) {
+  const format = parseSheetFormat(frame.format);
+  const orientation =
+    parseOrientation(frame.orientation) ??
+    frameOrientation({ width: frame.width ?? 1, height: frame.height ?? 1, format });
   return (
-    <span
-      title={picture.reduced ? reducedNote(picture) : "Размер картинки: по содержимому фрейма"}
+    <>
+      <span className="flex-none whitespace-nowrap text-[11.5px] text-muted-foreground">
+        {formatLabel(format, orientation)}
+      </span>
+      {frame.width && frame.height ? (
+        <span
+          title={
+            picture?.reduced
+              ? reducedNote(picture)
+              : picture
+                ? `Картинка ≈ ${formatPixels(picture)}`
+                : undefined
+          }
+          className={cn(
+            "flex w-[86px] flex-none items-center justify-end gap-1 whitespace-nowrap font-mono text-[11px] tabular-nums",
+            picture?.reduced ? "text-warning" : "text-muted-foreground",
+          )}
+        >
+          {picture?.reduced && <Icon icon={IconAlertTriangle} className="size-3 flex-none" />}
+          {Math.round(frame.width)} × {Math.round(frame.height)}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+// A picture the archive may take: a 34 px row, tinted while ticked — the
+// box, the frame's (or page's) icon, its name, then its sheet.
+function PictureRow({
+  checked,
+  onChange,
+  icon,
+  name,
+  children,
+}: {
+  checked: boolean;
+  onChange(checked: boolean): void;
+  icon: typeof IconFrame;
+  name: string;
+  children?: ReactNode;
+}) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside
+    <label
       className={cn(
-        "flex w-32 shrink-0 items-center justify-end gap-1 font-mono text-[11px]",
-        picture.reduced ? "text-warning" : "text-muted-foreground",
+        "flex h-[34px] flex-none cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px]",
+        checked && "bg-muted",
       )}
     >
-      {picture.reduced && <Icon icon={IconAlertTriangle} className="size-3" />}≈{" "}
-      {formatPixels(picture)}
-    </span>
+      <Checkbox checked={checked} onCheckedChange={(next) => onChange(next === true)} />
+      <Icon icon={icon} className="size-3.5 flex-none text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate" title={name}>
+        {name}
+      </span>
+      {children}
+    </label>
   );
 }
 

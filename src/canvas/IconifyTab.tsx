@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toastError } from "@/lib/notify";
-import { fetchIconSvg, hasCyrillic, iconUrl, searchIcons, suggestions } from "./iconify";
+import { hasCyrillic, iconUrl, saveIconifyIcon, searchIcons, suggestions } from "./iconify";
 import { Segmented } from "./StylePanel";
 
 const PAGE = 24;
@@ -106,10 +106,7 @@ export function IconifyTab({
     }
     setSaving(id);
     try {
-      const svg = await fetchIconSvg(id);
-      const file = new File([svg], `${id}.svg`, { type: "image/svg+xml" });
-      const [record] = await upload.mutateAsync([file]);
-      if (record) onPick(record.id);
+      onPick(await saveIconifyIcon(id, assets.data ?? [], upload.mutateAsync));
     } catch (error) {
       toastError(error, "Не удалось добавить иконку");
     } finally {
@@ -287,9 +284,6 @@ export function IconifyTab({
             )}
           </>
         )}
-      </div>
-      <div className="border-t px-3 py-2 text-[11.5px] text-muted-foreground leading-snug">
-        Иконка из Iconify сохранится в иконки проекта и будет работать без интернета.
       </div>
     </>
   );
