@@ -62,6 +62,18 @@ export interface BundleSettings {
   // The bundle's own words («JDBC-шина»), drawn once on its shared trunk as
   // a line's label is (`Bundle.label`); absent: none.
   label?: string;
+  // Where its words were dragged: the point on the shared runs their centre
+  // sits on, relative to the block's centre (world px), and how far beside
+  // the run (along its normal). Laid out on the stretch nearest that point
+  // (placedLabel), so they stay on the trunk as routes change; absent: the
+  // automatic place (labelStretch).
+  labelAt?: BundleLabelAt;
+}
+
+export interface BundleLabelAt {
+  x: number;
+  y: number;
+  offset: number;
 }
 
 // How long a bundle's words may be.
@@ -88,6 +100,7 @@ export function parseBundle(value: unknown): BundleSettings | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const offset = raw.offset as Partial<Point> | null | undefined;
+  const labelAt = raw.labelAt as Partial<BundleLabelAt> | null | undefined;
   const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
   const clamp = (n: number) => Math.max(-100000, Math.min(100000, n));
   return {
@@ -103,6 +116,30 @@ export function parseBundle(value: unknown): BundleSettings | null {
       finite(offset.y) && { offset: { x: clamp(offset.x), y: clamp(offset.y) } }),
     ...(typeof raw.label === "string" &&
       raw.label.trim() !== "" && { label: raw.label.slice(0, MAX_BUNDLE_LABEL) }),
+    ...(labelAt &&
+      finite(labelAt.x) &&
+      finite(labelAt.y) && {
+        labelAt: {
+          x: clamp(labelAt.x),
+          y: clamp(labelAt.y),
+          offset: finite(labelAt.offset) ? Math.max(-1000, Math.min(1000, labelAt.offset)) : 0,
+        },
+      }),
+  };
+}
+
+// A line's `bundleLabel` (untrusted): where its label was dragged while in
+// its bundle (LineNode.bundleLabel).
+export function parseBundleLabel(value: unknown): { t: number; offset: number } | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { t, offset } = value as Record<string, unknown>;
+  if (typeof t !== "number" || !Number.isFinite(t)) return null;
+  return {
+    t: Math.max(0, Math.min(1, t)),
+    offset:
+      typeof offset === "number" && Number.isFinite(offset)
+        ? Math.max(-1000, Math.min(1000, offset))
+        : 0,
   };
 }
 
@@ -528,13 +565,26 @@ export interface Bundle {
     width: number;
     radius: number;
   } | null;
-  // Its own words (settings.label), drawn once on the shared trunk: centred
-  // on `stretch` (the longest straight run of the trunk clear of runs
-  // leaving it; a metro: of its middle lane) as a line's label is on its
-  // path, on a patch of what is under it; `box`: about what they cover
-  // (counted in `extent` when there are words). `text` "" without words
-  // (the stretch is where they are typed in); null with no stretch.
-  label: { text: string; stretch: [Point, Point]; box: Box } | null;
+  // Its own words (settings.label), drawn once on the shared trunk: on
+  // `stretch`, `t` of the way along it and `offset` beside it, as a line's
+  // label is on its path, on a patch of what is under it — by default the
+  // middle of `auto` (the longest straight run of the trunk clear of runs
+  // leaving it; a metro: of its middle lane), else (settings.labelAt) on the
+  // one of `stretches` (all such runs) nearest where they were dragged;
+  // `box`: about what they cover (counted in `extent` when there are
+  // words); `centre`: the block's (what labelAt is relative to). `text` ""
+  // without words (the stretch is where they are typed in); null with no
+  // stretch.
+  label: {
+    text: string;
+    stretch: [Point, Point];
+    t: number;
+    offset: number;
+    box: Box;
+    auto: [Point, Point];
+    stretches: [Point, Point][];
+    centre: Point;
+  } | null;
   // Where the grip that moves the trunk sits (the main arm's fork).
   handle: Point;
   // Everything its routes cover (what decides whether the block's view, which
@@ -1469,20 +1519,34 @@ export function bundleRoutes(
     const text = settings.label ?? "";
     // Room for the words (on their patch) and a grid step of line each side,
     // the elbows' arcs too.
-    const words = text ? bundleLabelBox(text, [sc, sc], style.fontSize, style.lineHeight).width : 0;
-    const stretch = labelStretch(
-      shared ? trunks.map((trunk) => trunk.points) : [],
-      shared ? owns : [],
-      shared ? [] : drawn,
+    const words = text ? bundleLabelBox(text, sc, style.fontSize, style.lineHeight).width : 0;
+    const runs = shared ? trunks.map((trunk) => trunk.points) : [];
+    const ownRuns = shared ? owns : [];
+    const lanes = shared ? [] : drawn;
+    const auto = labelStretch(
+      runs,
+      ownRuns,
+      lanes,
       Math.max(words, 2 * GRID) + 2 * GRID + 2 * radius,
     );
-    const label = stretch
-      ? {
-          text,
-          stretch,
-          box: bundleLabelBox(text, stretch, style.fontSize, style.lineHeight),
-        }
-      : null;
+    const stretches = auto ? labelStretches(runs, ownRuns, lanes) : [];
+    const placed = auto ? placedLabel(auto, stretches, sc, settings.labelAt) : null;
+    const label =
+      auto && placed
+        ? {
+            text,
+            ...placed,
+            box: bundleLabelBox(
+              text,
+              labelCentre(placed.stretch, placed.t, placed.offset),
+              style.fontSize,
+              style.lineHeight,
+            ),
+            auto,
+            stretches,
+            centre: sc,
+          }
+        : null;
     result.bundles.set(blockId, {
       block: blockId,
       settings,
@@ -1616,45 +1680,122 @@ export function labelStretch(
     return best;
   };
   if (runs.length > 0) {
-    const ends = [...runs, ...owns].flatMap((run) =>
-      run.length > 1 ? [run[0] as Point, run.at(-1) as Point] : [],
-    );
-    // A run's free stretches: its segments cut where other runs start or end.
-    const free = (run: readonly Point[]) =>
-      run.slice(1).flatMap((b, i) => {
-        const a = run[i] as Point;
-        const way = unitTo(a, b);
-        const cuts = [0, gap(a, b)];
-        for (const p of ends) {
-          if (distanceToSegment(p, a, b) < NEAR) {
-            cuts.push(dot({ x: p.x - a.x, y: p.y - a.y }, way));
-          }
-        }
-        cuts.sort((x, y) => x - y);
-        return cuts
-          .slice(1)
-          .map((cut, k): [Point, Point] => [step(a, way, cuts[k] as number), step(a, way, cut)]);
-      });
+    const free = freeStretches(runs, owns);
     const first = longest(free(runs[0] as Point[]));
     if (first && gap(...first) >= room) return first;
     return longest(runs.flatMap(free));
   }
-  const lane = lanes[Math.floor((lanes.length - 1) / 2)];
-  if (!lane || lane.length < 2) return null;
-  const inner = lane.length > 2 ? lane.slice(0, -1) : lane;
-  return longest(inner.slice(1).map((b, i): [Point, Point] => [inner[i] as Point, b]));
+  return longest(laneStretches(lanes));
 }
 
-// About what a bundle's words cover centred on `stretch` (world px): wrapped
+// A shared run's free stretches: its segments cut where other runs (`runs`,
+// `owns`) start or end on them.
+function freeStretches(
+  runs: readonly (readonly Point[])[],
+  owns: readonly (readonly Point[])[],
+): (run: readonly Point[]) => [Point, Point][] {
+  const ends = [...runs, ...owns].flatMap((run) =>
+    run.length > 1 ? [run[0] as Point, run.at(-1) as Point] : [],
+  );
+  return (run) =>
+    run.slice(1).flatMap((b, i) => {
+      const a = run[i] as Point;
+      const way = unitTo(a, b);
+      const cuts = [0, gap(a, b)];
+      for (const p of ends) {
+        if (distanceToSegment(p, a, b) < NEAR) {
+          cuts.push(dot({ x: p.x - a.x, y: p.y - a.y }, way));
+        }
+      }
+      cuts.sort((x, y) => x - y);
+      return cuts
+        .slice(1)
+        .map((cut, k): [Point, Point] => [step(a, way, cuts[k] as number), step(a, way, cut)]);
+    });
+}
+
+// The middle lane's runs but its last (into its block).
+function laneStretches(lanes: readonly (readonly Point[])[]): [Point, Point][] {
+  const lane = lanes[Math.floor((lanes.length - 1) / 2)];
+  if (!lane || lane.length < 2) return [];
+  const inner = lane.length > 2 ? lane.slice(0, -1) : lane;
+  return inner.slice(1).map((b, i): [Point, Point] => [inner[i] as Point, b]);
+}
+
+// Every stretch a bundle's words may be dragged along (labelStretch's
+// candidates, the shortest left out): the shared runs' free stretches, else
+// the middle lane's runs.
+export function labelStretches(
+  runs: readonly (readonly Point[])[],
+  owns: readonly (readonly Point[])[],
+  lanes: readonly (readonly Point[])[],
+): [Point, Point][] {
+  const all = runs.length > 0 ? runs.flatMap(freeStretches(runs, owns)) : laneStretches(lanes);
+  return all.filter(([a, b]) => gap(a, b) >= MIN_LABEL_STRETCH);
+}
+
+// Shorter stretches (the arcs' patches, cuts between close forks) take no
+// words.
+const MIN_LABEL_STRETCH = GRID;
+
+// Where a bundle's words sit: the middle of `auto`, or (`at`, relative to
+// `centre`) the place on the nearest of `stretches` — clamped to it — with
+// its stored offset.
+export function placedLabel(
+  auto: [Point, Point],
+  stretches: readonly [Point, Point][],
+  centre: Point,
+  at: BundleLabelAt | undefined,
+): { stretch: [Point, Point]; t: number; offset: number } {
+  if (!at) return { stretch: auto, t: 0.5, offset: 0 };
+  const p = { x: centre.x + at.x, y: centre.y + at.y };
+  const near = nearestStretch(stretches.length > 0 ? stretches : [auto], p);
+  return { stretch: near.stretch, t: near.t, offset: at.offset };
+}
+
+// The stretch passing nearest `p` (ties: the first) and where along it (0..1).
+export function nearestStretch(
+  stretches: readonly [Point, Point][],
+  p: Point,
+): { stretch: [Point, Point]; t: number; distance: number } {
+  let best = {
+    stretch: stretches[0] as [Point, Point],
+    t: 0.5,
+    distance: Number.POSITIVE_INFINITY,
+  };
+  for (const stretch of stretches) {
+    const [a, b] = stretch;
+    const l = gap(a, b);
+    const t =
+      l === 0
+        ? 0.5
+        : Math.max(0, Math.min(1, dot({ x: p.x - a.x, y: p.y - a.y }, unitTo(a, b)) / l));
+    const distance = gap(p, { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    if (distance < best.distance - 1e-9) best = { stretch, t, distance };
+  }
+  return best;
+}
+
+// The centre of words `t` of the way along `stretch` and `offset` beside it
+// (along its normal, as text.ts lineLabelBox).
+export function labelCentre(stretch: readonly [Point, Point], t: number, offset: number): Point {
+  const [a, b] = stretch;
+  const l = gap(a, b);
+  const normal = l === 0 ? { x: 0, y: -1 } : { x: -(b.y - a.y) / l, y: (b.x - a.x) / l };
+  return {
+    x: a.x + (b.x - a.x) * t + normal.x * offset,
+    y: a.y + (b.y - a.y) * t + normal.y * offset,
+  };
+}
+
+// About what a bundle's words cover centred on `middle` (world px): wrapped
 // as a line's label is (LINE_LABEL_WIDTH), on its patch.
 export function bundleLabelBox(
   text: string,
-  stretch: readonly [Point, Point],
+  middle: Point,
   fontSize: number,
   lineHeight: number,
 ): Box {
-  const [a, b] = stretch;
-  const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   const lines = text.split("\n");
   const width = Math.min(200, Math.max(...lines.map((line) => line.length)) * fontSize * 0.62);
   const height = lines.length * fontSize * lineHeight;
@@ -1693,8 +1834,8 @@ export function bundleLabelLine(
     endBinding: null,
     style: { ...link.style, routing: "straight" },
     text,
-    labelT: 0.5,
-    labelOffset: 0,
+    labelT: bundle.label.t,
+    labelOffset: bundle.label.offset,
   } as StyledNode;
 }
 
@@ -1972,10 +2113,38 @@ export function bundledLine<T extends Line>(line: T, result: BundleResult): T {
     style.strokeWidth = bundle.bus.width;
     style[line.startBinding?.nodeId === bundle.block ? "startArrow" : "endArrow"] = "none";
     // Its words in the middle of its last run, into its block (the room
-    // `labelRoom` left there), on the line: never on the shared trunk.
-    return { ...line, ...route, style, labelT: lastRunMiddle(route, bundle, line), labelOffset: 0 };
+    // `labelRoom` left there), on the line — or where they were dragged on
+    // its own part (`bundleLabel`) —: never on the shared trunk.
+    return {
+      ...line,
+      ...route,
+      style,
+      labelT: line.bundleLabel?.t ?? lastRunMiddle(route, bundle, line),
+      labelOffset: line.bundleLabel?.offset ?? 0,
+    };
   }
-  return { ...line, ...route, style };
+  // A metro's lane is all its own: labelled as the free line, unless dragged
+  // while in it.
+  return {
+    ...line,
+    ...route,
+    style,
+    ...(line.bundleLabel && {
+      labelT: line.bundleLabel.t,
+      labelOffset: line.bundleLabel.offset,
+    }),
+  };
+}
+
+// Where a bundled link's label sits when not dragged (`labelT` on its drawn
+// part): a bus's the middle of its last run, a metro's where the free line
+// has it (else the middle); null when the bundle does not route it (not a
+// member, or on its own route): its label is then a free line's.
+export function bundledLabelHome(line: Line, result: BundleResult): number | null {
+  const route = result.lines.get(line.id);
+  const bundle = route && result.bundles.get(result.owners.get(line.id) ?? "");
+  if (!route || !bundle) return null;
+  return bundle.bus ? lastRunMiddle(route, bundle, line) : (line.labelT ?? 0.5);
 }
 
 // Where the middle of a bus link's last run (into its block) lies along its

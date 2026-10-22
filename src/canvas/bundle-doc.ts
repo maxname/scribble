@@ -51,6 +51,7 @@ export function leaveBundle(doc: Y.Doc, lines: readonly string[]): Set<string> {
       left.add(before);
       map.delete("bundle");
       if (map.has("bundleFree")) map.delete("bundleFree");
+      if (map.has("bundleLabel")) map.delete("bundleLabel");
     }
   });
   return left;
@@ -65,6 +66,7 @@ export function dissolveBundle(doc: Y.Doc, block: string): void {
       if (map instanceof Y.Map && map.get("type") === "line" && map.get("bundle") === block) {
         map.delete("bundle");
         if (map.has("bundleFree")) map.delete("bundleFree");
+        if (map.has("bundleLabel")) map.delete("bundleLabel");
       }
     }
     // With no links left, tidying takes the settings.

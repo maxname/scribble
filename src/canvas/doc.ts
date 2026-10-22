@@ -3,7 +3,7 @@ import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
-import { isBundleBlock, memberOf, parseBundle, parseBundleRef } from "./bundle";
+import { isBundleBlock, memberOf, parseBundle, parseBundleLabel, parseBundleRef } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
 import { parseContainer } from "./container";
 import { parseDiagramRoom } from "./diagram";
@@ -209,6 +209,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const link = parseLineSheetLink(get("link"));
     const bundle = parseBundleRef(get("bundle"));
     const bundleFree = !!bundle && get("bundleFree") === true;
+    const bundleLabel = bundle ? parseBundleLabel(get("bundleLabel")) : null;
     return {
       id,
       type,
@@ -226,6 +227,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(link && { link }),
       ...(bundle && { bundle }),
       ...(bundleFree && { bundleFree: true as const }),
+      ...(bundleLabel && { bundleLabel }),
     };
   }
   if (
@@ -664,6 +666,7 @@ export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
       for (const map of entry?.maps ?? []) {
         map.delete("bundle");
         if (map.has("bundleFree")) map.delete("bundleFree");
+        if (map.has("bundleLabel")) map.delete("bundleLabel");
       }
       const settings = nodes.get(block);
       if (!(settings instanceof Y.Map) || !settings.has("bundle")) continue;

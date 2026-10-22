@@ -673,6 +673,9 @@ export class NodeView {
   labelRect: Box | null = null;
   // A line label's patch (world), for the selection drawn round it.
   labelPatch: Box | null = null;
+  // A bundle's own words' patch (world, drawBundleLabel), for hit testing;
+  // null without words.
+  bundleLabelRect: Box | null = null;
   // Links in a formatted label (world boxes), for ⌘/Ctrl+click.
   links: { box: Box; href: string }[] = [];
   // Task boxes in a sticker (world), for ticking them with a click.
@@ -838,6 +841,7 @@ export class NodeView {
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawContainerTag(node, textResolution, options.container);
       if (bundleExtras) this.drawTrunks(bundleExtras);
+      this.bundleLabelRect = null;
       if (bundleLabel) this.drawBundleLabel(bundleLabel, textResolution);
       // A diagram is laid out from its corner and drawn where its content
       // sits in its box (diagram.ts), at its natural size.
@@ -1690,6 +1694,7 @@ export class NodeView {
       style.fontSize,
       style.lineHeight,
     );
+    this.bundleLabelRect = patch;
     this.decor.addChild(
       new Graphics()
         .roundRect(patch.x, patch.y, patch.width, patch.height, LABEL_PATCH_RADIUS)
