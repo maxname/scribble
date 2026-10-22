@@ -2,16 +2,18 @@
 
 import type { APIRequestContext } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
+import type { ComponentRecord } from "../../server/db/components.ts";
 import type { MemberRecord } from "../../server/db/members.ts";
 import type { PageRecord } from "../../server/db/pages.ts";
 import type { ProjectRecord } from "../../server/db/projects.ts";
 import type { Role } from "../../server/permissions.ts";
 import { accessToken } from "./auth.ts";
 import { API_URL, USERS, type UserName } from "./env.ts";
+import { type FilePage, projectFile } from "./project-file.ts";
 
-export type { MemberRecord, PageRecord, ProjectRecord, Role };
+export type { ComponentRecord, MemberRecord, PageRecord, ProjectRecord, Role };
 
-// How often a busy export is tried again (50 ms more each time: ~10 s).
+// How often a busy export or import is tried again (50 ms more each time: ~10 s).
 const BUSY_RETRIES = 20;
 
 // A node as the page document stores it: flat fields (src/canvas/doc.ts).
@@ -86,6 +88,40 @@ export class ApiClient {
     return this.call("POST", "/projects", { name });
   }
 
+  // A project from a .scribble file (POST /projects/import streams its
+  // progress as NDJSON lines, the last one with the project or an error).
+  // Only a couple of imports run at once (429 `busy` past them): parallel
+  // tests wait their turn.
+  async importProject(name: string, file: Uint8Array): Promise<ProjectRecord> {
+    const path = `/projects/import?name=${encodeURIComponent(name)}`;
+    const post = async () =>
+      this.request.post(`${API_URL}${path}`, {
+        headers: {
+          Authorization: `Bearer ${await accessToken(this.user)}`,
+          "Content-Type": "application/zip",
+        },
+        data: Buffer.from(file),
+      });
+    let response = await post();
+    for (let attempt = 1; response.status() === 429 && attempt <= BUSY_RETRIES; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      response = await post();
+    }
+    const lines = (await response.text())
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line) as { project?: ProjectRecord; error?: { code?: string } });
+    const last = lines.at(-1);
+    if (!response.ok() || !last?.project) {
+      throw new ApiError(
+        response.status(),
+        last?.error?.code,
+        `POST ${path} as ${this.user}: ${response.status()} ${last?.error?.code ?? ""}`.trim(),
+      );
+    }
+    return last.project;
+  }
+
   getProject(projectId: string): Promise<ProjectRecord> {
     return this.call("GET", `/projects/${projectId}`);
   }
@@ -96,6 +132,12 @@ export class ApiClient {
     if (status !== 204 && status !== 404) {
       throw new ApiError(status, undefined, `DELETE /projects/${projectId}: ${status}`);
     }
+  }
+
+  // A new project holding `pages` (their nodes as the page document stores
+  // them), imported from a .scribble file built here; its id.
+  async importPages(name: string, pages: readonly FilePage[]): Promise<string> {
+    return (await this.importProject(name, projectFile(name, pages))).id;
   }
 
   listPages(projectId: string): Promise<PageRecord[]> {
@@ -136,6 +178,12 @@ export class ApiClient {
     return this.request.get(`${API_URL}${path}`, {
       headers: { Authorization: `Bearer ${await accessToken(this.user)}` },
     });
+  }
+
+  // The project's live components with their masters (the server derives a
+  // master when it stores the component's document: poll for it).
+  listComponents(projectId: string): Promise<ComponentRecord[]> {
+    return this.call("GET", `/projects/${projectId}/components`);
   }
 
   listMembers(projectId: string): Promise<MemberRecord[]> {

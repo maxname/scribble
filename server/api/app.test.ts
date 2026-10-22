@@ -341,6 +341,77 @@ describe("style presets", () => {
   });
 });
 
+describe("page block index", () => {
+  const pages = [
+    {
+      id: PAGE,
+      name: "Схема",
+      blocks: [{ id: "db", name: "Postgres", form: "database", frame: "PROD" }],
+    },
+  ];
+
+  it("lists every page's blocks for every member", async () => {
+    const listProjectBlocks = vi.fn(async () => pages);
+    const { request } = setup(stubStore({ listProjectBlocks }), "viewer");
+    const response = await request("GET", `/api/projects/${PID}/blocks`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ pages });
+    expect(listProjectBlocks).toHaveBeenCalledWith(PID);
+  });
+
+  it("hides the project from non-members and unknown ids", async () => {
+    const outsider = setup(stubStore(), null);
+    const hidden = await outsider.request("GET", `/api/projects/${PID}/blocks`);
+    expect(hidden.status).toBe(404);
+    const { request } = setup(stubStore(), "owner");
+    expect((await request("GET", "/api/projects/not-a-uuid/blocks")).status).toBe(404);
+  });
+});
+
+describe("project templates", () => {
+  const templates = [
+    {
+      id: "seq-1",
+      kind: "sequence" as const,
+      name: "Оплата заказа",
+      count: 4,
+      frame: "PROD",
+      page: PAGE,
+      pageName: "Схема",
+    },
+  ];
+  const node = { id: "seq-1", type: "sequence", x: 0, y: 0, width: 600, height: 300 };
+
+  it("lists every page's diagrams and gives one's node to every member", async () => {
+    const listProjectTemplates = vi.fn(async () => templates);
+    const getProjectTemplate = vi.fn(async () => node);
+    const { request } = setup(stubStore({ listProjectTemplates, getProjectTemplate }), "viewer");
+    const list = await request("GET", `/api/projects/${PID}/templates`);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ templates });
+    expect(listProjectTemplates).toHaveBeenCalledWith(PID);
+    const one = await request("GET", `/api/projects/${PID}/templates/${PAGE}/seq-1`);
+    expect(one.status).toBe(200);
+    expect(await one.json()).toEqual({ node });
+    expect(getProjectTemplate).toHaveBeenCalledWith(PID, PAGE, "seq-1");
+  });
+
+  it("answers 404 for a missing template, a bad page id and non-members", async () => {
+    const getProjectTemplate = vi.fn(async () => null);
+    const { request } = setup(stubStore({ getProjectTemplate }), "owner");
+    const missing = await request("GET", `/api/projects/${PID}/templates/${PAGE}/gone`);
+    expect(missing.status).toBe(404);
+    expect(await errorOf(missing)).toBe("not_found");
+    expect((await request("GET", `/api/projects/${PID}/templates/x/seq-1`)).status).toBe(404);
+    const long = "a".repeat(101);
+    expect((await request("GET", `/api/projects/${PID}/templates/${PAGE}/${long}`)).status).toBe(
+      404,
+    );
+    const outsider = setup(stubStore(), null);
+    expect((await outsider.request("GET", `/api/projects/${PID}/templates`)).status).toBe(404);
+  });
+});
+
 describe("image library (assets)", () => {
   const PNG = pngHeader(64, 64, 100);
   const upload = (app: ReturnType<typeof setup>["app"], body: BodyInit, query = "?name=db.png") =>
@@ -415,6 +486,22 @@ describe("image library (assets)", () => {
     expect((await editor.request("DELETE", `/api/projects/${PID}/assets/${PAGE}`)).status).toBe(
       204,
     );
+  });
+
+  it("maps the projects a user may own to 409 with the limit", async () => {
+    const createProject = vi.fn(async () => {
+      throw new StoreError("project_limit", "a user can own at most 3 projects", { limit: 3 });
+    });
+    const { request } = setup(stubStore({ createProject }));
+    const response = await request("POST", "/api/projects", { name: "Ещё" });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "project_limit",
+        message: "a user can own at most 3 projects",
+        details: { limit: 3 },
+      },
+    });
   });
 
   it("maps the library limit to 409", async () => {
@@ -530,6 +617,7 @@ describe("request body limit", () => {
       body: "{}",
     });
     expect(response.status).toBe(413);
-    expect(await errorOf(response)).toBe("too_large");
+    // The agent's routes take JSON (a request too big), the others files.
+    expect(await errorOf(response)).toBe(route.includes("/agent") ? "body_too_large" : "too_large");
   });
 });

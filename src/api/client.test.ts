@@ -122,9 +122,35 @@ describe("localizeApiError", () => {
     );
   });
 
+  it("names a route's own request body limit", () => {
+    expect(
+      localizeApiError(413, "body_too_large", "the conversation is too large", {
+        limit: 16 * 1024 * 1024,
+      }),
+    ).toBe("Слишком большой запрос: сервер принимает не больше 16 МБ.");
+  });
+
   it("explains the page limit", () => {
     expect(localizeApiError(409, "page_limit", "a project can have at most 200 pages")).toBe(
       "В проекте уже 200 страниц — больше нельзя. Удалите ненужные, чтобы добавить новую.",
+    );
+  });
+
+  it("explains the projects a user may own", () => {
+    expect(localizeApiError(409, "project_limit", "x", { limit: 1000 })).toBe(
+      "Вы уже владеете 1000 проектами — больше нельзя. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.",
+    );
+    expect(localizeApiError(409, "project_limit", "x", { limit: 1 })).toBe(
+      "Вы уже владеете 1 проектом — больше нельзя. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.",
+    );
+    expect(localizeApiError(409, "project_limit", "x")).toBe(
+      "Вы уже владеете предельным числом проектов. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.",
+    );
+  });
+
+  it("explains the component limit", () => {
+    expect(localizeApiError(409, "component_limit", "x", { limit: 500 })).toBe(
+      "В проекте уже 500 компонентов, считая удалённые (их хранят, чтобы экземпляры не сломались) — больше создать нельзя.",
     );
   });
 
@@ -134,6 +160,14 @@ describe("localizeApiError", () => {
     );
     expect(localizeApiError(503, "export_too_large", "x")).toBe(
       "Проект слишком большой, чтобы собрать файл целиком. Экспортируйте его по страницам или без иконок.",
+    );
+    expect(
+      localizeApiError(409, "export_limit", "x", { limit: 256 * 1024 * 1024, bytes: 300_000_000 }),
+    ).toBe(
+      "Проект слишком большой, чтобы выгрузить его одним файлом: 287 МБ страниц и иконок при пределе 256 МБ. Экспортируйте его по страницам или без иконок.",
+    );
+    expect(localizeApiError(409, "export_limit", "x")).toBe(
+      "Проект слишком большой, чтобы выгрузить его одним файлом. Экспортируйте его по страницам или без иконок.",
     );
   });
 
@@ -165,6 +199,17 @@ describe("localizeApiError", () => {
     ).toBe("Агент израсходовал дневной лимит этого проекта. Он обновится через 6 ч.");
     expect(localizeApiError(429, "agent_budget_exhausted", "x", { retryAfter: 600 })).toBe(
       "Агент израсходовал дневной лимит этого проекта. Он обновится через 10 мин.",
+    );
+    expect(
+      localizeApiError(429, "agent_user_budget_exhausted", "x", { retryAfter: 2 * 3600 }),
+    ).toBe("Вы израсходовали свой дневной лимит агента во всех проектах. Он обновится через 2 ч.");
+    expect(localizeApiError(429, "agent_total_budget_exhausted", "x", { retryAfter: 60 })).toBe(
+      "Агент израсходовал общий дневной лимит — на сегодня он закончился у всех. Лимит обновится через 1 мин.",
+    );
+    expect(
+      localizeApiError(413, "agent_request_too_large", "x", { limit: 100_000, tokens: 120_000 }),
+    ).toBe(
+      "Вопрос с файлами и картинками больше, чем агенту можно потратить за день. Уберите часть вложений или начните новый диалог.",
     );
     // Without details: no numbers.
     expect(localizeApiError(429, "agent_rate_limited", "x")).toBe(

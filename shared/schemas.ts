@@ -75,9 +75,11 @@ export const STROKE_STYLES = [
 export const FILL_STYLES = ["none", "solid", "gradient", "hatch", "crosshatch", "dots"] as const;
 export const GRADIENT_DIRECTIONS = ["south", "north", "east", "west"] as const;
 export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as const;
-// Lines: free polyline (manual bends) or automatic right-angle route.
-export const ROUTINGS = ["straight", "orthogonal"] as const;
-export const MIN_STROKE_WIDTH = 1;
+// Lines: «Прямая» — a free polyline (manual bends), «Ломаная» — an automatic
+// right-angle route, «Кривая» — a smooth curve through the bends.
+export const ROUTINGS = ["straight", "orthogonal", "curved"] as const;
+// 0,5 px: the thinnest border the block panel's width list offers.
+export const MIN_STROKE_WIDTH = 0.5;
 export const MAX_STROKE_WIDTH = 16;
 export const MAX_RADIUS = 64;
 export const FONT_FAMILIES = ["sans", "mono", "serif"] as const;
@@ -180,6 +182,10 @@ export const MAX_AGENT_ATTACHED = 300_000;
 export const AGENT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 export const MAX_AGENT_IMAGE = 2_000_000;
 export const MAX_AGENT_IMAGES = 6;
+// The long side a picture is scaled down to (what the models read at full
+// detail); the server refuses bigger ones, so what a picture may cost is
+// bounded by its size (server/agent/cost.ts).
+export const MAX_AGENT_IMAGE_SIDE = 1568;
 
 const attachmentName = z.string().trim().min(1).max(200);
 const textAttachment = z.object({
@@ -285,6 +291,9 @@ export const agentConversationSchema = z.object({
         selected: z.number().int().min(0).max(100_000).optional(),
         error: z.string().max(500).optional(),
         attachments: attachmentsSchema(false).optional(),
+        // {edits, ids, skipped, schema — the page schema the edits were
+        // made for}: kept as the client has it, checked again when opened
+        // (src/agent/edits.ts restoreProposal).
         proposal: z.unknown().optional(),
         decision: z
           .enum(["pending", "applied", "partial", "rolledback", "rejected", "dropped"])

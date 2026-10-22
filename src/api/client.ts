@@ -17,6 +17,9 @@ const CODE_MESSAGES: Record<string, string> = {
   color_limit: "Достигнут лимит цветов в проекте.",
   bad_file: "Файл повреждён или создан в несовместимой версии scribble.",
   asset_limit: "Достигнут лимит картинок в проекте (500).",
+  // Deleted components count: they are kept so their instances still work.
+  component_limit:
+    "В проекте уже 500 компонентов, считая удалённые (их хранят, чтобы экземпляры не сломались) — больше создать нельзя.",
   too_large: "Файл больше 512 КБ.",
   // The server's default cap on request bodies (server/api/app.ts).
   body_too_large: "Слишком большой запрос: сервер принимает не больше 1 МБ.",
@@ -54,18 +57,44 @@ function agentLimitMessage(code: string, details: Record<string, unknown>): stri
       return `Слишком много вопросов агенту${limit ? `: не больше ${limit} в минуту` : ""}. Спросите снова через ${wait ? `${wait} с` : "минуту"}.`;
     case "agent_busy":
       return `Агент уже отвечает вам${limit ? `: не больше ${limit} ${plural(limit, ["ответа", "ответов", "ответов"])} сразу` : ""}. Дождитесь ответа или остановите его.`;
-    case "agent_budget_exhausted": {
-      const when =
-        wait === undefined
-          ? "завтра"
-          : wait >= 3600
-            ? `через ${Math.ceil(wait / 3600)} ч`
-            : `через ${Math.max(1, Math.ceil(wait / 60))} мин`;
-      return `Агент израсходовал дневной лимит этого проекта. Он обновится ${when}.`;
-    }
+    case "agent_budget_exhausted":
+      return `Агент израсходовал дневной лимит этого проекта. Он обновится ${renewal(wait)}.`;
+    case "agent_user_budget_exhausted":
+      return `Вы израсходовали свой дневной лимит агента во всех проектах. Он обновится ${renewal(wait)}.`;
+    case "agent_total_budget_exhausted":
+      return `Агент израсходовал общий дневной лимит — на сегодня он закончился у всех. Лимит обновится ${renewal(wait)}.`;
+    case "agent_request_too_large":
+      return "Вопрос с файлами и картинками больше, чем агенту можно потратить за день. Уберите часть вложений или начните новый диалог.";
     default:
       return undefined;
   }
+}
+
+// When a day's budget renews (UTC midnight), from the seconds left.
+const renewal = (wait: number | undefined) =>
+  wait === undefined
+    ? "завтра"
+    : wait >= 3600
+      ? `через ${Math.ceil(wait / 3600)} ч`
+      : `через ${Math.max(1, Math.ceil(wait / 60))} мин`;
+
+// What one export may read (MAX_EXPORT_MB on the server; `details`: the
+// limit and what the export would read, in bytes).
+function exportLimitMessage(details: Record<string, unknown>): string {
+  const mb = (value: unknown) =>
+    typeof value === "number" && value > 0 ? Math.ceil(value / 1024 / 1024) : 0;
+  const [bytes, limit] = [mb(details.bytes), mb(details.limit)];
+  const sizes = bytes && limit ? `: ${bytes} МБ страниц и иконок при пределе ${limit} МБ` : "";
+  return `Проект слишком большой, чтобы выгрузить его одним файлом${sizes}. Экспортируйте его по страницам или без иконок.`;
+}
+
+// The projects a user may own (MAX_PROJECTS_PER_USER on the server).
+function projectLimitMessage(details: Record<string, unknown>): string {
+  const limit = typeof details.limit === "number" && details.limit > 0 ? details.limit : 0;
+  const owned = limit
+    ? `${limit} ${plural(limit, ["проектом", "проектами", "проектами"])} — больше нельзя`
+    : "предельным числом проектов";
+  return `Вы уже владеете ${owned}. Удалите ненужные или передайте их другому владельцу, чтобы создать новый.`;
 }
 
 export function localizeApiError(
@@ -77,6 +106,17 @@ export function localizeApiError(
   const limited = agentLimitMessage(code, details);
   if (limited) {
     return limited;
+  }
+  if (code === "project_limit") {
+    return projectLimitMessage(details);
+  }
+  // The default cap (1 MB) or a route's own, as the server says.
+  if (code === "body_too_large" && typeof details.limit === "number") {
+    const megabytes = Math.round((details.limit / 1024 / 1024) * 10) / 10;
+    return `Слишком большой запрос: сервер принимает не больше ${megabytes} МБ.`;
+  }
+  if (code === "export_limit") {
+    return exportLimitMessage(details);
   }
   if (code === "not_found") {
     return NOT_FOUND_MESSAGES[message.split(" ")[0] ?? ""] ?? "Не найдено.";
@@ -257,7 +297,9 @@ export function createApiClient({
     ) => request<T>("POST", path, body, { onLine, signal }),
     delete: (path: string) => request<void>("DELETE", path),
     // A binary response (images).
-    getBlob: (path: string) => request<Blob>("GET", path, undefined, { blob: true }),
+    // `signal` cancels it (the server stops what it was building).
+    getBlob: (path: string, signal?: AbortSignal) =>
+      request<Blob>("GET", path, undefined, { blob: true, signal }),
     // A file as the raw request body.
     upload: <T>(path: string, file: Blob) => request<T>("POST", path, undefined, { file }),
   };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildPagePreview, buildPreview, MAX_PREVIEW_SHAPES } from "./preview";
+import { PAGE_SCHEMA } from "./page-schema";
+import { buildPagePreview, buildPreview, MAX_PREVIEW_SHAPES, PREVIEW_VERSION } from "./preview";
 
 const rect = (x: number, y: number, width: number, height: number, extra = {}) => ({
   type: "rect",
@@ -46,6 +47,17 @@ describe("buildPreview", () => {
     ]);
   });
 
+  it("shows a text as a faint bar of its words' colour, unbordered", () => {
+    const preview = buildPreview([
+      { type: "text", x: 0, y: 0, width: 100, height: 20, textColor: "ink" },
+      { type: "text", x: 0, y: 40, width: 100, height: 20, textColor: "#ff0000" },
+    ]);
+    expect(preview?.shapes.map(({ k, fill, stroke }) => ({ k, fill, stroke }))).toEqual([
+      { k: "r", fill: "#d8d7d6", stroke: null },
+      { k: "r", fill: "#ffd1d1", stroke: null },
+    ]);
+  });
+
   it("skips malformed nodes and keeps the largest shapes when there are many", () => {
     const many = Array.from({ length: MAX_PREVIEW_SHAPES + 5 }, (_, i) => rect(i * 10, 0, 5, 5));
     const preview = buildPreview([
@@ -80,7 +92,97 @@ describe("buildPagePreview", () => {
     expect(preview.shapes.length).toBe(5);
   });
 
+  // Containers hold blocks inside a sheet: what is in them (at any depth) is
+  // the sheet's content, and they show as boxes in their colour.
+  it("shows containers, what is in them and data models on their frame", () => {
+    const container = (extra: Record<string, unknown>) => ({
+      type: "container",
+      container: { layout: "free", zone: "none", border: "solid", fill: true },
+      ...extra,
+    });
+    const preview = buildPagePreview([
+      { id: "f", type: "frame", x: 0, y: 0, width: 100, height: 100, text: "Схема" },
+      container({ id: "c", x: 10, y: 10, width: 80, height: 80, parent: "f" }),
+      container({
+        id: "dmz",
+        x: 20,
+        y: 20,
+        width: 60,
+        height: 60,
+        parent: "c",
+        container: { zone: "dmz", border: "dashed", fill: false },
+      }),
+      { id: "a", type: "rect", x: 30, y: 30, width: 10, height: 10, parent: "dmz" },
+      {
+        id: "own",
+        ...container({ x: 0, y: 0, width: 10, height: 10, parent: "f" }),
+        container: { color: "#6fb08c", ownColor: true, border: "none", fill: true },
+      },
+      { id: "er", type: "datamodel", x: 50, y: 0, width: 50, height: 20, parent: "f" },
+      // A container on the page belongs to no frame.
+      container({ id: "loose", x: 500, y: 500, width: 10, height: 10 }),
+      { id: "b", type: "rect", x: 501, y: 501, width: 5, height: 5, parent: "loose" },
+    ]);
+    expect(preview.frames).toHaveLength(1);
+    expect(
+      preview.frames?.[0]?.shapes.map(({ k, x, y, fill, stroke }) => ({ k, x, y, fill, stroke })),
+    ).toEqual([
+      // Blue by default, its tint over the paper.
+      { k: "r", x: 0.1, y: 0.1, fill: "#f5f7fc", stroke: "#7fa0da" },
+      // A zone's colour, no fill.
+      { k: "r", x: 0.2, y: 0.2, fill: null, stroke: "#de8a84" },
+      { k: "r", x: 0.3, y: 0.3, fill: null, stroke: "#28211d" },
+      // Its own colour, no border.
+      { k: "r", x: 0, y: 0, fill: "#f3f9f6", stroke: null },
+      { k: "r", x: 0.5, y: 0, fill: "#ffffff", stroke: "#ddd8d5" },
+    ]);
+    // The whole page shows them all.
+    expect(preview.shapes).toHaveLength(8);
+  });
+
+  it("keeps a frame's sheet format and orientation (for the export's rows)", () => {
+    const sheet = { type: "frame", x: 0, y: 0, width: 1587, height: 1123 };
+    const preview = buildPagePreview([
+      { ...sheet, id: "a3", format: "a3", orientation: "landscape" },
+      { ...sheet, id: "slide", x: 2000, format: "slide169" },
+      { ...sheet, id: "own", x: 4000, format: "custom", orientation: "portrait" },
+      { ...sheet, id: "odd", x: 6000, format: "b5", orientation: "sideways" },
+    ]);
+    expect(
+      preview.frames?.map(({ id, format, orientation }) => ({ id, format, orientation })),
+    ).toEqual([
+      { id: "a3", format: "a3", orientation: "landscape" },
+      { id: "slide", format: "slide169", orientation: undefined },
+      { id: "own", format: undefined, orientation: undefined },
+      { id: "odd", format: undefined, orientation: undefined },
+    ]);
+  });
+
   it("gives an empty preview for an empty page", () => {
-    expect(buildPagePreview([])).toEqual({ aspect: 1, shapes: [], frames: [] });
+    expect(buildPagePreview([])).toEqual({
+      aspect: 1,
+      shapes: [],
+      frames: [],
+      version: PREVIEW_VERSION,
+    });
+  });
+
+  // Replicas that converted one page at once may list a node twice in its
+  // z-order (shared/page-schema.ts): it counts once, where it comes first.
+  it("counts a node listed twice once", () => {
+    const frame = { id: "f", type: "frame", x: 0, y: 0, width: 100, height: 100 };
+    const block = { id: "a", type: "rect", x: 10, y: 10, width: 20, height: 20, parent: "f" };
+    expect(buildPagePreview([frame, block, { ...block, x: 50 }, frame])).toEqual(
+      buildPagePreview([frame, block]),
+    );
+  });
+
+  // Stored thumbnails older than this are computed again at start
+  // (server/db/previews.ts): every page schema step raises it.
+  it("is versioned with the page schema", () => {
+    expect(buildPagePreview([]).version).toBe(PREVIEW_VERSION);
+    expect(PREVIEW_VERSION).toBeGreaterThanOrEqual(PAGE_SCHEMA);
+    // Format 3: frames carry their place.
+    expect(PREVIEW_VERSION).toBe(PAGE_SCHEMA + 3);
   });
 });

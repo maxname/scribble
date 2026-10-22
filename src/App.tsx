@@ -4,6 +4,7 @@ import { AuthGate } from "@/auth/AuthGate";
 import { StateScreen } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { useDocumentTitle } from "@/lib/document-title";
 import { AppShell } from "@/shell/AppShell";
 
 // Tabs are split into their own chunks: the project tab brings Yjs, the
@@ -64,6 +65,7 @@ export function App() {
 }
 
 function NotFound() {
+  useDocumentTitle("Страница не найдена");
   return (
     <StateScreen
       media={

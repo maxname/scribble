@@ -167,7 +167,8 @@ export function IconSettings({
         {tone && (mono ? " · моно" : " · цветная")}
       </div>
 
-      <div className="mx-3 mt-2.5 flex flex-col items-center gap-3 rounded-[10px] border bg-canvas p-3.5">
+      {/* On the canvas' paper, as the block will look (print colours). */}
+      <div className="mx-3 mt-2.5 flex flex-col items-center gap-3 rounded-[10px] border bg-document p-3.5">
         <IconPreview url={url} look={look} size={72} />
         <div
           className="flex h-13 w-full max-w-59 items-center gap-2 px-2.5"
@@ -277,8 +278,8 @@ export function IconSettings({
             ))}
           </div>
           {tone && !mono && (
-            <span className="text-[11px] text-muted-foreground leading-snug">
-              Цветную иконку перекрасить нельзя — только подложку.
+            <span className="truncate text-[11px] text-muted-foreground">
+              Цветную иконку не перекрасить
             </span>
           )}
         </Group>
@@ -408,11 +409,7 @@ function BadgeGlyph({ badge }: { badge: IconBadge }) {
   const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.6 };
   return (
     <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
-      {badge === "none" && (
-        <>
-          <circle cx="8" cy="8" r="5.5" {...common} strokeDasharray="2 2" />
-        </>
-      )}
+      {badge === "none" && <circle cx="8" cy="8" r="5.5" {...common} strokeDasharray="2 2" />}
       {badge === "circle" && <circle cx="8" cy="8" r="5.5" {...common} />}
       {badge === "rounded" && <rect x="2.5" y="2.5" width="11" height="11" rx="3" {...common} />}
       {badge === "square" && <rect x="2.5" y="2.5" width="11" height="11" {...common} />}

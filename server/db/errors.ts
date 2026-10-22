@@ -11,16 +11,21 @@ export type StoreErrorCode =
   | "color_limit"
   | "bad_file"
   | "asset_limit"
+  | "component_limit"
+  | "project_limit"
   | "unpacked_too_large";
 
-// Expected domain failures raised by the stores; the API maps codes to HTTP statuses.
+// Expected domain failures raised by the stores; the API maps codes to HTTP
+// statuses (and passes `details` on, e.g. the limit hit).
 export class StoreError extends Error {
   readonly code: StoreErrorCode;
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: StoreErrorCode, message: string = code) {
+  constructor(code: StoreErrorCode, message: string = code, details?: Record<string, unknown>) {
     super(message);
     this.name = "StoreError";
     this.code = code;
+    this.details = details;
   }
 }
 

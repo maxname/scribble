@@ -10,6 +10,7 @@ import { createTestDatabase, type TestDatabase } from "../db/testing.ts";
 import { buildProjectFile } from "../export.ts";
 import { nodesState, stateNodes } from "../page-doc.ts";
 import { createDocumentStore } from "../storage.ts";
+import { DEFAULT_WORKERS, liveWorkers, type WorkerConfig } from "../worker.ts";
 import { createApp } from "./app.ts";
 import { createPgStore } from "./store.ts";
 
@@ -36,7 +37,7 @@ afterAll(async () => {
   await db?.drop();
 });
 
-function testApp() {
+function testApp(workers?: WorkerConfig, store = createPgStore(pool)) {
   return createApp({
     verifyToken: async (token) => {
       const user = users[token.replace(/^token:/, "")];
@@ -45,9 +46,10 @@ function testApp() {
       }
       return user;
     },
-    store: createPgStore(pool),
+    store,
     notifier,
     corsOrigins: ["http://localhost:5173"],
+    ...(workers && { workers }),
   });
 }
 
@@ -129,6 +131,17 @@ describe("REST API with Postgres", () => {
     expect((await call("viewer", "POST", `${base}/components`, { name: "Card" })).status).toBe(403);
     const component = await call("editor", "POST", `${base}/components`, { name: "Card" });
     expect(component.status).toBe(201);
+    // Listed with its master once its document is stored (by the collab server).
+    const master = { id: "m", type: "rect", x: 0, y: 0, width: 160, height: 64, text: "Card" };
+    await createDocumentStore(pool).store(
+      `component:${component.body.id}`,
+      nodesState([master]),
+      undefined,
+      { master },
+    );
+    expect((await call("viewer", "GET", `${base}/components`)).body).toMatchObject([
+      { id: component.body.id, name: "Card", master },
+    ]);
     expect((await call("editor", "DELETE", `${base}/components/${component.body.id}`)).status).toBe(
       204,
     );
@@ -220,8 +233,8 @@ describe("REST API with Postgres", () => {
         name: "Q4 roadmap",
         pages: [
           // As the export decoded stored pages before.
-          { name: page.name, nodes: stateNodes(state) },
-          { name: second.name, nodes: [] },
+          { id: page.id, name: page.name, nodes: stateNodes(state) },
+          { id: second.id, name: second.name, nodes: [] },
         ],
         assets: [{ id: asset.id, name: "pg.svg", mime: "image/svg+xml", data: svg }],
         presets: [{ name: "Service", style }],
@@ -238,6 +251,125 @@ describe("REST API with Postgres", () => {
     const { "manifest.json": __, ...restBefore } = before;
     expect(rest).toEqual(restBefore);
   });
+
+  it("refuses an export past MAX_EXPORT_MB by the stored sizes, before reading it", async () => {
+    const call = api();
+    const pid: string = (await call("owner", "POST", "/api/projects", { name: "Big" })).body.id;
+    const [page] = (await call("owner", "GET", `/api/projects/${pid}/pages`)).body;
+    const small = (await call("owner", "POST", `/api/projects/${pid}/pages`, { name: "Small" }))
+      .body;
+    const docs = createDocumentStore(pool);
+    // One state: its length varies with the document's random client id.
+    const smallState = nodesState([]);
+    await docs.store(`page:${page.id}`, new Uint8Array(1536 * 1024).fill(1));
+    await docs.store(`page:${small.id}`, smallState);
+    const app = testApp({ ...DEFAULT_WORKERS, maxExportMb: 1 });
+    const get = (query = "") =>
+      app.request(`/api/projects/${pid}/export${query}`, {
+        headers: { Authorization: "Bearer token:owner" },
+      });
+    const refused = await get();
+    expect(refused.status).toBe(409);
+    const { error } = (await refused.json()) as {
+      error: { code: string; details: Record<string, number> };
+    };
+    expect(error.code).toBe("export_limit");
+    expect(error.details).toEqual({
+      limit: 1024 * 1024,
+      bytes: 1536 * 1024 + smallState.length,
+    });
+    // One page within it goes through.
+    const one = await get(`?page=${small.id}`);
+    expect(one.status).toBe(200);
+    expect(Object.keys(unzipSync(new Uint8Array(await one.arrayBuffer())))).toContain(
+      "pages/1.json",
+    );
+  });
+
+  it("refuses an export whose pages grew past MAX_EXPORT_MB after it was planned", async () => {
+    const call = api();
+    const pid: string = (await call("owner", "POST", "/api/projects", { name: "Grown" })).body.id;
+    const [page] = (await call("owner", "GET", `/api/projects/${pid}/pages`)).body;
+    const docs = createDocumentStore(pool);
+    await docs.store(`page:${page.id}`, nodesState([]));
+    const store = createPgStore(pool);
+    let grow = true;
+    // Saved again, at 1.5 MB, once the export is planned (by the small size).
+    const app = testApp(
+      { ...DEFAULT_WORKERS, maxExportMb: 1 },
+      {
+        ...store,
+        async planExport(projectId, options) {
+          const plan = await store.planExport(projectId, options);
+          if (grow) await docs.store(`page:${page.id}`, new Uint8Array(1536 * 1024).fill(1));
+          return plan;
+        },
+      },
+    );
+    const get = () =>
+      app.request(`/api/projects/${pid}/export`, {
+        headers: { Authorization: "Bearer token:owner" },
+      });
+    const refused = await get();
+    expect(refused.status).toBe(409);
+    const { error } = (await refused.json()) as {
+      error: { code: string; details: Record<string, number> };
+    };
+    expect(error).toMatchObject({
+      code: "export_limit",
+      details: { limit: 1024 * 1024, bytes: 1536 * 1024 },
+    });
+    expect(liveWorkers()).toBe(0);
+    // Its place is free again; back within the limit, it goes through.
+    grow = false;
+    await docs.store(`page:${page.id}`, nodesState([]));
+    const next = await get();
+    expect(next.status).toBe(200);
+    await next.arrayBuffer();
+  });
+
+  it("creates nothing when the client goes away while its file is unpacked", async () => {
+    const owned = async () =>
+      (
+        await pool.query<{ n: number }>(
+          "select count(*)::int as n from projects where created_by = $1",
+          [users.viewer?.id],
+        )
+      ).rows[0]?.n;
+    const before = await owned();
+    const file = (nodes: unknown[]) =>
+      buildProjectFile({
+        name: "Imported",
+        pages: [{ name: "P", nodes: nodes as never[] }],
+        assets: [],
+        presets: [],
+        colors: [],
+      }) as Uint8Array<ArrayBuffer>;
+    const app = testApp();
+    const post = (body: Uint8Array<ArrayBuffer>, signal?: AbortSignal) =>
+      app.request("/api/projects/import", {
+        method: "POST",
+        headers: { Authorization: "Bearer token:viewer", "Content-Type": "application/zip" },
+        body,
+        ...(signal && { signal }),
+      });
+    const abort = new AbortController();
+    const gone = post(
+      file(Array.from({ length: 20_000 }, (_, i) => ({ id: `n${i}`, text: "x".repeat(500) }))),
+      abort.signal,
+    );
+    await vi.waitFor(() => expect(liveWorkers()).toBe(1), { interval: 1 });
+    abort.abort("Client connection prematurely closed.");
+    expect((await gone).status).toBe(400);
+    expect(liveWorkers()).toBe(0);
+    expect(await owned()).toBe(before);
+
+    // The place is free at once: the next import goes through.
+    const next = await post(file([]));
+    expect(next.status).toBe(200);
+    expect((await next.text()).trim().split("\n").at(-1)).toContain('"done":true');
+    expect(await owned()).toBe((before ?? 0) + 1);
+  }, 60_000);
 
   it("turns away a page past the project's limit with page_limit", async () => {
     const call = api();

@@ -1,10 +1,13 @@
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import { HocuspocusProvider, WebSocketStatus } from "@hocuspocus/provider";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { type AccessRetry, accessRetry } from "./access-retry";
+import { type BudgetRetry, budgetRetry } from "./budget-retry";
 import { leaveGuard } from "./leave-guard";
+import { NEWER_PAGE, watchNewerPage } from "./newer-page";
 import { collabRefusal, REFUSAL_MESSAGES } from "./refusal";
 import { type SavePill, saveTracker } from "./save-status";
 
@@ -14,7 +17,11 @@ interface CollabState {
   doc: Y.Doc | null;
   status: CollabStatus;
   // Viewers get a read-only connection: the server ignores their updates.
+  // A page saved by a newer scribble (`newer`) is read-only here too.
   readOnly: boolean;
+  // The page was saved by a newer scribble than this tab's
+  // (newer-page.ts): not to be written until the tab is reloaded.
+  newer: boolean;
   // Presence (who is here, cursors); read-only connections share it too.
   awareness: Awareness | null;
   // Whether my changes reached the server, for a status pill (save-status.ts):
@@ -27,6 +34,7 @@ const INITIAL: CollabState = {
   doc: null,
   status: "connecting",
   readOnly: false,
+  newer: false,
   awareness: null,
   save: null,
 };
@@ -37,10 +45,18 @@ const INITIAL: CollabState = {
 // server re-authorizes on reconnect (it drops connections after permission
 // changes and once their token has expired) and on token sync, which is sent
 // whenever the token is renewed (react-oidc renews it silently a minute
-// before it expires). While my changes are not saved, closing or reloading the
+// before it expires). While the server cannot confirm the access (its
+// database does not answer), the provider authenticates again by itself,
+// later each time (access-retry.ts), shown as reconnecting; a refusal shows
+// as «unauthorized». While my changes are not saved, closing or reloading the
 // tab asks first. When the server refuses a change as too large
 // (refusal.ts), the document is opened anew from the server's copy and a
-// toast says what was lost.
+// toast says what was lost. When it cannot check a change's size for now
+// (its replicas' shared budget does not answer), the copy is kept with the
+// change, shown as not saved, and connected again later each time
+// (budget-retry.ts) until the change is in. A page saved by a newer scribble
+// than this tab's is read-only, with a toast saying to reload
+// (newer-page.ts).
 export function useCollabDoc(name: string, url: string): CollabState {
   const auth = useAuth();
   const accessToken = auth.user?.access_token;
@@ -78,12 +94,19 @@ export function useCollabDoc(name: string, url: string): CollabState {
     // pill changes.
     let mine = false;
     let readOnly = false;
+    // A page of a newer schema: read-only whatever the connection.
+    let newer = false;
     let closed = false;
     let release: (() => void) | undefined;
     const saves = saveTracker((save) => update({ save }));
+    let retry: AccessRetry | undefined;
+    let again: BudgetRetry | undefined;
     const unsynced = (count: number) => {
       if (closed) return;
-      if (count === 0) mine = false;
+      if (count === 0) {
+        mine = false;
+        again?.saved();
+      }
       const pending = mine && !readOnly ? count : 0;
       if (pending > 0) {
         release ??= leaveGuard?.hold();
@@ -105,15 +128,27 @@ export function useCollabDoc(name: string, url: string): CollabState {
       token: () => tokenRef.current ?? "",
       onAuthenticated: ({ scope }) => {
         deniedRef.current = false;
+        retry?.authenticated();
         readOnly = scope === "readonly";
-        update({ readOnly });
+        update({ readOnly: readOnly || newer });
       },
       onSynced: () => online("synced"),
-      onAuthenticationFailed: () => {
+      onAuthenticationFailed: ({ reason }) => {
+        // Turned away for now (the server's database does not answer): it
+        // tries again by itself.
+        if (retry?.denied(reason)) {
+          online("disconnected");
+          return;
+        }
         deniedRef.current = true;
         online("unauthorized");
       },
-      onDisconnect: () => online("disconnected"),
+      onDisconnect: ({ event }) => {
+        // The server could not check a change of mine against the size
+        // limit: kept, and sent again with the sync of a later connection.
+        again?.disconnected(event.code);
+        online("disconnected");
+      },
       // A refused change would be sent again with the reconnect's sync and
       // refused again: this copy is dropped (with the change) instead, and
       // the server's loaded — before the provider's reconnect timer fires.
@@ -132,6 +167,12 @@ export function useCollabDoc(name: string, url: string): CollabState {
       },
       onUnsyncedChanges: ({ number }) => unsynced(number),
     });
+    retry = accessRetry(provider, {
+      connected: () =>
+        provider.configuration.websocketProvider.status === WebSocketStatus.Connected,
+    });
+    // The provider's own socket (created from `url`).
+    again = budgetRetry(provider.configuration.websocketProvider);
     providerRef.current = provider;
     deniedRef.current = false;
     update({ awareness: provider.awareness });
@@ -142,10 +183,26 @@ export function useCollabDoc(name: string, url: string): CollabState {
       unsynced(provider.unsyncedChanges);
     };
     doc.on("update", onUpdate);
+    // Pages only: one saved by a newer scribble is not written from here.
+    const stopWatching = name.startsWith("page:")
+      ? watchNewerPage(doc, (now) => {
+          if (closed) return;
+          newer = now;
+          update({ newer, readOnly: readOnly || newer });
+          if (newer) {
+            toast.warning(NEWER_PAGE, {
+              action: { label: "Обновить", onClick: () => window.location.reload() },
+            });
+          }
+        })
+      : undefined;
 
     return () => {
       // Closing (another page, the tab): the guard and the pill go with it.
       closed = true;
+      stopWatching?.();
+      retry?.stop();
+      again?.stop();
       doc.off("update", onUpdate);
       saves.stop();
       release?.();

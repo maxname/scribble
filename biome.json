@@ -14,7 +14,9 @@
       "!src/hooks/use-isomorphic-layout-effect.ts",
       "!src/hooks/use-lazy-ref.ts",
       "!src/lib/compose-refs.ts",
-      "!.release-please-manifest.json"
+      "!.release-please-manifest.json",
+      "!.claude",
+      "!output"
     ]
   },
   "css": {

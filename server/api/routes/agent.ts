@@ -1,19 +1,28 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { stream } from "hono/streaming";
-import { outcomeOf } from "../../../shared/agent-history.ts";
+import { conversationTitle, outcomeOf } from "../../../shared/agent-history.ts";
+import { type ImageSize, rasterSize } from "../../../shared/image-size.ts";
 import type { RawNode } from "../../../shared/preview.ts";
 import {
   type AgentTextAttachment,
   agentConversationSchema,
   agentRequestSchema,
   isImageAttachment,
+  MAX_AGENT_IMAGE_SIDE,
   MAX_SAVED_AGENT_ATTACHED,
 } from "../../../shared/schemas.ts";
+import { inputBound } from "../../agent/cost.ts";
 import { attachedText, mergeMessages } from "../../agent/history.ts";
 import type { AgentLimiter, LimitCode } from "../../agent/limits.ts";
-import { type ChatMessage, type ChatStream, type ChatUsage, LlmError } from "../../agent/llm.ts";
-import { describePage } from "../../agent/page-text.ts";
+import {
+  type ChatImage,
+  type ChatStream,
+  type ChatUsage,
+  LlmError,
+  MAX_OUTPUT_TOKENS,
+} from "../../agent/llm.ts";
+import { blockElsewhere, describePage } from "../../agent/page-text.ts";
 import { agentSystem, withAttachments } from "../../agent/prompt.ts";
 import type { AgentProvider } from "../../config.ts";
 import { can } from "../../permissions.ts";
@@ -29,7 +38,8 @@ export interface AgentDeps {
   chat: ChatStream;
   // The page's nodes as they are now (the live document when it is open).
   readPage(pageId: string): Promise<RawNode[]>;
-  // What the agent may cost: requests per user, tokens per project.
+  // What the agent may cost: requests per user, tokens a day per project,
+  // per user and in total.
   limiter: AgentLimiter;
   // The longest an answer may stream (MAX_STREAM_MS).
   maxStreamMs?: number;
@@ -46,20 +56,48 @@ const LIMIT_MESSAGES: Record<LimitCode, string> = {
   agent_rate_limited: "too many questions to the agent in a minute",
   agent_busy: "the agent is already answering you as many times at once as it may",
   agent_budget_exhausted: "the project has used up the agent's tokens for today",
+  agent_user_budget_exhausted: "you have used up your agent tokens for today",
+  agent_total_budget_exhausted: "the agent has used up everyone's tokens for today",
+  agent_request_too_large: "the question with its files may take more tokens than a day's budget",
 };
 
-// Usage the vendor did not report, roughly: ~3 characters a token (Russian
-// takes more tokens than English), a picture ~1600 tokens.
-const estimateTokens = (characters: number) => Math.ceil(characters / 3);
-const estimateInput = (system: string, messages: readonly ChatMessage[]) =>
-  estimateTokens(system.length + messages.reduce((sum, message) => sum + message.text.length, 0)) +
-  1600 * messages.reduce((sum, message) => sum + (message.images?.length ?? 0), 0);
+// A picture's size from its header, within what the browser scales it to
+// (fitImage): the vendor sees this much, so it may cost so much at most
+// (agent/cost.ts). Anything else is refused before the vendor is asked.
+function pictureSize({ mime, data }: ChatImage): ImageSize {
+  const raster = rasterSize(Buffer.from(data, "base64"));
+  if (!raster?.size || `image/${raster.type}` !== mime) {
+    throw new ValidationError("messages", "Картинка повреждена или не того формата");
+  }
+  const { width, height } = raster.size;
+  if (Math.max(width, height) > MAX_AGENT_IMAGE_SIDE) {
+    throw new ValidationError(
+      "messages",
+      `Картинка больше ${MAX_AGENT_IMAGE_SIDE} px по длинной стороне — прикрепите её заново`,
+    );
+  }
+  return raster.size;
+}
+
+// What a request is charged: what the vendor billed, when it said so at the
+// end of the answer (`final`); else — the answer cut short, failed or
+// stopped, its usage unknown or partial — its whole reservation (or the
+// input it reported plus the answer's cap, if that is more), never a guess
+// from what was seen of the answer.
+function charge(usage: ChatUsage, reserved: number) {
+  if (usage.final && usage.input !== undefined && usage.output !== undefined) {
+    return { tokens: usage.input + usage.output, known: true };
+  }
+  return { tokens: Math.max(reserved, (usage.input ?? 0) + MAX_OUTPUT_TOKENS), known: false };
+}
 
 const limit = (maxSize: number) =>
   bodyLimit({
     maxSize,
     onError: () => {
-      throw new HttpError(413, "too_large", "the conversation is too large");
+      throw new HttpError(413, "body_too_large", "the conversation is too large", {
+        limit: maxSize,
+      });
     },
   });
 
@@ -88,28 +126,27 @@ export function registerAgentRoutes(
     if (!page) {
       throw notFound("page");
     }
-    // Within the user's and the project's limits (viewers ask too).
-    const user = c.get("user");
-    const slot = await agent.limiter.acquire(user.id, projectId);
-    if (!slot.ok) {
-      c.header("Retry-After", String(slot.retryAfter));
-      throw new HttpError(429, slot.code, LIMIT_MESSAGES[slot.code], {
-        retryAfter: slot.retryAfter,
-        limit: slot.limit,
-      });
-    }
-    let system: string;
-    try {
-      // Editors get proposals (applied in the browser, through their own
-      // connection, so the collab permissions still hold).
-      system = agentSystem(
-        describePage(page.name, await agent.readPage(pageId), selection),
-        can(role, "page:edit"),
-      );
-    } catch (error) {
-      await slot.release().catch(() => {});
-      throw error;
-    }
+    // Editors get proposals (applied in the browser, through their own
+    // connection, so the collab permissions still hold).
+    const nodes = await agent.readPage(pageId);
+    // Participants standing for blocks of other pages are named from the
+    // project's block index (read only when the page has any).
+    const crossPage = nodes.some(
+      (node) =>
+        node.type === "sequence" && JSON.stringify(node.sequence ?? null).includes('"refPage"'),
+    );
+    const index = crossPage ? await store.listProjectBlocks(projectId) : [];
+    const system = agentSystem(
+      describePage(
+        page.name,
+        nodes,
+        selection,
+        blockElsewhere(index),
+        // Instances are described as their components show them.
+        await store.listComponents(projectId),
+      ),
+      can(role, "page:edit"),
+    );
     const sent = messages.map(({ role, text, attachments = [] }) => {
       const images = attachments.filter(isImageAttachment);
       const files = attachments.filter(
@@ -125,6 +162,31 @@ export function registerAgentRoutes(
         ...(images.length > 0 && { images: images.map((image) => image.image) }),
       };
     });
+    // Within the user's and the project's limits (viewers ask too): the
+    // most this request may use — an upper bound on its input and the
+    // answer's cap — is reserved of the day's budgets (the project's, the
+    // user's, everyone's) before the vendor is asked.
+    const input = inputBound(
+      { provider: agent.provider, model: agent.model },
+      system,
+      sent.map((message) => ({ text: message.text, images: message.images?.map(pictureSize) })),
+    );
+    const reserved = input + MAX_OUTPUT_TOKENS;
+    const user = c.get("user");
+    const slot = await agent.limiter.acquire(user.id, projectId, reserved);
+    if (!slot.ok && slot.code === "agent_request_too_large") {
+      throw new HttpError(413, slot.code, LIMIT_MESSAGES[slot.code], {
+        limit: slot.limit,
+        tokens: reserved,
+      });
+    }
+    if (!slot.ok) {
+      c.header("Retry-After", String(slot.retryAfter));
+      throw new HttpError(429, slot.code, LIMIT_MESSAGES[slot.code], {
+        retryAfter: slot.retryAfter,
+        limit: slot.limit,
+      });
+    }
     // The vendor's request ends with the client's, or when it runs too long.
     const closed = c.req.raw.signal;
     const timer = new AbortController();
@@ -138,13 +200,11 @@ export function registerAgentRoutes(
     return stream(c, async (out) => {
       const send = (line: unknown) => out.write(`${JSON.stringify(line)}\n`);
       let usage: ChatUsage = {};
-      let answered = 0;
       try {
         const onUsage = (reported: ChatUsage) => {
           usage = reported;
         };
         for await (const delta of agent.chat({ system, messages: sent, signal, onUsage })) {
-          answered += delta.length;
           if (out.aborted) return;
           await send({ delta });
         }
@@ -164,16 +224,29 @@ export function registerAgentRoutes(
         });
       } finally {
         clearTimeout(timeout);
-        // What the vendor did not report (a stream cut short) is estimated.
-        const input = usage.input ?? estimateInput(system, sent);
-        const output = usage.output ?? estimateTokens(answered);
-        const estimated = usage.input === undefined || usage.output === undefined;
-        await agent.limiter
-          .spend(projectId, input + output)
-          .catch((error: unknown) => console.warn("agent usage not counted", error));
-        await slot.release().catch(() => {});
+        // The charge replaces the reservation, whatever the ending (an
+        // error, the client gone, the time up). When settling fails, the
+        // reservation stays counted — unless the script ran before the reply
+        // was lost (a replay of it then changes nothing; limits.ts).
+        const charged = charge(usage, reserved);
+        const spent = `input=${usage.input ?? "?"} output=${usage.output ?? "?"}`;
+        if ((usage.input ?? 0) > input || (usage.input ?? 0) + (usage.output ?? 0) > reserved) {
+          // Cannot be, by agent/cost.ts — unless a tokenizer or a picture
+          // formula broke its assumptions: charged as reported all the same.
+          console.warn(
+            `agent usage over its bound: project=${projectId} user=${user.id} provider=${agent.provider} model=${agent.model} inputBound=${input} reserved=${reserved} ${spent}`,
+          );
+        }
+        await slot
+          .settle(charged.tokens)
+          .catch((error: unknown) =>
+            console.warn(
+              "agent usage settlement unconfirmed: its reservation stays counted unless Redis ran it",
+              error,
+            ),
+          );
         console.info(
-          `agent request: project=${projectId} user=${user.id} provider=${agent.provider} model=${agent.model} input=${input} output=${output}${estimated ? " (estimated)" : ""}`,
+          `agent request: project=${projectId} user=${user.id} provider=${agent.provider} model=${agent.model} ${spent} reserved=${reserved} charged=${charged.tokens}${charged.known ? "" : " (usage unknown: reservation kept)"}`,
         );
       }
     });
@@ -239,11 +312,9 @@ export function registerAgentRoutes(
           if (attachedText(messages) > MAX_SAVED_AGENT_ATTACHED) {
             throw new ValidationError("messages", "Вложения слишком большие");
           }
-          const first = messages.find((message) => message.role === "user")?.text;
+          // Named by the agent's first answer, else by the first question.
           return {
-            title:
-              stored?.title ??
-              (typeof first === "string" ? first.trim().slice(0, 200) : body.title),
+            title: conversationTitle(messages) || body.title,
             messages,
             ...outcomeOf(messages),
           };

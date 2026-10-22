@@ -1,6 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { type InviteMember, inviteMemberSchema, ROLES, type Role } from "@shared/schemas";
-import { IconUserPlus } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useId, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -10,7 +9,6 @@ import { ApiError } from "@/api/client";
 import { useAddMember, useMembers, useRemoveMember, useUpdateMember } from "@/api/queries";
 import type { Member, Project } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Icon } from "@/components/icon";
 import { ROLE_LABEL } from "@/components/role-badge";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -163,11 +161,7 @@ function InviteForm({ projectId }: { projectId: string }) {
         )}
       />
       <Button type="submit" disabled={addMember.isPending}>
-        {addMember.isPending ? (
-          <Spinner data-icon="inline-start" />
-        ) : (
-          <Icon icon={IconUserPlus} data-icon="inline-start" />
-        )}
+        {addMember.isPending && <Spinner data-icon="inline-start" />}
         Пригласить
       </Button>
     </form>

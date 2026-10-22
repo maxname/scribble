@@ -81,6 +81,35 @@ export function sizedSvg(svg: string): string {
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
+// --- in the project library ---
+
+// The name an Iconify icon is saved under in the project's library.
+export const iconAssetName = (id: string) => `${id}.svg`;
+
+// The library image an Iconify icon was saved as (found by its name).
+export function savedIcon(
+  assets: readonly { id: string; name: string }[],
+  id: string,
+): string | undefined {
+  return assets.find((asset) => asset.name === iconAssetName(id))?.id;
+}
+
+// An Iconify icon in the project's library: the one saved before, else
+// fetched and uploaded now (its SVG sized by its viewBox). Its asset id;
+// throws when Iconify or the upload fails.
+export async function saveIconifyIcon(
+  id: string,
+  assets: readonly { id: string; name: string }[],
+  upload: (files: File[]) => Promise<readonly { id: string }[]>,
+): Promise<string> {
+  const known = savedIcon(assets, id);
+  if (known) return known;
+  const svg = await fetchIconSvg(id);
+  const [record] = await upload([new File([svg], iconAssetName(id), { type: "image/svg+xml" })]);
+  if (!record) throw new Error("upload: nothing saved");
+  return record.id;
+}
+
 // Words that only tell variants apart (not worth suggesting).
 const NOISE = new Set([
   "alt",

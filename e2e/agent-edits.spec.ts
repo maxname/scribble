@@ -7,6 +7,7 @@ import type { Page } from "@playwright/test";
 import { AgentWindow, agentAnswer, editsBlock } from "./support/agent.ts";
 import type { StoredNode } from "./support/api.ts";
 import { type CanvasPage, openPage } from "./support/canvas.ts";
+import { CollabSockets } from "./support/collab.ts";
 import { expect, test } from "./support/fixtures.ts";
 
 const STORED = { timeout: 20_000 };
@@ -136,7 +137,7 @@ test("coming back while the agent still works, the rest of its edits land on the
   answer.send(`${editsBlock(3, [{ op: "connect", from: "a", to: "b" }])}\nСвязал блоки.`);
   answer.done();
 
-  await expect(canvas.layer("Линия")).toBeVisible();
+  await expect(canvas.layers.locator('li[data-kind="lines"]').first()).toBeVisible();
   await expect(chat.text("Готово · 3 правки")).toBeVisible();
   await expect
     .poll(async () => {
@@ -150,6 +151,156 @@ test("coming back while the agent still works, the rest of its edits land on the
   await expect(chat.text("Откачено")).toBeVisible();
   await expect(canvas.emptyNote).toBeVisible();
   await expect.poll(() => api.storedNodes(project.id, project.pageId), STORED).toEqual([]);
+});
+
+test("back on the page before the server passes on what went into the background, the next edits still build on it (audit R2-C3)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const second = await api.createPage(project.id, "Вторая");
+  const sockets = await CollabSockets.install(page);
+  const agent = await mockAgent();
+  const answer = agent.stream();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  await chat.ask("Нарисуй два блока и свяжи их");
+  await answer.opened();
+
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»", "Переименую его и свяжу блоки"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // Away: the second block goes into the page opened in the background,
+  // and stays there unsaved for now.
+  const document = `page:${project.pageId}`;
+  await switchPage(page, canvas, "Вторая", second.id);
+  await expect(canvas.emptyNote).toBeVisible();
+  const opening = sockets.next(document, { holdUpdates: true });
+  answer.send(
+    `\n${editsBlock(2, [
+      { op: "add", key: "b", type: "rect", text: "Второй", x: 256, y: 0, width: 160, height: 64 },
+    ])}\n`,
+  );
+  const background = await opening;
+  await expect.poll(() => background.heldUpdates).toBeGreaterThan(0);
+
+  // Back: the canvas opens without it (the server does not have it yet), and
+  // from here what the server passes on to the canvas comes late.
+  const returning = sockets.next(document);
+  await switchPage(page, canvas, "Страница 1", project.pageId);
+  const own = await returning;
+  await expect(canvas.layer("Первый")).toBeVisible();
+  await expect(canvas.layer("Второй")).toHaveCount(0);
+  own.holdIncoming();
+
+  // The next block builds on «Второй»; the background is saved meanwhile.
+  answer.send(
+    `${editsBlock(3, [
+      { op: "set", id: "b", text: "Второй блок" },
+      { op: "connect", from: "a", to: "b" },
+    ])}\nПереименовал и связал.`,
+  );
+  answer.done();
+  background.releaseUpdates();
+
+  // The canvas has «Второй» and builds on it before the server passes it on.
+  await expect(canvas.layer("Второй блок")).toBeVisible();
+  await expect(canvas.layers.locator('li[data-kind="lines"]').first()).toBeVisible();
+  own.releaseIncoming();
+  await expect(chat.text("Готово · 4 правки")).toBeVisible();
+  await expect(chat.text(/Пропущено правок/)).toHaveCount(0);
+
+  // Each edit applied once, in the answer's order.
+  await expect
+    .poll(async () => {
+      const nodes = await api.storedNodes(project.id, project.pageId);
+      return { texts: texts(nodes), ends: lineEnds(nodes) };
+    }, STORED)
+    .toEqual({ texts: ["", "Второй блок", "Первый"], ends: ["Первый", "Второй блок"] });
+  await expect(canvas.layer("Второй блок")).toHaveCount(1);
+});
+
+test("what the background could not save is not counted as applied, and can be applied again (audit R2-C3)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const second = await api.createPage(project.id, "Вторая");
+  const sockets = await CollabSockets.install(page);
+  const agent = await mockAgent();
+  const answer = agent.stream();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  await chat.ask("Нарисуй два блока и свяжи их");
+  await answer.opened();
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»", "Переименую его и свяжу блоки"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // Away: the second block goes into the background and waits there unsaved.
+  const document = `page:${project.pageId}`;
+  await switchPage(page, canvas, "Вторая", second.id);
+  await expect(canvas.emptyNote).toBeVisible();
+  const opening = sockets.next(document, { holdUpdates: true });
+  answer.send(
+    `\n${editsBlock(2, [
+      { op: "add", key: "b", type: "rect", text: "Второй", x: 256, y: 0, width: 160, height: 64 },
+    ])}\n`,
+  );
+  const background = await opening;
+  await expect.poll(() => background.heldUpdates).toBeGreaterThan(0);
+
+  // Back; the next block builds on «Второй», and the server refuses it.
+  await switchPage(page, canvas, "Страница 1", project.pageId);
+  await expect(canvas.layer("Первый")).toBeVisible();
+  answer.send(
+    `${editsBlock(3, [
+      { op: "set", id: "b", text: "Второй блок" },
+      { op: "connect", from: "a", to: "b" },
+    ])}\nПереименовал и связал.`,
+  );
+  answer.done();
+  await background.refuse(4507, "document too large");
+
+  // Only the first block is on the page, and the card says so.
+  await expect(
+    chat.text("Правки не применены: страница не сохранилась: страница достигла предела в 32 МБ."),
+  ).toBeVisible();
+  await expect(chat.text("Готово · 1 из 4 правки")).toBeVisible();
+  await expect(chat.text(/Пропущено правок/)).toHaveCount(0);
+  await expect(canvas.layer("Второй")).toHaveCount(0);
+  await expect(canvas.layer("Второй блок")).toHaveCount(0);
+
+  // Rolled back and applied again, the whole answer is there, in order.
+  await chat.button("Откатить всё").click();
+  await chat.button("Применить снова").click();
+  await expect(canvas.layer("Второй блок")).toBeVisible();
+  await expect(chat.text("Готово · 4 правки")).toBeVisible();
+  await expect
+    .poll(async () => {
+      const nodes = await api.storedNodes(project.id, project.pageId);
+      return { texts: texts(nodes), ends: lineEnds(nodes) };
+    }, STORED)
+    .toEqual({ texts: ["", "Второй блок", "Первый"], ends: ["Первый", "Второй блок"] });
 });
 
 test("rolling back leaves a new block something was attached to since, until it is not", async ({
@@ -210,7 +361,7 @@ test("rolling back leaves a new block something was attached to since, until it 
   if (!host) throw new Error("The canvas is not on screen");
   const centre = { x: (corner.x + opposite.x) / 2, y: (corner.y + opposite.y) / 2 };
   await canvas.drawLine(centre, { x: centre.x + (width + GAP) / host.width, y: centre.y });
-  await expect(canvas.layer("Линия")).toBeVisible();
+  await expect(canvas.layers.locator('li[data-kind="lines"]').first()).toBeVisible();
   await expect
     .poll(async () => lineEnds(await api.storedNodes(project.id, project.pageId)), STORED)
     .toEqual(["API", "Redis"]);
@@ -223,15 +374,65 @@ test("rolling back leaves a new block something was attached to since, until it 
   await expect(canvas.layer("Redis")).toBeVisible();
 
   // Once the line is gone, «Откатить всё» takes Redis away.
-  await canvas.layer("Линия").click();
+  await canvas.unfoldLines();
+  await canvas.layers.locator('li[data-kind="line"]').getByRole("button").first().click();
   await page.keyboard.press("Delete");
-  await expect(canvas.layer("Линия")).toHaveCount(0);
+  await expect(canvas.layers.locator('li[data-kind="line"]')).toHaveCount(0);
   await chat.button("Откатить всё").click();
   await expect(chat.text("Откачено")).toBeVisible();
   await expect(canvas.layer("Redis")).toHaveCount(0);
   await expect
     .poll(async () => texts(await api.storedNodes(project.id, project.pageId)), STORED)
     .toEqual(["API"]);
+});
+
+test("rolling back leaves a new block a reference copy shows, and names the copy (audit R2-C2)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const agent = await mockAgent();
+  const canvas = await openPage(page, project.id, project.pageId);
+  await expect(page.getByRole("button", { name: "100%", exact: true })).toBeVisible();
+
+  const box = { x: 128, y: 128, width: 160, height: 64 };
+  const chat = new AgentWindow(page);
+  await chat.open();
+  agent.reply(
+    agentAnswer({
+      plan: ["Добавлю Redis"],
+      blocks: [[{ op: "add", key: "r", type: "rect", text: "Redis", ...box }]],
+      words: "Добавил Redis.",
+    }),
+  );
+  await chat.ask("Добавь кэш");
+  await expect(chat.text("Готово · 1 правка")).toBeVisible();
+  await expect(canvas.layer("Redis")).toBeVisible();
+
+  // The user duplicates it as a reference (right-click → «Дублировать как ссылку»).
+  const centre = await canvas.world({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  await page.mouse.click(centre.x, centre.y, { button: "right" });
+  await page.getByRole("menuitem", { name: "Дублировать как ссылку" }).click();
+  await expect(canvas.layer("Redis")).toHaveCount(2);
+  await expect
+    .poll(
+      async () =>
+        (await api.storedNodes(project.id, project.pageId)).filter((node) => node.ref).length,
+      STORED,
+    )
+    .toBe(1);
+
+  // «Откатить всё» leaves Redis (the copy shows it) and says what uses it.
+  await chat.button("Откатить всё").click();
+  await expect(
+    chat.text("Откатил 0 из 1 · «Redis» оставил: его использует ссылка «Redis»"),
+  ).toBeVisible();
+  await expect(canvas.layer("Redis")).toHaveCount(2);
+  await expect
+    .poll(async () => texts(await api.storedNodes(project.id, project.pageId)), STORED)
+    .toEqual(["Redis", "Redis"]);
 });
 
 test("rolling an answer back keeps what the user changed since, and ⌘Z brings the answer back", async ({

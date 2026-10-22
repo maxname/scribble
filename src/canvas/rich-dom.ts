@@ -81,7 +81,10 @@ export function richToHtml(paragraphs: readonly RichParagraph[]): string {
   return html;
 }
 
-// "rgb(29, 78, 216)" / "#1D4ED8" → "#1d4ed8"; null for none/transparent.
+// "rgb(29, 78, 216)" / "#1D4ED8" → "#1d4ed8", a translucent colour with its
+// alpha ("rgba(29, 78, 216, 0.5)" → "#1d4ed880"), a clear one too: alpha 0
+// is a colour picked on purpose (words hidden, "#1d4ed800"), not none. Null
+// for no colour ("transparent", "", what cannot be read).
 export function cssColorToHex(value: string | null | undefined): string | null {
   if (!value) return null;
   const v = value.trim().toLowerCase();
@@ -98,9 +101,28 @@ export function cssColorToHex(value: string | null | undefined): string | null {
       ? Number(alphaText.slice(0, -1)) / 100
       : Number(alphaText)
     : 1;
-  if (alpha === 0) return null;
   const hex = (n: number) => Math.round(n).toString(16).padStart(2, "0");
-  return `#${hex(r as number)}${hex(g as number)}${hex(b as number)}${alpha < 1 ? hex(alpha * 255) : ""}`;
+  return `#${hex(r as number)}${hex(g as number)}${hex(b as number)}${alpha < 1 ? hex(Math.max(0, alpha) * 255) : ""}`;
+}
+
+// A highlight (background) as the browser has it: where there is none it
+// says "transparent" or rgba(0, 0, 0, 0) (queryCommandValue, computed
+// styles; «Нет» takes the background off), so those are no highlight; a
+// clear colour of its own ("rgba(250, 204, 21, 0)") is kept as one.
+export function highlightToHex(value: string | null | undefined): string | null {
+  const hex = cssColorToHex(value);
+  return hex === "#00000000" ? null : hex;
+}
+
+// Whether two #rrggbb[aa] colours are the same: the browser writes a
+// translucent colour's alpha as a rounded fraction ("0.25"), so a step of
+// alpha either way is the same colour.
+export function sameColor(a: string, b: string): boolean {
+  const alpha = (hex: string) => (hex.length === 9 ? Number.parseInt(hex.slice(7), 16) : 255);
+  return (
+    a.slice(0, 7).toLowerCase() === b.slice(0, 7).toLowerCase() &&
+    Math.abs(alpha(a) - alpha(b)) <= 1
+  );
 }
 
 const BLOCKS = new Set([
@@ -149,17 +171,19 @@ function elementMarks(
   const decoration = `${style.textDecorationLine} ${style.textDecoration}`;
   if (decoration.includes("underline")) next.u = true;
   if (decoration.includes("line-through")) next.s = true;
+  // A clear colour (alpha 0) is a mark too: those words stay hidden.
   const color = cssColorToHex(style.color);
   if (color) next.color = color;
-  const bg = cssColorToHex(style.backgroundColor);
+  const bg = highlightToHex(style.backgroundColor);
   if (bg) next.bg = bg;
   const size = sizeFromCss(style.fontSize);
   if (size !== null) {
     if (size === baseSize) delete next.size;
     else next.size = size;
   }
-  // The label's own colour is no mark (the «Обычный» swatch sets it).
-  if (next.color && next.color === base.toLowerCase()) delete next.color;
+  // The label's own colour is no mark (the «Обычный» swatch sets it, the
+  // browser copies it onto pieces it rewraps), translucent or not.
+  if (next.color && sameColor(next.color, base)) delete next.color;
   return next;
 }
 
@@ -181,7 +205,8 @@ function endsLine(el: Node, root: HTMLElement): boolean {
 }
 
 // Paragraphs from the editable element; `base` is the label's colour (as
-// #rrggbb) and `baseSize` its font size, neither stored as a mark.
+// #rrggbb, #rrggbbaa when translucent: style.ts textColorCss) and `baseSize`
+// its font size, neither stored as a mark.
 export function richFromDom(root: HTMLElement, base: string, baseSize: number): RichParagraph[] {
   const paragraphs: RichParagraph[] = [{ runs: [] }];
   let current = paragraphs[0] as RichParagraph;
@@ -367,21 +392,40 @@ export function setFontSize(root: HTMLElement, size: number): boolean {
   return true;
 }
 
-// The font size (world px) where the selection starts (`baseSize` where no
-// piece sets its own).
-export function fontSizeAt(root: HTMLElement, baseSize: number): number {
+// The elements round where the selection starts, innermost first, up to the
+// editable (not included).
+function elementsAtStart(root: HTMLElement): HTMLElement[] {
   const range = selectionRange(root);
   let at: Node | null = range?.startContainer ?? null;
   if (at && at.nodeType === Node.ELEMENT_NODE && range) {
     at = at.childNodes[range.startOffset] ?? at;
   }
+  const elements: HTMLElement[] = [];
   for (; at && at !== root; at = at.parentNode) {
-    if (at.nodeType === Node.ELEMENT_NODE) {
-      const size = sizeFromCss((at as HTMLElement).style.fontSize);
-      if (size !== null) return size;
-    }
+    if (at.nodeType === Node.ELEMENT_NODE) elements.push(at as HTMLElement);
+  }
+  return elements;
+}
+
+// The font size (world px) where the selection starts (`baseSize` where no
+// piece sets its own).
+export function fontSizeAt(root: HTMLElement, baseSize: number): number {
+  for (const el of elementsAtStart(root)) {
+    const size = sizeFromCss(el.style.fontSize);
+    if (size !== null) return size;
   }
   return baseSize;
+}
+
+// The highlight where the selection starts, as richFromDom reads it there;
+// null where there is none. (The browser's own answer, backColor, goes on
+// past the editable to whatever is behind it: the canvas' tone.)
+export function highlightAt(root: HTMLElement): string | null {
+  for (const el of elementsAtStart(root)) {
+    const bg = highlightToHex(el.style.backgroundColor);
+    if (bg) return bg;
+  }
+  return null;
 }
 
 // --- paragraphs (space after each) ---

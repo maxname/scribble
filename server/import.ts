@@ -4,15 +4,16 @@ import {
   readProjectArchive,
 } from "../shared/project-file.ts";
 import { StoreError } from "./db/errors.ts";
-import { runWorker, slots, transferList, WorkerLimitError } from "./worker.ts";
+import { DEFAULT_WORKERS, runWorker, transferList, WorkerLimitError } from "./worker.ts";
 
 export type ProjectFile = ProjectArchive;
 
 // Opens and checks a .scribble file (shared/project-file.ts: two passes, no
 // entry unpacked past its bounds, unlisted ones never inflated). A broken
 // file — not a ZIP, no or a foreign manifest, another version, a missing or
-// invalid page file — is a "bad_file" error; one that unpacks to more than
-// the bounds an "unpacked_too_large" one. Icons are checked when imported.
+// invalid page file, a page saved by a newer scribble — is a "bad_file"
+// error; one that unpacks to more than the bounds an "unpacked_too_large"
+// one. Icons are checked when imported, pages converted (db/import.ts).
 // Synchronous and CPU-bound: the API runs it off the main thread
 // (`unpackProjectFile`).
 export function readProjectFile(bytes: Uint8Array): ProjectFile {
@@ -22,7 +23,9 @@ export function readProjectFile(bytes: Uint8Array): ProjectFile {
     if (!(error instanceof ProjectFileError)) throw error;
     throw error.code === "too_large"
       ? new StoreError("unpacked_too_large", `project file is too large: ${error.message}`)
-      : new StoreError("bad_file", `not a scribble project file: ${error.message}`);
+      : error.code === "too_new"
+        ? new StoreError("bad_file", `project file from a newer scribble: ${error.message}`)
+        : new StoreError("bad_file", `not a scribble project file: ${error.message}`);
   }
 }
 
@@ -32,16 +35,20 @@ export type UnpackReply =
   | { error: { code: "bad_file" | "unpacked_too_large"; message: string } };
 
 export const UNPACK_TIMEOUT_MS = 30_000;
-export const UNPACK_HEAP_MB = 1024;
 
 // `readProjectFile` in a worker thread, so a big or hostile file never
 // blocks the process (it also serves the collab WebSockets): bounded in
-// memory (`heapMb`, the worker's old generation) and time (`timeoutMs`);
-// running out of either is "unpacked_too_large". The bytes are handed over
-// to the worker (their buffer is detached).
+// memory (`heapMb`, the worker's old generation — WORKER_HEAP_MB) and time
+// (`timeoutMs`); running out of either is "unpacked_too_large". The bytes
+// are handed over to the worker (their buffer is detached). `signal` (the
+// request's): once aborted, the worker is ended at once (WorkerCancelled).
 export async function unpackProjectFile(
   bytes: Uint8Array,
-  { timeoutMs = UNPACK_TIMEOUT_MS, heapMb = UNPACK_HEAP_MB } = {},
+  {
+    timeoutMs = UNPACK_TIMEOUT_MS,
+    heapMb = DEFAULT_WORKERS.heapMb,
+    signal,
+  }: { timeoutMs?: number; heapMb?: number; signal?: AbortSignal } = {},
 ): Promise<ProjectFile> {
   const transfer = transferList();
   const own = transfer.own(bytes);
@@ -51,7 +58,7 @@ export async function unpackProjectFile(
       new URL("./import-worker.ts", import.meta.url),
       own,
       transfer.buffers,
-      { timeoutMs, heapMb },
+      { timeoutMs, heapMb, signal },
     );
   } catch (error) {
     if (!(error instanceof WorkerLimitError)) throw error;
@@ -65,11 +72,3 @@ export async function unpackProjectFile(
   if ("error" in reply) throw new StoreError(reply.error.code, reply.error.message);
   return reply.file;
 }
-
-// Imports at once per process: each holds a file (≤ 50 MB) and what it
-// unpacks to until its transaction ends.
-export const MAX_CONCURRENT_IMPORTS = 2;
-
-// A place for one import, or null when all are taken; the returned function
-// gives it back (once, however often it is called).
-export const claimImportSlot = slots(MAX_CONCURRENT_IMPORTS);

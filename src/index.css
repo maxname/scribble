@@ -59,6 +59,18 @@
   --color-background: var(--background);
   /* The canvas: half a tone darker than the chrome. */
   --color-canvas: color-mix(in oklab, var(--background), var(--foreground) 4.5%);
+  /* Light paper for print-coloured pictures (thumbnails, previews): light in
+     both themes, with ink that reads on it. */
+  --color-document: var(--document);
+  --color-document-foreground: var(--document-foreground);
+  --color-document-muted-foreground: var(--document-muted-foreground);
+  /* The page canvas: the desk sheets lie on, light or dark with the theme
+     (src/canvas/surface.ts). */
+  --color-desk: var(--desk);
+  --color-desk-foreground: var(--desk-foreground);
+  --color-desk-muted-foreground: var(--desk-muted-foreground);
+  /* What a search matched (the «+ Вставить» palette). */
+  --color-mark: var(--mark);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -93,6 +105,7 @@
   --border: #e3dedc;
   --input: #d6d1ce;
   --ring: #6d28d9;
+  --mark: color-mix(in oklab, #f2c811 30%, transparent);
   --chart-1: #6d28d9;
   --chart-2: #2c8c86;
   --chart-3: #2fa757;
@@ -114,6 +127,19 @@
   --float-shadow: 0 16px 40px -16px rgb(40 33 29 / 0.3);
   /* The floating canvas toolbar: a softer drop than popovers. */
   --toolbar-shadow: 0 8px 24px -12px rgb(40 33 29 / 0.18);
+  /* Light paper for print-coloured pictures: diagrams keep their print
+     colours, so it is paper in both themes. */
+  --document: #f3eeeb;
+  --document-foreground: #28211d;
+  /* Quiet words on it. */
+  --document-muted-foreground: #706762;
+  --document-ring: #6d28d9;
+  /* The page canvas's desk (src/canvas/surface.ts): the light paper here;
+     its words, frame names and the selection on it and on white sheets. */
+  --desk: #f3eeeb;
+  --desk-foreground: #28211d;
+  --desk-muted-foreground: #706762;
+  --desk-ring: #6d28d9;
 }
 
 .dark {
@@ -142,6 +168,7 @@
   --border: #3b3430;
   --input: #463f3b;
   --ring: #8b5cf6;
+  --mark: color-mix(in oklab, #f2c811 26%, transparent);
   --chart-1: #8b5cf6;
   --chart-2: #57c4b4;
   --chart-3: #49c46b;
@@ -162,6 +189,26 @@
   --field-inset: inset 0 1px 2px rgb(0 0 0 / 0.22), inset 0 -2px 3px rgb(255 255 255 / 0.028);
   --float-shadow: 0 16px 40px -16px rgb(0 0 0 / 0.6);
   --toolbar-shadow: 0 8px 24px -12px rgb(0 0 0 / 0.5);
+  /* The same paper dimmed a little inside the dark chrome; ink and the
+     selection stay as on the light one. */
+  --document: #e6e1de;
+  --document-foreground: #28211d;
+  --document-muted-foreground: #655c57;
+  --document-ring: #6d28d9;
+  /* A dark desk a step above the chrome (decision R1): sheets stay light on
+     it, what lies on it outside them is drawn in light ink. */
+  --desk: #1c1713;
+  --desk-foreground: #ece6e3;
+  --desk-muted-foreground: #a59d98;
+  --desk-ring: #7c3aed;
+}
+
+/* DOM pieces drawn on the page canvas (the editor's text overlays, the
+   paragraph gaps): the selection violet that reads on the desk and on white
+   sheets. Chrome over the canvas (toolbar, popovers, panels) stays outside
+   this scope and follows the theme. */
+.document-surface {
+  --ring: var(--desk-ring);
 }
 
 @utility shadow-float {
@@ -195,13 +242,24 @@
 }
 
 /* The block text editor over the canvas (editor.ts startRichEditing): laid
-   out like the canvas draws formatted text (rich-text.ts, render.ts) — print
-   colours, list indent 1.4em, code 0.9em mono on a warm patch, blue links. */
+   out like the canvas draws formatted text (rich-text.ts layoutRich,
+   render.ts drawRich), so editing moves nothing — print colours, bold as
+   semibold, list indent 1.4em with the marker ending 0.4em before the text,
+   code 0.9em mono on a warm patch that takes no room, blue links. Sizes are
+   world px × --u (the zoom). */
 @layer components {
+  .rich-editor b,
+  .rich-editor strong {
+    font-weight: 600;
+  }
   .rich-editor ul,
   .rich-editor ol {
     margin: 0;
     padding-left: 1.4em;
+    list-style: none;
+  }
+  .rich-editor ol {
+    counter-reset: rich-item;
   }
   /* Space after each paragraph (--para, set by the editor; a paragraph's own
      inline margin wins), none after the last one. */
@@ -209,33 +267,44 @@
   .rich-editor li {
     margin-bottom: var(--para, 0);
   }
+  /* Markers as the canvas draws them: «•» or «1.» in the label's font. */
+  .rich-editor :where(ul:not([data-check]), ol) > li {
+    position: relative;
+  }
+  .rich-editor :where(ol) > li {
+    counter-increment: rich-item;
+  }
+  .rich-editor :where(ul:not([data-check]), ol) > li::before {
+    position: absolute;
+    right: calc(100% + 0.4em);
+    white-space: nowrap;
+  }
+  .rich-editor :where(ul:not([data-check])) > li::before {
+    content: "•";
+  }
+  .rich-editor :where(ol) > li::before {
+    content: counter(rich-item) ".";
+  }
   .rich-editor > div:last-child,
   .rich-editor > :is(ul, ol):last-child > li:last-child {
     margin-bottom: 0;
   }
-  .rich-editor ul {
-    list-style: disc;
-  }
-  .rich-editor ol {
-    list-style: decimal;
-  }
   /* Task lists (stickers): a box in the indent, ticked items struck through. */
-  .rich-editor ul[data-check] {
-    list-style: none;
-  }
   .rich-editor ul[data-check] > li {
     position: relative;
   }
+  /* As the canvas draws it (render.ts drawRich): centred on the first line
+     (the label's line height, 1lh), a ring 1.5 world px wide (a shadow: a
+     border would be snapped to whole pixels) rounded by 3, at the zoom. */
   .rich-editor ul[data-check] > li::before {
     content: "";
     position: absolute;
     left: -1.4em;
-    top: 0.27em;
+    top: calc((1lh - 0.95em) / 2);
     width: 0.95em;
     height: 0.95em;
-    box-sizing: border-box;
-    border: 1.5px solid currentColor;
-    border-radius: 3px;
+    box-shadow: inset 0 0 0 calc(var(--u, 1px) * 1.5) currentColor;
+    border-radius: calc(var(--u, 1px) * 3);
     opacity: 0.7;
     cursor: pointer;
   }
@@ -243,19 +312,31 @@
     background: currentColor;
     opacity: 1;
   }
+  /* A ticked task's words and their lines fade (to 70 %, each in its own
+     colour), as on the canvas; its box, highlights and code patches do not
+     (render.ts drawRich). */
   .rich-editor ul[data-check] > li[data-done] {
     text-decoration: line-through;
-    opacity: 0.7;
   }
+  .rich-editor ul[data-check] > li[data-done],
+  .rich-editor ul[data-check] > li[data-done] * {
+    -webkit-text-fill-color: color-mix(in srgb, currentColor 70%, transparent);
+    text-decoration-color: color-mix(in srgb, currentColor 70%, transparent);
+  }
+  /* The patch reaches 2 world px past the words on both sides without
+     moving them (padding and margin cancel out), as on the canvas. */
   .rich-editor code {
     font-family: var(--font-mono);
     font-size: 0.9em;
     background: #f2efed;
-    border-radius: 3px;
-    padding: 0 2px;
+    border-radius: calc(var(--u, 1px) * 3);
+    padding: 0 calc(var(--u, 1px) * 2);
+    margin: 0 calc(var(--u, 1px) * -2);
   }
+  /* The canvas' link colour, faded with a translucent label (--text-alpha,
+     set by the editor). */
   .rich-editor a {
-    color: #1d4ed8;
+    color: rgb(29 78 216 / var(--text-alpha, 1));
     text-decoration: underline;
   }
   .rich-editor ::selection {

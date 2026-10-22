@@ -13,6 +13,7 @@ import {
   parseSequence,
   type SeqItem,
   type SequenceSettings,
+  sequenceDisplay,
 } from "./sequence";
 
 export interface TextError {
@@ -139,6 +140,16 @@ export interface ParsedText {
   ids: Map<number, string>;
 }
 
+// Mermaid text of a sequence diagram: its first line (past blank lines and
+// %% comments) is «sequenceDiagram».
+export function isMermaidSequence(text: string): boolean {
+  const first = text
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line && !line.startsWith("%%"));
+  return first !== undefined && /^sequenceDiagram\b/.test(first);
+}
+
 const FRAGMENT_WORDS: Record<string, FragmentOp> = {
   alt: "alt",
   opt: "opt",
@@ -188,6 +199,12 @@ export function parseMermaidSequence(
   };
   // Previous items by type, in order: reused ids keep selections and lines.
   const pools = new Map<string, string[]>();
+  // Messages left out of the numbers stay so (Mermaid has no word for it).
+  const unnumbered = new Set(
+    previous.items.flatMap((item) =>
+      item.type === "message" && item.numbered === false ? [item.id] : [],
+    ),
+  );
   for (const item of previous.items) {
     pools.set(item.type, [...(pools.get(item.type) ?? []), item.id]);
   }
@@ -308,6 +325,7 @@ export function parseMermaidSequence(
         to: ensure(message[3] as string, line),
         text: message[4] ?? "",
         kind,
+        ...(unnumbered.has(id) && { numbered: false as const }),
       });
       ids.set(line, id);
       return;
@@ -317,8 +335,15 @@ export function parseMermaidSequence(
   if (depth > 0) errors.push({ line: raw.length, message: "Фрагмент не закрыт: нет end" });
   if (items.length > MAX_ITEMS)
     errors.push({ line: raw.length, message: "Слишком длинный сценарий" });
+  // How the diagram is shown stays (numbers follow «autonumber»).
+  const { numbered: _numbered, ...display } = sequenceDisplay({ ...previous });
   return {
-    settings: parseSequence({ participants, items, ...(!numbered && { numbered: false }) }),
+    settings: parseSequence({
+      ...display,
+      participants,
+      items,
+      ...(!numbered && { numbered: false }),
+    }),
     errors,
     ids,
   };

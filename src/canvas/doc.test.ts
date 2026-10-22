@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   addNode,
+  changedNodeIds,
   deleteNode,
   geometryOf,
   MAX_TEXT_LENGTH,
@@ -10,6 +11,7 @@ import {
   NodeReader,
   ORDER,
   observeNodes,
+  positionOf,
   readNodes,
   type StyledNode,
   setOrder,
@@ -31,6 +33,32 @@ describe("canvas document", () => {
       { id: a, ...square, style: DEFAULT_STYLE, text: "" },
       { id: b, type: "line", x1: 0, y1: 0, x2: 64, y2: 0, style: DEFAULT_STYLE, text: "" },
     ]);
+  });
+
+  // Two server instances converting one page at once both add the nodes a
+  // step makes (shared/page-schema.ts: the same ids); merged, the z-order
+  // lists them twice.
+  it("reads a node the z-order lists twice once, where it comes first", () => {
+    const stored = new Y.Doc();
+    addNode(stored, square, "a");
+    addNode(stored, square, "b");
+    const replicas = [0, 1].map(() => {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(stored));
+      doc.transact(() => {
+        doc.getMap<Y.Map<unknown>>(NODES).set("n", new Y.Map(Object.entries(square)));
+        doc.getArray<string>(ORDER).insert(1, ["n"]);
+      });
+      return doc;
+    });
+    const [one, two] = replicas as [Y.Doc, Y.Doc];
+    Y.applyUpdate(one, Y.encodeStateAsUpdate(two));
+    expect(one.getArray(ORDER).toArray()).toEqual(["a", "n", "n", "b"]);
+    expect(readNodes(one).map((node) => node.id)).toEqual(["a", "n", "b"]);
+    expect(new NodeReader(one).read().map((node) => node.id)).toEqual(["a", "n", "b"]);
+    // Deleted, it goes from both places.
+    deleteNode(one, "n");
+    expect(one.getArray(ORDER).toArray()).toEqual(["a", "b"]);
   });
 
   it("updates only changed fields", () => {
@@ -93,6 +121,26 @@ describe("canvas document", () => {
     stop();
     updateNode(doc, "a", { x: 32 });
     expect(listener).toHaveBeenCalledTimes(calls);
+  });
+
+  it("names the nodes a transaction changed, at any depth", () => {
+    const doc = new Y.Doc();
+    const seen: string[][] = [];
+    const stop = observeNodes(doc, (transaction) =>
+      seen.push([...changedNodeIds(doc, transaction)].sort()),
+    );
+    addNode(doc, square, "a");
+    addNode(doc, square, "b");
+    updateNode(doc, "a", { x: 16 });
+    updateNodeStyle(doc, "b", { fillStyle: "hatch" });
+    doc.transact(() => {
+      updateNode(doc, "a", { y: 32 });
+      deleteNode(doc, "b");
+    });
+    // The z-order alone changes no node.
+    setOrder(doc, ["a"]);
+    stop();
+    expect(seen).toEqual([["a"], ["b"], ["a"], ["b"], ["a", "b"], []]);
   });
 
   it("notifies observers once per transaction, after it", () => {
@@ -325,6 +373,29 @@ describe("canvas document", () => {
     expect(readNodes(doc)[1]).not.toHaveProperty("clip");
   });
 
+  it("reads frames without a type (an old stored one is left out)", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "frame", x: 0, y: 0, width: 400, height: 300 }, "f");
+    doc.getMap<Y.Map<unknown>>(NODES).get("f")?.set("frameType", "sequence");
+    expect(readNodes(doc)[0]).not.toHaveProperty("frameType");
+  });
+
+  it("reads a diagram's room when it is a sensible box; nothing scales", () => {
+    const doc = new Y.Doc();
+    const box = { x: 0, y: 0, width: 400, height: 300 };
+    const room = { x: -32, y: 0, width: 432, height: 320 };
+    addNode(doc, { type: "sequence", ...box, room }, "q");
+    addNode(doc, { type: "mindmap", ...box, room: { ...room, width: -1 } }, "m");
+    addNode(doc, { type: "datamodel", ...box, ...({ scale: 2 } as object) }, "old");
+    addNode(doc, { type: "rect", ...box, room }, "r");
+    const nodes = new Map(readNodes(doc).map((node) => [node.id, node]));
+    expect(nodes.get("q")).toMatchObject({ room });
+    expect(nodes.get("m")).not.toHaveProperty("room");
+    expect(nodes.get("old")).not.toHaveProperty("scale");
+    // Only diagrams have room.
+    expect(nodes.get("r")).not.toHaveProperty("room");
+  });
+
   it("writes back only geometry from a drag's snapshot, keeping others' changes", () => {
     const doc = new Y.Doc();
     const before = "11111111-1111-4111-8111-111111111111";
@@ -337,10 +408,69 @@ describe("canvas document", () => {
     expect(readNodes(doc)[0]).toMatchObject({ icons: [after], x: 100 });
   });
 
+  it("moves keep a size another client set after the move began", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 100, height: 100 }, "block");
+    const dragStart = readNodes(doc)[0] as StyledNode;
+    // Someone else resizes the block while it is being dragged.
+    updateNode(doc, "block", { width: 320, height: 240 });
+    updateNode(doc, "block", positionOf(translateNode(dragStart, 100, 100)));
+    expect(readNodes(doc)[0]).toMatchObject({ x: 100, y: 100, width: 320, height: 240 });
+  });
+
+  it("moves along one axis leave the other as others have it", () => {
+    const doc = new Y.Doc();
+    addNode(doc, { type: "rect", x: 0, y: 0, width: 100, height: 100 }, "block");
+    addNode(doc, { type: "line", x1: 0, y1: 0, x2: 96, y2: 0 }, "line");
+    const [block, line] = readNodes(doc) as StyledNode[];
+    updateNode(doc, "block", { y: 64 });
+    updateNode(doc, "line", { y1: 32, y2: 32 });
+    updateNode(doc, "block", positionOf(translateNode(block as StyledNode, 48, 0), { x: true }));
+    updateNode(doc, "line", positionOf(translateNode(line as StyledNode, 48, 0), { x: true }));
+    expect(readNodes(doc)).toMatchObject([
+      { x: 48, y: 64, width: 100, height: 100 },
+      { x1: 48, y1: 32, x2: 144, y2: 32 },
+    ]);
+    expect(positionOf(block as StyledNode, { y: true })).toEqual({ y: 0 });
+    expect(positionOf(line as StyledNode, { y: true })).toEqual({ y1: 0, y2: 0 });
+  });
+
+  it("moves take a block's position and a line's ends and bends, nothing else", () => {
+    const box = { type: "rect" as const, x: 16, y: 32, width: 160, height: 96 };
+    expect(positionOf({ id: "r", ...box })).toEqual({ x: 16, y: 32 });
+    const line = {
+      id: "l",
+      type: "line" as const,
+      x1: 0,
+      y1: 0,
+      x2: 96,
+      y2: 64,
+      points: [{ x: 96, y: 0 }],
+      startBinding: { nodeId: "a", side: "right" as const },
+      endBinding: { nodeId: "b", side: null },
+      channels: { x: 0.5 },
+    };
+    expect(positionOf(line)).toEqual({ x1: 0, y1: 0, x2: 96, y2: 64, points: [{ x: 96, y: 0 }] });
+    // An orthogonal route is computed, not the user's bends.
+    expect(positionOf({ ...line, style: { ...DEFAULT_STYLE, routing: "orthogonal" } })).toEqual({
+      x1: 0,
+      y1: 0,
+      x2: 96,
+      y2: 64,
+    });
+  });
+
   it("takes only the box of shapes and the ends and bends of lines", () => {
     const doc = new Y.Doc();
     const box = { x: 0, y: 0, width: 160, height: 96 };
-    for (const type of ["sequence", "mindmap", "table", "sticker", "lanes", "legend"] as const) {
+    for (const type of [
+      "sequence",
+      "mindmap",
+      "datamodel",
+      "sticker",
+      "container",
+      "steps",
+    ] as const) {
       addNode(doc, { type, ...box, parent: "f" }, type);
     }
     addNode(
@@ -381,10 +511,10 @@ describe("canvas document", () => {
     expect(keys).toEqual({
       sequence: boxKeys,
       mindmap: boxKeys,
-      table: boxKeys,
+      datamodel: boxKeys,
       sticker: boxKeys,
-      lanes: boxKeys,
-      legend: boxKeys,
+      container: boxKeys,
+      steps: boxKeys,
       block: boxKeys,
       bent: ["points", "x1", "x2", "y1", "y2"],
       // An orthogonal route is computed, not the user's bends.

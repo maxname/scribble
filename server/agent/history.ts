@@ -41,7 +41,9 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 // An answer's proposal after «Применить снова»: some of the same edits, in
 // the same order (the ones that could not be written are left out), new ids
-// for the same keys, more skipped. Anything else keeps the stored one.
+// for the same keys, more skipped. Anything else keeps the stored one — the
+// page schema the edits were made for (`schema`, which decides whether they
+// may be applied again) included: a save never changes it.
 function followingProposal(stored: unknown, incoming: unknown): unknown {
   if (!isRecord(stored) || !isRecord(incoming)) return stored;
   const { edits, ids, skipped } = incoming;

@@ -61,7 +61,7 @@ export function ShapeMarks({
           </linearGradient>
         </defs>
       )}
-      {!mono && shadow && (
+      {!mono && shadow && ground.rx > 0 && (
         <ellipse
           cx={ground.x}
           cy={ground.y}
@@ -176,7 +176,7 @@ export function ShapeGlyph({
   );
 }
 
-// Shapes used lately (library, quick insert, form), newest first; this browser.
+// Shapes used lately (the form field), newest first; this browser.
 export const useRecentShapes = create<{ ids: ShapeId[]; add(id: ShapeId): void }>()(
   persist(
     (set) => ({
@@ -191,6 +191,3 @@ export const useRecentShapes = create<{ ids: ShapeId[]; add(id: ShapeId): void }
     },
   ),
 );
-
-// Where a shape dragged from the library is carried (its id).
-export const SHAPE_DRAG_TYPE = "application/x-scribble-shape";

@@ -1,18 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  columnY,
-  layoutTables,
-  newColumnName,
-  parseTable,
-  relationMarks,
-  TABLE_HEADER,
-  TABLE_ROW,
-  TABLE_TONES,
-  tableHeight,
-  tableRelations,
-  tableTone,
-  visibleColumns,
-} from "./er";
+import { layoutTables, monoWidth, newColumnName, parseTable, TABLE_TONES, tableTone } from "./er";
 
 const fact = parseTable({
   name: "fact_sales",
@@ -35,61 +22,41 @@ describe("parseTable", () => {
     expect(parseTable(null)).toEqual({ name: "table", columns: [] });
   });
 
+  it("drops repeated and nameless columns' ids, keeps folding and how many show", () => {
+    const table = parseTable({
+      name: "  t ",
+      columns: [{ id: "a" }, { id: "a" }, { name: "no id" }, null],
+      collapsed: true,
+      shown: 3,
+    });
+    expect(table).toEqual({
+      name: "t",
+      columns: [{ id: "a", name: "", type: "" }],
+      collapsed: true,
+      shown: 3,
+    });
+    expect(parseTable({ collapsed: "yes", shown: 0 })).toEqual({ name: "table", columns: [] });
+  });
+
   it("tells facts from dimensions", () => {
     expect(tableTone(fact)).toBe(TABLE_TONES.fact);
     expect(tableTone(dim)).toBe(TABLE_TONES.dim);
   });
-});
-
-describe("rows", () => {
-  const many = parseTable({
-    name: "t",
-    columns: Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, name: `c${i}`, type: "text" })),
-    shown: 5,
-  });
-
-  it("shows some columns and «ещё N» for the rest", () => {
-    expect(visibleColumns(many)).toMatchObject({ more: 9 });
-    expect(tableHeight(many)).toBe(TABLE_HEADER + 6 * TABLE_ROW);
-    expect(visibleColumns({ ...many, shown: 13 }).more).toBe(0);
-  });
-
-  it("folds to the header", () => {
-    expect(tableHeight({ ...many, collapsed: true })).toBe(TABLE_HEADER + TABLE_ROW);
-    expect(
-      columnY({ x: 0, y: 0, width: 240, height: 58 }, { ...many, collapsed: true }, "c3"),
-    ).toBe(17);
-  });
 
   it("names new columns", () => {
-    expect(newColumnName(many)).toBe("column_15");
+    expect(newColumnName(fact)).toBe("column_4");
+    expect(newColumnName({ name: "t", columns: [{ id: "a", name: "column_2", type: "" }] })).toBe(
+      "column_3",
+    );
   });
 });
 
-describe("tableRelations", () => {
-  const tables = [
-    { id: "fact", box: { x: 0, y: 0, width: 240, height: 106 }, table: fact },
-    { id: "dim", box: { x: 400, y: 100, width: 240, height: 58 }, table: dim },
-  ];
-
-  it("runs from the key's row to the referenced row", () => {
-    const [relation, ...rest] = tableRelations(tables);
-    expect(rest).toEqual([]);
-    expect(relation?.path).toEqual([
-      { x: 240, y: 70 },
-      { x: 320, y: 70 },
-      { x: 320, y: 146 },
-      { x: 400, y: 146 },
-    ]);
-    expect(relation && relationMarks(relation)).toHaveLength(5);
-  });
-
-  it("goes round the right sides when the tables are stacked", () => {
-    const stacked = [
-      tables[0],
-      { id: "dim", box: { x: 0, y: 200, width: 240, height: 58 }, table: dim },
-    ] as typeof tables;
-    expect(tableRelations(stacked)[0]?.path[1]?.x).toBe(264);
+describe("monoWidth", () => {
+  it("measures words the same everywhere: 0.6 em a glyph, wide ones two", () => {
+    expect(monoWidth("sale_id", 10)).toBe(42);
+    expect(monoWidth("клиент", 10)).toBe(36);
+    expect(monoWidth("表", 10)).toBe(12);
+    expect(monoWidth("", 10)).toBe(0);
   });
 });
 
@@ -100,5 +67,6 @@ describe("layoutTables", () => {
       { id: "dim", width: 240, height: 60, refs: [] },
     ]);
     expect((placed.get("dim")?.x ?? 0) > (placed.get("fact")?.x ?? 0)).toBe(true);
+    expect(Math.min(...[...placed.values()].map((p) => p.x))).toBe(0);
   });
 });

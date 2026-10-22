@@ -48,6 +48,13 @@ const MAX_HREF = 2000;
 
 // Code is set in the mono face a little smaller, like inline code in docs.
 export const CODE_SCALE = 0.9;
+
+// The font size a piece is set in (`fontSize` the label's own): its own size,
+// code a little smaller. A piece's line box is this × the line height, as in
+// the editor's HTML (a unitless line height follows each piece's font size).
+export function pieceSize(marks: RichMarks, fontSize: number): number {
+  return (marks.size ?? fontSize) * (marks.code ? CODE_SCALE : 1);
+}
 // List items start this far in (× font size); markers sit in the gap.
 export const LIST_INDENT = 1.4;
 
@@ -296,11 +303,12 @@ export function layoutRich(
 ): RichLayout {
   const lines: RichLine[] = [];
   const indent = fontSize * LIST_INDENT;
-  // Where a piece's baseline sits in its own line box (text is drawn
+  // A piece's line box, and where its baseline sits in it (text is drawn
   // centred in it, as canvas text is).
+  const box = (marks: RichMarks) => pieceSize(marks, fontSize) * spacing;
   const ownBaseline = (marks: RichMarks) => {
     const { ascent, descent } = metrics(marks);
-    return ((marks.size ?? fontSize) * spacing - (ascent + descent)) / 2 + ascent;
+    return (box(marks) - (ascent + descent)) / 2 + ascent;
   };
   let top = 0;
   let number = 0;
@@ -315,18 +323,32 @@ export function layoutRich(
     // An empty line keeps the size of the text before it.
     let lastMarks: RichMarks = paragraph.runs[0] ?? {};
     const flush = () => {
-      // Spaces at the end of a line take no room.
-      while (line.length > 0 && !(line.at(-1) as RichSegment).text.trim()) {
-        x -= (line.pop() as RichSegment).width;
+      // Spaces at the end of a line take no room (the editor's lines hang
+      // them too), also those that joined the words before them.
+      for (let last = line.at(-1); last; last = line.at(-1)) {
+        const words = last.text.trimEnd();
+        if (words === last.text) break;
+        if (!words) {
+          x -= last.width;
+          line.pop();
+          continue;
+        }
+        const spaces = measure(last.text.slice(words.length), last);
+        last.text = words;
+        last.width -= spaces;
+        x -= spaces;
+        break;
       }
-      const pieces: RichMarks[] = line.length > 0 ? line : [{ size: lastMarks.size }];
+      // Every line holds the label's own font too, as the editor's lines do
+      // (CSS's strut): small pieces or code alone keep a plain line's height
+      // and baseline, and a line with code is no taller than without.
+      const pieces: RichMarks[] = [...(line.length > 0 ? line : [{ size: lastMarks.size }]), {}];
       const baseline = Math.max(...pieces.map(ownBaseline));
       let height = 0;
-      for (const segment of line) {
-        segment.y = baseline - ownBaseline(segment);
-        height = Math.max(height, segment.y + segment.fontSize * spacing);
+      for (const piece of pieces) {
+        height = Math.max(height, baseline - ownBaseline(piece) + box(piece));
       }
-      if (line.length === 0) height = (lastMarks.size ?? fontSize) * spacing;
+      for (const segment of line) segment.y = baseline - ownBaseline(segment);
       lines.push({
         y: top,
         height,

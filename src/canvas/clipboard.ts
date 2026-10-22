@@ -1,6 +1,12 @@
 // Clipboard format for canvas nodes. Copies go to the system clipboard under a
 // custom type (so they paste across pages, tabs and projects) and as plain
 // text (the labels) for other apps. Pasted data is untrusted and re-validated.
+// A copy says which page schema its nodes follow (shared/page-schema.ts): an
+// older one (a tab not reloaded since) is converted when pasted, a newer one
+// is refused.
+import { migrateNodes } from "@shared/page-doc";
+import { PAGE_SCHEMA } from "@shared/page-schema";
+import type { RawNode } from "@shared/preview";
 import { type NewNode, parseNodeFields, type StyledNode } from "./doc";
 import { type Binding, type Box, GRID, moveNode, nodeBounds } from "./geometry";
 import { unionBounds } from "./selection";
@@ -11,12 +17,22 @@ const VERSION = 1;
 // More than this in one paste is not a copy from our canvas.
 const MAX_NODES = 500;
 
+// Why a copy made by a newer scribble is not pasted.
+export const NEWER_CLIPBOARD = "Скопировано в более новой версии scribble — обновите страницу";
+
 export function serializeNodes(nodes: readonly StyledNode[]): string {
   return JSON.stringify({
     scribble: VERSION,
+    // The page schema the nodes follow (none before schemas: 0).
+    schema: PAGE_SCHEMA,
     // Flat fields, the same layout as a node's Y.Map, plus the original id
     // (`ref`) so connectors copied with their shapes can be re-attached.
-    nodes: nodes.map(({ id, style, ...node }) => ({ ...node, ...style, ref: id })),
+    nodes: nodes.map(({ id, style, ...node }) => ({
+      ...node,
+      ...style,
+      ...(node.type !== "line" && node.ref && { blockRef: node.ref }),
+      ref: id,
+    })),
   });
 }
 
@@ -27,31 +43,61 @@ export function clipboardText(nodes: readonly StyledNode[]): string {
     .join("\n");
 }
 
-export function parseClipboard(data: string): StyledNode[] {
+// What a paste brings: the copied nodes (none when it is not ours), or
+// `newer` — copied in a newer scribble, whose nodes this one may misread:
+// nothing is pasted.
+export interface Pasted {
+  nodes: StyledNode[];
+  newer: boolean;
+}
+
+export function readClipboard(data: string): Pasted {
+  const none = { nodes: [], newer: false };
   let payload: unknown;
   try {
     payload = JSON.parse(data);
   } catch {
-    return [];
+    return none;
   }
   if (typeof payload !== "object" || payload === null) {
-    return [];
+    return none;
   }
-  const { scribble, nodes } = payload as { scribble?: unknown; nodes?: unknown };
+  const { scribble, schema, nodes } = payload as {
+    scribble?: unknown;
+    schema?: unknown;
+    nodes?: unknown;
+  };
   if (scribble !== VERSION || !Array.isArray(nodes)) {
-    return [];
+    return none;
   }
-  return nodes.slice(0, MAX_NODES).flatMap((value, index) => {
+  // Copies made before schemas say none.
+  const from = typeof schema === "number" && Number.isInteger(schema) && schema > 0 ? schema : 0;
+  if (from > PAGE_SCHEMA) {
+    return { nodes: [], newer: true };
+  }
+  // Each with its original id (or one of its own), once.
+  const seen = new Set<string>();
+  const raw = nodes.slice(0, MAX_NODES).flatMap((value, index): RawNode[] => {
     if (typeof value !== "object" || value === null) {
       return [];
     }
-    const fields = value as Record<string, unknown>;
-    const ref = fields.ref;
+    const { ref, blockRef, ...fields } = value as Record<string, unknown>;
+    if (typeof blockRef === "string") fields.ref = blockRef;
     const id =
-      typeof ref === "string" && ref.length > 0 && ref.length <= 100 ? ref : `clip-${index}`;
-    const node = parseNodeFields(id, (key) => fields[key]);
-    return node ? [node] : [];
+      typeof ref === "string" && ref.length > 0 && ref.length <= 100 && !seen.has(ref)
+        ? ref
+        : `clip-${index}`;
+    seen.add(id);
+    return [{ ...fields, id }];
   });
+  // Copied from a page of an older schema: converted as the page would be.
+  return {
+    nodes: migrateNodes(raw, from).flatMap((fields) => {
+      const node = parseNodeFields(String(fields.id), (key) => fields[key]);
+      return node ? [node] : [];
+    }),
+    newer: false,
+  };
 }
 
 function intersects(a: Box, b: Box): boolean {
@@ -133,16 +179,23 @@ export function placeBeside(nodes: readonly StyledNode[], obstacles: readonly Bo
 
 // New ids for copies; a connector end attached to a shape copied along now
 // attaches to that shape's copy, an end attached to anything else is let go
-// (its coordinates already are where it was drawn).
+// (its coordinates already are where it was drawn). A reference (a block's,
+// a participant's) to a block copied along refers to its copy; to a block
+// `present` on the page, to it; to anything else (copied from another page)
+// it is let go: the block keeps what it showed, the participant its name.
 export function assignCopyIds(
   copies: readonly Copy[],
   newId: () => string = () => crypto.randomUUID(),
+  present: (id: string) => boolean = () => true,
 ): { id: string; node: NewNode }[] {
   const ids = new Map(copies.map((copy) => [copy.sourceId, newId()]));
   const remap = (binding: Binding | null | undefined) => {
     const id = binding && ids.get(binding.nodeId);
     return id && binding ? { ...binding, nodeId: id } : null;
   };
+  // A reference's new target (undefined: let go).
+  const target = (ref: string | undefined) =>
+    ref === undefined ? undefined : (ids.get(ref) ?? (present(ref) ? ref : undefined));
   // A sticker copied with its element is attached to the element's copy;
   // copied alone, it is attached to nothing.
   const attach = (note: StickerNote) => {
@@ -150,18 +203,49 @@ export function assignCopyIds(
     const to = attached && ids.get(attached);
     return to ? { ...rest, attached: to } : rest;
   };
+  // A copied link stays in its bundle when the block it gathers at is at one
+  // of the copy's ends (copied along: its copy's bundle); otherwise it is a
+  // line of its own.
+  const line = (node: NewNode & { type: "line" }): NewNode => {
+    const startBinding = remap(node.startBinding);
+    const endBinding = remap(node.endBinding);
+    const { bundle, ...rest } = node;
+    const block = bundle && ids.get(bundle);
+    const kept = block && [startBinding?.nodeId, endBinding?.nodeId].includes(block);
+    return { ...rest, startBinding, endBinding, ...(kept && { bundle: block }) };
+  };
   return copies.map(({ sourceId, ...node }) => ({
     id: ids.get(sourceId) as string,
     node:
       node.type === "line"
-        ? { ...node, startBinding: remap(node.startBinding), endBinding: remap(node.endBinding) }
+        ? line(node)
         : node.type === "sticker" && node.note
           ? { ...node, note: attach(node.note) }
           : // Inside a copied frame: in its copy. Otherwise the frame it was in
             // is kept (the editor checks it still holds the copy).
             {
-              ...node,
+              ...withoutRef(node),
+              ...(target(node.ref) && { ref: target(node.ref) }),
+              ...(node.type === "sequence" &&
+                node.sequence && {
+                  sequence: {
+                    ...node.sequence,
+                    participants: node.sequence.participants.map(({ ref, ...participant }) => {
+                      // Another page's block (participant-links.ts): the link
+                      // names its page, so it holds wherever the copy goes.
+                      if (ref && participant.refPage) return { ...participant, ref };
+                      const to = target(ref);
+                      return to ? { ...participant, ref: to } : participant;
+                    }),
+                  },
+                }),
               ...(node.parent && ids.has(node.parent) && { parent: ids.get(node.parent) }),
             },
   }));
+}
+
+// A block's fields without its reference (put back by the caller when kept).
+function withoutRef<T extends { ref?: string }>(node: T): Omit<T, "ref"> {
+  const { ref: _ref, ...own } = node;
+  return own;
 }

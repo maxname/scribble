@@ -51,7 +51,7 @@ test("other tools, Ctrl+Z and «/» follow the key, not the letter it types", as
   await expect(canvas.layer("Прямоугольник")).toHaveCount(0);
   await expect(canvas.emptyNote).toBeVisible();
 
-  // «/» (quick insert) is «.» on the same key there.
+  // «/» (the «+ Вставить» palette) is «.» on the same key there.
   await canvas.pressOnLayout(".", "Slash");
-  await expect(page.getByRole("textbox", { name: "Найти фигуру" })).toBeFocused();
+  await expect(page.getByRole("textbox", { name: "Что вставить" })).toBeFocused();
 });

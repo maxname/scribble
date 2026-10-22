@@ -24,6 +24,13 @@ describe("parseWork", () => {
     expect(work.open).toBe(true);
     expect(parseWork("Готово.\n<ed").text).toBe("Готово.");
   });
+
+  it("keeps the conversation's name out of the words, streaming or closed", () => {
+    expect(parseWork("<title>Оплата</title>\nСделал.").text).toBe("Сделал.");
+    const streaming = parseWork("<title>Опл");
+    expect(streaming.text).toBe("");
+    expect(streaming.open).toBe(false);
+  });
 });
 
 describe("stepStates", () => {

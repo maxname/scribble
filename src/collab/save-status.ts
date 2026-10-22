@@ -104,6 +104,7 @@ export function saveTracker(onPill: (pill: SavePill) => void, now: () => number 
 }
 
 export type StatusPillKind =
+  | "newer"
   | "readonly"
   | "connecting"
   | "reconnecting"
@@ -112,16 +113,19 @@ export type StatusPillKind =
   | "saved";
 
 // The one pill over the canvas: my unsaved changes first, then the
-// connection, «Только просмотр» for viewers, then saving (nothing when all
-// is saved). An unauthorized page shows its own screen instead.
+// connection, a page saved by a newer scribble (`newer`: reload to edit it),
+// «Только просмотр» for viewers, then saving (nothing when all is saved). An
+// unauthorized page shows its own screen instead.
 export function statusPill(
   status: CollabStatus,
   readOnly: boolean,
   save: SavePill,
+  newer = false,
 ): StatusPillKind | null {
   if (save === "unsaved") return "unsaved";
   if (status === "connecting") return "connecting";
   if (status === "disconnected") return "reconnecting";
   if (status !== "synced") return null;
+  if (newer) return "newer";
   return readOnly ? "readonly" : save;
 }

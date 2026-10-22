@@ -72,3 +72,23 @@ export function frameSteps(
 export function stepRows(settings: StepsSettings, steps: readonly string[]): StepRow[] {
   return steps.map((step) => ({ step, text: settings.descriptions?.[step] ?? "" }));
 }
+
+// A line's step marker beside it (the design's 4.1): its circle's radius
+// and the room left between it and what it stands off.
+export const STEP_RADIUS = 12;
+export const STEP_GAP = 6;
+
+// Where a line's step marker goes: off the line at `point` along the
+// normal there — above a level run, left of an upright one —, clear of
+// `clear` px round the point (half the label's patch across the line, when
+// the label is there).
+export function lineStepPlace(
+  point: { x: number; y: number },
+  normal: { x: number; y: number },
+  clear = 0,
+): { x: number; y: number } {
+  const level = Math.abs(normal.y) >= Math.abs(normal.x);
+  const sign = (level ? normal.y : normal.x) > 0 ? -1 : 1;
+  const off = clear + STEP_GAP + STEP_RADIUS;
+  return { x: point.x + normal.x * sign * off, y: point.y + normal.y * sign * off };
+}

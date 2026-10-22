@@ -61,6 +61,31 @@ export function viewBox(camera: Camera, width: number, height: number, margin: n
   };
 }
 
+// Which views of nodes off screen to drop: a view hidden a while ago is
+// cheap to show again, making it again is not (a zoom-out shows them all at
+// once), but each holds its own Pixi objects. `hidden`: node id → when its
+// view went off screen (ms), oldest first. Beyond the `keep` most recently
+// hidden (in-use ones among them), those hidden longest go, at most `limit`
+// at a time, once hidden for `minAge`; `wait`: ms until the next one is old
+// enough, when the rest are too recent.
+export function staleViews(
+  hidden: ReadonlyMap<string, number>,
+  now: number,
+  options: { keep: number; minAge: number; limit: number; inUse: ReadonlySet<string> },
+): { drop: string[]; wait: number | null } {
+  const { keep, minAge, limit, inUse } = options;
+  const wanted = Math.min(limit, hidden.size - keep);
+  const drop: string[] = [];
+  if (wanted <= 0) return { drop, wait: null };
+  for (const [id, since] of hidden) {
+    if (inUse.has(id)) continue;
+    if (now - since < minAge) return { drop, wait: minAge - (now - since) };
+    drop.push(id);
+    if (drop.length >= wanted) break;
+  }
+  return { drop, wait: null };
+}
+
 export function overlaps(a: Box, b: Box): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }

@@ -145,8 +145,20 @@ describe("icons in shapes", () => {
   it("leaves out icons that do not fit", () => {
     // 184 wide: (184 + 4) / (32 + 4) = 5 icons of 32.
     expect(iconBoxes(rect, 12, 32, "bottom-left")).toHaveLength(5);
-    const flat: ShapeNode = { ...rect, height: 30 }; // text area 14 high
-    expect(iconBoxes(flat, 2, 24, "bottom-right")).toEqual([]);
+  });
+
+  it("draws icons smaller in a block too low for them, not at all below the minimum", () => {
+    const flat: ShapeNode = { ...rect, height: 30 }; // text area ~15 high
+    const boxes = iconBoxes(flat, 2, 24, "bottom-right");
+    expect(boxes).toHaveLength(2);
+    for (const box of boxes) {
+      expect(box.width).toBe(15);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(30);
+    }
+    expect((boxes[0]?.x ?? 0) - (boxes[1]?.x ?? 0)).toBe(15 + ICON_GAP);
+    const thin: ShapeNode = { ...rect, height: 18 }; // text area under 10 high
+    expect(iconBoxes(thin, 2, 24, "bottom-right")).toEqual([]);
   });
 
   it("centres a run on the middle of a side and stacks columns", () => {

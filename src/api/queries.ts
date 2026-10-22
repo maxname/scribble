@@ -1,8 +1,12 @@
 import { decodeProblem } from "@shared/image-size";
+import type { ProjectPageBlocks } from "@shared/page-blocks";
+import type { ProjectTemplate } from "@shared/page-diagrams";
+import type { RawNode } from "@shared/preview";
 import type { CreatePreset } from "@shared/schemas";
 import { type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useApi } from "./ApiProvider";
+import type { ApiClient } from "./client";
 import type {
   AssetRecord,
   Component,
@@ -22,6 +26,8 @@ export const keys = {
   page: (projectId: string, pageId: string) => ["projects", projectId, "pages", pageId] as const,
   members: (projectId: string) => ["projects", projectId, "members"] as const,
   components: (projectId: string) => ["projects", projectId, "components"] as const,
+  blocks: (projectId: string) => ["projects", projectId, "blocks"] as const,
+  templates: (projectId: string) => ["projects", projectId, "templates"] as const,
   presets: (projectId: string) => ["projects", projectId, "presets"] as const,
   colors: (projectId: string) => ["projects", projectId, "colors"] as const,
   assets: (projectId: string) => ["projects", projectId, "assets"] as const,
@@ -111,7 +117,17 @@ export interface ExportSummary {
     id: string;
     name: string;
     bytes: number;
-    frames?: { id: string; name: string; type?: string; width?: number; height?: number }[];
+    frames?: {
+      id: string;
+      name: string;
+      // Its place (thumbnails stored before they had one: none).
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      format?: string;
+      orientation?: string;
+    }[];
   }[];
   icons: { count: number; bytes: number };
   presets: number;
@@ -227,12 +243,80 @@ export function useRemoveMember(projectId: string) {
 
 // --- components ---
 
-export function useComponents(projectId: string) {
+// The project's components with their masters. `live` (an open page draws
+// instances from it): read again every 30 s, as well as on focus — other
+// people's edits of masters arrive so.
+export function useComponents(projectId: string, { live = false }: { live?: boolean } = {}) {
   const api = useApi();
   return useQuery({
     queryKey: keys.components(projectId),
     queryFn: () => api.get<Component[]>(`/projects/${projectId}/components`),
+    refetchOnWindowFocus: true,
+    ...(live && { refetchInterval: 30_000 }),
   });
+}
+
+// --- the project's block index ---
+
+// Every page's referable blocks (shared/page-blocks.ts), stored by the server
+// with each page: what participants on other pages stand for. Fresh enough by
+// refetching — on focus and every 30 s while a page is open (`live`).
+export function useProjectBlocks(projectId: string, live = true) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.blocks(projectId),
+    queryFn: () =>
+      api.get<{ pages: ProjectPageBlocks[] }>(`/projects/${projectId}/blocks`).then((r) => r.pages),
+    refetchOnWindowFocus: true,
+    refetchInterval: live ? 30_000 : false,
+    staleTime: 5_000,
+  });
+}
+
+// Every page's diagrams as templates (shared/page-diagrams.ts), stored by
+// the server with each page: what «+ Вставить» offers as copies. The open
+// page's own come from its live document instead.
+export function useProjectTemplates(projectId: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.templates(projectId),
+    queryFn: () =>
+      api
+        .get<{ templates: ProjectTemplate[] }>(`/projects/${projectId}/templates`)
+        .then((r) => r.templates),
+    refetchOnWindowFocus: true,
+    staleTime: 10_000,
+  });
+}
+
+// One template's node as the server stored it (to be copied onto a page).
+export function fetchTemplateNode(
+  api: ApiClient,
+  projectId: string,
+  pageId: string,
+  id: string,
+): Promise<RawNode> {
+  return api
+    .get<{ node: RawNode }>(`/projects/${projectId}/templates/${pageId}/${encodeURIComponent(id)}`)
+    .then((r) => r.node);
+}
+
+export function useRenameComponent(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    ({ id, name }: { id: string; name: string }) =>
+      api.patch<Component>(`/projects/${projectId}/components/${id}`, { name }),
+    () => [keys.components(projectId)],
+  );
+}
+
+// Soft delete: instances keep showing their cached copies.
+export function useDeleteComponent(projectId: string) {
+  const api = useApi();
+  return useApiMutation(
+    (id: string) => api.delete(`/projects/${projectId}/components/${id}`),
+    () => [keys.components(projectId)],
+  );
 }
 
 // --- style presets ---

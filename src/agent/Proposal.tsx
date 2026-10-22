@@ -1,23 +1,33 @@
 import {
+  IconArrowBackUp,
   IconArrowRight,
+  IconArrowsSplit,
   IconCheck,
+  IconContainer,
   IconLock,
   IconMinus,
   IconPencil,
   IconPlus,
   IconRotate,
-  IconX,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useMemo, useRef } from "react";
+import { useActivePage } from "@/canvas/active-page";
 import type { StyledNode } from "@/canvas/doc";
 import { useMe } from "@/collab/usePresence";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
 import { agentWork } from "./activity";
-import { type AgentMessage, canRollBack, useAgent } from "./agent-store";
+import {
+  type AgentMessage,
+  canRollBack,
+  currentPageSchema,
+  reapplyBlocked,
+  useAgent,
+} from "./agent-store";
 import { type AgentEdit, describeProposal, type ProposalRow, rollbackNote } from "./edits";
+import { type LocalParticipant, localParticipants } from "./participants";
 import type { AgentAsk, AgentWorkText, StepState } from "./work";
 import { stepStates } from "./work";
 
@@ -30,6 +40,8 @@ const OP_ICONS = {
   add: IconPlus,
   connect: IconArrowRight,
   delete: IconMinus,
+  wrap: IconContainer,
+  bundle: IconArrowsSplit,
 } as const;
 
 const MAX_ROWS = 8;
@@ -77,9 +89,19 @@ export function ResultCard({
   const rollBack = useAgent((state) => state.rollBack);
   const reapply = useAgent((state) => state.reapply);
   const show = useAgent((state) => state.show);
+  const pageDoc = useActivePage((state) => state.doc);
+  // The page's canvas, when it is open here and takes edits.
+  const editor = useActivePage((state) =>
+    state.pageId === pageId && state.access === "edit" ? state.editor : null,
+  );
   const proposal = message.proposal;
   const fresh = useMemo(
     () => (proposal ? grouped(describeProposal([...nodes.values()], proposal)) : []),
+    [nodes, proposal],
+  );
+  // The participants it left local, as the page has them now.
+  const local = useMemo(
+    () => (proposal ? localParticipants(proposal, [...nodes.values()]) : []),
     [nodes, proposal],
   );
   // Names as they were while the edits were being made (deleted elements
@@ -92,6 +114,10 @@ export function ResultCard({
   const back = new Set(message.rolledBack ?? []);
   const live = message.decision === "applied" || message.decision === "partial";
   const undoable = canEdit && live && canRollBack(message.id);
+  // «Применить снова» (a conversation from history has one for all), not
+  // for edits made for another version of the page (with why).
+  const again = message.decision !== "applied" && !message.restored;
+  const stale = reapplyBlocked(message, currentPageSchema(pageDoc));
   const by = me?.name ?? "Вы";
   // What the last rollback had to leave («… не тронул: его изменили после ответа»).
   const leftNote = message.lastRollback ? rollbackNote(message.lastRollback) : null;
@@ -123,36 +149,35 @@ export function ResultCard({
         {rows.slice(0, MAX_ROWS).map((row) => {
           const gone = row.indices.every((index) => back.has(index));
           return (
+            // A change: its sign on a tinted badge, the element's name and,
+            // under it, what was done; its own rollback at the end.
             <div
               key={`${row.op}:${row.name}:${row.detail}`}
-              className="group flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[12.5px] hover:bg-accent/60"
+              className="flex min-h-7.5 items-center gap-2 px-1.5 text-[12.5px]"
             >
-              <Icon
-                icon={OP_ICONS[row.op]}
+              <span
                 className={cn(
-                  "size-3.5 shrink-0",
+                  "flex size-4.5 shrink-0 items-center justify-center rounded-[5px]",
                   gone
-                    ? "text-muted-foreground"
+                    ? "bg-muted text-muted-foreground"
                     : row.op === "delete"
-                      ? "text-destructive"
-                      : "text-success",
+                      ? "bg-destructive/12 text-destructive"
+                      : "bg-success/14 text-success",
                 )}
-              />
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  gone && "text-muted-foreground line-through",
-                )}
-                title={row.name}
               >
-                {row.name}
+                <Icon icon={OP_ICONS[row.op]} className="size-3" />
               </span>
-              <span
-                className="max-w-[40%] shrink-0 truncate text-muted-foreground"
-                title={row.detail}
-              >
-                {gone ? "откачено" : row.detail}
-                {!gone && row.indices.length > 1 && ` ×${row.indices.length}`}
+              <span className="flex min-w-0 flex-1 flex-col leading-[1.35]">
+                <span
+                  className={cn("truncate", gone && "text-muted-foreground line-through")}
+                  title={row.name}
+                >
+                  {row.name}
+                </span>
+                <span className="truncate text-[11.5px] text-muted-foreground" title={row.detail}>
+                  {gone ? "откачено" : row.detail}
+                  {!gone && row.indices.length > 1 && ` ×${row.indices.length}`}
+                </span>
               </span>
               {undoable && !gone && (
                 <button
@@ -160,9 +185,9 @@ export function ResultCard({
                   aria-label="Откатить эту правку"
                   title="Откатить эту правку"
                   onClick={() => rollBack(pageId, message.id, by, row.indices)}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+                  className="flex size-6.5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
                 >
-                  <Icon icon={IconX} className="size-3.5" />
+                  <Icon icon={IconArrowBackUp} className="size-3.5" />
                 </button>
               )}
             </div>
@@ -198,10 +223,12 @@ export function ResultCard({
                 Откатить всё
               </Button>
             ) : (
-              // A conversation from history has one «Применить снова» for all.
-              message.decision !== "applied" &&
-              !message.restored && (
-                <Button variant="outline" onClick={() => reapply(pageId, message.id)}>
+              again && (
+                <Button
+                  variant="outline"
+                  disabled={stale !== null}
+                  onClick={() => reapply(pageId, message.id)}
+                >
                   <Icon icon={IconRotate} data-icon="inline-start" />
                   Применить снова
                 </Button>
@@ -209,15 +236,68 @@ export function ResultCard({
             )}
           </div>
         )}
+        {canEdit && !message.streaming && count > 0 && !undoable && again && stale && (
+          <div className="px-1.5 pt-1 text-[12px] text-muted-foreground leading-snug">{stale}</div>
+        )}
       </div>
+      {canEdit && editor && !message.streaming && local.length > 0 && (
+        <LocalParticipants
+          local={local}
+          onAdd={(item) => editor.makeParticipantBlock(item.sequence, item.participant)}
+        />
+      )}
       {undoable && (
         <span className="text-[11.5px] text-muted-foreground">
-          Одна запись в истории · ⌘Z откатывает весь ответ.
+          Одна запись в истории проекта · ⌘Z откатывает весь ответ.
         </span>
       )}
     </div>
   );
 }
+
+const MAX_LOCAL = 4;
+
+// «Не нашёл X на схеме — сделал локального участника X. Добавить блок на
+// схему?» per participant a sequence of the answer stands for no block
+// with, each with «Добавить на схему» (a block beside the diagram, linked
+// to it: one undo step).
+function LocalParticipants({
+  local,
+  onAdd,
+}: {
+  local: readonly LocalParticipant[];
+  onAdd(item: LocalParticipant): void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      {local.slice(0, MAX_LOCAL).map((item) => (
+        <div
+          key={`${item.sequence}:${item.participant}`}
+          className="flex flex-col items-start gap-1.5 text-[12.5px] text-muted-foreground leading-normal"
+        >
+          <span>
+            Не нашёл {item.name} на схеме — сделал локального участника{" "}
+            <b className="font-semibold text-foreground">{item.name}</b>. Добавить блок на схему?
+          </span>
+          <Button
+            variant="outline"
+            className="h-7 rounded-[7px] px-2.5 text-[12.5px] text-foreground"
+            onClick={() => onAdd(item)}
+          >
+            Добавить на схему
+          </Button>
+        </div>
+      ))}
+      {local.length > MAX_LOCAL && (
+        <span className="text-[12px] text-muted-foreground">
+          и ещё {local.length - MAX_LOCAL} {plural(local.length - MAX_LOCAL, PARTICIPANTS)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const PARTICIPANTS = ["участник", "участника", "участников"] as const;
 
 // «Фрейм «PROD» закрыт для правок других, пока …» — the agent's area
 // (src/agent/activity.ts), when it works inside frames.

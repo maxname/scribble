@@ -1,10 +1,12 @@
+import { PAGE_SCHEMA } from "@shared/page-schema";
 import { describe, expect, it } from "vitest";
+import { NEW_BUNDLE } from "./bundle";
 import {
   assignCopyIds,
   clipboardText,
-  parseClipboard,
   placeBeside,
   placeCopies,
+  readClipboard,
   serializeNodes,
 } from "./clipboard";
 import type { StyledNode } from "./doc";
@@ -32,12 +34,24 @@ const line: StyledNode = {
 };
 const viewport = { x: 0, y: 0, width: 800, height: 600 };
 
+const parseClipboard = (data: string) => readClipboard(data).nodes;
+
 describe("clipboard payload", () => {
   it("round-trips nodes, keeping the original id as a reference", () => {
     const data = serializeNodes([box, line]);
+    expect(JSON.parse(data)).toMatchObject({ scribble: 1, schema: PAGE_SCHEMA });
     expect(parseClipboard(data).map((n) => n.id)).toEqual(["a", "b"]);
     const withoutId = ({ id: _id, ...node }: StyledNode) => node;
     expect(parseClipboard(data).map(withoutId)).toEqual([box, line].map(withoutId));
+    expect(readClipboard(data).newer).toBe(false);
+  });
+
+  it("keeps a component instance an instance (with the master's fields it shows)", () => {
+    const instance = { ...box, type: "shape", kind: "database", componentRef: "c1" } as StyledNode;
+    const [read] = parseClipboard(serializeNodes([instance]));
+    expect(read).toMatchObject({ componentRef: "c1", kind: "database", text: "API" });
+    const [copy] = assignCopyIds(placeCopies(read ? [read] : [], viewport, 1), () => "new");
+    expect(copy?.node).toMatchObject({ componentRef: "c1" });
   });
 
   it("ignores foreign or malformed data", () => {
@@ -46,6 +60,37 @@ describe("clipboard payload", () => {
     expect(
       parseClipboard(JSON.stringify({ scribble: 1, nodes: [{ type: "rect", x: 0 }, 5, null] })),
     ).toEqual([]);
+  });
+
+  // A tab not reloaded since a page schema step copies what its pages held
+  // then: converted as the page would be (here: a frame's type dropped).
+  it("converts a copy from an older page schema (none said: 0)", () => {
+    const { id: _, style, ...fields } = box;
+    const frame = { type: "frame", x: 0, y: 0, width: 320, height: 240, text: "Вход" };
+    const old = (extra: Record<string, unknown>) =>
+      JSON.stringify({
+        scribble: 1,
+        ...extra,
+        nodes: [
+          { ...frame, frameType: "sequence", ref: "f" },
+          { ...fields, ...style, ref: "a" },
+        ],
+      });
+    for (const data of [old({}), old({ schema: 0 })]) {
+      const pasted = readClipboard(data);
+      expect(pasted.newer).toBe(false);
+      expect(pasted.nodes.map((node) => [node.id, node.type])).toEqual([
+        ["f", "frame"],
+        ["a", "rect"],
+      ]);
+      expect(pasted.nodes[0]).not.toHaveProperty("frameType");
+      expect(pasted.nodes[1]).toEqual(box);
+    }
+  });
+
+  it("refuses a copy from a newer page schema", () => {
+    const data = JSON.stringify({ ...JSON.parse(serializeNodes([box])), schema: PAGE_SCHEMA + 1 });
+    expect(readClipboard(data)).toEqual({ nodes: [], newer: true });
   });
 
   it("exposes labels as plain text", () => {
@@ -128,5 +173,107 @@ describe("assignCopyIds", () => {
     );
     expect(copies[1]?.node).toMatchObject({ parent: "new-1" });
     expect(copies[2]?.node).toMatchObject({ parent: "other-frame" });
+  });
+});
+
+it("keeps a copied link in the copy's bundle when its block is copied along", () => {
+  let next = 0;
+  const target = { ...box, id: "t" };
+  const bundled = {
+    ...line,
+    startBinding: { nodeId: "a", side: null },
+    endBinding: { nodeId: "t", side: null },
+    bundle: "a",
+  } as StyledNode;
+  const copies = assignCopyIds(
+    [
+      { ...box, sourceId: "a", bundle: { ...NEW_BUNDLE, mode: "metro" } },
+      { ...target, sourceId: "t" },
+      { ...bundled, sourceId: "b" },
+    ],
+    () => `copy-${++next}`,
+  );
+  expect(copies[0]?.node).toMatchObject({ bundle: { mode: "metro" } });
+  expect(copies[2]?.node).toMatchObject({
+    startBinding: { nodeId: "copy-1" },
+    bundle: "copy-1",
+  });
+  // Copied without its block, it is a line of its own.
+  const alone = assignCopyIds([{ ...bundled, sourceId: "b" }], () => "solo");
+  expect(alone[0]?.node).not.toHaveProperty("bundle");
+});
+
+it("keeps a block's real source distinct from the clipboard's original node id", () => {
+  const reference = { ...box, id: "instance", ref: "source" };
+  expect(readClipboard(serializeNodes([reference])).nodes[0]).toMatchObject({
+    id: "instance",
+    ref: "source",
+  });
+});
+
+describe("references in copies", () => {
+  const reference: StyledNode = { ...box, id: "reference", ref: "a", text: "API" };
+  const sequence: StyledNode = {
+    ...box,
+    id: "seq",
+    type: "sequence",
+    sequence: {
+      participants: [
+        { id: "p1", name: "API", kind: "service", tone: "blue", ref: "a" },
+        { id: "p2", name: "Elsewhere", kind: "service", tone: "blue", ref: "gone" },
+      ],
+      items: [],
+    },
+  };
+
+  it("retargets copied references to sources copied along with them", () => {
+    let i = 0;
+    const copied = assignCopyIds(placeCopies([box, reference], viewport, 1), () => `new-${i++}`);
+    expect(copied[1]?.node).toMatchObject({ ref: "new-0" });
+  });
+
+  it("keeps references to blocks on the page and lets go of the rest", () => {
+    const onPage = new Set(["a"]);
+    const kept = assignCopyIds(
+      placeCopies([reference, sequence], viewport, 1),
+      () => "copy",
+      (id) => onPage.has(id),
+    );
+    expect(kept[0]?.node).toMatchObject({ ref: "a" });
+    const participants = (n: (typeof kept)[number] | undefined) =>
+      n?.node.type === "sequence" ? n.node.sequence?.participants : undefined;
+    expect(participants(kept[1])?.map((p) => p.ref)).toEqual(["a", undefined]);
+    // Pasted on another page: the copy keeps what it showed, without the link.
+    const elsewhere = assignCopyIds(
+      placeCopies([reference, sequence], viewport, 1),
+      () => "copy",
+      () => false,
+    );
+    expect(elsewhere[0]?.node).not.toHaveProperty("ref");
+    expect(elsewhere[0]?.node).toMatchObject({ text: "API" });
+    expect(participants(elsewhere[1])).toEqual([
+      { id: "p1", name: "API", kind: "service", tone: "blue" },
+      { id: "p2", name: "Elsewhere", kind: "service", tone: "blue" },
+    ]);
+  });
+
+  it("keeps a participant's link to another page's block wherever it is pasted", () => {
+    const cross: StyledNode = {
+      ...sequence,
+      sequence: {
+        participants: [
+          { id: "p", name: "DB", kind: "database", tone: "green", ref: "db", refPage: "p2" },
+        ],
+        items: [],
+      },
+    };
+    const [copy] = assignCopyIds(
+      placeCopies([cross], viewport, 1),
+      () => "copy",
+      () => false,
+    );
+    expect(copy?.node.type === "sequence" && copy.node.sequence?.participants).toEqual([
+      { id: "p", name: "DB", kind: "database", tone: "green", ref: "db", refPage: "p2" },
+    ]);
   });
 });

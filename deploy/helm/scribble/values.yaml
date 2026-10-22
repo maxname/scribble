@@ -32,6 +32,36 @@ server:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 768Mi }
+  # Project file imports and exports run in worker threads beside the
+  # server. At the file bounds (32 MB pages) one takes up to ~650 MB of the
+  # pod's memory: its heap plus the bytes it reads and writes, which live
+  # outside the heap. The defaults fit `limits.memory` above (one at a
+  # time); give the pod ~700 Mi more for each extra one.
+  workers:
+    # Each worker's JS heap: 256 MB builds any page and reads up to four
+    # full ones (128 MB of pages); bigger imports are refused as too large,
+    # bigger exports as too large to build (export them by page). At least 128.
+    heapMb: 256
+    # Imports and exports at once per server pod, together; the next one is
+    # asked to try again in a minute.
+    maxConcurrent: 1
+    # The most one export may read, in MB of stored page documents and
+    # icons, checked before it reads any (bigger ones are refused: export
+    # them by page or without icons). Its file, held until sent, is at most
+    # about as big; 256 fits `limits.memory` above with the heap. At least 1.
+    maxExportMb: 256
+  # Projects a user may own (created or imported; 0 = no limit): bounds what
+  # one account stores (the agent's daily budgets are per user as well).
+  maxProjectsPerUser: 1000
+  # Collab access: each connection's access is looked up again every
+  # `accessRecheckMinutes` (a revocation lost on its way to another replica
+  # takes effect then). While the database does not answer, a connection
+  # whose access went unconfirmed for `accessStaleMinutes` is closed and has
+  # to authenticate again (clients try again until the database answers).
+  # Whole minutes, 1 to 1440; the second longer than the first.
+  collab:
+    accessRecheckMinutes: 5
+    accessStaleMinutes: 15
   # Extra environment variables (name/value pairs or valueFrom).
   extraEnv: []
   podAnnotations: {}
@@ -59,8 +89,16 @@ agent:
     ratePerMinute: 10
     # Answers streaming at once per user.
     maxConcurrent: 2
-    # Input + output tokens per project a day (UTC).
+    # Input + output tokens a day (UTC) per project, per user (over all
+    # their projects) and in total (everyone: the vendor key) — token
+    # budgets, not money (set a spending limit at the vendor for the bill).
+    # Each question reserves an upper bound on what it may use (a token per
+    # byte of its text, its pictures by size, up to 12000 answer tokens) of
+    # all three before it is sent, and keeps it when what it used is
+    # unknown; so each is 0 or at least 100000.
     dailyTokensPerProject: 2000000
+    dailyTokensPerUser: 2000000
+    dailyTokensTotal: 20000000
 
 web:
   replicaCount: 1

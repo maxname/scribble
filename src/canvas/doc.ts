@@ -1,11 +1,14 @@
+import { COMPONENT_TYPES } from "@shared/component-master";
 import { isUuid } from "@shared/schemas";
 import * as Y from "yjs";
 import { parseBadges, parseReplicas } from "./block-meta";
 import { parsePorts } from "./block-ports";
-import { parseBundle } from "./bundle";
+import { isBundleBlock, memberOf, parseBundle, parseBundleLabel, parseBundleRef } from "./bundle";
 import { calloutStyle, parseCallout } from "./callout";
-import { parseTable } from "./er";
-import { isFrameType } from "./frame-types";
+import { parseContainer } from "./container";
+import { parseDiagramRoom } from "./diagram";
+import { parseEr } from "./er-diagram";
+import { parseOrientation, parsePrintMargins, parseSheetFormat } from "./frames";
 import {
   type Binding,
   type CanvasNode,
@@ -19,7 +22,6 @@ import {
 } from "./geometry";
 import { MAX_GROUP_DEPTH, MAX_GROUP_NAME } from "./groups";
 import { parseIconLooks } from "./icon-look";
-import { parseLanes } from "./lanes";
 import { parseLegend } from "./legend";
 import { parseMindmap } from "./mindmap";
 import { MAX_BENDS } from "./polyline";
@@ -28,11 +30,11 @@ import { parseRich, type RichParagraph } from "./rich-text";
 import { parseSequence } from "./sequence";
 import { isShapeKind, type ShapeKind } from "./shapes";
 import { parseLineSheetLink, parseSheetLink } from "./sheet-links";
-import { parseStamp } from "./stamp";
+import { parseFrameStamp } from "./stamp";
 import { parseStep, parseSteps } from "./steps";
 import { parseNote, stickerStyle } from "./sticker";
 import { DEFAULT_STYLE, type NodeStyle, parseStyle, STYLE_KEYS } from "./style";
-import { parseZone } from "./zone";
+import { TEXT_LOOK } from "./text-element";
 
 // Page document layout (shared by everyone on the page):
 //   nodes: Y.Map<id, Y.Map<field, value>>  one Y.Map per shape, so concurrent
@@ -88,7 +90,9 @@ export function parseNodeFields(id: string, get: (key: string) => unknown): Styl
           ? { ...parseStyle(get), ...stickerStyle(geometry.note ?? parseNote(null)) }
           : geometry.type === "callout"
             ? { ...parseStyle(get), ...calloutStyle(geometry.callout ?? parseCallout(null)) }
-            : parseStyle(get),
+            : geometry.type === "text"
+              ? { ...parseStyle(get), ...TEXT_LOOK }
+              : parseStyle(get),
       text: typeof text === "string" ? text.slice(0, MAX_TEXT_LENGTH) : "",
       ...(rich && { rich }),
     }
@@ -206,6 +210,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const channels = parseChannels(get("channels"));
     const step = parseStep(get("step"));
     const link = parseLineSheetLink(get("link"));
+    const bundle = parseBundleRef(get("bundle"));
+    const bundleFree = !!bundle && get("bundleFree") === true;
+    const bundleLabel = bundle ? parseBundleLabel(get("bundleLabel")) : null;
     return {
       id,
       type,
@@ -221,6 +228,9 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(channels && { channels }),
       ...(step && { step }),
       ...(link && { link }),
+      ...(bundle && { bundle }),
+      ...(bundleFree && { bundleFree: true as const }),
+      ...(bundleLabel && { bundleLabel }),
     };
   }
   if (
@@ -230,15 +240,13 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     type === "shape" ||
     type === "frame" ||
     type === "sticker" ||
-    type === "legend" ||
-    type === "stamp" ||
     type === "steps" ||
     type === "callout" ||
-    type === "zone" ||
-    type === "lanes" ||
-    type === "table" ||
+    type === "container" ||
     type === "sequence" ||
-    type === "mindmap"
+    type === "mindmap" ||
+    type === "datamodel" ||
+    type === "text"
   ) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map(get);
     if (!(finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0)) {
@@ -250,12 +258,12 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     const step = parseStep(get("step"));
     const sheetLink = parseSheetLink(get("link"));
     const ref = parseRef(get("ref"));
-    const bundle = type === "frame" ? null : parseBundle(get("bundle"));
+    const componentRef = parseRef(get("componentRef"));
+    const bundle = isBundleBlock(type as string) ? parseBundle(get("bundle")) : null;
     const badges = type === "frame" ? null : parseBadges(get("badges"));
     const iconLooks = parseIconLooks(get("iconLooks"), icons);
     const parent = get("parent");
     const clip = get("clip");
-    const frameType = get("frameType");
     // A shape of a kind this version does not know is drawn as a rectangle.
     const kind = get("kind");
     const known = type !== "shape" || isShapeKind(kind);
@@ -263,17 +271,30 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
     if (type === "sticker") {
       return { id, type, x, y, width, height, note: parseNote(get("note")) };
     }
-    // A legend and a stamp lie in their frame and draw themselves.
+    // Words alone: a box, its holder and groups (text-element.ts).
+    if (type === "text") {
+      return {
+        id,
+        type,
+        x,
+        y,
+        width,
+        height,
+        ...(get("autoWidth") === true && { autoWidth: true as const }),
+        ...(typeof parent === "string" &&
+          parent.length > 0 &&
+          parent.length <= 100 &&
+          parent !== id && { parent }),
+      };
+    }
+    // A step list lies in its frame and draws itself.
     if (
-      type === "legend" ||
-      type === "stamp" ||
       type === "steps" ||
       type === "callout" ||
-      type === "zone" ||
-      type === "lanes" ||
-      type === "table" ||
+      type === "container" ||
       type === "sequence" ||
-      type === "mindmap"
+      type === "mindmap" ||
+      type === "datamodel"
     ) {
       return {
         id,
@@ -282,15 +303,14 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         y,
         width,
         height,
-        ...(type === "legend" && { legend: parseLegend(get("legend")) }),
-        ...(type === "stamp" && { stamp: parseStamp(get("stamp")) }),
         ...(type === "steps" && { steps: parseSteps(get("steps")) }),
         ...(type === "callout" && { callout: parseCallout(get("callout")) }),
-        ...(type === "zone" && { zone: parseZone(get("zone")) }),
-        ...(type === "lanes" && { lanes: parseLanes(get("lanes")) }),
-        ...(type === "table" && { table: parseTable(get("table")) }),
+        ...(type === "container" && { container: parseContainer(get("container")) }),
         ...(type === "sequence" && { sequence: parseSequence(get("sequence")) }),
         ...(type === "mindmap" && { mindmap: parseMindmap(get("mindmap")) }),
+        ...(type === "datamodel" && { er: parseEr(get("er")) }),
+        ...((type === "sequence" || type === "mindmap" || type === "datamodel") &&
+          parseDiagramRoom(get("room")) && { room: parseDiagramRoom(get("room")) ?? undefined }),
         ...(typeof parent === "string" && parent.length > 0 && parent.length <= 100 && { parent }),
       };
     }
@@ -308,6 +328,7 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
       ...(step && type !== "frame" && { step }),
       ...(sheetLink && type !== "frame" && { link: sheetLink }),
       ...(ref && ref !== id && type !== "frame" && { ref }),
+      ...(componentRef && COMPONENT_TYPES.has(type as string) && { componentRef }),
       ...(bundle && { bundle }),
       ...(badges && { badges }),
       ...(Object.keys(iconLooks).length > 0 && type !== "frame" && { iconLooks }),
@@ -316,14 +337,34 @@ function parseShapeGeometry(id: string, get: (key: string) => unknown): CanvasNo
         parent.length <= 100 &&
         parent !== id && { parent }),
       ...(type === "frame" && typeof clip === "boolean" && { clip }),
-      ...(type === "frame" && isFrameType(frameType) && frameType !== "schema" && { frameType }),
+      ...(type === "frame" && frameSheet(get)),
     };
   }
   return null;
 }
 
+// A frame's sheet: its format and orientation, print margins, whether its
+// bounds are shown, its stamp and legend (frames.ts; absent when not set).
+function frameSheet(get: (key: string) => unknown): Partial<ShapeNode> {
+  const format = parseSheetFormat(get("format"));
+  const orientation = parseOrientation(get("orientation"));
+  const margins = parsePrintMargins(get("printMargins"));
+  const stamp = parseFrameStamp(get("stamp"));
+  const legend = parseLegend(get("legend"));
+  return {
+    ...(format !== "custom" && { format }),
+    ...(orientation && { orientation }),
+    ...(margins !== null && { printMargins: margins }),
+    ...(get("sheetBounds") === true && { sheetBounds: true as const }),
+    ...(stamp && { stamp }),
+    ...(legend && { legend }),
+  };
+}
+
 // Nodes in z-order. Nodes missing from `order` (concurrent edits) go on top
-// instead of disappearing; order entries without a node are ignored.
+// instead of disappearing; order entries without a node are ignored, and a
+// node listed twice (concurrent rewrites of the order, replicas converting a
+// page at once: shared/page-schema.ts) is read where it comes first.
 export function readNodes(doc: Y.Doc): StyledNode[] {
   return new NodeReader(doc).read();
 }
@@ -331,6 +372,35 @@ export function readNodes(doc: Y.Doc): StyledNode[] {
 // A Yjs type, as far as a NodeReader cares: what holds it.
 interface YType {
   readonly parent: YType | null;
+}
+
+type ChangedType = Y.Transaction["changed"] extends Map<infer K, unknown> ? K : never;
+
+// The ids of the nodes a transaction changed, added or removed (not the
+// z-order alone): what laid-out containers settle after (container.ts
+// layoutsTouched), and the only nodes the editor sizes to their content
+// (editor.ts `fitDue`).
+export function changedNodeIds(
+  doc: Y.Doc,
+  transaction: Pick<Y.Transaction, "changed">,
+): Set<string> {
+  const nodes = nodesMap(doc) as unknown as ChangedType;
+  const ids = new Set<string>();
+  for (const [type, keys] of transaction.changed) {
+    if (type === nodes) {
+      for (const key of keys) if (key !== null) ids.add(key);
+      continue;
+    }
+    // A node's map, or something inside it: the key it has in `nodes`.
+    for (let at: ChangedType | null = type; at; at = at.parent) {
+      if (at.parent === nodes) {
+        const key = at._item?.parentSub;
+        if (key) ids.add(key);
+        break;
+      }
+    }
+  }
+  return ids;
 }
 
 // Reads the nodes as readNodes does, again and again, parsing only the nodes
@@ -427,32 +497,37 @@ export function updateNode(doc: Y.Doc, id: string, patch: GeometryPatch): void {
   writeFields(doc, id, patch);
 }
 
-// What a move or a resize writes back: the box, or a line's ends and bends
-// (none for an orthogonal line: its route is computed — connectors.ts).
-// Nothing else, so a drag from a snapshot taken at its start never puts back
-// fields others (or the agent) changed meanwhile.
+// What a scale writes back: the box, or a line's ends and bends (none for an
+// orthogonal line: its route is computed — connectors.ts). Nothing else, so
+// a drag from a snapshot taken at its start never puts back fields others
+// (or the agent) changed meanwhile.
 export function geometryOf(node: CanvasNode & { style?: Partial<NodeStyle> }): GeometryPatch {
   if (node.type !== "line") {
     const { x, y, width, height } = node;
     return { x, y, width, height };
   }
-  const { x1, y1, x2, y2, points } = node;
-  return points && node.style?.routing !== "orthogonal"
-    ? { x1, y1, x2, y2, points }
-    : { x1, y1, x2, y2 };
+  return positionOf(node);
 }
 
-// Turns a rectangle into a frame (same geometry, style and text — the text
-// becomes the frame's name).
-export function makeFrame(doc: Y.Doc, id: string): void {
-  const map = nodesMap(doc).get(id);
-  if (map instanceof Y.Map && map.get("type") === "rect") {
-    doc.transact(() => {
-      map.set("type", "frame");
-      map.delete("icons");
-      map.delete("iconLooks");
-    });
+// What a move writes back: the position alone — a block's x/y, a line's ends
+// and bends (as `geometryOf`), never a size or a line's bindings —, so a size
+// someone else set while it moved stays. `axes`: only those the move is along
+// (aligning, lanes); the other stays as others have it (a line's bends go
+// whole).
+export function positionOf(
+  node: CanvasNode & { style?: Partial<NodeStyle> },
+  axes: { x?: boolean; y?: boolean } = { x: true, y: true },
+): GeometryPatch {
+  const { x = false, y = false } = axes;
+  if (node.type !== "line") {
+    return { ...(x && { x: node.x }), ...(y && { y: node.y }) };
   }
+  const { x1, y1, x2, y2, points } = node;
+  return {
+    ...(x && { x1, x2 }),
+    ...(y && { y1, y2 }),
+    ...((x || y) && points && node.style?.routing !== "orthogonal" && { points }),
+  };
 }
 
 export function updateNodeStyle(doc: Y.Doc, id: string, patch: Partial<NodeStyle>): void {
@@ -501,7 +576,10 @@ function writeFields(doc: Y.Doc, id: string, patch: Record<string, unknown>): vo
   }
   doc.transact(() => {
     for (const [key, value] of Object.entries(patch)) {
-      if (!sameValue(map.get(key), value)) {
+      // `undefined` takes the field away.
+      if (value === undefined) {
+        if (map.has(key)) map.delete(key);
+      } else if (!sameValue(map.get(key), value)) {
         map.set(key, value);
       }
     }
@@ -532,13 +610,87 @@ export function setOrder(doc: Y.Doc, ids: readonly string[]): void {
   });
 }
 
+// The node and every z-order entry of it (replicas that added the same node
+// at once — a page conversion: shared/page-schema.ts — list it twice).
+// (Bundles it leaves alone stay as they are: `deleteNodes` tidies them.)
 export function deleteNode(doc: Y.Doc, id: string): void {
+  doc.transact(() => removeNodes(doc, new Set([id])));
+}
+
+// Nodes and every z-order entry of them, in one pass over the z-order; the
+// bundles their lines leave with fewer than two links are taken apart in the
+// same transaction (`tidyBundles`), once for the batch. What else goes with
+// them (the lines on a deleted block) is the caller's to list.
+export function deleteNodes(doc: Y.Doc, ids: Iterable<string>): void {
+  const doomed = new Set(ids);
+  if (doomed.size === 0) return;
+  doc.transact(() => tidyBundles(doc, removeNodes(doc, doomed)));
+}
+
+// Removes the nodes and their z-order entries; returns the blocks whose
+// bundles their lines were in.
+function removeNodes(doc: Y.Doc, doomed: ReadonlySet<string>): Set<string> {
+  const nodes = nodesMap(doc);
+  const left = new Set<string>();
+  for (const id of doomed) {
+    const map = nodes.get(id);
+    if (!(map instanceof Y.Map)) continue;
+    const bundle = map.get("type") === "line" ? parseBundleRef(map.get("bundle")) : null;
+    if (bundle) left.add(bundle);
+    nodes.delete(id);
+  }
+  // Runs of entries go at once, from the end (the indices before stay put).
+  const order = orderArray(doc);
+  const listed = order.toArray();
+  for (let end = listed.length - 1; end >= 0; end--) {
+    if (!doomed.has(listed[end] as string)) continue;
+    let start = end;
+    while (start > 0 && doomed.has(listed[start - 1] as string)) start--;
+    order.delete(start, end - start + 1);
+    end = start;
+  }
+  return left;
+}
+
+// Takes apart the bundles at these blocks that have fewer than two links
+// left (bundle.ts): the last link's `bundle` and the block's settings go,
+// in the caller's transaction. Reads
+// only the lines' bundle fields and ends, in one pass.
+export function tidyBundles(doc: Y.Doc, blocks: ReadonlySet<string>): void {
+  if (blocks.size === 0) return;
+  const nodes = nodesMap(doc);
+  const typeOf = (id: string) => {
+    const type = nodes.get(id)?.get("type");
+    return typeof type === "string" ? type : undefined;
+  };
+  const end = (value: unknown) => {
+    const id = (value as { nodeId?: unknown } | null)?.nodeId;
+    return typeof id === "string" ? id : null;
+  };
+  const naming = new Map<string, { maps: Y.Map<unknown>[]; links: number }>();
+  for (const map of nodes.values()) {
+    if (!(map instanceof Y.Map) || map.get("type") !== "line") continue;
+    const block = parseBundleRef(map.get("bundle"));
+    if (!block || !blocks.has(block)) continue;
+    const entry = naming.get(block) ?? { maps: [], links: 0 };
+    entry.maps.push(map);
+    if (memberOf(block, end(map.get("startBinding")), end(map.get("endBinding")), typeOf)) {
+      entry.links++;
+    }
+    naming.set(block, entry);
+  }
   doc.transact(() => {
-    nodesMap(doc).delete(id);
-    const order = orderArray(doc);
-    const index = order.toArray().indexOf(id);
-    if (index !== -1) {
-      order.delete(index, 1);
+    for (const block of blocks) {
+      const entry = naming.get(block);
+      if (entry && entry.links >= 2) continue;
+      for (const map of entry?.maps ?? []) {
+        map.delete("bundle");
+        if (map.has("bundleFree")) map.delete("bundleFree");
+        if (map.has("bundleLabel")) map.delete("bundleLabel");
+      }
+      const settings = nodes.get(block);
+      if (!(settings instanceof Y.Map) || !settings.has("bundle")) continue;
+      settings.delete("bundle");
     }
   });
 }

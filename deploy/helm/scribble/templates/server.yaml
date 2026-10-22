@@ -44,6 +44,16 @@ spec:
             - { name: CORS_ORIGINS, value: {{ trimSuffix "/" .Values.publicUrl | quote }} }
             - { name: OIDC_ISSUER, value: {{ .Values.oidc.issuer | quote }} }
             - { name: OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }} }
+            {{- with .Values.server.workers }}
+            - { name: WORKER_HEAP_MB, value: {{ .heapMb | int64 | quote }} }
+            - { name: MAX_CONCURRENT_PROJECT_FILES, value: {{ .maxConcurrent | int64 | quote }} }
+            - { name: MAX_EXPORT_MB, value: {{ .maxExportMb | int64 | quote }} }
+            {{- end }}
+            - { name: MAX_PROJECTS_PER_USER, value: {{ .Values.server.maxProjectsPerUser | int64 | quote }} }
+            {{- with .Values.server.collab }}
+            - { name: COLLAB_ACCESS_RECHECK_MINUTES, value: {{ .accessRecheckMinutes | int64 | quote }} }
+            - { name: COLLAB_ACCESS_STALE_MINUTES, value: {{ .accessStaleMinutes | int64 | quote }} }
+            {{- end }}
             {{- if .Values.postgresql.enabled }}
             - { name: POSTGRES_HOST, value: {{ include "scribble.postgresql.fullname" . | quote }} }
             - { name: POSTGRES_PORT, value: "5432" }
@@ -98,6 +108,8 @@ spec:
             - { name: AGENT_RATE_PER_MINUTE, value: {{ .ratePerMinute | int64 | quote }} }
             - { name: AGENT_MAX_CONCURRENT, value: {{ .maxConcurrent | int64 | quote }} }
             - { name: AGENT_DAILY_TOKENS_PER_PROJECT, value: {{ .dailyTokensPerProject | int64 | quote }} }
+            - { name: AGENT_DAILY_TOKENS_PER_USER, value: {{ .dailyTokensPerUser | int64 | quote }} }
+            - { name: AGENT_DAILY_TOKENS_TOTAL, value: {{ .dailyTokensTotal | int64 | quote }} }
             {{- end }}
             - name: {{ ternary "ANTHROPIC_API_KEY" "OPENAI_API_KEY" (eq .provider "anthropic") }}
               valueFrom:

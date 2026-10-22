@@ -1,7 +1,9 @@
+import { crc32 } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { memoryLimiter } from "../agent/limits.ts";
-import type { ChatRequest } from "../agent/llm.ts";
-import { LlmError } from "../agent/llm.ts";
+import { inputBound } from "../agent/cost.ts";
+import { type AgentLimiter, type AgentLimits, memoryLimiter } from "../agent/limits.ts";
+import type { ChatRequest, ChatStream } from "../agent/llm.ts";
+import { LlmError, MAX_OUTPUT_TOKENS } from "../agent/llm.ts";
 import type { Role } from "../permissions.ts";
 import { createApp } from "./app.ts";
 import type { AgentDeps } from "./routes/agent.ts";
@@ -10,6 +12,8 @@ import type { ApiStore } from "./store.ts";
 const PID = "3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b";
 const PAGE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const PATH = `/api/projects/${PID}/pages/${PAGE}/agent`;
+// Another project's page (the fake store has the page in every project).
+const OTHER_PATH = `/api/projects/9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/pages/${PAGE}/agent`;
 
 // Saved conversations of the fake store, by id.
 const saved = new Map<
@@ -24,6 +28,9 @@ function setup(role: Role | null, agent?: AgentDeps, user = ME) {
     upsertUser: async () => {},
     getProjectRole: async () => role,
     getPage: async (_: string, id: string) => (id === PAGE ? { id, name: "Page 1" } : null),
+    listComponents: async () => [
+      { id: "c1", name: "Postgres", master: { id: "m", type: "shape", kind: "database" } },
+    ],
     listConversations: async (projectId: string, filter: { userId?: string }) =>
       [...saved.entries()]
         .filter(([, item]) => item.projectId === projectId)
@@ -70,15 +77,37 @@ function setup(role: Role | null, agent?: AgentDeps, user = ME) {
     corsOrigins: [],
     ...(agent && { agent }),
   });
-  return (method: string, path: string, body?: unknown) =>
+  return (method: string, path: string, body?: unknown, signal?: AbortSignal) =>
     app.request(path, {
       method,
       headers: { Authorization: "Bearer t", "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      ...(signal && { signal }),
     });
 }
 
-const UNLIMITED = { perMinute: 0, maxConcurrent: 0, dailyTokens: 0 };
+const UNLIMITED: AgentLimits = {
+  perMinute: 0,
+  maxConcurrent: 0,
+  dailyTokensPerProject: 0,
+  dailyTokensPerUser: 0,
+  dailyTokensTotal: 0,
+};
+
+// A PNG's signature and header (all the server reads of it), base64.
+function png(width: number, height: number) {
+  const header = Buffer.alloc(17);
+  header.write("IHDR", 0, "ascii");
+  header.writeUInt32BE(width, 4);
+  header.writeUInt32BE(height, 8);
+  header[12] = 8;
+  header[13] = 6;
+  const chunk = Buffer.alloc(25);
+  chunk.writeUInt32BE(13, 0);
+  header.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(header), 21);
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk]).toString("base64");
+}
 
 function fakeAgent(
   chat: (request: ChatRequest) => AsyncIterable<string>,
@@ -90,6 +119,16 @@ function fakeAgent(
     chat,
     readPage: async () => [
       { id: "n1", type: "rect", x: 0, y: 0, width: 10, height: 10, text: "API" },
+      {
+        id: "n2",
+        type: "rect",
+        x: 20,
+        y: 0,
+        width: 10,
+        height: 10,
+        componentRef: "c1",
+        text: "old",
+      },
     ],
     limiter: memoryLimiter(UNLIMITED),
     ...more,
@@ -142,6 +181,10 @@ describe("agent routes", () => {
     expect(seen?.messages).toEqual(ask.messages);
     expect(seen?.system).toContain("n1 · прямоугольник «API»");
     expect(seen?.system).toContain("Выделено: n1.");
+    // An instance as its component shows it.
+    const instance = seen?.system.split("\n").find((line) => line.includes("n2 ·"));
+    expect(instance).toContain("database");
+    expect(instance).toContain("компонент «Postgres»");
     // Viewers get no edits.
     expect(seen?.system).not.toContain("<edits");
   });
@@ -198,12 +241,13 @@ describe("agent routes", () => {
         text: 'Сверь\n\n<attachment name="compose.yml">\nservices: {}\n</attachment>',
       },
     ]);
+    const shot = png(1568, 900);
     const picture = {
       messages: [
         {
           role: "user",
           text: "Сверь",
-          attachments: [{ name: "shot.png", image: { mime: "image/png", data: "iVBORw0K" } }],
+          attachments: [{ name: "shot.png", image: { mime: "image/png", data: shot } }],
         },
       ],
     };
@@ -212,19 +256,38 @@ describe("agent routes", () => {
       {
         role: "user",
         text: "Сверь\n\n(Прикреплены картинки: «shot.png».)",
-        images: [{ mime: "image/png", data: "iVBORw0K" }],
+        images: [{ mime: "image/png", data: shot }],
       },
     ]);
-    const broken = {
+    const withPicture = (mime: string, data: string) => ({
       messages: [
-        {
-          role: "user",
-          text: "x",
-          attachments: [{ name: "a.png", image: { mime: "image/png", data: "не base64" } }],
-        },
+        { role: "user", text: "x", attachments: [{ name: "a.png", image: { mime, data } }] },
       ],
+    });
+    const refused = async (body: unknown) => {
+      const response = await request("POST", PATH, body);
+      return {
+        status: response.status,
+        error: ((await response.json()) as { error: unknown }).error,
+      };
     };
-    expect((await request("POST", PATH, broken)).status).toBe(400);
+    expect((await request("POST", PATH, withPicture("image/png", "не base64"))).status).toBe(400);
+    // What it may cost is known from its size, so a picture's header must
+    // read, match its type and stay within what the browser scales it to.
+    for (const body of [
+      withPicture("image/png", "AAAA"),
+      withPicture("image/jpeg", shot),
+      withPicture("image/png", png(1569, 10)),
+      withPicture("image/png", png(10, 4000)),
+    ]) {
+      expect(await refused(body)).toMatchObject({
+        status: 400,
+        error: { code: "validation", details: { field: "messages" } },
+      });
+    }
+    expect((await refused(withPicture("image/png", png(1569, 10)))).error).toMatchObject({
+      message: "Картинка больше 1568 px по длинной стороне — прикрепите её заново",
+    });
     const tooMany = {
       messages: [
         {
@@ -477,46 +540,300 @@ describe("agent routes", () => {
       expect((await request("POST", PATH, ask)).status).toBe(200);
     });
 
-    it("counts the tokens against the project's day and logs each request", async () => {
+    // A limiter that remembers what each request reserved and settled at.
+    const recorded = (limits: AgentLimits) => {
+      const inner = memoryLimiter(limits);
+      const reserved: number[] = [];
+      const settled: number[] = [];
+      const limiter: AgentLimiter = {
+        async acquire(userId, projectId, tokens) {
+          const slot = await inner.acquire(userId, projectId, tokens);
+          if (!slot.ok) return slot;
+          reserved.push(tokens);
+          return {
+            ok: true,
+            settle: async (used) => {
+              settled.push(used);
+              await slot.settle(used);
+            },
+          };
+        },
+      };
+      return { limiter, reserved, settled };
+    };
+
+    it("reserves an upper bound on the question and the answer's cap before asking the vendor", async () => {
+      const { limiter, reserved } = recorded(UNLIMITED);
+      let seen: ChatRequest | undefined;
+      let reservedFirst = false;
+      const request = setup(
+        "viewer",
+        fakeAgent(
+          async function* (req) {
+            seen = req;
+            reservedFirst = reserved.length === 1;
+            yield "Да.";
+          },
+          { limiter },
+        ),
+      );
+      const shot = png(1200, 800);
+      await (
+        await request("POST", PATH, {
+          messages: [
+            {
+              role: "user",
+              text: "Что тут? 🙂",
+              attachments: [{ name: "s.png", image: { mime: "image/png", data: shot } }],
+            },
+          ],
+        })
+      ).text();
+      expect(reservedFirst).toBe(true);
+      const sent = seen?.messages ?? [];
+      // The instructions and the question as UTF-8 bytes (Cyrillic 2 a
+      // letter, the emoji 4), the picture by its size, then the answer's cap.
+      const text = sent[0]?.text ?? "";
+      expect(text).toContain("Что тут? 🙂");
+      expect(reserved).toEqual([
+        inputBound({ provider: "anthropic", model: "m" }, seen?.system ?? "", [
+          { text, images: [{ width: 1200, height: 800 }] },
+        ]) + MAX_OUTPUT_TOKENS,
+      ]);
+      expect(reserved[0]).toBeGreaterThan(
+        Buffer.byteLength(seen?.system ?? "") +
+          Buffer.byteLength(text) +
+          Math.ceil(1200 / 28) * Math.ceil(800 / 28) +
+          MAX_OUTPUT_TOKENS,
+      );
+    });
+
+    it("never lets questions at once spend more than the project's day", async () => {
       const info = vi.mocked(console.info);
+      const { limiter, reserved, settled } = recorded({
+        ...UNLIMITED,
+        dailyTokensPerProject: 30_000,
+      });
+      let finish: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const agent = fakeAgent(
+        async function* ({ onUsage }) {
+          onUsage?.({ input: 80 });
+          await held;
+          yield "Да.";
+          onUsage?.({ input: 80, output: 30 });
+          onUsage?.({ input: 80, output: 30, final: true });
+        },
+        { limiter },
+      );
+      const ann = setup("viewer", agent);
+      const bob = setup("viewer", agent, { id: "b", name: "b", email: "b@x" });
+      const first = await ann("POST", PATH, ask);
+      // One answer's reservation fits the day, two do not: the second
+      // member is turned away while the first answer runs, though nothing
+      // is spent yet.
+      expect(reserved[0]).toBeGreaterThan(15_000);
+      expect(reserved[0]).toBeLessThanOrEqual(30_000);
+      expect(await refusal(await bob("POST", PATH, ask))).toMatchObject({
+        status: 429,
+        error: { code: "agent_budget_exhausted", details: { limit: 30_000 } },
+      });
+      finish();
+      expect(await lines(first)).toEqual([{ delta: "Да." }, { done: true }]);
+      // Settled at what the vendor reported at the end; the rest is given back.
+      expect(settled).toEqual([110]);
+      expect(info).toHaveBeenCalledWith(
+        `agent request: project=${PID} user=u provider=anthropic model=m input=80 output=30 reserved=${reserved[0]} charged=110`,
+      );
+      expect((await bob("POST", PATH, ask)).status).toBe(200);
+    });
+
+    it("turns a user away once their own day's tokens or everyone's are spent", async () => {
+      // Answers that never say what they used: each is charged its whole
+      // reservation (~17k here), so a second does not fit 30k.
+      const agent = (limits: AgentLimits) =>
+        fakeAgent(answered, { limiter: memoryLimiter(limits) });
+      // Ann's own budget, over two projects (theirs is no limit here): a new
+      // project brings no new budget.
+      const ann = setup("viewer", agent({ ...UNLIMITED, dailyTokensPerUser: 30_000 }));
+      expect((await ann("POST", PATH, ask)).status).toBe(200);
+      expect(await refusal(await ann("POST", OTHER_PATH, ask))).toMatchObject({
+        status: 429,
+        retryAfter: expect.stringMatching(/^\d+$/),
+        error: { code: "agent_user_budget_exhausted", details: { limit: 30_000 } },
+      });
+      // Everyone's budget, for another member too.
+      const ours = agent({ ...UNLIMITED, dailyTokensTotal: 30_000 });
+      expect((await setup("viewer", ours)("POST", PATH, ask)).status).toBe(200);
+      const bob = setup("viewer", ours, { id: "b", name: "b", email: "b@x" });
+      expect(await refusal(await bob("POST", OTHER_PATH, ask))).toMatchObject({
+        status: 429,
+        error: { code: "agent_total_budget_exhausted", details: { limit: 30_000 } },
+      });
+    });
+
+    it("refuses a question bigger than a whole day's budget", async () => {
+      const request = setup(
+        "viewer",
+        fakeAgent(answered, {
+          limiter: memoryLimiter({ ...UNLIMITED, dailyTokensPerUser: 20_000 }),
+        }),
+      );
+      const big = {
+        messages: [
+          { role: "user", text: "Сверь", attachments: [{ name: "a.txt", text: "я".repeat(5000) }] },
+        ],
+      };
+      const response = await request("POST", PATH, big);
+      expect(response.headers.get("retry-after")).toBeNull();
+      expect({
+        status: response.status,
+        error: ((await response.json()) as { error: unknown }).error,
+      }).toEqual({
+        status: 413,
+        error: {
+          code: "agent_request_too_large",
+          message: expect.any(String),
+          details: { limit: 20_000, tokens: expect.any(Number) },
+        },
+      });
+    });
+
+    // The vendor stopped mid-answer, the answer was stopped, or it ended
+    // without saying what it used: what it billed is unknown.
+    const unknownEndings: [string, ChatStream][] = [
+      [
+        "fails mid-answer",
+        async function* ({ onUsage }) {
+          onUsage?.({ input: 80, output: 1 });
+          yield "x".repeat(300);
+          throw new LlmError(529, "Overloaded");
+        },
+      ],
+      [
+        "is refused by the vendor",
+        // biome-ignore lint/correctness/useYield: refused before any answer
+        async function* () {
+          throw new LlmError(400, "bad request");
+        },
+      ],
+      [
+        "ends without saying what it used",
+        async function* ({ onUsage }) {
+          onUsage?.({ input: 80 });
+          yield "x".repeat(300);
+        },
+      ],
+      [
+        "reports usage but never ends",
+        async function* ({ onUsage }) {
+          onUsage?.({ input: 80, output: 30 });
+          yield "Да.";
+        },
+      ],
+      [
+        "ends with no usage at all",
+        async function* ({ onUsage }) {
+          yield "Да.";
+          onUsage?.({ final: true });
+        },
+      ],
+    ];
+    for (const [ending, chat] of unknownEndings) {
+      it(`keeps the whole reservation when the answer ${ending}`, async () => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const info = vi.mocked(console.info);
+        const { limiter, reserved, settled } = recorded(UNLIMITED);
+        const request = setup("viewer", fakeAgent(chat, { limiter }));
+        await (await request("POST", PATH, ask)).text();
+        // Never a guess from what streamed: the most it may have cost.
+        expect(settled).toEqual([reserved[0]]);
+        expect(info).toHaveBeenCalledWith(
+          expect.stringMatching(/charged=\d+ \(usage unknown: reservation kept\)$/),
+        );
+      });
+    }
+
+    it("keeps the whole reservation when the member stops the answer", async () => {
+      const { limiter, reserved, settled } = recorded(UNLIMITED);
+      const app = setup(
+        "viewer",
+        fakeAgent(
+          async function* ({ onUsage, signal }) {
+            onUsage?.({ input: 80, output: 1 });
+            yield "Нач";
+            await new Promise((_, reject) =>
+              signal?.addEventListener("abort", () => reject(signal.reason)),
+            );
+          },
+          { limiter },
+        ),
+      );
+      const stop = new AbortController();
+      const response = await app("POST", PATH, ask, stop.signal);
+      const reader = response.body?.getReader();
+      await reader?.read();
+      stop.abort();
+      await reader?.cancel().catch(() => {});
+      await vi.waitFor(() => expect(settled).toHaveLength(1));
+      expect(settled).toEqual([reserved[0]]);
+    });
+
+    it("charges what the vendor reports past the bound, and says so", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { limiter, reserved, settled } = recorded(UNLIMITED);
       const request = setup(
         "viewer",
         fakeAgent(
           async function* ({ onUsage }) {
-            onUsage?.({ input: 80 });
             yield "Да.";
-            onUsage?.({ input: 80, output: 30 });
+            onUsage?.({ input: 1_000_000, output: 30, final: true });
           },
-          { limiter: memoryLimiter({ ...UNLIMITED, dailyTokens: 100 }) },
+          { limiter },
         ),
       );
       await (await request("POST", PATH, ask)).text();
-      expect(info).toHaveBeenCalledWith(
-        `agent request: project=${PID} user=u provider=anthropic model=m input=80 output=30`,
+      expect(settled).toEqual([1_000_030]);
+      expect(settled[0]).toBeGreaterThan(reserved[0] ?? 0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("agent usage over its bound"));
+    });
+
+    it("leaves the reservation counted when settling fails", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const inner = memoryLimiter({ ...UNLIMITED, dailyTokensPerProject: 30_000 });
+      const limiter: AgentLimiter = {
+        async acquire(userId, projectId, tokens) {
+          const slot = await inner.acquire(userId, projectId, tokens);
+          return slot.ok
+            ? {
+                ok: true,
+                settle: async () => {
+                  throw new Error("redis is down");
+                },
+              }
+            : slot;
+        },
+      };
+      const request = setup("viewer", fakeAgent(answered, { limiter }));
+      expect(await lines(await request("POST", PATH, ask))).toEqual([
+        { delta: "Да." },
+        { done: true },
+      ]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("agent usage settlement unconfirmed"),
+        expect.any(Error),
       );
       expect(await refusal(await request("POST", PATH, ask))).toMatchObject({
         status: 429,
-        error: { code: "agent_budget_exhausted", details: { limit: 100 } },
+        error: { code: "agent_budget_exhausted" },
       });
-    });
-
-    it("estimates what the vendor did not report", async () => {
-      const info = vi.mocked(console.info);
-      const request = setup(
-        "viewer",
-        fakeAgent(async function* ({ onUsage }) {
-          onUsage?.({ input: 500 });
-          yield "x".repeat(300);
-        }),
-      );
-      await (await request("POST", PATH, ask)).text();
-      expect(info).toHaveBeenCalledWith(
-        expect.stringMatching(/input=500 output=100 \(estimated\)$/),
-      );
     });
 
     it("stops an answer that takes too long", async () => {
       let aborted = false;
+      const { limiter, reserved, settled } = recorded(UNLIMITED);
       const request = setup(
         "viewer",
         fakeAgent(
@@ -529,7 +846,7 @@ describe("agent routes", () => {
               }),
             );
           },
-          { maxStreamMs: 20 },
+          { maxStreamMs: 20, limiter },
         ),
       );
       expect(await lines(await request("POST", PATH, ask))).toEqual([
@@ -537,6 +854,8 @@ describe("agent routes", () => {
         { error: { code: "agent_timeout", message: expect.any(String) } },
       ]);
       expect(aborted).toBe(true);
+      // Charged its whole reservation: what it used is unknown.
+      expect(settled).toEqual([reserved[0]]);
     });
   });
 });

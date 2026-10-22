@@ -246,15 +246,19 @@ export class AgentMock {
 // An answer the way the agent writes one (server/agent/prompt.ts): a plan,
 // blocks of edits by step, then words.
 export function agentAnswer({
+  title,
   plan = [],
   blocks = [],
   words = "",
 }: {
+  // The conversation's name (a first answer's <title>).
+  title?: string;
   plan?: string[];
   blocks?: unknown[][];
   words?: string;
 }): string {
   return [
+    ...(title ? [`<title>${title}</title>`] : []),
     ...(plan.length > 0 ? [`<plan>\n${plan.map((step) => `- ${step}`).join("\n")}\n</plan>`] : []),
     ...blocks.map((block, index) => editsBlock(index + 1, block)),
     words,

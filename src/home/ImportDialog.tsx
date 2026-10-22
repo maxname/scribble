@@ -64,7 +64,7 @@ type ProgressLine =
       icons: number;
       iconsReplaced: number;
     }
-  | { error: { code: string; message: string } };
+  | { error: { code: string; message: string; details?: Record<string, unknown> } };
 
 type Stage = "check" | "icons" | "pages" | "styles";
 const STAGES: Stage[] = ["check", "icons", "pages", "styles"];
@@ -103,17 +103,20 @@ function readFile(file: File, onProgress: (loaded: number) => void): Promise<Uin
 
 const BROKEN = "Файл повреждён или создан в несовместимой версии scribble. Проект не создан.";
 const UNPACKED_TOO_LARGE = localizeApiError(413, "unpacked_too_large", "");
+const TOO_NEW = "Файл сохранён более новой версией scribble — обновите страницу.";
 
 // The file checked in the browser before anything is sent — within the same
 // bounds as the server, so a hostile file cannot hang the tab: what it
-// holds, or why it will not do.
+// holds (either file version: shared/project-file.ts), or why it will not do.
 function inspect(bytes: Uint8Array): ProjectFileSummary | { error: string } {
   try {
     const { manifest, pages } = readProjectArchive(bytes, { icons: false });
     return summarizeProjectFile(manifest, pages);
   } catch (error) {
-    const tooLarge = error instanceof ProjectFileError && error.code === "too_large";
-    return { error: tooLarge ? UNPACKED_TOO_LARGE : BROKEN };
+    const code = error instanceof ProjectFileError ? error.code : null;
+    return {
+      error: code === "too_large" ? UNPACKED_TOO_LARGE : code === "too_new" ? TOO_NEW : BROKEN,
+    };
   }
 }
 
@@ -205,9 +208,16 @@ export function ImportDialog({
         controller.signal,
       );
       if (!last || !("project" in last)) {
-        // A page too large to store is found only while importing.
-        const tooLarge = !!last && "error" in last && last.error.code === "unpacked_too_large";
-        setState({ step: "error", file, message: tooLarge ? UNPACKED_TOO_LARGE : BROKEN });
+        // A page too large to store, or a project more than the user may
+        // own, is found only while importing.
+        const error = last && "error" in last ? last.error : undefined;
+        const message =
+          error?.code === "unpacked_too_large"
+            ? UNPACKED_TOO_LARGE
+            : error?.code === "project_limit"
+              ? localizeApiError(409, error.code, error.message, error.details)
+              : BROKEN;
+        setState({ step: "error", file, message });
         return;
       }
       await queryClient.invalidateQueries({ queryKey: ["projects"], exact: true });

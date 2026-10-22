@@ -1,5 +1,5 @@
-// Lines attached to shapes, port distribution and orthogonal routing (pure,
-// world coordinates).
+// Lines attached to shapes, port distribution, orthogonal routing and
+// curves (pure, world coordinates).
 //
 // A bound end's position is derived from its shape every time nodes are read,
 // so moving a shape moves its connectors without extra document writes, and
@@ -11,6 +11,7 @@
 // hand (Binding.order).
 
 import type { BlockPort } from "./block-ports";
+import { curvedPath, keepCurve } from "./curve";
 import type { StyledNode } from "./doc";
 import {
   type Binding,
@@ -38,6 +39,7 @@ import {
   routeCost,
   SEARCH_MARGIN,
   type Segment,
+  TIGHT_CLEARANCE,
 } from "./routing";
 import { BoxGrid } from "./spatial";
 
@@ -214,6 +216,8 @@ export function orthogonalRoute(
   const inflated = (boxes: readonly Box[]) => boxes.map((box) => inflate(box, CLEARANCE - 0.5));
   const sd = startSide ? SIDE_DIRECTION[startSide] : dominantDirection(start, end);
   const ed = endSide ? SIDE_DIRECTION[endSide] : dominantDirection(end, start);
+  const close = closeFacingRoute(start, startSide, end, endSide, shapes, channel, preferred);
+  if (close) return close;
   const p1 = startSide ? { x: start.x + sd.x * STUB, y: start.y + sd.y * STUB } : start;
   const p2 = endSide ? { x: end.x + ed.x * STUB, y: end.y + ed.y * STUB } : end;
   let middle = elbow(p1, sd, p2, ed, channel, preferred);
@@ -226,7 +230,20 @@ export function orthogonalRoute(
   const cost = (path: Point[]) => routeCost(path, near(path));
   const crossing = !placed && any && countCrossings(full(middle), near(full(middle))) > 0;
   if (blocked || crossing) {
-    const around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
+    let around = findRouteCached(p1, sd, p2, ed, inflated(shapes.all()), others, preferred);
+    // No way round because a stub end sits within a neighbour's clearance
+    // (blocks a grid row apart): squeeze through the gaps at a tighter one
+    // instead of crossing the shapes. Only then — a second search where an
+    // end lies in a shape would fail just as slowly.
+    if (!around && blocked) {
+      const tight = shapes.all().map((box) => inflate(box, TIGHT_CLEARANCE - 0.5));
+      const crowded = (p: Point) =>
+        inflated(shapes.all()).some((box) => insideBox(p, box)) &&
+        !tight.some((box) => insideBox(p, box));
+      if (crowded(p1) || crowded(p2)) {
+        around = findRouteCached(p1, sd, p2, ed, tight, others, preferred);
+      }
+    }
     // A detour round other lines only when it is cheaper than crossing them.
     if (around && (blocked || cost(full(around.slice(1, -1))) < cost(full(middle)))) {
       middle = around.slice(1, -1);
@@ -234,6 +251,40 @@ export function orthogonalRoute(
   }
   return simplify(start, [p1, ...middle, p2], end);
 }
+
+// Ends facing each other closer than two stubs (blocks stacked less than
+// 2 × STUB apart): full stubs would overshoot each other, sit in the other
+// block's clearance and send the route round a shape in a loop. Each stub
+// takes half the gap instead, so the route stays in the gap — straight when
+// the ends line up, one step across its middle otherwise. Null when the ends
+// do not face each other that closely, or the step would cut through a shape.
+function closeFacingRoute(
+  start: Point,
+  startSide: Side | null,
+  end: Point,
+  endSide: Side | null,
+  shapes: Obstacles,
+  channel?: { index: number; count: number },
+  preferred: Preferred = {},
+): Point[] | null {
+  if (!startSide || !endSide) return null;
+  const sd = SIDE_DIRECTION[startSide];
+  const ed = SIDE_DIRECTION[endSide];
+  if (sd.x !== -ed.x || sd.y !== -ed.y) return null;
+  const gap = dot({ x: end.x - start.x, y: end.y - start.y }, sd);
+  if (gap <= 0 || gap >= 2 * STUB) return null;
+  const half = gap / 2;
+  const q1 = { x: start.x + sd.x * half, y: start.y + sd.y * half };
+  const q2 = { x: end.x + ed.x * half, y: end.y + ed.y * half };
+  const middle = elbow(q1, sd, q2, ed, channel, preferred);
+  const run = [q1, ...middle, q2];
+  if (pathCrosses(run, shapes.near(run))) return null;
+  return simplify(start, run, end);
+}
+
+// Whether a point lies strictly inside a box.
+const insideBox = (p: Point, box: Box) =>
+  p.x > box.x && p.x < box.x + box.width && p.y > box.y && p.y < box.y + box.height;
 
 // The simple route between the stub ends: one or two turns.
 function elbow(
@@ -358,6 +409,97 @@ export function boundPort(
   return boundShape(binding, shapes)?.ports?.find((port) => port.id === binding.port) ?? null;
 }
 
+// The sides of an L between two blocks lying diagonally: out of `from`'s
+// side facing `to` across, into `to`'s side facing `from` along — sideways
+// first, as the design's flowchart (3.6) draws «Заявка» → «Проверить заказ»
+// —, else down/up first. An L fits when each block's middle lies a stub
+// beyond the other's near edge (its legs meet at those middles). Null when
+// neither fits (the sides then face each other, `facingSide`).
+// `blocked(path)`: whether that L would run through something on the way
+// (then it is not taken).
+export function cornerSides(
+  from: Box,
+  to: Box,
+  blocked: (path: readonly Point[]) => boolean = () => false,
+): { start: Side; end: Side } | null {
+  const a = boxCenter(from);
+  const b = boxCenter(to);
+  const right = b.x >= a.x;
+  const down = b.y >= a.y;
+  // Sideways first: from's side reaches the column of to's middle, then
+  // down/up to its near edge.
+  const fromEdgeX = right ? from.x + from.width : from.x;
+  const toEdgeY = down ? to.y : to.y + to.height;
+  // Signed: how far past an edge, in the direction of travel.
+  const past = (value: number, edge: number, forward: boolean) =>
+    forward ? value - edge : edge - value;
+  if (
+    past(b.x, fromEdgeX, right) >= STUB &&
+    past(toEdgeY, a.y, down) >= STUB &&
+    !blocked([
+      { x: fromEdgeX, y: a.y },
+      { x: b.x, y: a.y },
+      { x: b.x, y: toEdgeY },
+    ])
+  ) {
+    return { start: right ? "right" : "left", end: down ? "top" : "bottom" };
+  }
+  const fromEdgeY = down ? from.y + from.height : from.y;
+  const toEdgeX = right ? to.x : to.x + to.width;
+  if (
+    past(b.y, fromEdgeY, down) >= STUB &&
+    past(toEdgeX, a.x, right) >= STUB &&
+    !blocked([
+      { x: a.x, y: fromEdgeY },
+      { x: a.x, y: b.y },
+      { x: toEdgeX, y: b.y },
+    ])
+  ) {
+    return { start: down ? "bottom" : "top", end: right ? "left" : "right" };
+  }
+  return null;
+}
+
+// Whether an axis-aligned `path` runs through a shape other than its ends'
+// (and those holding them, as routes cross their own containers' borders),
+// within the clearance routes keep.
+function pathBlocked(
+  path: readonly Point[],
+  startShape: StyledShape,
+  endShape: StyledShape,
+  shapes: ReadonlyMap<string, StyledShape>,
+): boolean {
+  const start = path[0] as Point;
+  const end = path.at(-1) as Point;
+  const xs = path.map((p) => p.x);
+  const ys = path.map((p) => p.y);
+  const within = {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    width: Math.max(...xs) - Math.min(...xs),
+    height: Math.max(...ys) - Math.min(...ys),
+  };
+  const ends = [nodeBounds(startShape), nodeBounds(endShape)];
+  const boxes = obstaclesFor(start, end, startShape, endShape, shapes, within).filter(
+    (box) => !ends.some((own) => sameBox(own, box)),
+  );
+  const pad = TIGHT_CLEARANCE;
+  return boxes.some((box) =>
+    path.slice(1).some((q, i) => {
+      const p = path[i] as Point;
+      return (
+        Math.max(p.x, q.x) > box.x - pad &&
+        Math.min(p.x, q.x) < box.x + box.width + pad &&
+        Math.max(p.y, q.y) > box.y - pad &&
+        Math.min(p.y, q.y) < box.y + box.height + pad
+      );
+    }),
+  );
+}
+
+const sameBox = (a: Box, b: Box) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
 export function lineSides(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
@@ -377,14 +519,30 @@ export function lineSides(
     );
     return { start: startPort?.side ?? plain.start, end: endPort?.side ?? plain.end };
   }
+  // Right angles between two blocks lying diagonally: one bend (an L), not two.
+  if (
+    startShape &&
+    endShape &&
+    !line.startBinding?.side &&
+    !line.endBinding?.side &&
+    line.style.routing === "orthogonal" &&
+    !line.channels
+  ) {
+    const corner = cornerSides(nodeBounds(startShape), nodeBounds(endShape), (path) =>
+      pathBlocked(path, startShape, endShape, shapes),
+    );
+    if (corner) return corner;
+  }
   const startRef = startShape ? boxCenter(nodeBounds(startShape)) : { x: line.x1, y: line.y1 };
   const endRef = endShape ? boxCenter(nodeBounds(endShape)) : { x: line.x2, y: line.y2 };
+  // A curve's ends face their nearest bends.
+  const bends = line.style.routing === "curved" ? (line.points ?? []) : [];
   return {
     start: startShape
-      ? (line.startBinding?.side ?? facingSide(startShape, endRef))
+      ? (line.startBinding?.side ?? facingSide(startShape, bends[0] ?? endRef))
       : (line.startBinding?.side ?? null),
     end: endShape
-      ? (line.endBinding?.side ?? facingSide(endShape, startRef))
+      ? (line.endBinding?.side ?? facingSide(endShape, bends.at(-1) ?? startRef))
       : (line.endBinding?.side ?? null),
   };
 }
@@ -407,17 +565,14 @@ export function portKey(shapeId: string, side: Side): string {
 
 export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape> {
   const shapes = new Map<string, StyledShape>();
-  // Stickers take no lines and are no obstacles for them.
+  // Stickers and texts take no lines and are no obstacles for them.
   for (const node of nodes) {
     if (
       node.type !== "line" &&
       node.type !== "sticker" &&
-      node.type !== "legend" &&
-      node.type !== "stamp" &&
+      node.type !== "text" &&
       node.type !== "steps" &&
-      node.type !== "callout" &&
-      node.type !== "zone" &&
-      node.type !== "lanes"
+      node.type !== "callout"
     ) {
       shapes.set(node.id, node);
     }
@@ -426,7 +581,7 @@ export function shapeMap(nodes: readonly StyledNode[]): Map<string, StyledShape>
 }
 
 // Line ends sitting on shape sides, grouped by side and ordered: fixed-side
-// ends of any line, and every bound end of an orthogonal line.
+// ends of any line, and every bound end of an orthogonal or curved line.
 export function portGroups(
   nodes: readonly StyledNode[],
   shapes: ReadonlyMap<string, StyledShape> = shapeMap(nodes),
@@ -436,7 +591,7 @@ export function portGroups(
     if (line.type !== "line") {
       continue;
     }
-    const sides = line.style.routing === "orthogonal" ? lineSides(line, shapes) : null;
+    const sides = line.style.routing !== "straight" ? lineSides(line, shapes) : null;
     const ends: [LineEnd, Binding | null | undefined, LineEnd][] = [
       ["start", line.startBinding, "end"],
       ["end", line.endBinding, "start"],
@@ -530,8 +685,9 @@ function boxesOf(shapes: ReadonlyMap<string, StyledShape>): ShapeBoxes {
   return boxes;
 }
 
-// Shapes an orthogonal route goes round: all of them near it except zones
-// that hold one of its ends (a line from inside a container just crosses its border).
+// Shapes an orthogonal route goes round: all of them near it except those
+// holding one of its ends (a line from inside a container just crosses its
+// border).
 // `within`: only those meeting that box (of all those near the line).
 function obstaclesFor(
   start: Point,
@@ -856,7 +1012,8 @@ export function channelFraction(
   return (value - lo) / (hi - lo);
 }
 
-// A line with its bound ends (and, when orthogonal, its route) resolved.
+// A line with its bound ends (and, when orthogonal, its route; when curved,
+// its curve — kept beside it, curve.ts) resolved.
 export function resolveLine(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
@@ -871,12 +1028,23 @@ export function resolveLine(
   const startPort = startPlacement?.point;
   const endPort = endShape ? ports.get(portPointKey(line.id, "end"))?.point : undefined;
 
+  // An orthogonal or curved line's bound ends sit on their sides' ports.
+  const onSide = (shape: StyledShape | undefined, side: Side | null, port?: Point) =>
+    shape && side
+      ? clearOf(shape, port ?? anchorPoint(shape, side), SIDE_DIRECTION[side])
+      : undefined;
+
+  if (line.style.routing === "curved") {
+    const { start: startSide, end: endSide } = lineSides(line, shapes);
+    const start = onSide(startShape, startSide, startPort) ?? rawStart;
+    const end = onSide(endShape, endSide, endPort) ?? rawEnd;
+    const resolved: StyledLine = { ...line, x1: start.x, y1: start.y, x2: end.x, y2: end.y };
+    keepCurve(resolved, curvedPath(start, startSide, line.points ?? [], end, endSide));
+    return resolved;
+  }
+
   if (line.style.routing === "orthogonal") {
     const { start: startSide, end: endSide } = lineSides(line, shapes);
-    const onSide = (shape: StyledShape | undefined, side: Side | null, port?: Point) =>
-      shape && side
-        ? clearOf(shape, port ?? anchorPoint(shape, side), SIDE_DIRECTION[side])
-        : undefined;
     const start = onSide(startShape, startSide, startPort) ?? rawStart;
     const end = onSide(endShape, endSide, endPort) ?? rawEnd;
     const obstacles = lineObstacles(start, end, startShape, endShape, shapes);

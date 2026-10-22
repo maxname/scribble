@@ -46,7 +46,7 @@ export interface DiagramEdge {
 }
 
 // A box round some nodes: a Mermaid subgraph, a PlantUML package, a draw.io
-// container. `frame`: drawn as a frame (with its name); otherwise a group.
+// container. `frame`: drawn as a container (with its name); otherwise a group.
 export interface DiagramBox {
   id: string;
   label: string;

@@ -1,3 +1,4 @@
+import { conversationTitle } from "@shared/agent-history";
 import type { AgentAttachment } from "@shared/schemas";
 import { isImageAttachment, MAX_AGENT_ATTACHMENTS } from "@shared/schemas";
 import {
@@ -5,10 +6,10 @@ import {
   IconArrowUp,
   IconGripVertical,
   IconHistory,
-  IconMessagePlus,
   IconMinus,
   IconPaperclip,
   IconPlayerStopFilled,
+  IconPlus,
   IconRotate,
   IconSparkles,
 } from "@tabler/icons-react";
@@ -33,7 +34,13 @@ import { projectPath } from "@/tabs/model";
 import { AttachmentChip, imageUrl, MentionButton } from "./AgentAttach";
 import { HistoryView, when } from "./AgentHistory";
 import { agentWork, partialEdits } from "./activity";
-import { type AgentMessage, useAgent } from "./agent-store";
+import {
+  type AgentMessage,
+  currentPageSchema,
+  reapplyBlocked,
+  STALE_EDITS,
+  useAgent,
+} from "./agent-store";
 import { type Inline, parseAnswer, parseInline } from "./answer";
 import { ATTACH_ACCEPT, readAttachment } from "./attachments";
 import type { AgentEdit } from "./edits";
@@ -323,9 +330,12 @@ export function AgentPanel({
   const selectedName = soleSelected ? chipName(soleSelected, nodes) : null;
   // While it works: the frames it changes.
   const working = messages.at(-1)?.streaming ? (messages.at(-1)?.text ?? "") : "";
+  // Measured again when an edit arrives, not on every streamed word.
+  const workEdits = working ? JSON.stringify(partialEdits(working)) : "";
   const workPlace = useMemo(
-    () => (working ? agentWork([...nodes.values()], partialEdits(working)).place : ""),
-    [working, nodes],
+    () =>
+      workEdits ? agentWork([...nodes.values()], JSON.parse(workEdits) as AgentEdit[]).place : "",
+    [workEdits, nodes],
   );
   const me = useMe();
   const background = useAgentBackground();
@@ -333,7 +343,13 @@ export function AgentPanel({
   const open = useAgent((state) => state.open);
   const reapply = useAgent((state) => state.reapply);
   const first = messages.find((message) => message.role === "user");
-  const title = view === "history" ? "История диалогов" : (first?.text ?? "Новый диалог");
+  // The conversation's name (the agent gives it in its first answer).
+  const title =
+    view === "history" ? "История диалогов" : conversationTitle(messages) || "Новый диалог";
+  const model = modelName(useAgentStatus().data?.model);
+  // The conversation is the project's: everyone in it sees what is asked
+  // here (and with which model) — said on the subtitle's hover.
+  const sharedNote = `Диалог виден всем участникам проекта${model ? ` · ${model}` : ""}`;
   // A conversation opened from history (someone else's, or before a reload).
   const past = messages.length > 0 && messages.every((message) => message.restored);
   const rolledBack = past
@@ -345,9 +361,15 @@ export function AgentPanel({
       : past && first?.author && first.at
         ? `${first.author.id === me?.id ? "Вы" : first.author.name} · ${when(new Date(first.at).toISOString(), Date.now()).group.toLowerCase()}, ${new Date(first.at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`
         : "Видит страницу и выделение";
-  const notApplied = messages.filter(
+  // What «Применить снова» applies: answers not on the page, made for the
+  // page as it is now (others were made for its earlier version).
+  const pageDoc = useActivePage((state) => state.doc);
+  const notOnPage = messages.filter(
     (message) => (message.proposal?.edits.length ?? 0) > 0 && message.decision !== "applied",
   );
+  const schema = currentPageSchema(pageDoc);
+  const notApplied = notOnPage.filter((message) => !reapplyBlocked(message, schema));
+  const staleNote = notApplied.length < notOnPage.length ? STALE_EDITS : null;
 
   // The latest saved conversation on this page comes back after a reload.
   const restore = useAgent((state) => state.restore);
@@ -413,10 +435,12 @@ export function AgentPanel({
 
   // Follow the answer as it streams in.
   const lastText = messages.at(-1)?.text;
+  // …and once its result card and steps show (they come after the words).
+  const lastDone = `${messages.at(-1)?.streaming}:${messages.at(-1)?.decision}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on every new piece
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, lastText]);
+  }, [messages.length, lastText, lastDone]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -506,7 +530,9 @@ export function AgentPanel({
         )}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate font-semibold text-[13px] leading-tight">{title}</span>
-          <span className="truncate text-[11.5px] text-muted-foreground">{subtitle}</span>
+          <span className="truncate text-[11.5px] text-muted-foreground" title={sharedNote}>
+            {subtitle}
+          </span>
         </div>
         <Button
           variant="ghost"
@@ -535,7 +561,7 @@ export function AgentPanel({
               />
             }
           >
-            <Icon icon={IconMessagePlus} />
+            <Icon icon={IconPlus} />
           </TooltipTrigger>
           <TooltipContent>Новый диалог</TooltipContent>
         </Tooltip>
@@ -563,7 +589,14 @@ export function AgentPanel({
           pageId={pageId}
           onOpen={(item) => {
             setView("chat");
-            void open({ api, projectId, pageId: item.pageId, id: item.id });
+            // Not opened: said, unless something else was chosen meanwhile (null).
+            void open({ api, projectId, pageId: item.pageId, id: item.id }).then((opened) => {
+              if (opened === false) {
+                toast.error("Не удалось открыть диалог", {
+                  description: "Его могли удалить, или нет связи с сервером.",
+                });
+              }
+            });
             if (item.pageId !== pageId) void navigate(projectPath(projectId, item.pageId));
           }}
         />
@@ -663,6 +696,11 @@ export function AgentPanel({
                 <Button variant="ghost" onClick={() => field.current?.focus()}>
                   Продолжить диалог
                 </Button>
+                {canEdit && staleNote && (
+                  <span className="w-full text-[12px] text-muted-foreground leading-snug">
+                    {staleNote}: применить снова нельзя.
+                  </span>
+                )}
               </div>
             )}
             <div ref={end} />
@@ -760,22 +798,9 @@ export function AgentPanel({
               )}
             </div>
           </div>
-          <SharedNote />
         </div>
       )}
     </aside>
-  );
-}
-
-// The conversation is the project's: everyone in it sees what is asked here
-// (and with which model).
-function SharedNote() {
-  const model = modelName(useAgentStatus().data?.model);
-  const text = `Диалог виден всем участникам проекта${model ? ` · ${model}` : ""}`;
-  return (
-    <p className="-mt-0.5 truncate px-0.5 text-[11px] text-muted-foreground" title={text}>
-      {text}
-    </p>
   );
 }
 
@@ -807,29 +832,29 @@ function Intro({
   selected: string | null;
 }) {
   const suggestion = (text: string, onClick = () => onPick(text)) => (
-    <Button
+    <button
       key={text}
-      variant="outline"
-      className="h-auto min-h-7 justify-start whitespace-normal rounded-[7px] px-2.5 py-1 text-left text-[12.5px]"
+      type="button"
+      className="flex min-h-8 w-full items-center rounded-lg border bg-card px-2.5 py-1.5 text-left text-[12.5px] outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50"
       onClick={onClick}
     >
       {text}
-    </Button>
+    </button>
   );
   const group = (title: string, items: ReactNode[]) => (
-    <div className="flex flex-col items-start gap-1.5">
-      <span className="font-semibold text-[11px] text-muted-foreground">{title}</span>
+    <div className="flex flex-col gap-1.5">
+      <span className="px-0.5 font-semibold text-[11px] text-muted-foreground">{title}</span>
       {items}
     </div>
   );
   return (
-    <div className="flex flex-col gap-4 pt-1">
-      <div className="flex flex-col items-start gap-1.5">
-        <span className="flex size-8 items-center justify-center rounded-full bg-primary/12 text-primary">
-          <Icon icon={IconSparkles} className="size-4" />
+    <div className="flex flex-col gap-3.5">
+      <div className="flex flex-col items-center gap-2 px-1 pt-2.5 pb-1 text-center">
+        <span className="flex size-10 items-center justify-center rounded-xl bg-primary/12 text-primary">
+          <Icon icon={IconSparkles} className="size-5" />
         </span>
         <span className="font-semibold text-[15px]">Чем помочь со схемой?</span>
-        <span className="text-[12.5px] text-muted-foreground leading-snug">
+        <span className="text-[12px] text-muted-foreground leading-snug">
           {canEdit
             ? "Агент видит эту страницу и выделение. Правки применяются сразу, любую можно откатить."
             : "Агент видит эту страницу и выделение и отвечает на вопросы о схеме."}

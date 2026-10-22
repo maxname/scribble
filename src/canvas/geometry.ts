@@ -4,19 +4,20 @@ import type { BlockBadges, Replicas } from "./block-meta";
 import type { BlockPort } from "./block-ports";
 import type { BundleSettings } from "./bundle";
 import type { CalloutSettings } from "./callout";
-import type { TableSettings } from "./er";
-import type { FrameType } from "./frame-types";
+import type { ContainerSettings } from "./container";
+import { curveOf } from "./curve";
+import type { DiagramRoom } from "./diagram";
+import type { ErSettings } from "./er-diagram";
+import type { Orientation, SheetFormat } from "./frames";
 import type { IconLook } from "./icon-look";
-import { LANE_HEADER, LANE_HEADER_VERTICAL, type LanesSettings } from "./lanes";
 import type { LegendSettings } from "./legend";
 import type { MindmapSettings } from "./mindmap";
 import type { SequenceSettings } from "./sequence";
 import type { ShapeKind } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
-import type { StampFields } from "./stamp";
+import type { FrameStamp } from "./stamp";
 import type { StepsSettings } from "./steps";
 import type { StickerNote } from "./sticker";
-import type { ZoneSettings } from "./zone";
 
 export const GRID = 16;
 // Size of a shape created by a click (no drag).
@@ -43,15 +44,14 @@ export type ShapeType =
   | "shape"
   | "frame"
   | "sticker"
-  | "legend"
-  | "stamp"
   | "steps"
   | "callout"
-  | "zone"
-  | "lanes"
-  | "table"
+  | "container"
   | "sequence"
-  | "mindmap";
+  | "mindmap"
+  | "datamodel"
+  // Plain words on the canvas (text-element.ts): no fill, border or ports.
+  | "text";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -74,39 +74,52 @@ export interface ShapeNode extends Box {
   parent?: string | null;
   // Frames: whether content is cut off at the frame's edge (default true).
   clip?: boolean;
-  // Frames: what kind of sheet (frame-types.ts; absent: a schema).
-  frameType?: FrameType;
+  // Frames: the sheet's format (absent: «Свой размер») and orientation, its
+  // print margins (mm, absent: none) and whether its bounds are shown while
+  // editing (frames.ts).
+  format?: SheetFormat;
+  orientation?: Orientation;
+  printMargins?: number;
+  sheetBounds?: true;
+  // Frames: the sheet's stamp and legend, drawn in its corners (stamp.ts,
+  // legend.ts).
+  stamp?: FrameStamp;
+  legend?: LegendSettings;
   // Library shapes (type "shape"): which outline (shapes.ts).
   kind?: ShapeKind;
+  // Texts (type "text"): the width follows the words (text-element.ts).
+  autoWidth?: true;
   // Stickers (type "sticker"): colour, size, author… (sticker.ts).
   note?: StickerNote;
-  // Legends (type "legend"): wide or narrow, hidden rows… (legend.ts).
-  legend?: LegendSettings;
-  // Stamps (type "stamp"): title, version, status… (stamp.ts).
-  stamp?: StampFields;
   // Step lists (type "steps"): each step's words (steps.ts).
   steps?: StepsSettings;
   // Callouts (type "callout"): kind, block, footnote… (callout.ts).
   callout?: CalloutSettings;
-  // Security zones (type "zone"): kind, locks (zone.ts); `text` is the name.
-  zone?: ZoneSettings;
-  // Swimlanes (type "lanes"): the lanes and their sizes (lanes.ts).
-  lanes?: LanesSettings;
-  // Tables of a data model (type "table"): name, schema, columns (er.ts).
-  table?: TableSettings;
+  // Containers (type "container"): layout, zone, colour… (container.ts);
+  // `text` is the name.
+  container?: ContainerSettings;
   // Sequence diagrams (type "sequence"): participants and the scenario
   // (sequence.ts); laid out from their order.
   sequence?: SequenceSettings;
   // Mind maps (type "mindmap"): the tree of ideas (mindmap.ts), laid out
   // by its structure.
   mindmap?: MindmapSettings;
+  // Data models (type "datamodel"): tables and relations (er-diagram.ts).
+  er?: ErSettings;
+  // Diagrams (sequence, mind map, data model): the room their box was given
+  // round their content, from the content's corner (absent: the box is the
+  // content's own; @shared/diagram-room, diagram.ts).
+  room?: DiagramRoom;
   // Blocks: their step number («3a»), drawn at their corner (steps.ts).
   step?: string;
   // Blocks: another sheet of the project they point at (sheet-links.ts).
   link?: SheetLink;
   // Blocks: the block they stand for — its name, form and icons (refs.ts).
   ref?: string;
-  // Blocks: their links laid along a shared route (bundle.ts).
+  // Blocks: the project component they are an instance of — its form, words
+  // and icons, cached in their own fields (components.ts).
+  componentRef?: string;
+  // Blocks: the settings of the bundle their links gather in (bundle.ts).
   bundle?: BundleSettings;
   // Blocks: ports on their edges (block-ports.ts).
   ports?: BlockPort[];
@@ -128,6 +141,10 @@ export interface LineNode {
   step?: string;
   // A jump to another sheet at one of its ends (sheet-links.ts).
   link?: LineSheetLink;
+  // The block at one of its ends whose bundle it is drawn in (bundle.ts).
+  bundle?: string;
+  // In its bundle but on its own route («Вести по пучку» off; bundle.ts).
+  bundleFree?: true;
   // Bend points between the ends, in order (none for a straight line).
   points?: Point[];
   // Ends attached to shapes (null/absent: free end at x1,y1 / x2,y2). When the
@@ -139,6 +156,11 @@ export interface LineNode {
   // it (along the segment's normal); default the middle, on the line.
   labelT?: number;
   labelOffset?: number;
+  // While in a bundle (bundle.ts bundledLine): where its label was dragged on
+  // its own drawn part — `t` along it (0..1), `offset` beside it —, kept
+  // apart from `labelT`/`labelOffset`, which still mean the free line's.
+  // Absent: the bundle's default (a bus: the middle of its last run).
+  bundleLabel?: { t: number; offset: number };
   // Orthogonal lines: where the middle runs go, once dragged — per axis (x:
   // a vertical run, y: a horizontal one), as a fraction of the frame spanned
   // by the two connected shapes (connectors.ts `channelFrame`), so it keeps
@@ -166,8 +188,13 @@ export interface Binding {
   port?: string;
 }
 
-// All vertices of a line: start, bends, end.
+// All vertices of a line: start, bends, end — a resolved curved line's
+// sampled curve (curve.ts).
 export function linePath(line: LineNode): Point[] {
+  const curve = curveOf(line);
+  if (curve) {
+    return curve.path.slice();
+  }
   return [{ x: line.x1, y: line.y1 }, ...(line.points ?? []), { x: line.x2, y: line.y2 }];
 }
 
@@ -184,8 +211,9 @@ export function snap(value: number, grid = GRID): number {
   return Math.round(value / grid) * grid + 0;
 }
 
-export function snapPoint(point: Point): Point {
-  return { x: snap(point.x), y: snap(point.y) };
+// `grid`: the step (GRID; 1 with snapping off — whole px).
+export function snapPoint(point: Point, grid = GRID): Point {
+  return { x: snap(point.x, grid), y: snap(point.y, grid) };
 }
 
 // Positive width/height regardless of drag direction.
@@ -200,9 +228,9 @@ export function normalizeBox(x1: number, y1: number, x2: number, y2: number): Bo
 
 // Box spanned by a drag. `square` (Shift) makes both sides equal, growing
 // toward the pointer. A click without drag gets a default-size box.
-export function boxFromDrag(from: Point, to: Point, { square = false } = {}): Box {
-  const a = snapPoint(from);
-  const b = snapPoint(to);
+export function boxFromDrag(from: Point, to: Point, { square = false, grid = GRID } = {}): Box {
+  const a = snapPoint(from, grid);
+  const b = snapPoint(to, grid);
   let dx = b.x - a.x;
   let dy = b.y - a.y;
   if (dx === 0 && dy === 0) {
@@ -232,11 +260,11 @@ export function constrainAngle(from: Point, to: Point): Point {
   return { x: from.x + Math.sign(dx || 1) * size, y: from.y + Math.sign(dy || 1) * size };
 }
 
-export function lineFromDrag(from: Point, to: Point, { constrain = false } = {}) {
-  const a = snapPoint(from);
-  let b = snapPoint(to);
+export function lineFromDrag(from: Point, to: Point, { constrain = false, grid = GRID } = {}) {
+  const a = snapPoint(from, grid);
+  let b = snapPoint(to, grid);
   if (constrain) {
-    b = snapPoint(constrainAngle(a, b));
+    b = snapPoint(constrainAngle(a, b), grid);
   }
   if (a.x === b.x && a.y === b.y) {
     b = { x: a.x + DEFAULT_SIZE, y: a.y };
@@ -292,46 +320,23 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
       return path.slice(1).some((b, i) => distanceToSegment(p, path[i] as Point, b) <= tolerance);
     }
     case "rect":
+    case "text":
     case "shape":
     case "frame":
     case "sticker":
-    case "legend":
-    case "stamp":
     case "steps":
     case "callout":
-    case "table":
     case "sequence":
     case "mindmap":
+    case "datamodel":
       return (
         p.x >= node.x - tolerance &&
         p.x <= node.x + node.width + tolerance &&
         p.y >= node.y - tolerance &&
         p.y <= node.y + node.height + tolerance
       );
-    case "lanes": {
-      // Lanes are picked by their headers or their outer edge: inside, a
-      // press reaches the blocks or starts a marquee.
+    case "container": {
       const band = tolerance + 4;
-      const near =
-        p.x >= node.x - band &&
-        p.x <= node.x + node.width + band &&
-        p.y >= node.y - band &&
-        p.y <= node.y + node.height + band;
-      if (!near) return false;
-      const header = node.lanes?.vertical
-        ? p.y <= node.y + LANE_HEADER_VERTICAL
-        : p.x <= node.x + LANE_HEADER;
-      const deep =
-        p.x > node.x + band &&
-        p.x < node.x + node.width - band &&
-        p.y > node.y + band &&
-        p.y < node.y + node.height - band;
-      return header || !deep;
-    }
-    case "zone": {
-      // A zone is picked by its boundary or its tag: inside, a press
-      // reaches the blocks or starts a marquee.
-      const band = tolerance + 6;
       const inside =
         p.x >= node.x - band &&
         p.x <= node.x + node.width + band &&
@@ -340,11 +345,9 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
       const deep =
         p.x > node.x + band &&
         p.x < node.x + node.width - band &&
-        p.y > node.y + band &&
+        p.y > node.y + 36 &&
         p.y < node.y + node.height - band;
-      const tag =
-        p.y >= node.y - 11 && p.y <= node.y + 9 && p.x >= node.x + 12 && p.x <= node.x + 172;
-      return (inside && !deep) || tag;
+      return inside && !deep;
     }
     case "ellipse": {
       const rx = node.width / 2 + tolerance;
@@ -421,9 +424,9 @@ export function resizeBox(
   box: Box,
   handle: BoxHandle,
   pointer: Point,
-  { square = false } = {},
+  { square = false, grid = GRID } = {},
 ): Box {
-  const p = snapPoint(pointer);
+  const p = snapPoint(pointer, grid);
   let left = box.x;
   let top = box.y;
   let right = box.x + box.width;
@@ -455,12 +458,12 @@ export function moveLineEnd(
   line: LineNode,
   end: LineHandle,
   pointer: Point,
-  { constrain = false } = {},
+  { constrain = false, grid = GRID } = {},
 ) {
   const fixed = end === "start" ? { x: line.x2, y: line.y2 } : { x: line.x1, y: line.y1 };
-  let moved = snapPoint(pointer);
+  let moved = snapPoint(pointer, grid);
   if (constrain) {
-    moved = snapPoint(constrainAngle(fixed, moved));
+    moved = snapPoint(constrainAngle(fixed, moved), grid);
   }
   return end === "start"
     ? { ...line, x1: moved.x, y1: moved.y }

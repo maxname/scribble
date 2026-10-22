@@ -11,6 +11,35 @@ export function registerPageRoutes(app: Hono<Env>, { store, notifier }: RouteDep
     return c.json(await store.listPages(projectId));
   });
 
+  // The referable blocks of every page (shared/page-blocks.ts): what a
+  // participant on one page may stand for on another. Every member reads it.
+  app.get("/api/projects/:pid/blocks", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "page:read");
+    return c.json({ pages: await store.listProjectBlocks(projectId) });
+  });
+
+  // The diagrams of every page (shared/page-diagrams.ts): the project's
+  // templates, put in as copies. Every member reads them; one template's
+  // node is fetched when it is put in.
+  app.get("/api/projects/:pid/templates", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "page:read");
+    return c.json({ templates: await store.listProjectTemplates(projectId) });
+  });
+
+  app.get("/api/projects/:pid/templates/:page/:id", async (c) => {
+    const projectId = pathId(c, "pid", "project");
+    await requireRole(c, store, projectId, "page:read");
+    const pageId = pathId(c, "page", "page");
+    // A node id: any string a page keeps (doc.ts reads ids up to 100).
+    const id = c.req.param("id");
+    if (!id || id.length > 100) throw notFound("template");
+    const node = await store.getProjectTemplate(projectId, pageId, id);
+    if (!node) throw notFound("template");
+    return c.json({ node });
+  });
+
   app.post("/api/projects/:pid/pages", async (c) => {
     const projectId = pathId(c, "pid", "project");
     await requireRole(c, store, projectId, "page:create");

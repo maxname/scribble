@@ -1,4 +1,7 @@
 import type { Pool } from "pg";
+import type { ProjectPageBlocks } from "../../shared/page-blocks.ts";
+import type { ProjectTemplate } from "../../shared/page-diagrams.ts";
+import type { RawNode } from "../../shared/preview.ts";
 import type { NodeStyleInput } from "../../shared/schemas.ts";
 import type { AssetMime } from "../assets.ts";
 import type { AuthUser } from "../auth.ts";
@@ -35,10 +38,14 @@ import {
   type ExportOptions,
   type ExportSummary,
   getExportSummary,
-  loadExport,
+  planExport,
+  readAssets,
+  readPageDocument,
 } from "../db/export.ts";
 import { type ImportEvent, type ImportResult, importProject } from "../db/import.ts";
 import { changeMember, getProjectRole, listMembers, type MemberRecord } from "../db/members.ts";
+import { listProjectBlocks } from "../db/page-blocks.ts";
+import { getProjectTemplate, listProjectTemplates } from "../db/page-diagrams.ts";
 import {
   createPage,
   deletePage,
@@ -54,12 +61,13 @@ import {
   deleteProject,
   getProject,
   listProjects,
+  type ProjectLimits,
   type ProjectRecord,
   renameProject,
   setProjectCover,
 } from "../db/projects.ts";
 import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
-import type { StoredExport } from "../export.ts";
+import type { ExportPlan, ExportSource } from "../export.ts";
 import type { ProjectFile } from "../import.ts";
 import type { MemberChange, Role } from "../permissions.ts";
 
@@ -77,7 +85,10 @@ export interface ApiStore {
   renameProject(projectId: string, name: string): Promise<boolean>;
   setProjectCover(projectId: string, frameId: string | null): Promise<boolean>;
   getExportSummary(projectId: string): Promise<ExportSummary>;
-  loadExport(projectId: string, options: ExportOptions): Promise<StoredExport | null>;
+  // What an export holds and how big it is, nothing big read yet…
+  planExport(projectId: string, options: ExportOptions): Promise<ExportPlan | null>;
+  // …and where its pages and icons are read, a piece at a time.
+  exportSource(projectId: string): ExportSource;
   importProject(
     userId: string,
     file: ProjectFile,
@@ -100,6 +111,12 @@ export interface ApiStore {
   renamePage(projectId: string, pageId: string, name: string): Promise<PageRecord | null>;
   reorderPages(projectId: string, ids: readonly string[]): Promise<PageRecord[]>;
   deletePage(projectId: string, pageId: string): Promise<string>;
+  // Every page's referable blocks (shared/page-blocks.ts), in page order.
+  listProjectBlocks(projectId: string): Promise<ProjectPageBlocks[]>;
+  // Every page's diagrams as templates (shared/page-diagrams.ts), summaries
+  // in page order; one template's stored node (null: no such page or diagram).
+  listProjectTemplates(projectId: string): Promise<ProjectTemplate[]>;
+  getProjectTemplate(projectId: string, pageId: string, id: string): Promise<RawNode | null>;
 
   listComponents(projectId: string): Promise<ComponentRecord[]>;
   createComponent(projectId: string, name: string, userId: string): Promise<ComponentRecord>;
@@ -143,7 +160,8 @@ export interface ApiStore {
   deleteAsset(projectId: string, assetId: string): Promise<boolean>;
 }
 
-export function createPgStore(pool: Pool): ApiStore {
+// `limits.maxOwned`: projects a user may own (MAX_PROJECTS_PER_USER).
+export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore {
   return {
     upsertUser: (user) => upsertUser(pool, user),
     findUserByEmail: (email) => findUserByEmail(pool, email),
@@ -152,13 +170,19 @@ export function createPgStore(pool: Pool): ApiStore {
 
     listProjects: (userId) => listProjects(pool, userId),
     getProject: (projectId, userId) => getProject(pool, projectId, userId),
-    createProject: (userId, name) => createProject(pool, userId, name),
+    createProject: (userId, name) => createProject(pool, userId, name, limits),
     renameProject: (projectId, name) => renameProject(pool, projectId, name),
     setProjectCover: (projectId, frameId) => setProjectCover(pool, projectId, frameId),
     getExportSummary: (projectId) => getExportSummary(pool, projectId),
-    loadExport: (projectId, options) => loadExport(pool, projectId, options),
+    planExport: (projectId, options) => planExport(pool, projectId, options),
+    exportSource: (projectId) => ({
+      page: (pageId, room, each) => readPageDocument(pool, pageId, room, each),
+      component: (componentId, room, each) =>
+        readPageDocument(pool, componentId, room, each, undefined, "component"),
+      assets: (ids, room) => readAssets(pool, projectId, ids, room),
+    }),
     importProject: (userId, file, name, onEvent, cancelled) =>
-      importProject(pool, userId, file, name, onEvent, cancelled),
+      importProject(pool, userId, file, name, onEvent, cancelled, limits),
     deleteProject: (projectId) => deleteProject(pool, projectId),
 
     listMembers: (projectId) => listMembers(pool, projectId),
@@ -170,6 +194,9 @@ export function createPgStore(pool: Pool): ApiStore {
     renamePage: (projectId, pageId, name) => renamePage(pool, projectId, pageId, name),
     reorderPages: (projectId, ids) => reorderPages(pool, projectId, ids),
     deletePage: (projectId, pageId) => deletePage(pool, projectId, pageId),
+    listProjectBlocks: (projectId) => listProjectBlocks(pool, projectId),
+    listProjectTemplates: (projectId) => listProjectTemplates(pool, projectId),
+    getProjectTemplate: (projectId, pageId, id) => getProjectTemplate(pool, projectId, pageId, id),
 
     listComponents: (projectId) => listComponents(pool, projectId),
     createComponent: (projectId, name, userId) => createComponent(pool, projectId, name, userId),

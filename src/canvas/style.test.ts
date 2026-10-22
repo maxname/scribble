@@ -7,10 +7,13 @@ import {
   isColor,
   normalizeHex,
   PALETTE,
+  PALETTE_GRID,
   parseStyleObject,
+  presetFamily,
   resolveColor,
   resolveGradientEnd,
   resolveTextColor,
+  textColorCss,
 } from "./style";
 
 describe("colors", () => {
@@ -28,6 +31,17 @@ describe("colors", () => {
     expect(isColor("red")).toBe(false);
     expect(isColor("#fff")).toBe(false);
     expect(PALETTE.every((swatch) => isColor(swatch.value))).toBe(true);
+  });
+
+  it("orders the popover's palette fills, borders, deep tones", () => {
+    expect(PALETTE_GRID).toHaveLength(PALETTE.length);
+    expect(new Set(PALETTE_GRID)).toEqual(new Set(PALETTE.map((swatch) => swatch.value)));
+    expect([PALETTE_GRID[0], PALETTE_GRID[2], PALETTE_GRID[8], PALETTE_GRID[16]]).toEqual([
+      "paper",
+      "#e6eefb",
+      "#57504b",
+      "ink",
+    ]);
   });
 
   it("normalizes typed hex input", () => {
@@ -52,7 +66,7 @@ describe("parseStyleObject", () => {
       }),
     ).toEqual({
       ...DEFAULT_STYLE,
-      strokeWidth: 1,
+      strokeWidth: 0.5,
       radius: 64,
       fillStyle: "dots",
       endArrow: "triangle",
@@ -112,6 +126,14 @@ describe("resolveTextColor", () => {
     expect(resolveTextColor(DEFAULT_STYLE, true)).toBe(0xece6e3);
     expect(resolveTextColor({ ...pastel, textColor: "#b85450" }, true)).toBe(0xb85450);
   });
+
+  it("gives the field editing a label its colour in print colours, alpha kept", () => {
+    expect(textColorCss({ ...DEFAULT_STYLE, textColor: "#28211d40" })).toBe("#28211d40");
+    expect(textColorCss({ ...DEFAULT_STYLE, textColor: "#b85450" })).toBe("#b85450");
+    // «ink» by contrast with an opaque fill, never the dark theme's.
+    expect(textColorCss(DEFAULT_STYLE)).toBe("#28211d");
+    expect(textColorCss({ ...pastel, fillColor: "#333333" })).toBe("#ece6e3");
+  });
 });
 
 describe("icon style", () => {
@@ -150,5 +172,13 @@ describe("translucent colours", () => {
     expect(withAlpha("#1e3a6e", 0.5)).toBe("#1e3a6e80");
     expect(withAlpha("#1e3a6e40", 1)).toBe("#1e3a6e");
     expect(normalizeHex("1E3A6E80")).toBe("#1e3a6e80");
+  });
+});
+
+describe("presetFamily", () => {
+  it("names a block by its border's preset hue", () => {
+    expect(presetFamily({ strokeColor: "#7FA0DA" })?.name).toBe("Голубой");
+    expect(presetFamily({ strokeColor: "#6fb08c" })?.id).toBe("solid-green");
+    expect(presetFamily({ strokeColor: "#123456" })).toBeNull();
   });
 });
