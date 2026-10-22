@@ -1,12 +1,15 @@
 import { IconArrowUpRight, IconLayersSelected, IconUnlink } from "@tabler/icons-react";
+import { useEffect, useId, useState } from "react";
 import { IconBundleLinks } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   BUNDLE_RADIUS,
   type BundleGroupBy,
   type BundleSettings,
   bundleSummary,
+  MAX_BUNDLE_LABEL,
   MAX_BUNDLE_RADIUS,
   WAY_WORDS,
 } from "./bundle";
@@ -42,6 +45,42 @@ const GROUPS: { value: BundleGroupBy; label: string }[] = [
 ];
 
 const text = (label: string) => <span className="text-[12.5px]">{label}</span>;
+
+// «Подпись»: the bundle's own words, drawn once on its trunk (also typed in
+// place: a double-click on the trunk, Enter). Written when the field is
+// left or Enter pressed; Esc puts back what is stored.
+function BundleLabelField({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange(label: string): void;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <FieldRow label="Подпись" htmlFor={id}>
+      <Input
+        id={id}
+        aria-label="Подпись пучка"
+        className="min-w-0 flex-1"
+        value={draft}
+        maxLength={MAX_BUNDLE_LABEL}
+        placeholder="Без подписи"
+        disabled={disabled}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => draft !== value && onChange(draft)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") setDraft(value);
+        }}
+      />
+    </FieldRow>
+  );
+}
 
 // The panel's bundle sections (the design's 5.9, 6.2–6.5) — they stand for
 // the line's own sections then (StylePanel leaves those out): a bundle
@@ -88,6 +127,11 @@ export function BundleSections({
                 content: text("Метро"),
               },
             ]}
+          />
+          <BundleLabelField
+            value={settings.label ?? ""}
+            disabled={disabled}
+            onChange={(label) => onChange({ label })}
           />
           {bus ? (
             <>
