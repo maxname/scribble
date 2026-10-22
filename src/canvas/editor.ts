@@ -9261,20 +9261,23 @@ export class CanvasEditor {
         .stroke({ width: 1.5, color: this.ring, alpha: 0.55 });
     }
     const points = this.plusPoints(node);
+    // White rings on a soft shadow; the hovered one stays a ring too (the
+    // design's 3.3) — its hint says what it does.
     for (const side of SIDES) {
       const p = points[side];
-      const on = this.plus?.side === side;
       this.overlay
+        .circle(p.x, p.y + 2, PLUS_RADIUS + 1)
+        .fill({ color: 0x28211d, alpha: 0.07 })
         .circle(p.x, p.y, PLUS_RADIUS)
-        .fill({ color: on ? this.ring : 0xffffff })
+        .fill({ color: 0xffffff })
         .stroke({ width: 1.5, color: this.ring });
-      const arm = 4.5;
+      const arm = 4;
       this.overlay
         .moveTo(p.x - arm, p.y)
         .lineTo(p.x + arm, p.y)
         .moveTo(p.x, p.y - arm)
         .lineTo(p.x, p.y + arm)
-        .stroke({ width: 1.6, color: on ? 0xffffff : this.ring, cap: "round" });
+        .stroke({ width: 1.5, color: this.ring, cap: "round" });
     }
     if (this.plus?.side) {
       // Beside the hovered «+», out from the block.
