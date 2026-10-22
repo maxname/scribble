@@ -118,25 +118,30 @@ test(
       pages: [{ name: "Сценарий", nodes: [sequenceNode(inset)] }],
     });
     const canvas = await openPage(page, project.id, project.pageId);
-    const head = await canvas.world({
-      x: inset.x + (layout.participants[0]?.x ?? 94),
-      y: 64 + inset.y + 48,
-    });
-    await page.mouse.click(head.x, head.y);
-    await page.keyboard.press("Enter");
-    await expect(canvas.crumbs).toBeVisible();
+    // A double-click on the name enters the diagram picking its head (at
+    // the page's first view); F2 then renames it in place. Entering may
+    // bring the diagram into view (narrow layouts zoom out), so where it
+    // lands on screen is checked only on the wide layout.
     const name = await canvas.world({
       x: inset.x + (layout.participants[0]?.x ?? 94),
       y: 64 + inset.y + HEAD_NAME.top + HEAD_NAME.size * 0.65,
     });
     await page.mouse.dblclick(name.x, name.y);
+    await expect(canvas.crumbs).toBeVisible();
+    await page.keyboard.press("F2");
     const input = page.getByRole("textbox", { name: "Имя участника", exact: true });
     await expect(input).toBeVisible();
     await page.screenshot({ path: info.outputPath("sequence-room-label.png") });
+    // The field is 30 px tall in the diagram's own units, however the view
+    // is zoomed.
+    expect(await input.evaluate((el) => (el as HTMLElement).offsetHeight)).toBeCloseTo(30, 0);
     const field = await input.boundingBox();
-    expect(field?.height).toBeCloseTo(30, 0);
-    // Centred on the name's place in the content, not the box's corner.
-    expect((field?.x ?? 0) + (field?.width ?? 0) / 2).toBeCloseTo(name.x, -1);
+    if (info.project.name === "chromium") {
+      // The view stayed where it was: centred on the name's place in the
+      // content, not the box's corner.
+      expect(field?.height).toBeCloseTo(30, 0);
+      expect((field?.x ?? 0) + (field?.width ?? 0) / 2).toBeCloseTo(name.x, -1);
+    }
     const panelBox = await canvas.panel.boundingBox();
     expect(panelBox).not.toBeNull();
     for (const color of ["Оранжевый", "Синий", "Фиолетовый", "Зелёный", "Жёлтый", "Серый"]) {
