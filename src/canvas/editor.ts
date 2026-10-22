@@ -829,10 +829,6 @@ export interface EditorOptions {
   onOpenSheet?(pageId: string, frameId: string): void;
   // «/»: the «+ Вставить» palette on «Всё»; Shift+A: on «Блоки».
   onInsertPalette?(tab: PaletteTab): void;
-  // An Iconify icon («logos:postgresql») in the project's library, saved
-  // there unless it is already: its asset id; null when it cannot be had
-  // (no Iconify, offline). Catalog blocks get their icons through it.
-  iconifyIcon?(id: string): Promise<string | null>;
   // ⌘K on the canvas: the agent's command bar.
   onCommand?(): void;
   // Pasted text that is diagram code (Mermaid, PlantUML, draw.io): the page
@@ -7316,9 +7312,8 @@ export class CanvasEditor {
 
   // A block from the «+ Вставить» palette: its form `kind`, a built-in
   // style `preset` (a flowchart's step comes in its kind's tone), `name` as
-  // its label and library `icons` — or an Iconify icon fetched meanwhile
-  // (`iconify`: it joins the insert's undo step while that is the current
-  // one) —, where `insertPlace` finds room (the frame grows if needed) or
+  // its label and library `icons`, where `insertPlace` finds room (the frame
+  // grows if needed) or
   // centred where it was dropped, selected and brought into view. `edit`:
   // its label is typed straight away, the words selected («all», to type
   // over them) or the caret after them («end»); it is a block just made, so
@@ -7329,7 +7324,6 @@ export class CanvasEditor {
     name: string;
     preset?: string;
     icons?: readonly string[];
-    iconify?: string;
     drop?: Point;
     edit?: "all" | "end";
   }): string | null {
@@ -7373,7 +7367,6 @@ export class CanvasEditor {
         this.growFrame({ ...frame, id, ...at, parent: frame.id }, { width, height });
       }
     });
-    if (block.iconify) this.fetchIcon(id, block.iconify);
     if (!basic) {
       this.shapeKind = kind;
     }
@@ -7398,24 +7391,6 @@ export class CanvasEditor {
       return flowStyle(kind);
     }
     return BUILT_IN_PRESETS.find((candidate) => candidate.id === preset)?.style ?? {};
-  }
-
-  // A catalog block's Iconify icon, fetched (and saved to the library) after
-  // the block was put in: added to it then, in the same undo step while no
-  // other one began since.
-  private fetchIcon(id: string, icon: string): void {
-    const step = this.history?.stepCount;
-    void this.options
-      .iconifyIcon?.(icon)
-      .catch(() => null)
-      .then((asset) => {
-        const node = this.nodes.find((candidate) => candidate.id === id);
-        if (!asset || !node || node.type === "line" || this.locked || this.destroyed) return;
-        if (node.icons?.includes(asset)) return;
-        if (this.history && this.history.stepCount !== step) this.history.step();
-        this.doc.transact(() => this.writeIcons(node, [...(node.icons ?? []), asset]));
-        this.pushMasters();
-      });
   }
 
   // Imported nodes (a diagram, `width` × `height` from their top-left
@@ -8633,7 +8608,6 @@ export class CanvasEditor {
     selection?.removeAllRanges();
     selection?.addRange(range);
     this.commitRichEdit();
-    if (block.icon) this.fetchIcon(id, block.icon);
   }
 
   // The block text being edited with formatting (for the page's toolbar).
