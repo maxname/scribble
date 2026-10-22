@@ -37,7 +37,8 @@ const iconId = (key: IconKey) => `icon-${key.toLowerCase()}`;
 
 function iconSvg(key: IconKey): string {
   const { bg, fg } = ICONS[key];
-  const size = key.length > 1 ? 24 : 30;
+  // Letters as the mockup's tiles have them: 7.5 px bold in 18 px.
+  const size = key.length > 1 ? 27 : 30;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">` +
     `<rect width="64" height="64" rx="14" fill="${bg}"/>` +
@@ -248,7 +249,8 @@ class FrameBuilder {
       ...(options.icon && {
         icons: [iconId(options.icon)],
         iconCorner: "left",
-        iconSize: options.iconSize ?? Math.max(12, Math.round(16 * this.frame.scale)),
+        // The mockup's tiles are 18 px (3.1).
+        iconSize: options.iconSize ?? Math.max(12, Math.round(18 * this.frame.scale)),
       }),
       ...options.extra,
     });
