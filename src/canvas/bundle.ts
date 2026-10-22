@@ -1315,6 +1315,19 @@ export function bundleRoutes(
               ]),
               ...width(group.members.length),
             });
+            // A drop moved back along its block (another block in the way of
+            // its middle) can lie before the rail's turn: the rail reaches
+            // back to it too, else its run would start off the bus.
+            const back = Math.min(...drops);
+            if (back < from) {
+              armTrunks.push({
+                points: uv([
+                  { u: from, v: rail },
+                  { u: back, v: rail },
+                ]),
+                ...width(group.members.length),
+              });
+            }
             group.members.forEach((member, i) => {
               const u = drops[i] as number;
               const own = [
@@ -1540,6 +1553,68 @@ export function roundJunctions(
       break;
     }
   }
+  // Every piece runs away from the block, as the links' own parts do: a
+  // piece reached at its end is turned round. (A spine stopping where the
+  // trunk runs into it would otherwise end at the junction, and a link going
+  // straight on from the trunk would curve off that spine's end instead —
+  // its arc and the trunk's end not meeting: a break in the drawn bus.) The
+  // first piece is the one with an end nothing else touches (the block's).
+  const touches = (p: Point, except: Trunk) =>
+    pieces.some((other) => other !== except && onPiece(p, other)) ||
+    ownList.some((own) => own.some((q) => samePoint(p, q)));
+  const root = pieces.find(
+    (piece) =>
+      !touches(piece.points[0] as Point, piece) || !touches(piece.points.at(-1) as Point, piece),
+  );
+  if (root) {
+    if (touches(root.points[0] as Point, root)) root.points.reverse();
+    const reached = new Set<Trunk>([root]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const piece of pieces) {
+        if (reached.has(piece)) continue;
+        const on = (p: Point) => [...reached].some((other) => onPiece(p, other));
+        if (on(piece.points[0] as Point)) {
+          reached.add(piece);
+          grew = true;
+        } else if (!piece.arrow && on(piece.points.at(-1) as Point)) {
+          piece.points.reverse();
+          reached.add(piece);
+          grew = true;
+        }
+      }
+    }
+  }
+  // A run leaving a piece's corner the other way from where the piece turns
+  // (the trunk turning up into the spine, a run going down from there): the
+  // piece is cut at that corner, so both ways leave its end alike — a fork,
+  // as where the trunk runs into the middle of the spine — instead of the
+  // run's arc reaching back over the piece's own rounded corner.
+  for (const { points } of [
+    ...pieces.map((piece) => ({ points: piece.points })),
+    ...ownList.map((points) => ({ points })),
+  ]) {
+    if (points.length < 2) continue;
+    const start = points[0] as Point;
+    const way = unitTo(start, points[1] as Point);
+    for (const piece of pieces) {
+      if (piece.points === points) continue;
+      const pp = piece.points;
+      const k = pp.findIndex((q, i) => i > 0 && i < pp.length - 1 && samePoint(q, start));
+      if (k < 0) continue;
+      const on = unitTo(pp[k] as Point, pp[k + 1] as Point);
+      if (dot(on, way) > -0.99) continue;
+      // (The head at the block stays with the part that starts there.)
+      const { arrow: _head, ...rest } = piece;
+      pieces.splice(
+        pieces.indexOf(piece),
+        1,
+        { ...piece, points: pp.slice(0, k + 1) },
+        { ...rest, points: pp.slice(k) },
+      );
+      break;
+    }
+  }
   type Leaving = {
     points: Point[];
     piece: Trunk | null;
@@ -1575,7 +1650,11 @@ export function roundJunctions(
         if (Math.abs(dot(along, way)) < 0.01) {
           // Where the parent turns the run's way, the run lies along it.
           if (turnsOn && dot(unitTo(b, pp[i + 1] as Point), way) > 0.99) continue;
-          const t = Math.min(radius, gap(a, at) / 2, first / 3);
+          // A run leaving just past the parent's corner starts its arc past
+          // that corner's rounding, so its patch begins on the drawn parent.
+          const before = pp[i - 2];
+          const corner = before ? Math.min(radius, gap(before, a) / 2, gap(a, b) / 2) : 0;
+          const t = Math.min(radius, (gap(a, at) - corner) / 2, first / 3);
           if (t > NEAR) {
             found = { points, piece, at, way, parent, along, t, atEnd: atEnd && !turnsOn };
           }

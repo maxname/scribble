@@ -7,12 +7,24 @@ import { BUS_CONTOURS, BUS_SOURCE, BUS_TARGETS, busFixture } from "./bus-fixture
 import { readNodes, type StyledNode } from "./doc";
 import { frameTree } from "./frames";
 import { type Box, GRID, nodeBounds, type Point } from "./geometry";
-import { forksThroughSpine, squareJoins } from "./testing";
+import { drawnGaps, forksThroughSpine, squareJoins } from "./testing";
 
-const sheet = (mode: "bus" | "metro", extra: object[] = [], elbow?: "sharp" | "rounded") => {
+const sheet = (
+  mode: "bus" | "metro",
+  extra: object[] = [],
+  elbow?: "sharp" | "rounded",
+  radius?: number,
+) => {
   const fields = busFixture(true, mode).map((node) =>
-    elbow && node.id === BUS_SOURCE
-      ? { ...node, bundle: { ...(node.bundle as object), elbow } }
+    (elbow || radius !== undefined) && node.id === BUS_SOURCE
+      ? {
+          ...node,
+          bundle: {
+            ...(node.bundle as object),
+            ...(elbow && { elbow }),
+            ...(radius !== undefined && { radius }),
+          },
+        }
       : node,
   );
   const nodes = readNodes(pageDoc([...fields, ...extra] as never));
@@ -185,5 +197,49 @@ describe("a bus to blocks in rectangles drawn round them", () => {
     // The spine is shared: every branch is as long.
     const unlabelled = result.lines.get("link-db1");
     expect(unlabelled?.x1).toBe(drawn?.x1);
+  });
+
+  // «Что за обрезка?»: every link drawn unbroken from the block to its
+  // arrowhead, whatever the elbows and their radius.
+  for (const mode of ["bus", "metro"] as const) {
+    for (const elbow of ["rounded", "sharp"] as const) {
+      for (const radius of [4, 10, 20]) {
+        it(`draws every link unbroken (${mode}, ${elbow}, radius ${radius})`, () => {
+          for (const extra of [[], walls]) {
+            const { result } = sheet(mode, extra, elbow, radius);
+            const bundle = result.bundles.get(BUS_SOURCE);
+            if (!bundle) throw new Error("no bundle");
+            expect(drawnGaps(bundle, result)).toEqual([]);
+          }
+        });
+      }
+    }
+  }
+
+  // The block moved up and down its column: the trunk meets the spine
+  // anywhere, at a target's level too (then that link goes straight on from
+  // the trunk, and the spine's halves leave the junction both ways).
+  it("draws every link unbroken wherever the trunk meets the spine", () => {
+    const broken: string[] = [];
+    for (let dy = -560; dy <= 560; dy += GRID) {
+      for (const radius of [4, 10, 20]) {
+        const fields = busFixture(true, "bus").map((node) =>
+          node.id === BUS_SOURCE
+            ? {
+                ...node,
+                y: (node.y as number) + dy,
+                bundle: { ...(node.bundle as object), elbow: "rounded", radius },
+              }
+            : node,
+        );
+        const nodes = readNodes(pageDoc(fields as never));
+        const result = bundleRoutes(nodes, frameTree(nodes));
+        const bundle = result.bundles.get(BUS_SOURCE);
+        if (!bundle) continue;
+        const gaps = drawnGaps(bundle, result);
+        if (gaps.length > 0) broken.push(`dy ${dy}, radius ${radius}: ${JSON.stringify(gaps)}`);
+      }
+    }
+    expect(broken).toEqual([]);
   });
 });

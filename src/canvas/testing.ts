@@ -235,3 +235,62 @@ export function forksThroughSpine(bundle: Bundle): { forks: number; through: Poi
   );
   return { forks: corners.length, through };
 }
+
+// Where a bundle's drawn links break: for each link, its drawn path — a
+// bus's trunk pieces and patches (rounded as the view draws them) and its own
+// part (as drawn, rounded with the bundle's elbows) — must run unbroken from
+// where its full route leaves the block to where it reaches its target:
+// runs are joined when an end of one lies within 0.5 px of the other. Returns
+// the start of each link's own part that is not reached that way (and its
+// end when that is not where the route ends). Empty for every bundle drawn
+// right, bus or metro, rounded or sharp.
+export function drawnGaps(bundle: Bundle, result: BundleResult): Point[] {
+  const radius = bundle.settings.elbow === "rounded" ? bundle.settings.radius : 0;
+  const trunks = (bundle.bus?.trunks ?? []).map((trunk) =>
+    roundedPolyline(trunk.points, bundle.bus?.radius ?? 0),
+  );
+  const onRun = (p: Point, run: readonly Point[]) =>
+    run.some((q, i) => i > 0 && distanceToSegment(p, run[i - 1] as Point, q) <= 0.5);
+  const found: Point[] = [];
+  for (const id of bundle.members) {
+    const line = result.lines.get(id);
+    const full = result.paths.get(id);
+    if (!line || !full || full.length < 2) continue;
+    const own = roundedPolyline(
+      [{ x: line.x1, y: line.y1 }, ...line.points, { x: line.x2, y: line.y2 }],
+      radius,
+    );
+    const runs = [...trunks, own];
+    // The route and the drawn line run the line's way: the block is at the
+    // route's end the drawn part does not reach.
+    const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= 0.5;
+    const ownEnds = [own[0], own.at(-1)] as Point[];
+    const [first, last] = [full[0], full.at(-1)] as [Point, Point];
+    const target = ownEnds.some((p) => near(p, last)) ? last : first;
+    const source = target === last ? first : last;
+    if (!ownEnds.some((p) => near(p, target))) found.push(own.at(-1) as Point);
+    const reached = new Set<number>();
+    const queue: number[] = [];
+    runs.forEach((run, k) => {
+      if (onRun(source, run)) {
+        reached.add(k);
+        queue.push(k);
+      }
+    });
+    while (queue.length > 0) {
+      const run = runs[queue.shift() as number] as Point[];
+      runs.forEach((other, j) => {
+        if (reached.has(j)) return;
+        const touches =
+          [other[0], other.at(-1)].some((p) => p && onRun(p, run)) ||
+          [run[0], run.at(-1)].some((p) => p && onRun(p, other));
+        if (touches) {
+          reached.add(j);
+          queue.push(j);
+        }
+      });
+    }
+    if (!reached.has(runs.length - 1)) found.push(own[0] as Point);
+  }
+  return found;
+}
