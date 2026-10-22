@@ -1490,7 +1490,8 @@ export class NodeView {
         this.stroke
           .moveTo(x + label - 0.5, y)
           .lineTo(x + label - 0.5, y + height)
-          .moveTo(x, y + height - 0.5)
+          // The rule under a lane runs past the header column only (3.6).
+          .moveTo(x + label, y + height - 0.5)
           .lineTo(x + width, y + height - 0.5)
           .stroke({ width: 1, color: LANE_RULE });
       }

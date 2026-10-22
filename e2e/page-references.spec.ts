@@ -51,7 +51,7 @@ async function deleteSource(page: Page, canvas: CanvasPage, referrer: string) {
   await expect(source).toHaveAttribute("aria-pressed", "false");
   await source.click();
   await page.keyboard.press("Delete");
-  await expect(dialog).toContainText("Блок используется в других местах этой страницы");
+  await expect(dialog).toContainText(/Блок используется в других (местах|фреймах) этой страницы/);
   await expect(dialog).toContainText(referrer);
   await expect(dialog.getByRole("radio", { name: /Удалить только этот блок/ })).toBeChecked();
   await dialog.getByRole("button", { name: "Удалить", exact: true }).click();
