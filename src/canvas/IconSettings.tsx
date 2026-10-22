@@ -409,11 +409,7 @@ function BadgeGlyph({ badge }: { badge: IconBadge }) {
   const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.6 };
   return (
     <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
-      {badge === "none" && (
-        <>
-          <circle cx="8" cy="8" r="5.5" {...common} strokeDasharray="2 2" />
-        </>
-      )}
+      {badge === "none" && <circle cx="8" cy="8" r="5.5" {...common} strokeDasharray="2 2" />}
       {badge === "circle" && <circle cx="8" cy="8" r="5.5" {...common} />}
       {badge === "rounded" && <rect x="2.5" y="2.5" width="11" height="11" rx="3" {...common} />}
       {badge === "square" && <rect x="2.5" y="2.5" width="11" height="11" {...common} />}
