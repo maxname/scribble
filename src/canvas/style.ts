@@ -252,6 +252,19 @@ export const BUILT_IN_PRESETS: readonly StylePreset[] = [
   })),
 ];
 
+// The built-in style a block wears by its border when it matches no preset
+// whole (a white block with the blue presets' border is «Голубой» — the
+// design's 3.1): the solid preset with that border colour, else null.
+export function presetFamily(style: Pick<NodeStyle, "strokeColor">): StylePreset | null {
+  const border = style.strokeColor.toLowerCase();
+  return (
+    BUILT_IN_PRESETS.find(
+      (preset) =>
+        preset.id.startsWith("solid-") && preset.style.strokeColor?.toLowerCase() === border,
+    ) ?? null
+  );
+}
+
 // The built-in solid preset whose fill is closest to a #rrggbb colour (the
 // diagram import's «Цвета: палитра», a mind map's branches made blocks).
 export function nearestPreset(color: string): Partial<NodeStyle> {

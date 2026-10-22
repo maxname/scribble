@@ -95,6 +95,25 @@ describe("layoutMindmap", () => {
     expect(layout.edges.filter((edge) => edge.kind === "taper")).toHaveLength(countNodes(root));
   });
 
+  it("puts the first half of the branches on the right, the rest on the left, in order", () => {
+    const five = parseMindmap({
+      root: n("Центр", [n("a", [n("a1"), n("a2"), n("a3")]), n("b"), n("c"), n("d"), n("e")]),
+    });
+    const layout = layoutMindmap(five, { x: 0, y: 0 });
+    const branches = layout.nodes.filter((node) => node.depth === 1);
+    expect(branches.map((node) => [node.node.id, node.side])).toEqual([
+      ["a", 1],
+      ["b", 1],
+      ["c", 1],
+      ["d", -1],
+      ["e", -1],
+    ]);
+    // Each side from the top in order.
+    const d = branches.find((node) => node.node.id === "d");
+    const e = branches.find((node) => node.node.id === "e");
+    expect(d?.box.y ?? 0).toBeLessThan(e?.box.y ?? 0);
+  });
+
   it("draws every structure without overlapping nodes", () => {
     for (const layout of MIND_LAYOUTS) {
       const laid = layoutMindmap({ root: { ...root, layout } }, { x: 0, y: 0 });

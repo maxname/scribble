@@ -3,7 +3,6 @@ import {
   IconArrowBarToUp,
   IconArrowDown,
   IconArrowLeft,
-  IconArrowNarrowRight,
   IconArrowRight,
   IconArrowsHorizontal,
   IconArrowsVertical,
@@ -32,7 +31,6 @@ import {
   IconTrash,
   IconTriangle,
   IconUnlink,
-  IconUser,
   IconX,
 } from "@tabler/icons-react";
 import { cn } from "cn";
@@ -41,7 +39,10 @@ import {
   IconBlockPort,
   IconBundleLinks,
   IconGroup,
+  IconOutlineMessage,
   IconOutlineMindmap,
+  IconOutlineMindNode,
+  IconOutlineParticipant,
   IconOutlineSequence,
   IconOutlineTable,
   IconParagraphSpacing,
@@ -150,6 +151,7 @@ import {
   MIN_LINE_HEIGHT,
   MIN_STROKE_WIDTH,
   type NodeStyle,
+  presetFamily,
   type Routing,
   resolveGradientEnd,
   type StrokeStyle,
@@ -316,12 +318,19 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
   datamodel: IconOutlineTable,
 };
 
-// A sequence diagram's heading glyph: what is picked in it — a message's
-// arrow, a participant's figure (the design's 2.5, 5.10) — else the diagram's.
-function sequenceHeadingIcon(panel: SequencePanelProps): IconType {
-  if (panel.participant) return IconUser;
-  if (panel.item?.type === "message") return IconArrowNarrowRight;
-  return IconOutlineSequence;
+// A diagram's heading icon (the design's 2.1–2.9): the picked part's —
+// a participant, a message, a map's node — else the diagram's own.
+function diagramPanelIcon(
+  sequence: SequencePanelProps | undefined,
+  mindmap: MindmapPanelProps | undefined,
+): IconType {
+  if (sequence) {
+    if (sequence.participant) return IconOutlineParticipant;
+    if (sequence.item?.type === "message") return IconOutlineMessage;
+    return IconOutlineSequence;
+  }
+  if (mindmap) return mindmap.picked ? IconOutlineMindNode : IconOutlineMindmap;
+  return IconOutlineTable;
 }
 
 // A sheet's stamp or legend picked on its own.
@@ -591,6 +600,8 @@ export function StylePanel({
   const current = [...BUILT_IN_PRESETS, ...projectPresets].find((preset) =>
     matchesPreset(style, preset),
   );
+  // No preset whole: the built-in one of its border's hue, named and ringed.
+  const family = current ? undefined : (presetFamily(style) ?? undefined);
 
   const isMixed = (key: keyof NodeStyle) => mixed.includes(key);
   // The text controls' two rows (the design's «Текст» / «Подпись»): the
@@ -689,9 +700,9 @@ export function StylePanel({
                           ? SHEET_PART_ICONS[sheetPart]
                           : bundleOnly
                             ? IconBundleLinks
-                            : sequence
-                              ? sequenceHeadingIcon(sequence)
-                              : title && !sequence && !mindmap && !er
+                            : sequence || mindmap || er
+                              ? diagramPanelIcon(sequence, mindmap)
+                              : title
                                 ? IconSelectionMany
                                 : container
                                   ? containerIcon(container.settings)
@@ -946,11 +957,11 @@ export function StylePanel({
 
                   {/* Presets colour blocks: a line has none (the design). */}
                   {!many && !isFrame && !isLine && (
-                    <Section title="Стиль" aside={current?.name}>
+                    <Section title="Стиль" aside={(current ?? family)?.name}>
                       <PresetGrid
                         label="Встроенные стили"
                         presets={BUILT_IN_PRESETS}
-                        current={current}
+                        current={current ?? family}
                         dark={dark}
                         disabled={disabled}
                         onApply={(preset) => onChange(preset.style)}
@@ -1558,7 +1569,7 @@ export function PresetGrid({
                   onClick={() => onApply(preset)}
                   className={cn(
                     "flex items-center justify-center font-semibold text-[10px] outline-none transition-transform hover:scale-110 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-pressed:ring-2 aria-pressed:ring-ring aria-pressed:ring-offset-1 aria-pressed:ring-offset-sidebar",
-                    small ? "size-5 rounded-[5px]" : "size-6 rounded-md",
+                    small ? "size-5 rounded-[5px]" : "size-6 rounded-[6px]",
                   )}
                   style={css}
                 />

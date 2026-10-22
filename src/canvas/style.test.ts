@@ -9,6 +9,7 @@ import {
   PALETTE,
   PALETTE_GRID,
   parseStyleObject,
+  presetFamily,
   resolveColor,
   resolveGradientEnd,
   resolveTextColor,
@@ -171,5 +172,13 @@ describe("translucent colours", () => {
     expect(withAlpha("#1e3a6e", 0.5)).toBe("#1e3a6e80");
     expect(withAlpha("#1e3a6e40", 1)).toBe("#1e3a6e");
     expect(normalizeHex("1E3A6E80")).toBe("#1e3a6e80");
+  });
+});
+
+describe("presetFamily", () => {
+  it("names a block by its border's preset hue", () => {
+    expect(presetFamily({ strokeColor: "#7FA0DA" })?.name).toBe("Голубой");
+    expect(presetFamily({ strokeColor: "#6fb08c" })?.id).toBe("solid-green");
+    expect(presetFamily({ strokeColor: "#123456" })).toBeNull();
   });
 });

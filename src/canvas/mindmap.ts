@@ -671,22 +671,16 @@ export function layoutMindmap(settings: MindmapSettings, origin: Point): Mindmap
       color: child.color ?? colorOf(i),
       child,
     }));
-    // Each branch goes to the lighter side, in order (the first to the right).
+    // The first half of the branches (the odd one too) go to the right, the
+    // rest to the left, each side in order from the top (the design's 2.7).
     const sides: { right: typeof kids; left: typeof kids } = { right: [], left: [] };
-    let rightHeight = 0;
-    let leftHeight = 0;
+    const half = Math.ceil(kids.length / 2);
     const blocks = new Map<string, Block>();
     for (const kid of kids) {
-      const toRight = rightHeight <= leftHeight;
+      const toRight = kid.index < half;
       const measured = measure(kid.child, 1, kid.color, toRight ? 1 : -1, "mindmap");
       blocks.set(kid.child.id, measured);
-      if (toRight) {
-        sides.right.push(kid);
-        rightHeight += measured.height + vGap(0);
-      } else {
-        sides.left.push(kid);
-        leftHeight += measured.height + vGap(0);
-      }
+      (toRight ? sides.right : sides.left).push(kid);
     }
     const sideSize = (list: typeof kids) => ({
       width: Math.max(0, ...list.map((k) => (blocks.get(k.child.id) as Block).width)),

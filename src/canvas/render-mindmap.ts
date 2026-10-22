@@ -78,6 +78,13 @@ export function drawMindmap(
         .roundRect(box.x, box.y, box.width, box.height, 20)
         .fill(gradient("south", 0x463d38, 0x28211d))
         .stroke({ width: 1.5, color: 0x28211d });
+    } else if (level === "pill" && editing) {
+      // Its words typed in place: the pill turns white paper ringed in
+      // violet, the field over it bare (the design's 2.8).
+      shapes
+        .roundRect(box.x, box.y, box.width, box.height, box.height / 2)
+        .fill(0xffffff)
+        .stroke({ width: 2, color: VIOLET });
     } else if (level === "pill") {
       shapes
         .roundRect(box.x, box.y + 3, box.width, box.height, box.height / 2)
@@ -126,7 +133,7 @@ export function drawMindmap(
         place.y + text.height + MIND_SUBTITLE.gap,
       );
     }
-    if (marksWidth > 0) {
+    if (marksWidth > 0 && !(editing && level === "pill")) {
       markRow({ g: marks, label, ink }, laid, marksX, place.y + text.height / 2, extras.links);
     }
     if (laid.ownLayout) {
@@ -156,8 +163,10 @@ export function drawMindmap(
             level === "pill" ? box.height / 2 + inset : level === "center" ? 20 + inset : 4 + inset,
           )
           .stroke({ width: 2, color: tone });
-      ring(1.75, 0xffffff);
-      ring(3.75, VIOLET);
+      if (!(editing && level === "pill")) {
+        ring(1.75, 0xffffff);
+        ring(3.75, VIOLET);
+      }
       if (extras.plus) plusButtons(marks, laid);
     }
   }

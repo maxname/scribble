@@ -419,7 +419,8 @@ export function diagramRows(diagram: StyledNode, nodes: readonly StyledNode[]): 
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const messages = settings.items.filter((item) => item.type === "message");
     const numbered = settings.numbered !== false;
-    return [
+    // An empty group is left out: an empty diagram is one row (the design's 2.1).
+    const rows: DiagramRow[] = [
       {
         key: "participants",
         name: "Участники",
@@ -463,6 +464,7 @@ export function diagramRows(diagram: StyledNode, nodes: readonly StyledNode[]): 
         };
       }),
     ];
+    return rows.filter((row) => row.pick !== null || row.count > 0);
   }
   if (diagram.type === "datamodel" && diagram.er) {
     const er = diagram.er;

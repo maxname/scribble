@@ -99,10 +99,13 @@ export function MindEditInput({
         padding: `${PAD_Y}px ${PAD_X}px`,
         // Print paper and the canvas' selection violet: the field lies on
         // the sheet, alike in both themes.
-        background: "#ffffff",
-        border: `${BORDER}px solid var(--document-ring)`,
+        // A pill is drawn white and ringed by the canvas: the field is bare.
+        background: edit.bare ? "transparent" : "#ffffff",
+        border: `${BORDER}px solid ${edit.bare ? "transparent" : "var(--document-ring)"}`,
         borderRadius: edit.align === "center" ? 999 : 6,
-        boxShadow: "0 0 0 3px color-mix(in srgb, var(--document-ring) 18%, transparent)",
+        boxShadow: edit.bare
+          ? "none"
+          : "0 0 0 3px color-mix(in srgb, var(--document-ring) 18%, transparent)",
         fontFamily: FONT_STACKS.sans,
         fontSize: edit.fontSize,
         fontWeight: edit.fontWeight,

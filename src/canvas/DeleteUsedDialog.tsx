@@ -1,11 +1,7 @@
-import {
-  IconArrowRight,
-  IconArrowsLeftRight,
-  IconArrowUpRight,
-  IconLink,
-} from "@tabler/icons-react";
+import { IconArrowRight, IconArrowUpRight, IconLink } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { IconOutlineSequence } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import {
   AlertDialog,
@@ -23,7 +19,8 @@ import { deleteChoices } from "./refs";
 const SHOWN = 6;
 
 const KIND_ICONS = {
-  participant: IconArrowsLeftRight,
+  // A sequence's participant: the diagram's own glyph (the design's 3.5).
+  participant: IconOutlineSequence,
   ref: IconLink,
   sheet: IconArrowRight,
 } as const;
@@ -43,6 +40,10 @@ export function DeleteUsedDialog({
   onShow(id: string): void;
 }) {
   const [mode, setMode] = useState<"local" | "everywhere">("local");
+  // Opened with the dialog itself focused: no ring on the first referrer.
+  const popup = useRef<HTMLDivElement>(null);
+  // «в других фреймах» when every referrer sits on a sheet.
+  const where = ask.referrers.every((referrer) => referrer.frame) ? "фреймах" : "местах";
   const name = ask.names.length === 1 ? `«${ask.names[0]}»` : `${ask.names.length} элемента`;
   const sheetsOnly = ask.referrers.every((referrer) => referrer.kind === "sheet");
   const subject =
@@ -58,11 +59,15 @@ export function DeleteUsedDialog({
   ];
   return (
     <AlertDialog open onOpenChange={(open) => !open && onCancel()}>
-      <AlertDialogContent className="gap-0 p-0 data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-[460px]">
+      <AlertDialogContent
+        ref={popup}
+        initialFocus={popup}
+        className="gap-0 p-0 data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-[460px]"
+      >
         <AlertDialogHeader className="place-items-start gap-1.5 px-5 pt-5 text-left">
           <AlertDialogTitle className="text-base">Удалить {name}?</AlertDialogTitle>
           <AlertDialogDescription className="text-[13px]">
-            {subject} в других местах этой страницы.
+            {subject} в других {where} этой страницы.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <ul className="mx-5 mt-3.5 flex flex-col gap-1.5">

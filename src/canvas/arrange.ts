@@ -65,3 +65,29 @@ export function arrange(
   }
   return order;
 }
+
+// «Порядок» for a part of a diagram (a sequence's row or participant, a
+// map's node among its siblings, a table's column — the design's 2.5–2.9):
+// `step` moves it one place (-1 up, 1 down; null or an equal value: it
+// cannot); «forward»/«backward» take one step, «front»/«back» as many as it
+// goes. Null when nothing changes.
+export function arrangeSteps<T>(
+  value: T,
+  op: ArrangeOp,
+  step: (current: T, by: -1 | 1) => T | null,
+): T | null {
+  const by = op === "front" || op === "forward" ? -1 : 1;
+  const times = op === "forward" || op === "backward" ? 1 : 10_000;
+  let current = value;
+  let seen = JSON.stringify(value);
+  let changed = false;
+  for (let i = 0; i < times; i++) {
+    const next = step(current, by);
+    const text = next === null ? seen : JSON.stringify(next);
+    if (next === null || text === seen) break;
+    current = next;
+    seen = text;
+    changed = true;
+  }
+  return changed ? current : null;
+}

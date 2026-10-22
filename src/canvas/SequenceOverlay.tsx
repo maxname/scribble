@@ -292,7 +292,7 @@ function EmptySequence({
         type="button"
         title="Добавить участника · P"
         onClick={() => editor.addParticipant()}
-        className="absolute z-10 flex flex-col items-center justify-center gap-1 overflow-hidden rounded-lg border-[1.5px] border-ring border-dashed bg-document/60 font-medium text-[11.5px] text-ring outline-none hover:bg-ring/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="absolute z-10 flex flex-col items-center justify-center gap-1 overflow-hidden rounded-lg border-[1.5px] border-ring border-dashed bg-transparent font-medium text-[11.5px] text-ring outline-none hover:bg-ring/6 focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon icon={IconPlus} className="size-4 flex-none" />
         <span className="truncate px-1">Участник</span>
@@ -580,6 +580,7 @@ function ParticipantPicker({
         placeholder="Блок или имя"
         value={query}
         autoFocus
+        noIcon
         onChange={setQuery}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -626,7 +627,7 @@ function ParticipantPicker({
                 aria-pressed={i === active}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => choose(rows[i])}
-                className="flex h-13.5 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border bg-background text-[11px] outline-none hover:bg-muted aria-pressed:border-ring aria-pressed:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="flex h-13.5 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border text-[11px] outline-none hover:bg-muted aria-pressed:border-ring aria-pressed:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <Icon icon={tile.icon} className="size-4 flex-none" />
                 <span className="max-w-full truncate px-0.5">{tile.name}</span>
@@ -654,15 +655,15 @@ function MessageDraftPopover({ editor, initial }: { editor: CanvasEditor; initia
     const el = panel.current;
     const parent = el?.offsetParent as HTMLElement | null;
     if (!draft || !el || !parent) return;
+    // Over the arrow, its right edge 40 px past the arrow's head (the
+    // design's 2.4); under it when there is no room above.
     const left = Math.min(
-      Math.max(8, draft.x - el.offsetWidth / 2),
+      Math.max(8, draft.x + 40 - el.offsetWidth),
       parent.clientWidth - el.offsetWidth - 8,
     );
-    const below = draft.y + 14;
+    const above = draft.y - 20 - el.offsetHeight;
     const top =
-      below + el.offsetHeight > parent.clientHeight - 8
-        ? Math.max(8, draft.y - 14 - el.offsetHeight)
-        : below;
+      above < 8 ? Math.min(draft.y + 14, parent.clientHeight - el.offsetHeight - 8) : above;
     el.style.transform = `translate(${px(left)}, ${px(top)})`;
   });
   const finish = (write: boolean) => {
@@ -938,7 +939,7 @@ export function BlockWords({ block }: { block: Pick<PickerBlock, "name" | "kind"
   const where = block.frame ? `«${block.frame}»` : "на странице";
   return (
     <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate text-[13px] leading-4" title={block.name}>
+      <span className="truncate font-medium text-[12.5px] leading-4" title={block.name}>
         {block.name}
       </span>
       <span className="truncate text-[11px] text-muted-foreground leading-3.5">
@@ -970,6 +971,7 @@ export function SearchField({
   placeholder,
   value,
   autoFocus,
+  noIcon,
   onChange,
   onKeyDown,
 }: {
@@ -977,6 +979,8 @@ export function SearchField({
   placeholder: string;
   value: string;
   autoFocus?: boolean;
+  // Without the magnifier (the «+» popover, the design's 2.2).
+  noIcon?: boolean;
   onChange(value: string): void;
   onKeyDown?(event: KeyboardEvent<HTMLInputElement>): void;
 }) {
@@ -986,7 +990,7 @@ export function SearchField({
   }, [autoFocus]);
   return (
     <label className="flex h-8 flex-none items-center gap-2 rounded-lg border border-input bg-background pr-2 pl-2.5 inset-shadow-field focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/18">
-      <Icon icon={IconSearch} className="size-3.5 flex-none text-muted-foreground" />
+      {!noIcon && <Icon icon={IconSearch} className="size-3.5 flex-none text-muted-foreground" />}
       <input
         ref={ref}
         aria-label={label}
