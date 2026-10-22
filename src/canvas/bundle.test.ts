@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   anyCross,
-  BUS_EXTRA,
   bundleAt,
   bundleBand,
   bundleChip,
@@ -22,6 +21,7 @@ import {
   parseBundle,
   parseBundleRef,
   pickLink,
+  roundJunctions,
   weightedWidth,
   wholeBundle,
 } from "./bundle";
@@ -32,6 +32,7 @@ import { linePath, type Point } from "./geometry";
 import { lineGaps } from "./jumps";
 import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
+import { squareJoins } from "./testing";
 
 const block = (id: string, x: number, y: number, extra: Partial<StyledNode> = {}): StyledNode =>
   ({
@@ -773,14 +774,26 @@ describe("the Kafka fan (6.3–6.4)", () => {
     expect(trunk[0]).toEqual({ x: 180, y: 289 });
     expect(trunk.every((p) => p.y === 289)).toBe(true);
     for (const id of ["search", "crm-sync", "audit"]) {
-      // Only its own drop is drawn for the link: one straight run.
+      // Only its own drop is drawn for the link: one straight run, from
+      // where it has curved off the trunk (an arc of the bundle's radius,
+      // drawn with the trunk).
       const drawn = result.lines.get(`l-${id}`);
       expect(drawn?.points).toEqual([]);
       expect(drawn?.x1).toBe(drawn?.x2);
-      expect(drawn?.y1).toBe(289);
+      expect(drawn?.y1).toBe(289 + 2 * NEW_BUNDLE.radius);
+      expect(result.paths.get(`l-${id}`)?.[1]?.y).toBe(289);
     }
     // One spine for both containers ahead, short of them.
     expect(result.bundles.get("kafka")?.handle.x).toBe(570 - 24);
+    // Rounded elbows: every drop and branch curves off the trunk and the
+    // spine (6.3), no square T anywhere; sharp ones meet square.
+    const bundle = result.bundles.get("kafka");
+    if (!bundle) throw new Error("no bundle");
+    expect(squareJoins(bundle, result)).toEqual([]);
+    const sharp = routesOf(fan({ ...NEW_BUNDLE, mode: "bus", elbow: "sharp" }));
+    const square = sharp.bundles.get("kafka");
+    if (!square) throw new Error("no bundle");
+    expect(squareJoins(square, sharp).length).toBeGreaterThanOrEqual(10);
     expect(result.bundles.get("kafka")?.containers).toBe(3);
   });
 
@@ -808,13 +821,13 @@ describe("the Kafka fan (6.3–6.4)", () => {
     ).toBe(true);
     expect(weightedWidth(1, 1)).toBe(1);
     expect(weightedWidth(1, 100)).toBe(12);
-    // A bus is never weighted: its shared part is BUS_EXTRA thicker than
-    // its links all along.
+    // A bus is never weighted: its shared part is as wide as its links all
+    // along (the spec: «толщина одинаковая»).
     const plain = routesOf(fan({ ...NEW_BUNDLE, mode: "bus", weighted: true }));
     const trunks = plain.bundles.get("kafka")?.bus?.trunks ?? [];
-    expect(trunks.every((trunk) => trunk.width === DEFAULT_STYLE.strokeWidth + BUS_EXTRA)).toBe(
-      true,
-    );
+    expect(trunks.length).toBeGreaterThan(0);
+    expect(trunks.every((trunk) => trunk.width === undefined)).toBe(true);
+    expect(plain.bundles.get("kafka")?.bus?.width).toBe(DEFAULT_STYLE.strokeWidth);
   });
 
   it("leaves a link on its own route, still in the bundle («Вести по пучку» off)", () => {
@@ -913,5 +926,64 @@ describe("a bundle's band", () => {
       height: 5,
     });
     expect(bundleBand({ members: ["c"] }, paths)).toBeNull();
+  });
+});
+
+describe("roundJunctions", () => {
+  const p = (x: number, y: number) => ({ x, y });
+  it("curves a run off the middle of another: the run starts past its arc", () => {
+    const { trunks, owns } = roundJunctions(
+      [{ points: [p(0, 0), p(100, 0)] }],
+      [[p(50, 0), p(50, 60)]],
+      10,
+    );
+    expect(owns).toEqual([[p(50, 20), p(50, 60)]]);
+    // The trunk stays whole; the arc's patch comes from upstream.
+    expect(trunks).toEqual([
+      { points: [p(0, 0), p(100, 0)] },
+      { points: [p(30, 0), p(50, 0), p(50, 20)] },
+    ]);
+  });
+
+  it("stops a run short where everything leaving its end turns, and keeps a spine whole", () => {
+    const { trunks } = roundJunctions(
+      [
+        { points: [p(0, 0), p(100, 0)], arrow: "arrow" },
+        { points: [p(100, 0), p(100, -60)] },
+        { points: [p(100, 0), p(100, 60)] },
+      ],
+      [],
+      10,
+    );
+    // The trunk ends where the arcs begin; both halves of the spine start
+    // at the junction (whole between the arcs).
+    expect(trunks[0]?.points).toEqual([p(0, 0), p(90, 0)]);
+    expect(trunks[1]?.points[0]).toEqual(p(100, 0));
+    expect(trunks[2]?.points[0]).toEqual(p(100, 0));
+    expect(trunks.slice(3).map((t) => t.points)).toEqual([
+      [p(80, 0), p(100, 0), p(100, -20)],
+      [p(80, 0), p(100, 0), p(100, 20)],
+    ]);
+  });
+
+  it("splits a run the trunk ends inside, so both ways curve off it", () => {
+    const { trunks } = roundJunctions(
+      [{ points: [p(0, 0), p(100, 0)] }, { points: [p(100, -60), p(100, 60)] }],
+      [],
+      10,
+    );
+    expect(trunks.map((t) => t.points)).toEqual([
+      [p(0, 0), p(90, 0)],
+      [p(100, 0), p(100, -60)],
+      [p(100, 0), p(100, 60)],
+      [p(80, 0), p(100, 0), p(100, -20)],
+      [p(80, 0), p(100, 0), p(100, 20)],
+    ]);
+  });
+
+  it("changes nothing with sharp elbows", () => {
+    const trunks = [{ points: [p(0, 0), p(100, 0)] }];
+    const owns = [[p(50, 0), p(50, 60)]];
+    expect(roundJunctions(trunks, owns, 0)).toEqual({ trunks, owns });
   });
 });

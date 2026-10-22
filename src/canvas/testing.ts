@@ -4,11 +4,13 @@
 // right-angled and curved lines bound to sides, ports and nothing, hand
 // order, bends and placed runs, data models (lines bound to the object),
 // bundles — on the grid, so routes share tracks and cross exactly.
+import type { Bundle, BundleResult } from "./bundle";
 import type { StyledShape } from "./connectors";
 import { parseContainer } from "./container";
 import type { StyledNode } from "./doc";
 import { addErTable, starterEr } from "./er-diagram";
-import { GRID, SIDES, type Side } from "./geometry";
+import { distanceToSegment, GRID, type Point, SIDES, type Side } from "./geometry";
+import { roundedPolyline } from "./outline";
 import type { ShapeKind } from "./shapes";
 import { DEFAULT_STYLE } from "./style";
 
@@ -153,4 +155,50 @@ export function randomScene(
       (next() < 0.1 ? pick([...gathering]) : undefined);
     return block ? { ...node, bundle: block } : node;
   });
+}
+
+// Where a bus's drawn runs meet square: an end of one run (a trunk piece
+// rounded as the view draws it, or a link's own part as drawn) lying on
+// another run's segment at right angles to its own end segment — a T or an
+// L. A bus with rounded elbows has none: every run leaving the shared part
+// curves off it (bundle.ts roundJunctions).
+export function squareJoins(bundle: Bundle, result: BundleResult): Point[] {
+  const bus = bundle.bus;
+  if (!bus) return [];
+  const runs = [
+    ...bus.trunks.map((trunk) => roundedPolyline(trunk.points, bus.radius)),
+    ...bundle.members.flatMap((id) => {
+      const line = result.lines.get(id);
+      if (!line) return [];
+      const points = [{ x: line.x1, y: line.y1 }, ...line.points, { x: line.x2, y: line.y2 }];
+      return [roundedPolyline(points, bus.radius)];
+    }),
+  ];
+  const way = (a: Point, b: Point) => {
+    const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+  };
+  const found: Point[] = [];
+  runs.forEach((run, k) => {
+    if (run.length < 2) return;
+    const ends = [
+      { at: run[0] as Point, dir: way(run[0] as Point, run[1] as Point) },
+      { at: run.at(-1) as Point, dir: way(run.at(-2) as Point, run.at(-1) as Point) },
+    ];
+    for (const { at, dir } of ends) {
+      const square = runs.some(
+        (other, j) =>
+          j !== k &&
+          other.some((b, i) => {
+            if (i === 0) return false;
+            const a = other[i - 1] as Point;
+            if (distanceToSegment(at, a, b) > 0.5) return false;
+            const d = way(a, b);
+            return Math.abs(d.x * dir.x + d.y * dir.y) < 0.2;
+          }),
+      );
+      if (square) found.push(at);
+    }
+  });
+  return found;
 }

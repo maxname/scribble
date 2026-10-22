@@ -40,7 +40,7 @@ import {
   VERSION_TONE,
 } from "./block-meta";
 import { portChipBox, portLabel, portTagDistance, portTagPlace } from "./block-ports";
-import { BUS_CHIP_HEIGHT, type BusCount, type Trunk } from "./bundle";
+import type { Trunk } from "./bundle";
 import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
 import { curveOf } from "./curve";
@@ -460,14 +460,12 @@ export interface DrawOptions {
   casing?: boolean;
   // A bus's shared part (on its block's view; in a picture without the
   // block, on its first link's): in the links' colour, each run in its own
-  // width (else the links'), with the head they have at the block drawn once
-  // and how many links each trunk carries on a chip.
+  // width (else the links'), with the head they have at the block drawn once.
   bundle?: {
     trunks: readonly Trunk[];
     color: number;
     width: number;
     radius: number;
-    counts?: readonly BusCount[];
   };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
@@ -829,7 +827,7 @@ export class NodeView {
       this.drawFootnoteLetters(node, textResolution, footnotes);
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawContainerTag(node, textResolution, options.container);
-      if (bundleExtras) this.drawTrunks(bundleExtras, textResolution);
+      if (bundleExtras) this.drawTrunks(bundleExtras);
       // A diagram is laid out from its corner and drawn where its content
       // sits in its box (diagram.ts), at its natural size.
       const diagram =
@@ -1639,12 +1637,12 @@ export class NodeView {
     }
   }
 
-  // A bus: its shared runs thicker than its links (bundle.ts BUS_EXTRA), a
-  // head at the block where its links have one there, no junction dots; on
-  // its trunk a chip in its colour with how many links it carries (static,
-  // so it prints). A weighted bundle's runs each have their own width
-  // (bundle.ts weightedWidth).
-  private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>, resolution: number): void {
+  // A bus: its shared runs as wide as its links (a weighted bundle's each in
+  // its own width — bundle.ts weightedWidth), corners rounded with the
+  // bundle's radius (the arcs where runs leave it come as patches —
+  // bundle.ts roundJunctions), a head at the block where its links have one
+  // there; no junction dots, no count (the spec's «Шина»).
+  private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
     const g = new Graphics();
     const { color } = bundle;
     for (const trunk of bundle.trunks) {
@@ -1661,31 +1659,6 @@ export class NodeView {
       if (head?.shape) drawHead(g, head.shape, width, color);
     }
     this.decor.addChild(g);
-    for (const count of bundle.counts ?? []) {
-      const text = new Text({
-        text: String(count.n),
-        style: new TextStyle({
-          fontFamily: FONT_STACKS.mono,
-          fontSize: 12,
-          fontWeight: "600",
-          fill: 0xffffff,
-        }),
-      });
-      text.resolution = resolution;
-      const width = Math.max(BUS_CHIP_HEIGHT, text.width + 12);
-      const chip = new Graphics()
-        .roundRect(
-          count.x - width / 2,
-          count.y - BUS_CHIP_HEIGHT / 2,
-          width,
-          BUS_CHIP_HEIGHT,
-          BUS_CHIP_HEIGHT / 2,
-        )
-        .fill(color)
-        .stroke({ width: 1.5, color: 0xffffff, alignment: 1 });
-      text.position.set(count.x - text.width / 2, count.y - text.height / 2);
-      this.decor.addChild(chip, text);
-    }
   }
 
   // Locks where a line crosses a zone's boundary: a white pill with a
