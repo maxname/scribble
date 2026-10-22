@@ -66,7 +66,7 @@ describe("parseStyleObject", () => {
       }),
     ).toEqual({
       ...DEFAULT_STYLE,
-      strokeWidth: 1,
+      strokeWidth: 0.5,
       radius: 64,
       fillStyle: "dots",
       endArrow: "triangle",
