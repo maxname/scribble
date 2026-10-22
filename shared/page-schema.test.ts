@@ -54,7 +54,7 @@ describe("the registry", () => {
       PAGE_MIGRATIONS.map((_, index) => index + 1),
     );
     expect(PAGE_SCHEMA).toBe(PAGE_MIGRATIONS.length);
-    expect(PAGE_SCHEMA).toBe(8);
+    expect(PAGE_SCHEMA).toBe(9);
     for (const step of PAGE_MIGRATIONS) expect(step.name).not.toBe("");
   });
 });
@@ -446,7 +446,7 @@ describe("schema 8: components are instances again", () => {
     expect(migrateNodes([instance], 7)).toEqual([instance]);
     const doc = pageDoc([instance], 7);
     expect(migratePage(doc)).toBe(true);
-    expect(pageSchema(doc)).toBe(8);
+    expect(pageSchema(doc)).toBe(PAGE_SCHEMA);
     expect(pageNodes(doc)).toEqual([instance]);
   });
   it("leaves older pages to step 4, which makes instances plain blocks", () => {
