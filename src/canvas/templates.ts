@@ -4,10 +4,10 @@
 // another page's from the server's index (shared/page-diagrams.ts) — read
 // loosely; the copy gets a new id, its own place and frame.
 import type { RawNode } from "@shared/preview";
-import { type DiagramKind, isDiagramKind } from "./diagram";
+import { type DiagramKind, type DiagramRoom, isDiagramKind, parseDiagramRoom } from "./diagram";
 
 // What the copy is written with (`addNode`): its kind, size, name and
-// content; the scale when it has one.
+// content; the room its box was given when it has one.
 export interface TemplateCopy {
   type: DiagramKind;
   width: number;
@@ -16,7 +16,7 @@ export interface TemplateCopy {
   sequence?: unknown;
   mindmap?: unknown;
   er?: unknown;
-  scale?: number;
+  room?: DiagramRoom;
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -65,6 +65,6 @@ export function templateCopy(node: RawNode, from: string, here: string): Templat
     height,
     text: typeof node.text === "string" ? node.text : "",
     ...content,
-    ...(typeof node.scale === "number" && Number.isFinite(node.scale) && { scale: node.scale }),
+    ...(parseDiagramRoom(node.room) && { room: parseDiagramRoom(node.room) ?? undefined }),
   };
 }

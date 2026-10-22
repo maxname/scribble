@@ -1,6 +1,6 @@
 // A diagram is one object on its sheet and is edited in its own mode (the
 // spec's «Режимы и выделение»): outside, a press selects it whole, a drag
-// moves it and its corners scale it; Enter, a double-click or «Редактировать»
+// moves it and its corners pull its box (diagram-box.spec.ts); Enter, a double-click or «Редактировать»
 // open it — breadcrumbs, its own toolbar and keys, its structure in the
 // outline —; Esc drops what is picked, then leaves; a press outside leaves;
 // it stays selected afterwards. «Ещё» puts a new one on the selected frame.
@@ -94,7 +94,6 @@ const heading = (canvas: CanvasPage, name: string) =>
 
 type Stored = StoredNode & {
   sequence?: { participants: unknown[] };
-  scale?: number;
   parent?: string;
 };
 const storedDiagram = async (
@@ -303,28 +302,6 @@ test("its structure is in the outline while it is edited; a click picks a part",
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(canvas.layers.getByText("Участники", { exact: true })).toHaveCount(0);
-});
-
-test("a corner handle scales the diagram as a whole", async ({ page, api, createProject }) => {
-  const { project, canvas } = await openDiagrams(page, createProject);
-  await press(canvas, HEAD);
-  await expect(heading(canvas, "Диаграмма")).toBeVisible();
-  // The bottom-right handle, pulled to twice the size.
-  const corner = { x: DIAGRAM.x + DIAGRAM.width, y: DIAGRAM.y + DIAGRAM.height };
-  await canvas.dragWorld(corner, {
-    x: DIAGRAM.x + 2 * DIAGRAM.width,
-    y: DIAGRAM.y + 2 * DIAGRAM.height,
-  });
-  await expect
-    .poll(async () => (await storedDiagram(api, project))?.scale ?? 1, STORED)
-    .toBeGreaterThan(1.9);
-  const stored = await storedDiagram(api, project);
-  expect(stored?.scale).toBeLessThan(2.1);
-  // Its top-left corner stays; the box is the layout at its scale.
-  expect(stored?.x).toBe(DIAGRAM.x);
-  expect(stored?.y).toBe(DIAGRAM.y);
-  expect(stored?.width).toBeCloseTo(DIAGRAM.width * (stored?.scale ?? 1), 0);
-  expect(stored?.height).toBeCloseTo(DIAGRAM.height * (stored?.scale ?? 1), 0);
 });
 
 test("«Ещё» puts a new sequence on the selected frame and opens it", async ({

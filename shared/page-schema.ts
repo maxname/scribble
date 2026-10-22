@@ -24,6 +24,7 @@ import * as Y from "yjs";
 import { componentsAreInstances } from "./component-master.ts";
 import { legacyIntoContainers } from "./containers.ts";
 import { tablesIntoDataModels } from "./datamodel.ts";
+import { diagramScaleIntoRoom } from "./diagram-room.ts";
 import { bundlesOntoLines } from "./page-bundles.ts";
 import { referencesToLocal } from "./page-references.ts";
 import { uuidV5 } from "./uuid-v5.ts";
@@ -131,6 +132,11 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     // read-only.
     name: "components are instances again",
     run: componentsAreInstances,
+  },
+  {
+    to: 9,
+    name: "diagrams keep their natural size in a box of their own",
+    run: diagramScaleIntoRoom,
   },
 ];
 

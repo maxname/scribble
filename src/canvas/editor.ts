@@ -150,9 +150,10 @@ import { type DeskLayout, deskLayout, deskNode, deskSheet, NO_DESK } from "./des
 import {
   CORNER_HANDLES,
   type CornerHandle,
+  contentCorner,
   DIAGRAM_INFO,
   type DiagramKind,
-  diagramScale,
+  diagramInset,
   EDIT_FRAME_RADIUS,
   EDIT_REVEAL_COVER,
   EDIT_TAG_HEIGHT,
@@ -160,12 +161,13 @@ import {
   editRevealBox,
   editTagPlace,
   escapeAction,
+  fitDiagram,
   freeSpot,
   inEditFrame,
   isDiagramKind,
   pressAction,
-  scaleDiagram,
-  scaledSize,
+  resizeDiagram,
+  sameBox,
   toLocal,
   toWorld,
   toWorldBox,
@@ -203,6 +205,7 @@ import {
   type ErPick,
   type ErSettings,
   type ErTablePatch,
+  type ErWritten,
   erDrawnColumn,
   erHit,
   erKeepPick,
@@ -968,7 +971,7 @@ const GHOST_COLOR = 0xa39a94;
 // settled again: `settleLayouts`).
 const SETTLING = "container-layout";
 
-// Stickers and containers resize and diagrams scale from their corners only
+// Stickers, containers and diagrams resize from their corners only
 // (the design draws a container's four, 4.3–4.4).
 const handlesOf = (node: StyledNode): readonly BoxHandle[] =>
   node.type === "sticker" || node.type === "container" || isDiagramKind(node.type)
@@ -1072,13 +1075,15 @@ type Interaction =
   // Dragging a line's label along (and beside) the line's resolved path.
   | { kind: "label"; pointerId: number; id: string; path: Point[] }
   | { kind: "resize"; pointerId: number; id: string; handle: Handle; original: CanvasNode }
-  // A diagram scaled by a corner of its box (its layout keeps its proportions).
+  // A diagram's box pulled by a corner (its content stays as it is).
   | {
-      kind: "diagramScale";
+      kind: "diagramBox";
       pointerId: number;
       id: string;
       handle: CornerHandle;
       original: StyledNode & ShapeNode;
+      // The content's box on the canvas, which the box keeps holding.
+      content: Box;
     }
   // Several nodes scaled together by a handle of the box round them.
   | {
@@ -3191,17 +3196,18 @@ export class CanvasEditor {
     return placed ? { ...node, ...placed } : node;
   }
 
-  // Writes a data model with its box (er-diagram.ts `erWrite`: the corner
-  // follows the tables — from `at`, where it was meant to be —, the size the
-  // layout's) and grows its frame: one undo step (`mergeKey` merges repeated
-  // changes of one thing; null: part of the step already begun).
+  // Writes a data model with its box (er-diagram.ts `erWrite`: the content's
+  // corner follows the tables — from `at`, where it was meant to be —, the
+  // box round them and the room it was given) and grows its frame: one undo
+  // step (`mergeKey` merges repeated changes of one thing; null: part of the
+  // step already begun). `placed`: the model as `placeErTable` wrote it.
   private writeEr(
     node: StyledNode & ShapeNode,
     settings: ErSettings,
     mergeKey?: string | null,
-    at: Point = node,
+    placed?: ErWritten,
   ): void {
-    const written = erWrite(settings, at, diagramScale(node));
+    const written = placed ?? erWrite(settings, contentCorner(node), node.room ?? null);
     if (mergeKey !== null) this.history?.step(mergeKey);
     this.doc.transact(() => {
       updateNode(this.doc, node.id, written);
@@ -3209,19 +3215,39 @@ export class CanvasEditor {
     });
   }
 
-  // A data model's box follows its layout (another client's change, a model
-  // made elsewhere): written after this render, never by a viewer.
+  // A data model's box follows its layout and the room it was given
+  // (another client's change, a model made elsewhere): written after this
+  // render, never by a viewer.
   private fitEr(node: StyledNode & ShapeNode): void {
+    this.fitBox(node, layoutEr(node.er ?? parseEr(null)));
+  }
+
+  // A diagram's box holds its content (`size`) and the room it was given
+  // (diagram.ts `fitDiagram`): rewritten after this render when it does not
+  // (the content grew or shrank: an edit here, another client's, the agent's),
+  // its frame grown to keep it; never by a viewer.
+  private fitBox(node: StyledNode & ShapeNode, size: { width: number; height: number }): void {
     if (this.locked) return;
-    const size = scaledSize(layoutEr(node.er ?? parseEr(null)), diagramScale(node));
-    if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
+    const box = fitDiagram(node, size);
+    if (sameBox(node, box)) return;
     queueMicrotask(() => {
       if (this.locked || !this.nodes.some((other) => other.id === node.id)) return;
       this.doc.transact(() => {
-        updateNode(this.doc, node.id, size);
-        this.growFrame(node, size);
+        updateNode(this.doc, node.id, box);
+        this.growFrame(node, box);
       });
     });
+  }
+
+  // The content's box of a diagram on the canvas (at its natural size).
+  private diagramContent(node: StyledNode & ShapeNode): Box {
+    const size =
+      node.type === "sequence"
+        ? this.seqLayout(node)
+        : node.type === "mindmap"
+          ? this.mindLayout(node)
+          : layoutEr(node.er ?? parseEr(null));
+    return { ...contentCorner(node), width: size.width, height: size.height };
   }
 
   // The DDL card's text read into the selected model (er-text.ts): written
@@ -3417,8 +3443,8 @@ export class CanvasEditor {
       table,
       placed: placeErTable(
         node.er ?? parseEr(null),
-        node,
-        diagramScale(node),
+        contentCorner(node),
+        node.room ?? null,
         table,
         world,
         this.grid,
@@ -3501,7 +3527,8 @@ export class CanvasEditor {
 
   // Where the edited model's tables are (ErOverlay places its fields by them
   // every frame): on screen, and their top-left corners in the world; the
-  // scale from the model's own units to the screen, the camera's zoom.
+  // scale from the model to the screen (the camera's zoom: models are never
+  // scaled), the camera's zoom.
   erPlaces(): {
     zoom: number;
     camera: number;
@@ -3510,14 +3537,14 @@ export class CanvasEditor {
     const edited = this.editedDiagram();
     if (edited?.type !== "datamodel") return null;
     const node = this.erShown(edited);
-    const scale = diagramScale(node);
+    const inset = diagramInset(node);
     const laid = layoutEr(node.er ?? parseEr(null), undefined, erDrawnColumn(this.selectedEr));
     const tables = new Map<string, { screen: Box; world: Point }>();
     for (const t of laid.tables) {
-      const world = toWorldBox(node, scale, { ...t.box, x: node.x + t.box.x, y: node.y + t.box.y });
+      const world = toWorldBox(inset, { ...t.box, x: node.x + t.box.x, y: node.y + t.box.y });
       tables.set(t.id, { screen: this.screenBox(world), world: { x: world.x, y: world.y } });
     }
-    return { zoom: scale * this.camera.zoom, camera: this.camera.zoom, tables };
+    return { zoom: this.camera.zoom, camera: this.camera.zoom, tables };
   }
 
   // The pointer over the edited model's fields: the wheel and pinch zoom
@@ -3587,25 +3614,18 @@ export class CanvasEditor {
     };
   }
 
-  // A map's box follows its tree (at its scale).
+  // A map's box follows its tree and the room it was given.
   private fitMindmap(node: StyledNode & ShapeNode): void {
-    if (this.locked) return;
-    const size = scaledSize(this.mindLayout(node), diagramScale(node));
-    if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
-    queueMicrotask(() => {
-      if (!this.nodes.some((other) => other.id === node.id)) return;
-      updateNode(this.doc, node.id, size);
-      this.growFrame(node, size);
-    });
+    this.fitBox(node, this.mindLayout(node));
   }
 
   private writeMindmap(node: StyledNode & ShapeNode, root: MindNode, mergeKey?: string): void {
     const settings = parseMindmap({ ...node.mindmap, root });
-    const size = scaledSize(layoutMindmap(settings, node), diagramScale(node));
+    const box = fitDiagram(node, layoutMindmap(settings, node));
     this.history?.step(mergeKey);
     this.doc.transact(() => {
-      updateNode(this.doc, node.id, { mindmap: settings, ...size });
-      this.growFrame(node, size);
+      updateNode(this.doc, node.id, { mindmap: settings, ...box });
+      this.growFrame(node, box);
     });
   }
 
@@ -3886,10 +3906,12 @@ export class CanvasEditor {
     const words = CanvasTextMetrics.measureText(laid.node.text || " ", style);
     const marks = mindMarksWidth(laid, this.mindLinks(node));
     const place = mindTextPlace(laid, words.width, words.height, marks);
-    // Laid out in the map's own units, shown at its scale.
-    const scale = diagramScale(node);
-    const zoom = this.camera.zoom * scale;
-    const at = worldToScreen(this.camera, toWorld(node, scale, { x: place.anchor, y: place.y }));
+    // Laid out from the map's corner, shown where its content sits.
+    const zoom = this.camera.zoom;
+    const at = worldToScreen(
+      this.camera,
+      toWorld(diagramInset(node), { x: place.anchor, y: place.y }),
+    );
     return {
       item: editing.item,
       text: editing.text,
@@ -4121,16 +4143,9 @@ export class CanvasEditor {
     };
   }
 
-  // A diagram's box follows its scenario (at its scale).
+  // A diagram's box follows its scenario and the room it was given.
   private fitSequence(node: StyledNode & ShapeNode): void {
-    if (this.locked) return;
-    const size = scaledSize(this.seqLayout(node), diagramScale(node));
-    if (Math.abs(size.width - node.width) < 1 && Math.abs(size.height - node.height) < 1) return;
-    queueMicrotask(() => {
-      if (!this.nodes.some((other) => other.id === node.id)) return;
-      updateNode(this.doc, node.id, size);
-      this.growFrame(node, size);
-    });
+    this.fitBox(node, this.seqLayout(node));
   }
 
   // A diagram's frame grows to keep it inside when the scenario grows (it
@@ -4157,11 +4172,11 @@ export class CanvasEditor {
     mergeKey?: string,
   ): void {
     const next = parseSequence(settings);
-    const size = scaledSize(layoutSequence(next, node), diagramScale(node));
+    const box = fitDiagram(node, layoutSequence(next, node));
     this.history?.step(mergeKey);
     this.doc.transact(() => {
-      updateNode(this.doc, node.id, { sequence: next, ...size });
-      this.growFrame(node, size);
+      updateNode(this.doc, node.id, { sequence: next, ...box });
+      this.growFrame(node, box);
     });
   }
 
@@ -4537,7 +4552,7 @@ export class CanvasEditor {
     const local = this.diagramLocal(node, world);
     const hit = sequenceHit(layout, local);
     if (hit) return { pick: hit };
-    const reach = 8 / (this.camera.zoom * diagramScale(node));
+    const reach = 8 / this.camera.zoom;
     const lifeline = lifelineAt(layout, local, reach);
     return lifeline ? { lifeline } : null;
   }
@@ -4568,11 +4583,11 @@ export class CanvasEditor {
 
   // A point and a box of a diagram's own layout on screen.
   private seqScreen(node: StyledNode & ShapeNode, p: Point): Point {
-    return worldToScreen(this.camera, toWorld(node, diagramScale(node), p));
+    return worldToScreen(this.camera, toWorld(diagramInset(node), p));
   }
 
   private seqScreenBox(node: StyledNode & ShapeNode, box: Box): Box {
-    return this.screenBox(toWorldBox(node, diagramScale(node), box));
+    return this.screenBox(toWorldBox(diagramInset(node), box));
   }
 
   // What a sequence being edited shows picked, and the head being dragged
@@ -4648,7 +4663,7 @@ export class CanvasEditor {
           x: at.x,
           y: at.y,
           align: anchor.align,
-          zoom: this.camera.zoom * diagramScale(node),
+          zoom: this.camera.zoom,
         };
       }
     } else if (typing?.kind === "participant") {
@@ -4663,7 +4678,7 @@ export class CanvasEditor {
           x: at.x,
           y: at.y,
           align: "center",
-          zoom: this.camera.zoom * diagramScale(node),
+          zoom: this.camera.zoom,
         };
       }
     }
@@ -4900,7 +4915,7 @@ export class CanvasEditor {
       this.overlay.poly([b.x, b.y, b.x - 9 * dir, b.y - 4.5, b.x - 9 * dir, b.y + 4.5]).fill(ring);
     };
     const loop = (a: Point, dashed: boolean) => {
-      const z = this.camera.zoom * diagramScale(node);
+      const z = this.camera.zoom;
       const right = a.x + 36 * z;
       const bottom = a.y + 18 * z;
       this.overlay
@@ -5364,9 +5379,10 @@ export class CanvasEditor {
       : null;
   }
 
-  // A canvas point in a diagram's own units (diagram.ts).
+  // A canvas point in a diagram's own layout, laid out from its corner
+  // (diagram.ts).
   private diagramLocal(node: StyledNode & ShapeNode, world: Point): Point {
-    return toLocal(node, diagramScale(node), world);
+    return toLocal(diagramInset(node), world);
   }
 
   // A frame's name (its first line).
@@ -9437,7 +9453,7 @@ export class CanvasEditor {
           dragging.current.y - dragging.start.y,
         );
         if (laid && moved * this.camera.zoom > 6) {
-          const box = this.screenBox(toWorldBox(node, diagramScale(node), laid.box));
+          const box = this.screenBox(toWorldBox(diagramInset(node), laid.box));
           this.overlay
             .roundRect(box.x - 4, box.y - 4, box.width + 8, box.height + 8, 8)
             .stroke({ width: 2, color: this.ring });
@@ -10510,7 +10526,7 @@ export class CanvasEditor {
     if (interaction.kind === "bend" || interaction.kind === "label") return "move";
     if (interaction.kind === "channel")
       return interaction.axis === "x" ? "col-resize" : "row-resize";
-    if (interaction.kind === "resize" || interaction.kind === "diagramScale")
+    if (interaction.kind === "resize" || interaction.kind === "diagramBox")
       return handleCursor(interaction.handle);
     if (interaction.kind === "row") return "row-resize";
     if (interaction.kind === "seqHead" || interaction.kind === "seqItem")
@@ -10790,13 +10806,14 @@ export class CanvasEditor {
           selected.type === "mindmap" ||
           selected.type === "datamodel")
       ) {
-        // A diagram scales from its corners as a whole.
+        // A diagram's corners pull its box; its content stays as it is.
         this.interaction = {
-          kind: "diagramScale",
+          kind: "diagramBox",
           pointerId: event.pointerId,
           id: selected.id,
           handle: handle as CornerHandle,
           original: selected,
+          content: this.diagramContent(selected),
         };
       } else if (handle && selected) {
         // A bundled link's end is dragged from where the line itself has it.
@@ -10866,7 +10883,7 @@ export class CanvasEditor {
       kind === "draw" ||
       kind === "move" ||
       kind === "resize" ||
-      kind === "diagramScale" ||
+      kind === "diagramBox" ||
       kind === "scale" ||
       kind === "bend" ||
       kind === "label" ||
@@ -11111,13 +11128,16 @@ export class CanvasEditor {
         });
         return;
       }
-      case "diagramScale": {
+      case "diagramBox": {
         const { original } = interaction;
-        updateNode(
-          this.doc,
-          original.id,
-          scaleDiagram(nodeBounds(original), diagramScale(original), interaction.handle, world),
+        const { box, room } = resizeDiagram(
+          nodeBounds(original),
+          interaction.content,
+          interaction.handle,
+          world,
+          this.grid,
         );
+        updateNode(this.doc, original.id, { ...box, room: room ?? undefined });
         return;
       }
       case "resize": {

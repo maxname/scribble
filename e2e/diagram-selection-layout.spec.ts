@@ -14,16 +14,26 @@ const sequence = parseSequence({
 });
 const layout = layoutSequence(sequence, { x: 0, y: 0 });
 
-function sequenceNode(scale = 1, x = 0): StoredNode {
+// A sequence at (x, 64); `inset`: its box given that much room left of and
+// above its content (which then starts that far in).
+function sequenceNode(inset = { x: 0, y: 0 }, x = 0): StoredNode {
+  const room = inset.x > 0 || inset.y > 0;
   return {
     id: "sequence",
     type: "sequence",
     text: "Проверка последовательности",
     x,
     y: 64,
-    width: layout.width * scale,
-    height: layout.height * scale,
-    scale,
+    width: layout.width + inset.x,
+    height: layout.height + inset.y,
+    ...(room && {
+      room: {
+        x: -inset.x,
+        y: -inset.y,
+        width: layout.width + inset.x,
+        height: layout.height + inset.y,
+      },
+    }),
     sequence,
   };
 }
@@ -100,30 +110,33 @@ test(
 );
 
 test(
-  "sequence inline label follows the diagram scale",
+  "sequence inline label follows the content in a box with room",
   { tag: "@layout" },
   async ({ page, createProject }, info) => {
-    const scale = 0.5;
+    const inset = { x: 64, y: 32 };
     const project = await createProject({
-      pages: [{ name: "Сценарий", nodes: [sequenceNode(scale)] }],
+      pages: [{ name: "Сценарий", nodes: [sequenceNode(inset)] }],
     });
     const canvas = await openPage(page, project.id, project.pageId);
     const head = await canvas.world({
-      x: (layout.participants[0]?.x ?? 94) * scale,
-      y: 64 + 48 * scale,
+      x: inset.x + (layout.participants[0]?.x ?? 94),
+      y: 64 + inset.y + 48,
     });
     await page.mouse.click(head.x, head.y);
     await page.keyboard.press("Enter");
     await expect(canvas.crumbs).toBeVisible();
     const name = await canvas.world({
-      x: (layout.participants[0]?.x ?? 94) * scale,
-      y: 64 + (HEAD_NAME.top + HEAD_NAME.size * 0.65) * scale,
+      x: inset.x + (layout.participants[0]?.x ?? 94),
+      y: 64 + inset.y + HEAD_NAME.top + HEAD_NAME.size * 0.65,
     });
     await page.mouse.dblclick(name.x, name.y);
     const input = page.getByRole("textbox", { name: "Имя участника", exact: true });
     await expect(input).toBeVisible();
-    await page.screenshot({ path: info.outputPath("sequence-scaled-label.png") });
-    expect((await input.boundingBox())?.height).toBeCloseTo(30 * scale, 0);
+    await page.screenshot({ path: info.outputPath("sequence-room-label.png") });
+    const field = await input.boundingBox();
+    expect(field?.height).toBeCloseTo(30, 0);
+    // Centred on the name's place in the content, not the box's corner.
+    expect((field?.x ?? 0) + (field?.width ?? 0) / 2).toBeCloseTo(name.x, -1);
     const panelBox = await canvas.panel.boundingBox();
     expect(panelBox).not.toBeNull();
     for (const color of ["Оранжевый", "Синий", "Фиолетовый", "Зелёный", "Жёлтый", "Серый"]) {
@@ -145,7 +158,7 @@ test("the diagram edit action stays reachable when its centre is outside the vie
   createProject,
 }, info) => {
   const project = await createProject({
-    pages: [{ name: "Сценарий", nodes: [sequenceNode(1, 600)] }],
+    pages: [{ name: "Сценарий", nodes: [sequenceNode(undefined, 600)] }],
   });
   const canvas = await openPage(page, project.id, project.pageId);
   const corner = await canvas.world({ x: 610, y: 94 });

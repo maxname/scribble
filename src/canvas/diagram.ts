@@ -1,10 +1,13 @@
 // Diagrams (pure): sequences, mind maps and data models are one object on a sheet.
-// Outside it is picked, moved and scaled as a whole; its items are reached
-// only in its edit mode (editor.ts). Its layout (sequence.ts, mindmap.ts)
-// stays in unscaled units from the node's top-left corner: `scale` maps it
-// onto the canvas about that corner, for drawing, hit tests and its box.
+// Outside it is picked, moved and its box resized as a whole; its items are
+// reached only in its edit mode (editor.ts). Its content (sequence.ts,
+// mindmap.ts, er-diagram.ts) keeps its natural size: the box's corner
+// handles give it room, never scale it.
 
+import { type DiagramRoom, diagramBox, diagramInset } from "@shared/diagram-room";
 import { type Box, type BoxHandle, GRID, type Point, snap } from "./geometry";
+
+export { type DiagramRoom, diagramInset, parseDiagramRoom } from "@shared/diagram-room";
 
 export const DIAGRAM_KINDS = ["sequence", "mindmap", "datamodel"] as const;
 export type DiagramKind = (typeof DIAGRAM_KINDS)[number];
@@ -40,94 +43,84 @@ export function isDiagramKind(type: unknown): type is DiagramKind {
   return (DIAGRAM_KINDS as readonly unknown[]).includes(type);
 }
 
-// --- scale ---
+// --- the box ---
 
-export const DIAGRAM_SCALE_MIN = 0.25;
-export const DIAGRAM_SCALE_MAX = 4;
+// A diagram's content is laid out at its natural size from the node's
+// corner and drawn `diagramInset` in from it (the room its handles gave the
+// box reaching left of or above the content: @shared/diagram-room). Its
+// layout's units are world px; only the offset maps between the two.
 
-const clampScale = (scale: number) =>
-  Math.min(DIAGRAM_SCALE_MAX, Math.max(DIAGRAM_SCALE_MIN, scale));
-
-// A stored scale: a finite number within the bounds, else 1.
-export function parseDiagramScale(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? clampScale(value) : 1;
-}
-
-export function diagramScale(node: { scale?: number }): number {
-  return parseDiagramScale(node.scale);
-}
-
-// A canvas point in the diagram's own (unscaled) units, laid out from the
-// same corner `origin`.
-export function toLocal(origin: Point, scale: number, world: Point): Point {
-  return {
-    x: origin.x + (world.x - origin.x) / scale,
-    y: origin.y + (world.y - origin.y) / scale,
-  };
+// A canvas point in the layout's own coordinates (laid out from the node's
+// corner), for a diagram whose content sits `inset` in.
+export function toLocal(inset: Point, world: Point): Point {
+  return { x: world.x - inset.x, y: world.y - inset.y };
 }
 
 // A point of the diagram's own layout on the canvas.
-export function toWorld(origin: Point, scale: number, local: Point): Point {
-  return {
-    x: origin.x + (local.x - origin.x) * scale,
-    y: origin.y + (local.y - origin.y) * scale,
-  };
+export function toWorld(inset: Point, local: Point): Point {
+  return { x: local.x + inset.x, y: local.y + inset.y };
 }
 
 // A box of the diagram's own layout on the canvas.
-export function toWorldBox(origin: Point, scale: number, box: Box): Box {
-  const at = toWorld(origin, scale, box);
-  return { x: at.x, y: at.y, width: box.width * scale, height: box.height * scale };
+export function toWorldBox(inset: Point, box: Box): Box {
+  return { ...box, ...toWorld(inset, box) };
 }
 
-// The box of a diagram whose layout is `size` (unscaled) at `scale`.
-export function scaledSize(
+// The content's corner on the canvas.
+export function contentCorner(node: Point & { room?: DiagramRoom | null }): Point {
+  return toWorld(diagramInset(node), node);
+}
+
+// The box a diagram whose content is `size` takes: the content where it is
+// with the room it was given (the node's x, y, width, height).
+export function fitDiagram(
+  node: Point & { room?: DiagramRoom | null },
   size: { width: number; height: number },
-  scale: number,
-): {
-  width: number;
-  height: number;
-} {
-  return { width: size.width * scale, height: size.height * scale };
+): Box {
+  return diagramBox(contentCorner(node), size, node.room);
+}
+
+// Whether `node`'s stored box is `box` (within 1px).
+export function sameBox(node: Box, box: Box): boolean {
+  return (
+    Math.abs(node.x - box.x) < 1 &&
+    Math.abs(node.y - box.y) < 1 &&
+    Math.abs(node.width - box.width) < 1 &&
+    Math.abs(node.height - box.height) < 1
+  );
 }
 
 export type CornerHandle = Extract<BoxHandle, "nw" | "ne" | "se" | "sw">;
 
 export const CORNER_HANDLES: readonly CornerHandle[] = ["nw", "ne", "se", "sw"];
 
-// A diagram scaled by dragging corner `handle` of its box to `pointer` (both
-// world px): the opposite corner stays, the layout keeps its proportions.
-// The scale follows the side the pointer moved more (as a ⇧-scaled block),
-// within the bounds; that side's edge lands on the grid, the other follows
-// (a diagram's proportions are its own), and the box's corner snaps to it.
-export function scaleDiagram(
+// A diagram's box pulled by corner `handle` to `pointer` (world px): only
+// the box changes — the content (`content`, its box on the canvas) keeps its
+// size and place. The pulled corner lands on `grid`, the opposite one stays;
+// the box never gets smaller than the content (pulled in, it stops there)
+// and never turns over. Returns the box and the room to store (from the
+// content's corner; null once the box is the content's own).
+export function resizeDiagram(
   box: Box,
-  scale: number,
+  content: Box,
   handle: CornerHandle,
   pointer: Point,
-): Box & { scale: number } {
-  // The layout's own size.
-  const width = box.width / scale;
-  const height = box.height / scale;
+  grid = GRID,
+): { box: Box; room: DiagramRoom | null } {
   const left = handle === "nw" || handle === "sw";
   const top = handle === "nw" || handle === "ne";
-  const anchor = { x: left ? box.x + box.width : box.x, y: top ? box.y + box.height : box.y };
-  const p = { x: snap(pointer.x), y: snap(pointer.y) };
-  const wide = Math.max(0, left ? anchor.x - p.x : p.x - anchor.x);
-  const tall = Math.max(0, top ? anchor.y - p.y : p.y - anchor.y);
-  const byWidth = wide / width;
-  const byHeight = tall / height;
-  let next = clampScale(Math.max(byWidth, byHeight));
-  // The side that leads lands on the grid (when that keeps the bounds).
-  const lead = byWidth >= byHeight ? width : height;
-  const snapped = Math.max(GRID, snap(lead * next)) / lead;
-  if (snapped >= DIAGRAM_SCALE_MIN && snapped <= DIAGRAM_SCALE_MAX) next = snapped;
-  const size = scaledSize({ width, height }, next);
+  const p = { x: snap(pointer.x, grid), y: snap(pointer.y, grid) };
+  const x1 = left ? Math.min(p.x, content.x) : box.x;
+  const x2 = left ? box.x + box.width : Math.max(p.x, content.x + content.width);
+  const y1 = top ? Math.min(p.y, content.y) : box.y;
+  const y2 = top ? box.y + box.height : Math.max(p.y, content.y + content.height);
+  const next = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+  const own = sameBox(next, content);
   return {
-    x: snap(left ? anchor.x - size.width : anchor.x),
-    y: snap(top ? anchor.y - size.height : anchor.y),
-    ...size,
-    scale: next,
+    box: own ? content : next,
+    room: own
+      ? null
+      : { x: next.x - content.x, y: next.y - content.y, width: next.width, height: next.height },
   };
 }
 

@@ -45,7 +45,7 @@ import { CALLOUT_INFO, CALLOUT_PADDING, parseCallout } from "./callout";
 import { sidePoint } from "./connectors";
 import { curveOf } from "./curve";
 import { diagramInk } from "./desk-diagrams";
-import { diagramScale } from "./diagram";
+import { diagramInset } from "./diagram";
 import type { StyledNode } from "./doc";
 import { type ErPick, type ErSettings, erDrawnColumn, layoutEr, parseEr } from "./er-diagram";
 import { lineStampWidth, type SheetCorner, type SheetPart, sheetDecorBoxes } from "./frames";
@@ -823,18 +823,15 @@ export class NodeView {
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawContainerTag(node, textResolution, options.container);
       if (bundleExtras) this.drawTrunks(bundleExtras);
-      // A diagram is laid out in its own units from its corner and drawn
-      // scaled about it (diagram.ts), its words rasterized for that scale.
+      // A diagram is laid out from its corner and drawn where its content
+      // sits in its box (diagram.ts), at its natural size.
       const diagram =
         node.type === "sequence" || node.type === "mindmap" || node.type === "datamodel"
           ? node
           : null;
-      const scale = diagram ? diagramScale(diagram) : 1;
-      const corner = diagram && scale !== 1 ? { x: diagram.x, y: diagram.y } : { x: 0, y: 0 };
-      this.decor.pivot.set(corner.x, corner.y);
-      this.decor.position.set(corner.x, corner.y);
-      this.decor.scale.set(scale);
-      const decorResolution = Math.min(16, Math.max(1, textResolution * scale));
+      const inset = diagram ? diagramInset(diagram) : { x: 0, y: 0 };
+      this.decor.position.set(inset.x, inset.y);
+      const decorResolution = textResolution;
       // (Their old drawing went with the decor's children in drawDecor.)
       this.decorGradients = this.redraw(this.decorGradients, () => {
         if (node.type === "datamodel") {

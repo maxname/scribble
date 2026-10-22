@@ -1,13 +1,14 @@
 // A data model is one canvas object (pure, the spec's 2.9, decision R2): a
 // `datamodel` node whose `er` holds its tables and the relations between
 // them. A table's position is from the object's top-left corner past its
-// padding (ER_PAD), in the object's own units (diagram.ts scales them);
+// padding (ER_PAD), in world px from its content's corner (diagram.ts);
 // foreign keys and relations name tables and columns of the same model.
 // The object's box follows its tables: they never lie above or left of its
 // corner (`normalizeEr` moves the corner instead), its size is the layout's.
 // Every edit here returns a new model (settings are never changed in place:
 // layouts are cached by the settings object).
 import { DATAMODEL_PAD } from "@shared/datamodel";
+import { type DiagramRoom, diagramBox } from "@shared/diagram-room";
 import {
   type ErEnd,
   type ErRelation,
@@ -478,45 +479,58 @@ export function normalizeEr(settings: ErSettings): {
   };
 }
 
+// What a model is written with: the model itself, its box, and the room
+// its box was given (absent: none, the box is the tables' own).
+export type ErWritten = {
+  er: ErSettings;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  room: DiagramRoom | undefined;
+};
+
 // The model as it is written with its object: normalized (`normalizeEr`),
-// read back as stored; its box at `node`'s corner moved by as much, its size
-// the layout's at `scale`.
+// read back as stored; its content's corner (`corner`, on the canvas) moved
+// by as much, the room the box was given (from that corner) staying where it
+// was on the canvas; the box their union (diagram.ts `fitDiagram`).
 export function erWrite(
   settings: ErSettings,
-  node: Point,
-  scale: number,
-): { er: ErSettings; x: number; y: number; width: number; height: number } {
+  corner: Point,
+  room: DiagramRoom | null = null,
+): ErWritten {
   const { settings: placed, dx, dy } = normalizeEr(settings);
   const er = parseEr(placed);
   const laid = layoutEr(er);
+  const at = { x: corner.x + dx, y: corner.y + dy };
+  const kept = room ? { ...room, x: room.x - dx, y: room.y - dy } : null;
   return {
     er,
-    x: node.x + dx * scale,
-    y: node.y + dy * scale,
-    width: laid.width * scale,
-    height: laid.height * scale,
+    ...diagramBox(at, laid, kept),
+    room: kept ?? undefined,
   };
 }
 
 // A table dragged so its top-left corner is at `world` (snapped to `grid`):
-// the model with it there and the object's corner moved to keep the tables
-// inside it (`normalizeEr`). For the drag's preview and its one write.
+// the model with it there and the content's corner (`corner`) moved to keep
+// the tables inside it (`normalizeEr`), the box round them and `room`. For
+// the drag's preview and its one write.
 export function placeErTable(
   settings: ErSettings,
-  node: Point,
-  scale: number,
+  corner: Point,
+  room: DiagramRoom | null,
   table: string,
   world: Point,
   grid = GRID,
-): { er: ErSettings; x: number; y: number; width: number; height: number } {
+): ErWritten {
   const local = {
-    x: (snap(world.x, grid) - node.x) / scale - ER_PAD,
-    y: (snap(world.y, grid) - node.y) / scale - ER_PAD,
+    x: snap(world.x, grid) - corner.x - ER_PAD,
+    y: snap(world.y, grid) - corner.y - ER_PAD,
   };
   return erWrite(
     { ...settings, tables: settings.tables.map((t) => (t.id === table ? { ...t, ...local } : t)) },
-    node,
-    scale,
+    corner,
+    room,
   );
 }
 

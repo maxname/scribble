@@ -453,20 +453,15 @@ export const PAYMENT_SEQUENCE = {
   ],
 };
 
-// The sequence's world box and layout: at the overview's scale beside the
-// contour (1.7), or at scale 1 on top of its frame (`focus`, the 2.x
-// screens), where the layout's points are world points.
+// The sequence's world box and layout: beside the contour (1.7), or on top
+// of its frame (`focus`, the 2.x screens); diagrams are never scaled, so the
+// layout's points are world points.
 export function paymentSequence(focus: boolean) {
   const frame = FRAMES.payment;
   const at = focus ? { x: frame.x + 24, y: frame.y + 24 } : { x: frame.x + 326, y: frame.y + 54 };
   // biome-ignore lint/suspicious/noExplicitAny: the fixture's literal is checked by the parser
   const laid = layoutSequence(parseSequence(PAYMENT_SEQUENCE as any), at);
-  const scale = focus ? 1 : Math.min(1, 540 / laid.width);
-  return {
-    box: { ...at, width: Math.round(laid.width * scale), height: Math.round(laid.height * scale) },
-    scale,
-    laid,
-  };
+  return { box: { ...at, width: Math.round(laid.width), height: Math.round(laid.height) }, laid };
 }
 
 function paymentFrame(focus: boolean): StoredNode[] {
@@ -505,7 +500,6 @@ function paymentFrame(focus: boolean): StoredNode[] {
     type: "sequence",
     parent: FRAMES.payment.id,
     ...sequence.box,
-    ...(sequence.scale !== 1 && { scale: sequence.scale }),
     sequence: PAYMENT_SEQUENCE,
   });
   return f.nodes;
@@ -572,18 +566,13 @@ export const ROADMAP = {
   },
 };
 
-// The map's world box: as big as its layout, scaled down to fit its frame;
-// `laid` has the nodes' boxes at scale 1 from the box's corner.
+// The map's world box: as big as its layout; `laid` has the nodes' boxes
+// from the box's corner (world points).
 export function roadmapMap() {
   const frame = FRAMES.roadmap;
   const at = { x: frame.x + 20, y: frame.y + 40 };
   const laid = layoutMindmap(parseMindmap(ROADMAP), at);
-  const scale = Math.min(1, 832 / laid.width, 580 / laid.height);
-  return {
-    box: { ...at, width: Math.round(laid.width * scale), height: Math.round(laid.height * scale) },
-    scale,
-    laid,
-  };
+  return { box: { ...at, width: Math.round(laid.width), height: Math.round(laid.height) }, laid };
 }
 
 function roadmapFrame(): StoredNode[] {
@@ -594,7 +583,6 @@ function roadmapFrame(): StoredNode[] {
     type: "mindmap",
     parent: FRAMES.roadmap.id,
     ...map.box,
-    ...(map.scale !== 1 && { scale: map.scale }),
     mindmap: ROADMAP,
   });
   return f.nodes;

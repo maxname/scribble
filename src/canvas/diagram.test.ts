@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  DIAGRAM_SCALE_MAX,
-  DIAGRAM_SCALE_MIN,
+  contentCorner,
   diagramChip,
-  diagramScale,
   EDIT_FRAME_PAD,
   EDIT_TAG_GAP,
   EDIT_TAG_HEIGHT,
@@ -12,13 +10,13 @@ import {
   editRevealBox,
   editTagPlace,
   escapeAction,
+  fitDiagram,
   freeSpot,
   inEditFrame,
   isDiagramKind,
-  parseDiagramScale,
   pressAction,
-  scaleDiagram,
-  scaledSize,
+  resizeDiagram,
+  sameBox,
   toLocal,
   toWorld,
   toWorldBox,
@@ -40,96 +38,103 @@ describe("diagram kinds", () => {
   });
 });
 
-describe("scale", () => {
-  it("reads a stored scale within its bounds, else 1", () => {
-    expect(parseDiagramScale(undefined)).toBe(1);
-    expect(parseDiagramScale("2")).toBe(1);
-    expect(parseDiagramScale(0)).toBe(1);
-    expect(parseDiagramScale(-2)).toBe(1);
-    expect(parseDiagramScale(Number.NaN)).toBe(1);
-    expect(parseDiagramScale(1.5)).toBe(1.5);
-    expect(parseDiagramScale(0.1)).toBe(DIAGRAM_SCALE_MIN);
-    expect(parseDiagramScale(10)).toBe(DIAGRAM_SCALE_MAX);
-    expect(diagramScale({})).toBe(1);
-    expect(diagramScale({ scale: 2 })).toBe(2);
-  });
-
-  it("maps canvas points into the layout's own units about the corner, and back", () => {
-    const corner = { x: 100, y: 50 };
-    expect(toLocal(corner, 2, { x: 300, y: 250 })).toEqual({ x: 200, y: 150 });
-    expect(toWorld(corner, 2, { x: 200, y: 150 })).toEqual({ x: 300, y: 250 });
-    // The corner stays put.
-    expect(toLocal(corner, 0.5, corner)).toEqual(corner);
+describe("the box", () => {
+  it("maps canvas points into the layout (from the node's corner) and back by the inset", () => {
+    const inset = { x: 64, y: 32 };
+    expect(toLocal(inset, { x: 300, y: 250 })).toEqual({ x: 236, y: 218 });
+    expect(toWorld(inset, { x: 236, y: 218 })).toEqual({ x: 300, y: 250 });
     const point = { x: 123, y: -45 };
-    expect(toWorld(corner, 0.75, toLocal(corner, 0.75, point))).toEqual(point);
-    expect(toWorldBox(corner, 2, { x: 110, y: 60, width: 30, height: 20 })).toEqual({
-      x: 120,
-      y: 70,
-      width: 60,
-      height: 40,
+    expect(toWorld(inset, toLocal(inset, point))).toEqual(point);
+    expect(toWorldBox(inset, { x: 110, y: 60, width: 30, height: 20 })).toEqual({
+      x: 174,
+      y: 92,
+      width: 30,
+      height: 20,
     });
-    expect(scaledSize({ width: 300, height: 120 }, 1.5)).toEqual({ width: 450, height: 180 });
   });
 
-  it("scales from a corner, the opposite one staying, proportions kept", () => {
-    const box = { x: 0, y: 0, width: 400, height: 200 };
-    expect(scaleDiagram(box, 1, "se", { x: 800, y: 400 })).toEqual({
+  it("holds the content where it is and the room it was given", () => {
+    const node = { x: 0, y: 0, room: { x: -64, y: -32, width: 800, height: 400 } };
+    expect(contentCorner(node)).toEqual({ x: 64, y: 32 });
+    expect(fitDiagram(node, { width: 300, height: 200 })).toEqual({
       x: 0,
       y: 0,
       width: 800,
       height: 400,
-      scale: 2,
     });
-    const square = { x: 0, y: 0, width: 400, height: 192 };
-    expect(scaleDiagram(square, 1, "nw", { x: -400, y: -192 })).toEqual({
-      x: -400,
-      y: -192,
-      width: 800,
-      height: 384,
-      scale: 2,
-    });
-    // The box's corner lands on the grid: a bottom edge off it may move by
-    // less than half a step.
-    expect(scaleDiagram(box, 1, "nw", { x: -400, y: -200 })).toMatchObject({
-      x: -400,
-      y: -192,
-      width: 800,
+    // Content that outgrows the room grows the box; the corner stays.
+    expect(fitDiagram(node, { width: 1000, height: 200 })).toEqual({
+      x: 0,
+      y: 0,
+      width: 1064,
       height: 400,
     });
-    // Towards the corner: smaller (the pointer on the grid: 208, 96).
-    expect(scaleDiagram(box, 1, "ne", { x: 200, y: 100 })).toEqual({
+    // Without room the box is the content's own.
+    expect(fitDiagram({ x: 16, y: 16 }, { width: 300, height: 200 })).toEqual({
+      x: 16,
+      y: 16,
+      width: 300,
+      height: 200,
+    });
+    expect(
+      sameBox({ x: 0, y: 0, width: 10, height: 10 }, { x: 0.5, y: 0, width: 10, height: 10 }),
+    ).toBe(true);
+  });
+
+  const content = { x: 32, y: 32, width: 300, height: 200 };
+
+  it("grows from a corner on the grid, the content staying where it is", () => {
+    expect(resizeDiagram(content, content, "se", { x: 600, y: 410 })).toEqual({
+      box: { x: 32, y: 32, width: 576, height: 384 },
+      room: { x: 0, y: 0, width: 576, height: 384 },
+    });
+    // From the top-left: the box's corner moves, the content does not.
+    expect(resizeDiagram(content, content, "nw", { x: -100, y: -20 })).toEqual({
+      box: { x: -96, y: -16, width: 428, height: 248 },
+      room: { x: -128, y: -48, width: 428, height: 248 },
+    });
+    // The other corners: one side each way.
+    expect(resizeDiagram(content, content, "ne", { x: 512, y: 0 }).box).toEqual({
+      x: 32,
+      y: 0,
+      width: 480,
+      height: 232,
+    });
+    expect(resizeDiagram(content, content, "sw", { x: 0, y: 512 }).box).toEqual({
       x: 0,
-      y: 96,
-      width: 208,
-      height: 104,
-      scale: 0.52,
+      y: 32,
+      width: 332,
+      height: 480,
     });
   });
 
-  it("follows the side the pointer moved more, its edge on the grid", () => {
-    const box = { x: 0, y: 0, width: 400, height: 200 };
-    const scaled = scaleDiagram(box, 1, "se", { x: 500, y: 100 });
-    // 500 across leads (×1.25), landing on the grid at 496.
-    expect(scaled.width).toBe(496);
-    expect(scaled.scale).toBeCloseTo(1.24);
-    expect(scaled.height).toBeCloseTo(248);
-  });
-
-  it("scales a scaled diagram from its own size", () => {
-    // Laid out 400 × 200, shown at 2.
-    const box = { x: 32, y: 32, width: 800, height: 400 };
-    const scaled = scaleDiagram(box, 2, "se", { x: 32 + 400, y: 224 });
-    expect(scaled).toEqual({ x: 32, y: 32, width: 400, height: 200, scale: 1 });
-  });
-
-  it("keeps within its bounds", () => {
-    const box = { x: 0, y: 0, width: 400, height: 200 };
-    expect(scaleDiagram(box, 1, "se", { x: 10_000, y: 10_000 }).scale).toBe(DIAGRAM_SCALE_MAX);
-    const small = scaleDiagram(box, 1, "se", { x: 16, y: 16 });
-    expect(small.scale).toBe(DIAGRAM_SCALE_MIN);
-    expect(small.width).toBe(100);
+  it("stops at the content when pulled in; the content's own box keeps no room", () => {
+    const grown = { x: 0, y: 0, width: 640, height: 480 };
+    // Pulled far in from the bottom-right: back to the content's right and bottom.
+    expect(resizeDiagram(grown, content, "se", { x: 100, y: 100 })).toEqual({
+      box: { x: 0, y: 0, width: 332, height: 232 },
+      room: { x: -32, y: -32, width: 332, height: 232 },
+    });
     // Past the opposite corner it does not turn over.
-    expect(scaleDiagram(box, 1, "se", { x: -500, y: -500 }).scale).toBe(DIAGRAM_SCALE_MIN);
+    expect(resizeDiagram(grown, content, "nw", { x: 2000, y: 2000 }).box).toEqual({
+      x: 32,
+      y: 32,
+      width: 608,
+      height: 448,
+    });
+    expect(resizeDiagram(content, content, "se", { x: 0, y: 0 })).toEqual({
+      box: content,
+      room: null,
+    });
+  });
+
+  it("snaps to the grid it is given (1: whole px with snapping off)", () => {
+    expect(resizeDiagram(content, content, "se", { x: 401.4, y: 300.6 }, 1).box).toEqual({
+      x: 32,
+      y: 32,
+      width: 369,
+      height: 269,
+    });
   });
 });
 

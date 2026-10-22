@@ -13,7 +13,7 @@ import {
   wrapPlan,
 } from "@/canvas/container";
 import { linkParticipants } from "@/canvas/convert";
-import { diagramScale } from "@/canvas/diagram";
+import { contentCorner, fitDiagram } from "@/canvas/diagram";
 import {
   addNode,
   deleteNodes,
@@ -568,30 +568,21 @@ export function writeEdits(
       if (edit.mermaid !== undefined && node.type === "sequence") {
         const parsed = parseMermaidSequence(edit.mermaid, node.sequence ?? parseSequence(null));
         const sequence = linkParticipants(parsed.settings, readNodes(doc));
-        // Laid out in its own units, drawn at its scale (diagram.ts).
-        const laid = layoutSequence(sequence, node);
-        const scale = diagramScale(node);
+        // Its box holds the new content and the room it was given (diagram.ts).
         writeNodeFields(doc, id, {
           sequence,
-          width: laid.width * scale,
-          height: laid.height * scale,
+          ...fitDiagram(node, layoutSequence(sequence, node)),
         });
       }
       if (edit.outline !== undefined && node.type === "mindmap") {
         const mindmap = parseOutline(edit.outline, node.mindmap ?? parseMindmap(null)).settings;
-        const laid = layoutMindmap(mindmap, node);
-        const scale = diagramScale(node);
-        writeNodeFields(doc, id, {
-          mindmap,
-          width: laid.width * scale,
-          height: laid.height * scale,
-        });
+        writeNodeFields(doc, id, { mindmap, ...fitDiagram(node, layoutMindmap(mindmap, node)) });
       }
       // Tables and columns keep their ids, places and widths by name.
       if (er && node.type === "datamodel") {
         const now = nodeAt(id);
         const at = now && now.type !== "line" ? now : node;
-        writeNodeFields(doc, id, erWrite(er.settings, at, diagramScale(node)));
+        writeNodeFields(doc, id, erWrite(er.settings, contentCorner(at), node.room ?? null));
       }
       if (edit.container && node.type === "container") {
         const settings = patchContainer(

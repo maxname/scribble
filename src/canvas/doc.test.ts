@@ -380,19 +380,20 @@ describe("canvas document", () => {
     expect(readNodes(doc)[0]).not.toHaveProperty("frameType");
   });
 
-  it("stores a diagram's scale, within its bounds; 1 is left out", () => {
+  it("reads a diagram's room when it is a sensible box; nothing scales", () => {
     const doc = new Y.Doc();
     const box = { x: 0, y: 0, width: 400, height: 300 };
-    addNode(doc, { type: "sequence", ...box, scale: 2 }, "q");
-    addNode(doc, { type: "mindmap", ...box, scale: 9 }, "m");
-    addNode(doc, { type: "sequence", ...box, scale: 1 }, "one");
-    addNode(doc, { type: "rect", ...box, scale: 2 }, "r");
+    const room = { x: -32, y: 0, width: 432, height: 320 };
+    addNode(doc, { type: "sequence", ...box, room }, "q");
+    addNode(doc, { type: "mindmap", ...box, room: { ...room, width: -1 } }, "m");
+    addNode(doc, { type: "datamodel", ...box, ...({ scale: 2 } as object) }, "old");
+    addNode(doc, { type: "rect", ...box, room }, "r");
     const nodes = new Map(readNodes(doc).map((node) => [node.id, node]));
-    expect(nodes.get("q")).toMatchObject({ scale: 2 });
-    expect(nodes.get("m")).toMatchObject({ scale: 4 });
-    expect(nodes.get("one")).not.toHaveProperty("scale");
-    // Only diagrams scale.
-    expect(nodes.get("r")).not.toHaveProperty("scale");
+    expect(nodes.get("q")).toMatchObject({ room });
+    expect(nodes.get("m")).not.toHaveProperty("room");
+    expect(nodes.get("old")).not.toHaveProperty("scale");
+    // Only diagrams have room.
+    expect(nodes.get("r")).not.toHaveProperty("room");
   });
 
   it("writes back only geometry from a drag's snapshot, keeping others' changes", () => {
