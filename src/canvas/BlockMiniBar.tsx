@@ -11,16 +11,15 @@ import {
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
   IconPhoto,
-  IconTransform,
   type TablerIcon,
 } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  IconOutlineContainer,
   IconOutlineMindmap,
   IconOutlineSequence,
   IconOutlineTable,
+  IconWrapContainer,
 } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import {
@@ -50,7 +49,7 @@ import { BUILT_IN_PRESETS, type Routing, resolveColor, toCss } from "./style";
 
 // An open menu marks its button (the spec's «активная кнопка с открытым меню»).
 const button =
-  "flex h-7 min-w-7 items-center justify-center gap-1.25 rounded-md px-1.75 text-[12.5px] text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-primary/13 aria-expanded:text-primary";
+  "flex h-7 min-w-7 items-center justify-center gap-1.25 rounded-md px-1.75 text-[12.5px] text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-expanded:bg-primary/13 aria-expanded:font-medium aria-expanded:text-primary";
 
 const Chevron = () => (
   <Icon icon={IconChevronDown} className="size-2.5 flex-none text-muted-foreground" />
@@ -338,11 +337,11 @@ export function SelectionMiniBar({
         onFocus={() => editor.previewWrap(true)}
         onBlur={() => editor.previewWrap(false)}
       >
-        <Icon icon={IconOutlineContainer} className="size-3.75 flex-none" />В контейнер
+        <Icon icon={IconWrapContainer} className="size-3.5 flex-none" />В контейнер
       </button>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={button} />}>
-          <Icon icon={IconTransform} className="size-3.75 flex-none" />
+          <Glyph d={CONVERT_GLYPH} className="size-3.5" />
           Превратить
           <Chevron />
         </DropdownMenuTrigger>
@@ -353,20 +352,22 @@ export function SelectionMiniBar({
               <DropdownMenuItem
                 key={kind}
                 disabled={reason !== null}
-                className="items-center gap-2.5 py-1.5 data-disabled:opacity-45"
+                className="min-h-12 items-center gap-2.5 py-1 data-disabled:opacity-45"
                 onClick={() => editor.convertSelection(kind)}
               >
                 <span
                   className={cn(
-                    "flex size-6.5 flex-none items-center justify-center rounded-md",
+                    "flex size-7 flex-none items-center justify-center rounded-[7px]",
                     tint,
                   )}
                 >
-                  <Icon icon={icon} className="size-4" />
+                  <Icon icon={icon} className="size-3.75" />
                 </span>
                 <span className="flex min-w-0 flex-col">
-                  <span>{name}</span>
-                  <span className="truncate text-muted-foreground text-xs">{reason ?? hint}</span>
+                  <span className="font-medium text-[13px]">{name}</span>
+                  <span className="truncate text-[11.5px] text-muted-foreground leading-[1.35]">
+                    {reason ?? hint}
+                  </span>
                 </span>
               </DropdownMenuItem>
             );
@@ -375,9 +376,8 @@ export function SelectionMiniBar({
       </DropdownMenu>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={button} />}>
-          <Icon icon={IconLayoutAlignLeft} className="size-3.75 flex-none" />
+          <Glyph d={ALIGN_GLYPH} className="size-3.5" />
           Выровнять
-          <Chevron />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" sideOffset={8} className="min-w-64">
           {ALIGN_ITEMS.map(({ op, label, icon }) => (
@@ -407,7 +407,6 @@ export function SelectionMiniBar({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Divider />
       <MoreMenu editor={editor} group />
     </div>
   );
@@ -431,6 +430,10 @@ function Glyph({ d, className }: { d: string; className?: string }) {
   );
 }
 
+// The design's 1.6 bar: «Превратить» (two opposed arrows), «Выровнять»
+// (an edge with two bars against it).
+const CONVERT_GLYPH = "M4 7h11l-3-3M20 17H9l3 3";
+const ALIGN_GLYPH = "M3 3v18M7 7h10v4H7zM7 14h6v4H7z";
 const GATHER_GLYPH = "M3 12h8M11 12c4 0 5-6 10-6M11 12h10M11 12c4 0 5 6 10 6";
 const LINE_GLYPH = "M4 18 L10 8 L14 14 L20 5";
 const TAKE_OUT_GLYPH = "M3 12h9M12 12l6-6M15 6h3v3";
