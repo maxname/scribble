@@ -709,8 +709,16 @@ test.describe("screens", () => {
     await shoot(page, "5.10");
   });
 
-  test("6.1 hint: ten links from one block", async ({ page, createProject, api }) => {
+  // The mockup's 6.1 shows a hint pill «10 связей из Kafka — собрать в
+  // пучок?»; the hint is gone (the user's decision: bundles are made only
+  // from links the user selects), so this shoots the loose fan without it.
+  test("6.1 the loose fan: ten links from one block, no hint", async ({
+    page,
+    createProject,
+    api,
+  }) => {
     await openMockup(page, createProject, api, frameSetup("kafka"));
+    await expect(page.getByText("собрать в пучок?")).toHaveCount(0);
     await shoot(page, "6.1");
   });
 

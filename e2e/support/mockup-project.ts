@@ -1010,8 +1010,8 @@ function kafkaFrame(bundle: BundleMode): StoredNode[] {
   ["search-index", "crm-sync", "audit"].forEach((id, i) => {
     target(id, [220 + i * 102, 466, 97, 26], search);
   });
-  // Loose, two links leave Kafka on the far side, so some cross (the hint asks for
-  // crossing links, bundle.ts BundleHints).
+  // Loose, two links leave Kafka on the far side, so some cross (the tangle a
+  // bundle of the selected links tidies).
   const sides: Record<string, string> = { billing: "bottom", audit: "top" };
   for (const id of KAFKA_LINKS) {
     const side = bundle ? undefined : sides[id];
