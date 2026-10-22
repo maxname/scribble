@@ -1,5 +1,6 @@
 // The «+ Вставить» palette (pure): its sections and what each lists, the
-// search over everything — the project's components, catalog blocks, icons
+// search over everything — the project's components, catalog blocks (the
+// library's forms), icons
 // (the project's, then a few of Iconify's), then templates (the diagram kinds
 // and the project's own diagrams) —, what it offers when nothing is found,
 // the user's recent inserts and the keyboard over what is listed.
@@ -127,7 +128,7 @@ export type PaletteItem =
   | { kind: "component"; component: PaletteComponent }
   | { kind: "template"; template: PaletteTemplate }
   | { kind: "container" }
-  // A catalog block: its form, style, name and icon.
+  // A catalog block: its form, style and name.
   | { kind: "block"; block: CatalogBlock }
   // «Блок «vault»»: a plain block with that name.
   | { kind: "named"; name: string }
@@ -234,32 +235,20 @@ export function mainBlocks(): CatalogBlock[] {
 const NEUTRAL_FORMS = new Set<string>(["user", "users", "computer", "laptop", "phone"]);
 
 // A block's badge colour: its style preset's hue in the badges' colours
-// (gray and the default style: neutral); a generic block without one is blue
-// (infrastructure), people and devices neutral.
+// (gray: neutral); without one blue (infrastructure), people and devices
+// neutral.
 export function blockTint(block: CatalogBlock): string {
   const preset = block.preset ? BUILT_IN_PRESETS.find((p) => p.id === block.preset) : undefined;
   const hue = preset?.id.replace(/^solid-/, "");
   if (hue && hue in TINTS) return TINTS[hue as keyof typeof TINTS];
   if (preset) return TINTS.gray;
-  return block.generic && !NEUTRAL_FORMS.has(block.kind) ? TINTS.blue : TINTS.gray;
+  return NEUTRAL_FORMS.has(block.kind) ? TINTS.gray : TINTS.blue;
 }
 
-// Under a block's name: what it is and what it brings («база данных · иконка
-// и стиль из каталога»); a generic block's group («обычный блок» for the main
-// ones); the alias it was found by, when not by its name.
+// Under a block's name: its section («обычный блок» for the main ones), and
+// the alias it was found by, when not by its name.
 export function blockSubtitle(block: CatalogBlock, alias?: string): string {
-  let words: string;
-  if (block.generic) {
-    words = block.group === "Основные" ? "обычный блок" : block.group.toLowerCase();
-  } else {
-    const brings =
-      block.icon && block.preset
-        ? "иконка и стиль из каталога"
-        : block.icon
-          ? "иконка из каталога"
-          : "стиль из каталога";
-    words = `${block.subtitle ?? block.group.toLowerCase()} · ${brings}`;
-  }
+  const words = block.group === "Основные" ? "обычный блок" : block.group.toLowerCase();
   return alias ? `${words} · «${alias}»` : words;
 }
 
@@ -274,7 +263,8 @@ export function iconTitle(name: string): string {
 }
 
 // The form of a block made for an icon: the catalog block its name stands
-// for, else a library form whose words it has, else «Сервис».
+// for, else a library form whose words it has («logos:postgresql» → База
+// данных), else «Сервис».
 export function iconKind(name: string): ShapeId {
   const words = iconTitle(name).replace(/[-_]+/g, " ");
   const block = catalogMatch(words);
@@ -783,9 +773,14 @@ export function pushRecent(keys: readonly string[], key: string): string[] {
   return [key, ...keys.filter((other) => other !== key)].slice(0, RECENT_KEPT);
 }
 
+// Stored keys, without blocks the catalog no longer has (the technologies
+// it once listed: «block:postgresql»).
 export function parseRecent(raw: unknown): string[] {
   return Array.isArray(raw)
-    ? raw.filter((key): key is string => typeof key === "string").slice(0, RECENT_KEPT)
+    ? raw
+        .filter((key): key is string => typeof key === "string")
+        .filter((key) => !key.startsWith("block:") || catalogBlock(key.slice(6)) !== undefined)
+        .slice(0, RECENT_KEPT)
     : [];
 }
 

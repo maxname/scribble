@@ -49,7 +49,7 @@ describe("the sections", () => {
   });
 
   it("«Всё»: the recent inserts, the eight main blocks with «все N →», the diagrams, the container", () => {
-    const recent = recentItems(["diagram:mindmap", "block:kafka"], []);
+    const recent = recentItems(["diagram:mindmap", "block:queue"], []);
     const sections = tabSections("all", { recent, assets: [], agent: false });
     expect(sections.map((s) => [s.title, s.layout, s.columns])).toEqual([
       ["Недавние", "chips", 4],
@@ -168,13 +168,14 @@ const PAYMENT = {
 
 describe("the search", () => {
   it("groups components, blocks, icons, then templates (spec 1.3)", () => {
-    const found = searchPalette("postgres", {
-      components: [
-        { id: "c1", name: "Postgres Pro · payments", form: "database", tint: "#336791" },
+    const found = searchPalette("баз", {
+      components: [{ id: "c1", name: "База клиентов", form: "database", tint: "#336791" }],
+      assets: [{ id: "a1", name: "База.svg" }],
+      iconify: [],
+      templates: [
+        { ...PAYMENT, name: "Репликация базы" },
+        { ...PAYMENT, id: "map", kind: "mindmap", name: "Карта работ" },
       ],
-      assets: [{ id: "a1", name: "Postgres.svg" }],
-      iconify: ["logos:postgresql"],
-      templates: [PAYMENT, { ...PAYMENT, id: "map", kind: "mindmap", name: "Карта работ" }],
     });
     expect(found.map((group) => group.title)).toEqual([
       "Компоненты проекта",
@@ -184,10 +185,10 @@ describe("the search", () => {
     ]);
     const template = found[3]?.rows[0];
     expect([template?.title, template?.subtitle, template?.tag, template?.marks]).toEqual([
-      "Репликация Postgres",
+      "Репликация базы",
       "последовательность · 4 участника",
       "шаблон",
-      [[11, 19]],
+      [[11, 14]],
     ]);
     expect(found[3]?.rows).toHaveLength(1);
   });
@@ -200,7 +201,11 @@ describe("the search", () => {
       "devicon:postgresql-wordmark",
       "simple-icons:postgresql",
     ];
-    const beside = searchPalette("postgres", { assets: [], iconify });
+    const beside = searchPalette("postgres", {
+      assets: [],
+      iconify,
+      templates: [{ ...PAYMENT, name: "Postgres" }],
+    });
     const icons = beside.find((group) => group.title === "Иконки");
     expect(icons?.rows.map((row) => row.item)).toEqual([
       { kind: "iconify", icon: "logos:postgresql" },
@@ -213,7 +218,7 @@ describe("the search", () => {
     expect(alone[0]?.rows.length).toBeGreaterThan(ICONIFY_BESIDE);
   });
 
-  it("groups blocks, then icons, then templates", () => {
+  it("finds no technology blocks: «postgres» gives icons only", () => {
     const assets = [
       { id: "a1", name: "logos:postgresql.svg" },
       { id: "a2", name: "nginx.png" },
@@ -223,15 +228,15 @@ describe("the search", () => {
       iconify: ["logos:postgresql", "devicon:postgresql-wordmark"],
       sets: { devicon: "Devicon" },
     });
-    expect(found.map((group) => group.title)).toEqual(["Блоки", "Иконки"]);
-    expect(found[0]?.rows[0]?.title).toBe("PostgreSQL");
-    expect(found[0]?.rows[0]?.tag).toBe("блок");
+    expect(found.map((group) => group.title)).toEqual(["Иконки"]);
+    expect(titles("greenplum", NONE)).toEqual([]);
+    expect(titles("kafka", NONE, "blocks")).toEqual([]);
     // The project's icon first; an Iconify icon already saved is not offered again.
-    expect(found[1]?.rows.map((row) => [row.title, row.item.kind, row.tag])).toEqual([
+    expect(found[0]?.rows.map((row) => [row.title, row.item.kind, row.tag])).toEqual([
       ["postgresql", "icon", "иконка"],
       ["postgresql-wordmark", "iconify", "иконка"],
     ]);
-    expect(found[1]?.rows[1]?.subtitle).toBe("иконка для любого блока · Devicon");
+    expect(found[0]?.rows[1]?.subtitle).toBe("иконка для любого блока · Devicon");
   });
 
   it("finds diagrams by name and by alias", () => {
@@ -243,11 +248,13 @@ describe("the search", () => {
     expect(diagram?.rows[0]?.tag).toBe("диаграмма");
   });
 
-  it("marks what matched in a block's name and says what it brings", () => {
-    const [blocks] = searchPalette("Postg", NONE);
+  it("marks what matched in a block's name and says what it is", () => {
+    const [blocks] = searchPalette("Серв", NONE);
     const row = blocks?.rows[0];
-    expect(row?.marks).toEqual([[0, 5]]);
-    expect(row?.subtitle).toBe("база данных · иконка и стиль из каталога");
+    expect(row?.title).toBe("Сервис");
+    expect(row?.tag).toBe("блок");
+    expect(row?.marks).toEqual([[0, 4]]);
+    expect(row?.subtitle).toBe("обычный блок");
     expect(row?.tint).toBe(TINTS.blue);
     // Found by an alias: it is named.
     const [byAlias] = searchPalette("бд", NONE);
@@ -256,15 +263,14 @@ describe("the search", () => {
   });
 
   it("a section narrows the search to its own kind", () => {
-    expect(titles("postgres", NONE, "blocks").map(([title]) => title)).toEqual(["Блоки"]);
+    expect(titles("сервис", NONE, "blocks").map(([title]) => title)).toEqual(["Блоки"]);
     expect(titles("карта", NONE, "icons")).toEqual([]);
     expect(titles("postgres", NONE, "components")).toEqual([]);
     expect(titles("", NONE)).toEqual([]);
   });
 
   it("nothing found offers a plain block, the agent (when on) and an upload", () => {
-    // (Vault is in the catalog: HashiCorp Vault.)
-    expect(titles("vault")[0]).toEqual(["Блоки", ["Vault"]]);
+    expect(titles("vault")).toEqual([]);
     expect(titles("zephyr")).toEqual([]);
     const actions = emptyActions(" vault ", true);
     expect(actions.map((row) => [row.title, row.subtitle])).toEqual([
@@ -281,12 +287,12 @@ describe("the search", () => {
 });
 
 describe("items", () => {
-  const postgres = catalogBlock("postgresql");
+  const block = (id: string) => catalogBlock(id) as NonNullable<ReturnType<typeof catalogBlock>>;
 
   it("go by their keys (a drag's payload, a recent insert) and back", () => {
     const assets = [{ id: "a1", name: "kafka.svg" }];
     const items: PaletteItem[] = [
-      { kind: "block", block: postgres as NonNullable<typeof postgres> },
+      { kind: "block", block: block("database") },
       { kind: "diagram", diagram: "mindmap" },
       { kind: "icon", asset: { id: "a1", name: "kafka.svg" } },
       { kind: "iconify", icon: "logos:kafka" },
@@ -296,19 +302,22 @@ describe("items", () => {
     // Gone or unknown.
     expect(itemFromKey("icon:gone", assets)).toBeNull();
     expect(itemFromKey("block:nope", assets)).toBeNull();
+    // A technology the catalog once had.
+    expect(itemFromKey("block:postgresql", assets)).toBeNull();
     expect(itemFromKey("diagram:gantt", assets)).toBeNull();
     expect(itemFromKey("iconify:<script>", assets)).toBeNull();
   });
 
   it("are badged in their style preset's tone, a neutral one by default", () => {
-    expect(blockTint(postgres as NonNullable<typeof postgres>)).toBe(TINTS.blue);
-    // Generic blocks: infrastructure blue, people and «Внешняя система» neutral.
-    expect(blockTint(catalogBlock("service") as NonNullable<typeof postgres>)).toBe(TINTS.blue);
-    expect(blockTint(catalogBlock("user") as NonNullable<typeof postgres>)).toBe(TINTS.gray);
-    expect(blockTint(catalogBlock("external") as NonNullable<typeof postgres>)).toBe(TINTS.gray);
-    expect(blockSubtitle(catalogBlock("router") as NonNullable<typeof postgres>)).toBe(
-      "сеть и шлюзы",
-    );
+    // Infrastructure blue, people and «Внешняя система» neutral, a flowchart
+    // step in its tone.
+    expect(blockTint(block("service"))).toBe(TINTS.blue);
+    expect(blockTint(block("user"))).toBe(TINTS.gray);
+    expect(blockTint(block("external"))).toBe(TINTS.gray);
+    expect(blockTint(block("process"))).toBe(TINTS.blue);
+    expect(blockTint(block("decision"))).toBe(TINTS.yellow);
+    expect(blockSubtitle(block("router"))).toBe("сеть");
+    expect(blockSubtitle(block("database"))).toBe("обычный блок");
   });
 
   it("an icon's block takes the form its name suggests, else «Сервис»", () => {
@@ -323,11 +332,11 @@ describe("items", () => {
 describe("recent inserts", () => {
   it("keep the newest first, once each, only what can be put in again", () => {
     let keys: string[] = [];
-    keys = pushRecent(keys, "block:kafka");
+    keys = pushRecent(keys, "block:queue");
     keys = pushRecent(keys, "diagram:sequence");
-    keys = pushRecent(keys, "block:kafka");
+    keys = pushRecent(keys, "block:queue");
     keys = pushRecent(keys, "named:vault");
-    expect(keys).toEqual(["block:kafka", "diagram:sequence"]);
+    expect(keys).toEqual(["block:queue", "diagram:sequence"]);
     for (let i = 0; i < 20; i++) keys = pushRecent(keys, `icon:${i}`);
     expect(keys).toHaveLength(RECENT_KEPT);
     expect(keys[0]).toBe("icon:19");
@@ -335,16 +344,21 @@ describe("recent inserts", () => {
 
   it("are read back safely and resolved (what is gone left out, four shown)", () => {
     expect(parseRecent("x")).toEqual([]);
-    expect(parseRecent(["block:kafka", 3, null])).toEqual(["block:kafka"]);
+    expect(parseRecent(["block:queue", 3, null])).toEqual(["block:queue"]);
+    // The technologies the catalog once listed are dropped when read.
+    expect(parseRecent(["block:kafka", "block:cache", "diagram:sequence"])).toEqual([
+      "block:cache",
+      "diagram:sequence",
+    ]);
     const items = recentItems(
-      ["icon:gone", "block:kafka", "diagram:sequence", "block:redis", "block:nginx", "block:mysql"],
+      ["icon:gone", "block:queue", "diagram:sequence", "block:cache", "block:server", "block:user"],
       [],
     );
     expect(items.map((item) => describeItem(item).title)).toEqual([
-      "Kafka",
+      "Очередь",
       "Последовательность",
-      "Redis",
-      "Nginx",
+      "Кэш",
+      "Сервер",
     ]);
   });
 });
@@ -371,7 +385,7 @@ describe("project components", () => {
 
   it("come first in the search (spec 1.2–1.5), and alone in their tab", () => {
     const found = searchPalette("postgres", { ...NONE, components });
-    expect(found.map((group) => group.title)).toEqual(["Компоненты проекта", "Блоки"]);
+    expect(found.map((group) => group.title)).toEqual(["Компоненты проекта"]);
     expect(found[0]?.rows[0]).toMatchObject({
       title: "Postgres кластер",
       marks: [[0, 8]],

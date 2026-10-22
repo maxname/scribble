@@ -242,7 +242,11 @@ test.describe("screens", () => {
     const m = await openMockup(page, createProject, api, { camera: OVERVIEW, open: OVERVIEW_OPEN });
     const palette = await m.canvas.openPalette();
     await palette.getByRole("textbox", { name: "Что вставить" }).fill("postgres");
-    await shoot(page, "1.3");
+    await shoot(
+      page,
+      "1.3",
+      "Блока PostgreSQL нет: технологий в каталоге нет — только иконки и шаблоны",
+    );
   });
 
   test("1.4 palette nothing found", async ({ page, createProject, api, mockAgent }) => {
@@ -513,8 +517,14 @@ test.describe("screens", () => {
     await page.mouse.move(to.x, to.y, { steps: 8 });
     await page.mouse.up();
     await page.keyboard.press("Enter");
-    await page.keyboard.type("Postgr");
-    await shoot(page, "3.2");
+    // The catalog has no technologies (the user's decision): a generic form
+    // stands in for the mockup's PostgreSQL.
+    await page.keyboard.type("База");
+    await shoot(
+      page,
+      "3.2",
+      "«База» → «База данных» вместо «Postgr» → PostgreSQL: технологий в каталоге нет",
+    );
   });
 
   test("3.3 hover a block: «+» to continue", async ({ page, createProject, api }) => {

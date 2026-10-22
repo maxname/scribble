@@ -38,45 +38,33 @@ describe("the catalog", () => {
     for (const block of CATALOG) {
       expect(SHAPE_KINDS, block.id).toContain(block.kind);
       if (block.preset) expect(presets.has(block.preset), block.id).toBe(true);
-      if (block.icon) expect(block.icon, block.id).toMatch(/^(logos|simple-icons|devicon):[\w-]+$/);
     }
   });
 
-  it("starts with a generic block for every form, then about 60 technologies", () => {
-    const generic = CATALOG.filter((b) => b.generic);
-    expect(CATALOG.slice(0, generic.length)).toEqual(generic);
-    expect(new Set(generic.map((b) => b.kind))).toEqual(new Set(SHAPE_KINDS));
-    expect(generic.every((b) => !b.icon)).toBe(true);
-    const technologies = CATALOG.length - generic.length;
-    expect(technologies).toBeGreaterThanOrEqual(55);
-    expect(technologies).toBeLessThanOrEqual(75);
-    // Most technologies have an icon; the rest are drawn by their form.
-    const withIcon = CATALOG.filter((b) => !b.generic && b.icon).length;
-    expect(withIcon / technologies).toBeGreaterThan(0.9);
+  it("holds a block for every form and «Внешняя система», no technologies", () => {
+    expect(new Set(CATALOG.map((b) => b.kind))).toEqual(new Set(SHAPE_KINDS));
+    expect(CATALOG).toHaveLength(SHAPE_KINDS.length + 1);
+    expect(catalogBlock("external")?.name).toBe("Внешняя система");
+    for (const id of ["postgresql", "greenplum", "kafka", "redis", "nginx"]) {
+      expect(catalogBlock(id), id).toBeUndefined();
+    }
   });
 
   it("finds a block by id", () => {
-    expect(catalogBlock("postgresql")?.name).toBe("PostgreSQL");
+    expect(catalogBlock("database")?.name).toBe("База данных");
     expect(catalogBlock("nope")).toBeUndefined();
   });
 
-  it("lists the sections in order, generic blocks first in each", () => {
+  it("lists the sections in order", () => {
     const sections = catalogGroups();
-    expect(sections[0]?.name).toBe("Основные");
-    expect(sections.map((s) => s.name)).toEqual(
-      CATALOG_GROUPS.filter((g) => CATALOG.some((b) => b.group === g)),
-    );
+    expect(sections.map((s) => s.name)).toEqual([...CATALOG_GROUPS]);
     expect(sections.flatMap((s) => s.blocks)).toHaveLength(CATALOG.length);
-    for (const section of sections) {
-      const firstTech = section.blocks.findIndex((b) => !b.generic);
-      if (firstTech >= 0)
-        expect(section.blocks.slice(firstTech).every((b) => !b.generic)).toBe(true);
-    }
+    expect(sections.every((s) => s.blocks.length > 0)).toBe(true);
     const main = sections[0]?.blocks.map((b) => b.name) ?? [];
     for (const name of ["Сервис", "База данных", "Очередь", "Хранилище", "Внешняя система"]) {
       expect(main).toContain(name);
     }
-    expect(sections.find((s) => s.name === "Базы данных")?.blocks[0]?.name).toBe("PostgreSQL");
+    expect(sections.find((s) => s.name === "Блок-схема")?.blocks[0]?.name).toBe("Шаг");
   });
 });
 
@@ -87,46 +75,28 @@ describe("searchCatalog", () => {
   });
 
   it("puts the exact name first, then names starting with the query", () => {
-    expect(names("redis")[0]).toBe("Redis");
-    expect(names("POSTGRES")[0]).toBe("PostgreSQL");
     expect(names("Сервер")[0]).toBe("Сервер");
-    // Names starting with «ко» before aliases starting with it (Consul's
-    // «консул», Kong's «конг»…), each tier in the catalog's order.
-    const ko = names("ко");
-    expect(ko.slice(0, 3)).toEqual(["Контейнер приложения", "Коммутатор", "Компьютер"]);
-    expect(ko).toContain("Consul");
-    expect(ko.indexOf("Consul")).toBeGreaterThan(2);
+    expect(names("КЭШ")[0]).toBe("Кэш");
+    // Names starting with «ко», each tier in the catalog's order.
+    expect(names("ко").slice(0, 3)).toEqual(["Контейнер приложения", "Коммутатор", "Компьютер"]);
   });
 
   it("finds blocks by their aliases, exact ones first", () => {
-    expect(names("pg")[0]).toBe("PostgreSQL");
-    expect(names("постгрес")[0]).toBe("PostgreSQL");
-    expect(names("k8s")[0]).toBe("Kubernetes");
-    expect(names("кафка")[0]).toBe("Kafka");
-    expect(names("1c")[0]).toBe("1С:Предприятие");
+    expect(names("db")[0]).toBe("База данных");
+    expect(names("k8s")).toEqual([]);
+    expect(names("свитч")[0]).toBe("Коммутатор");
     // «клиент» is an alias of «Пользователь», «клиенты» only starts with it.
     expect(names("клиент").slice(0, 2)).toEqual(["Пользователь", "Группа пользователей"]);
-    expect(searchCatalog("pg")[0]?.alias).toBe("pg");
+    expect(searchCatalog("lb")[0]?.alias).toBe("lb");
   });
 
   it("ranks an alias above a word inside a name, a word above a part", () => {
-    // «server» is Сервер's alias and a word of «MS SQL Server».
-    const server = names("server");
-    expect(server.indexOf("Сервер")).toBeLessThan(server.indexOf("MS SQL Server"));
-    // SQLite starts with «sql», «База данных» has the alias, «MS SQL Server»
-    // has the word, PostgreSQL and MySQL only contain it.
-    expect(names("sql").slice(0, 5)).toEqual([
-      "SQLite",
-      "База данных",
-      "MS SQL Server",
-      "PostgreSQL",
-      "MySQL",
-    ]);
-    expect(names("stack")[0]).toBe("ELK Stack");
     expect(searchCatalog("данных")[0]).toMatchObject({
       block: { name: "База данных" },
       marks: [[5, 11]],
     });
+    // «база» is an alias of «База данных» and starts it.
+    expect(names("база")[0]).toBe("База данных");
   });
 
   it("finds the first letters of the words", () => {
@@ -142,47 +112,42 @@ describe("searchCatalog", () => {
     expect(names("кп")[0]).toBe("Контейнер приложения");
   });
 
-  it("finds a part of a name, and the kind word last", () => {
-    const gres = names("gres");
-    // A part of a name before a part of an alias («ingress»).
-    expect(gres).toEqual(["PostgreSQL", "Балансировщик", "Nginx"]);
-    expect(searchCatalog("node.js")[0]?.marks).toEqual([[0, 7]]);
-    expect(names("nodejs")[0]).toBe("Node.js");
-    expect(names("логи")).toEqual(["Loki", "Kibana", "ELK Stack"]);
+  it("finds a part of a name or an alias", () => {
+    // A part of an alias («ingress»).
+    expect(names("gres")).toEqual(["Балансировщик"]);
     const broker = names("брокер");
     expect(broker[0]).toBe("Очередь");
-    expect(broker).toEqual(expect.arrayContaining(["Kafka", "RabbitMQ", "NATS"]));
+  });
+
+  it("finds no technologies", () => {
+    for (const query of ["postgres", "greenplum", "kafka", "redis", "nginx"]) {
+      expect(names(query), query).toEqual([]);
+    }
   });
 
   it("reads «ё» as «е» both ways", () => {
     expect(names("партнер")[0]).toBe("Внешняя система");
     expect(names("партнёр")[0]).toBe("Внешняя система");
-    expect(names("распределен")).toEqual(["Ceph", "Hadoop HDFS"]);
-    expect(names("эластиксерч")).toEqual(names("эластиксёрч"));
   });
 
   it("understands a query typed on the other keyboard layout", () => {
-    expect(names("зщыепкуы")[0]).toBe("PostgreSQL");
-    expect(names("кувшы")[0]).toBe("Redis");
-    expect(names("rfarf")[0]).toBe("Kafka");
+    expect(names("ыукмшсу")[0]).toBe("Сервис");
     expect(names("cthdbc")[0]).toBe("Сервис");
-    expect(names("тщвуюоы")[0]).toBe("Node.js");
+    expect(names("lfnf,fcf")).toEqual([]);
     // What it finds as typed comes first: «рв» are the first letters of
-    // «Ручной ввод», «hd» on the other layout starts a word of «Hadoop HDFS».
-    // (and «Сервис», «Сервер»… have it inside).
+    // «Ручной ввод» («Сервис», «Сервер»… have it inside).
     const rv = names("рв");
     expect(rv[0]).toBe("Ручной ввод");
     expect(rv).toContain("Сервис");
-    expect(rv.at(-1)).toBe("Hadoop HDFS");
     // A swap starting with a sign is not tried («бд» → «,l»).
     expect(names("бд")).toEqual(["База данных"]);
   });
 
   it("is stable and limited", () => {
-    expect(searchCatalog("s")).toEqual(searchCatalog("s"));
-    expect(names("s", 4)).toHaveLength(4);
+    expect(searchCatalog("с")).toEqual(searchCatalog("с"));
+    expect(names("с", 4)).toHaveLength(4);
     // Ties keep the catalog's order.
-    const tied = searchCatalog("s").filter((m) => m.marks[0]?.[0] === 0);
+    const tied = searchCatalog("с").filter((m) => m.marks[0]?.[0] === 0);
     const order = tied.map((m) => CATALOG.indexOf(m.block));
     expect(order).toEqual([...order].sort((a, b) => a - b));
   });
@@ -190,14 +155,13 @@ describe("searchCatalog", () => {
 
 describe("swapLayout", () => {
   it("swaps Russian and US QWERTY keys", () => {
-    expect(swapLayout("зщыепкуы")).toBe("postgres");
-    expect(swapLayout("rfarf")).toBe("кафка");
-    expect(swapLayout("тщвуюоы")).toBe("node.js");
-    expect(swapLayout("ЗЩЫ")).toBe("pos");
+    expect(swapLayout("ыукмшсу")).toBe("service");
+    expect(swapLayout("cthdbc")).toBe("сервис");
+    expect(swapLayout("ЫУК")).toBe("ser");
   });
 
   it("leaves mixed text and text without letters alone", () => {
-    expect(swapLayout("pg бд")).toBeNull();
+    expect(swapLayout("db бд")).toBeNull();
     expect(swapLayout("123")).toBeNull();
   });
 });
@@ -210,32 +174,25 @@ describe("catalogMatch", () => {
       expect(catalogMatch(block.name)?.id, block.name).toBe(block.id);
       for (const alias of block.aliases) expect(catalogMatch(alias)?.id, alias).toBe(block.id);
     }
-    expect(id("Postgres")).toBe("postgresql");
-    expect(id("ЗЩЫЕПКУЫ")).toBe("postgresql");
+    expect(id("БД")).toBe("database");
+    expect(id("ЫУКМШСУ")).toBe("service");
   });
 
   it("finds a block named by a word or words in a longer name", () => {
     expect(id("БД заказов")).toBe("database");
     expect(id("Сервис оплаты")).toBe("service");
-    expect(id("Kafka cluster")).toBe("kafka");
-    expect(id("Postgres Pro 15")).toBe("postgresql");
-    expect(id("Node.js API")).toBe("nodejs");
+    expect(id("Orders DB")).toBe("database");
     expect(id("Мобильное приложение")).toBe("phone");
     expect(id("Шина данных")).toBe("queue");
   });
 
-  it("prefers a technology to a generic block", () => {
-    expect(id("Orders DB (Postgres)")).toBe("postgresql");
-    expect(id("Очередь Kafka")).toBe("kafka");
-  });
-
-  it("does not guess", () => {
+  it("does not guess, nor know technologies", () => {
     expect(id("")).toBeNull();
     expect(id("Оплата")).toBeNull();
-    expect(id("Postgre")).toBeNull();
+    expect(id("Postgres")).toBeNull();
+    expect(id("Kafka")).toBeNull();
     expect(id("Интернет-магазин")).toBeNull();
     expect(id("HTTP client")).toBeNull();
-    expect(id("Go to checkout")).toBeNull();
     expect(id("Интернет")).toBe("internet");
     expect(id("Клиент")).toBe("user");
   });

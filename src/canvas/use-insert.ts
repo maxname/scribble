@@ -1,11 +1,10 @@
 // What the «+ Вставить» palette puts in (its `onChoose`, a tile dropped on
-// the canvas): the project's components as instances, catalog blocks with
-// their icons — saved to the project's library once (iconify.ts), fetched
-// after the block is in —, diagrams, copies of the project's diagrams
-// (templates: this page's read from its document, another page's fetched
-// from the server's index), a block for an icon; the agent and the diagram
-// import it opens; the user's recent inserts (this browser, palette.ts
-// `pushRecent`).
+// the canvas): the project's components as instances, catalog blocks (the
+// library's forms), diagrams, copies of the project's diagrams (templates:
+// this page's read from its document, another page's fetched from the
+// server's index), a block for an icon (an Iconify one saved to the
+// project's library first, iconify.ts); the agent and the diagram import it
+// opens; the user's recent inserts (this browser, palette.ts `pushRecent`).
 import { pageNodes } from "@shared/page-doc";
 import type { RawNode } from "@shared/preview";
 import { useEffect, useRef, useState } from "react";
@@ -73,8 +72,9 @@ export function useInsert({
       return next;
     });
 
-  // Iconify icons saved to the library this session (the library's list
-  // catches up a moment later), and the ones being saved (once each).
+  // Iconify icons picked in the palette, saved to the library this session
+  // (the library's list catches up a moment later), and the ones being saved
+  // (once each).
   const saved = useRef(new Map<string, string>());
   const saving = useRef(new Map<string, Promise<string | null>>());
   const iconify = (id: string): Promise<string | null> => {
@@ -93,10 +93,6 @@ export function useInsert({
     saving.current.set(id, promise);
     return promise;
   };
-  // The editor's option is set once: it calls the latest.
-  const iconifyRef = useRef(iconify);
-  iconifyRef.current = iconify;
-
   // «Загрузить иконку»: uploaded to the library, then put in a block (named
   // by what was searched).
   const uploadName = useRef("");
@@ -144,18 +140,13 @@ export function useInsert({
         return;
       case "block": {
         const { block } = item;
-        const known = block.icon
-          ? (savedIcon(assetsRef.current, block.icon) ?? saved.current.get(block.icon))
-          : undefined;
         const id = target.insertBlock({
           kind: block.kind,
           name: block.name,
           ...(block.preset && { preset: block.preset }),
-          icons: known ? [known] : [],
-          ...(!known && block.icon && iconifyEnabled() && { iconify: block.icon }),
           ...(drop && { drop }),
-          // A generic block is named by its form: typed over straight away.
-          ...(block.generic && { edit: "all" as const }),
+          // Named by its form: typed over straight away.
+          edit: "all",
         });
         if (id) remember(itemKey(item));
         return;
@@ -218,8 +209,6 @@ export function useInsert({
     recent,
     // The project's library (what a dragged icon's key stands for).
     assets: assetsRef.current,
-    // For the editor's `iconifyIcon`.
-    iconify: (id: string) => iconifyRef.current(id),
     // The upload's hidden file input (rendered by the page).
     uploadInput: picker.element,
   };

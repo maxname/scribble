@@ -324,7 +324,6 @@ export function PageCanvas({
         onOpenSheet: (page, frame) =>
           navigateRef.current(`/projects/${projectId}/pages/${page}?frame=${frame}`),
         onInsertPalette: (tab) => setPalette(tab),
-        iconifyIcon: (id) => iconifyRef.current(id),
         onCommand: () => {
           if (!agentOnRef.current || !editor) return;
           setCommand({ around: editor.selectionScreenBox() });
@@ -628,8 +627,6 @@ export function PageCanvas({
     onAgent: () => openAgent(true),
     onImport: () => setDiagramImport(true),
   });
-  const iconifyRef = useRef(inserting.iconify);
-  iconifyRef.current = inserting.iconify;
 
   // The properties panel (editors); the agent floats over the canvas. With
   // nothing selected it is the page's, unless a shape tool is on (then the

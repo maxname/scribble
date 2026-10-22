@@ -22,7 +22,7 @@ for (const theme of ["light", "dark"] as const) {
       const canvas = await openPage(page, project.id, project.pageId);
       await canvas.drawRect({ x: 0.1, y: 0.74 }, { x: 0.3, y: 0.85 });
       await page.keyboard.press("Enter");
-      await page.keyboard.type("Postgr");
+      await page.keyboard.type("База");
       const list = page.getByRole("listbox", { name: "Тип блока по имени" });
       await expect(list).toBeVisible();
       const host = await canvas.host.boundingBox();
@@ -39,10 +39,10 @@ for (const theme of ["light", "dark"] as const) {
       const formatting = page.getByRole("toolbar", { name: "Форматирование текста" });
       await expect(formatting).toBeHidden();
       await expect(page.getByText("Esc — завершить")).toBeHidden();
-      // Rows as in the design: «PG» on a letter tile, each with its key.
-      const postgres = list.getByRole("option", { name: /PostgreSQL/ });
-      await expect(postgres.locator("[data-tile]")).toHaveText("PG");
-      await expect(postgres).toContainText("Tab");
+      // Rows as in the design: the form's badge, each with its key.
+      const database = list.getByRole("option", { name: /База данных/ });
+      await expect(database).toContainText("форма блока");
+      await expect(database).toContainText("Tab");
       // While the type is open the words start at the left, after the place
       // the type's icon will take; afterwards the block's own layout is back.
       const field = page.getByRole("textbox", { name: "Текст блока" });
@@ -50,7 +50,7 @@ for (const theme of ["light", "dark"] as const) {
       const left = async () => (await field.boundingBox())?.x ?? 0;
       await expect.poll(align).toBe("left");
       const slotted = await left();
-      const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
+      const plain = list.getByRole("option", { name: /«База» — просто текст/ });
       await plain.click();
       await expect(list).toBeHidden();
       await expect(formatting).toBeVisible();
@@ -61,7 +61,7 @@ for (const theme of ["light", "dark"] as const) {
         .poll(
           async () => {
             const nodes = await api.storedNodes(project.id, project.pageId);
-            return nodes.find((node) => node.text === "Postgr")?.type;
+            return nodes.find((node) => node.text === "База")?.type;
           },
           { timeout: 15_000 },
         )
@@ -103,11 +103,12 @@ for (const theme of ["light", "dark"] as const) {
       const canvas = await openPage(page, project.id, project.pageId);
       await canvas.drawRect({ x: 0.1, y: 0.5 }, { x: 0.3, y: 0.74 });
       await page.keyboard.press("Enter");
-      await page.keyboard.type("Postgr");
+      await page.keyboard.type("База");
       const list = page.getByRole("listbox", { name: "Тип блока по имени" });
       await expect(list).toBeVisible();
-      await page.keyboard.press("ArrowDown");
-      const plain = list.getByRole("option", { name: /«Postgr» — просто текст/ });
+      // Round to the last option.
+      await page.keyboard.press("ArrowUp");
+      const plain = list.getByRole("option", { name: /«База» — просто текст/ });
       await expect(plain).toHaveAttribute("aria-selected", "true");
       // The last option is in view (scrolled to when the list is cut; with no
       // text toolbar above the block it may fit whole).
@@ -118,7 +119,7 @@ for (const theme of ["light", "dark"] as const) {
       );
       await page.keyboard.press("Tab");
       await expect(list).toBeHidden();
-      await expect(page.getByRole("textbox", { name: "Текст блока" })).toHaveText("Postgr");
+      await expect(page.getByRole("textbox", { name: "Текст блока" })).toHaveText("База");
     });
   });
 }

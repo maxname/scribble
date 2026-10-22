@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { DIAGRAM_INFO } from "./diagram";
 import { AssetImage } from "./IconLibrary";
-import { iconifyEnabled, iconUrl } from "./iconify";
+import { iconUrl } from "./iconify";
 import { blockTint, diagramInfo, type PaletteDiagram, type PaletteItem, TINTS } from "./palette";
 import { ShapeGlyph } from "./ShapeGlyph";
 
@@ -80,10 +80,7 @@ export const tintStyle = (tint: string, picture = false): CSSProperties =>
       : { background: `color-mix(in oklab, ${tint} 16%, var(--popover))`, color: tint };
 
 // Whether an item's badge shows a picture.
-const showsPicture = (item: PaletteItem) =>
-  (item.kind === "block" && item.block.icon !== undefined && iconifyEnabled()) ||
-  item.kind === "icon" ||
-  item.kind === "iconify";
+const showsPicture = (item: PaletteItem) => item.kind === "icon" || item.kind === "iconify";
 
 // The palette's glyphs (24×24, stroked; the design's): diagrams, the
 // container, ways of putting things in, and the generic blocks' forms (any
@@ -181,8 +178,8 @@ function FormGlyph({ kind, size }: { kind: string; size: number }) {
   );
 }
 
-// What is drawn for an item: a catalog block's icon (or its form while that
-// loads, or without Iconify), a diagram's icon, a library image…
+// What is drawn for an item: a catalog block's form, a diagram's icon, a
+// library image, an Iconify icon…
 export function ItemGlyph({
   item,
   projectId,
@@ -200,19 +197,12 @@ export function ItemGlyph({
       return <DiagramIcon id={item.template.kind} />;
     case "container":
       return <Glyph d={GLYPHS.container} />;
-    case "block": {
-      const form =
-        item.block.id === "external" ? (
-          <Glyph d={EXTERNAL} dashed />
-        ) : (
-          <FormGlyph kind={item.block.kind} size={size} />
-        );
-      return item.block.icon && iconifyEnabled() ? (
-        <IconifyImage icon={item.block.icon} size={size} fallback={form} />
+    case "block":
+      return item.block.id === "external" ? (
+        <Glyph d={EXTERNAL} dashed />
       ) : (
-        form
+        <FormGlyph kind={item.block.kind} size={size} />
       );
-    }
     case "named":
       return <Glyph d={GLYPHS.service} />;
     case "diagram":

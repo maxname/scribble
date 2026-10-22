@@ -2,12 +2,13 @@
 // smart block («Умный блок», 3.2): «/» and the toolbar's button open the
 // palette, Tab goes through its sections, «Всё» shows the blocks as cards and
 // «Контейнер» as its own section, a search lists the project's components,
-// catalog blocks, icons and templates in that order with what matched
-// highlighted, Enter puts the first one in (its form, name and icon), nothing
-// found offers a plain block with that name, a diagram opens for editing, the
-// project's diagrams are put in as copies («Шаблоны проекта»), a tile can be
-// dragged onto the canvas; the name typed into a new block lists the catalog
-// blocks it may be and Tab turns it into one.
+// catalog blocks (the library's forms — no technologies), icons and templates
+// in that order with what matched highlighted, Enter puts the first one in
+// (its form and name, typed over), nothing found offers a plain block with
+// that name, a diagram opens for editing, the project's diagrams are put in
+// as copies («Шаблоны проекта»), a tile can be dragged onto the canvas; the
+// name typed into a new block lists the catalog blocks it may be and Tab
+// turns it into one.
 
 import type { Page } from "@playwright/test";
 import type { StoredNode } from "./support/api.ts";
@@ -67,7 +68,10 @@ test("«/» and «Вставить» open the palette; Tab goes through its sect
 
   await page.keyboard.press("Tab");
   await expect(tab("Блоки")).toHaveAttribute("aria-selected", "true");
-  await expect(palette.getByRole("button", { name: "PostgreSQL", exact: true })).toBeVisible();
+  await expect(palette.getByText("Блок-схема", { exact: true })).toBeVisible();
+  await expect(palette.getByRole("button", { name: "Решение", exact: true })).toBeVisible();
+  // No technologies among them.
+  await expect(palette.getByRole("button", { name: /PostgreSQL|Greenplum|Kafka/ })).toHaveCount(0);
   await page.keyboard.press("Tab");
   await expect(tab("Диаграммы")).toHaveAttribute("aria-selected", "true");
   await expect(palette.getByText("Ещё способы", { exact: true })).toBeVisible();
@@ -93,33 +97,54 @@ test("«/» and «Вставить» open the palette; Tab goes through its sect
   await expect(tab("Блоки")).toHaveAttribute("aria-selected", "true");
 });
 
-test("«postgres» lists PostgreSQL first; Enter puts in a database block with its icon", async ({
+test("«база» lists «База данных» first; Enter puts it in, its name typed over", async ({
   page,
   api,
   createProject,
 }) => {
+  await mockIconify(page);
+  const project = await createProject();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const palette = await canvas.openPalette();
+  await page.keyboard.type("база");
+  // Results come grouped, blocks first.
+  await expect(palette.getByRole("group", { name: "Блоки" })).toBeVisible();
+  // The first row is highlighted.
+  await expect(palette.locator("[data-active]")).toContainText("База данных");
+  // Its kind word gives way to ↵ while it is highlighted.
+  await expect(palette.locator("[data-active]")).toContainText("↵");
+  await page.keyboard.press("Enter");
+  await expect(palette).toBeHidden();
+  // Named by its form: typed over straight away.
+  const field = page.getByRole("textbox", { name: "Текст блока" });
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(
+      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "База данных"),
+      STORED,
+    )
+    .toEqual({ type: "shape", kind: "database", icons: 0 });
+});
+
+test("«postgres» finds no technology block: only icons", async ({ page, createProject }) => {
   await mockIconify(page, { postgres: ["logos:postgresql", "devicon:postgresql"] });
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
   await page.keyboard.type("postgres");
-  // Results come grouped, blocks first.
-  await expect(palette.getByRole("group", { name: "Блоки" })).toBeVisible();
-  // The first row is highlighted.
-  await expect(palette.locator("[data-active]")).toContainText("PostgreSQL");
-  // Its kind word gives way to ↵ while it is highlighted.
-  await expect(palette.locator("[data-active]")).toContainText("↵");
-  await page.keyboard.press("Enter");
-  await expect(palette).toBeHidden();
-  // Its form, name and the catalog's icon (saved to the project's library).
+  const groups = palette.getByRole("group");
   await expect
-    .poll(
-      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "PostgreSQL"),
-      STORED,
-    )
-    .toEqual({ type: "shape", kind: "database", icons: 1 });
-  // A named technology is not typed into.
-  await expect(page.getByRole("textbox", { name: "Текст блока" })).toHaveCount(0);
+    .poll(async () => groups.evaluateAll((all) => all.map((g) => g.getAttribute("aria-label"))))
+    .toEqual(["Иконки"]);
+  await expect(palette.getByRole("group", { name: "Блоки" })).toHaveCount(0);
+  await expect(palette.getByRole("button", { name: /PostgreSQL/ })).toHaveCount(0);
+  // Iconify's icon, one per name, highlighted.
+  await expect(palette.getByRole("group", { name: "Иконки" }).getByRole("button")).toHaveCount(1);
+  await expect(palette.locator("[data-active]")).toContainText("postgresql");
+  // «Блоки» narrows it to nothing.
+  await palette.getByRole("tab", { name: "Блоки", exact: true }).click();
+  await expect(palette.getByText("Ничего не нашлось по «postgres»", { exact: true })).toBeVisible();
 });
 
 test("nothing found: Enter makes a plain block with that name", async ({
@@ -131,11 +156,11 @@ test("nothing found: Enter makes a plain block with that name", async ({
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
-  // (The spec's example, «vault», is in the catalog: HashiCorp Vault.)
-  await page.keyboard.type("zephyr");
-  await expect(palette.getByText("Ничего не нашлось по «zephyr»", { exact: true })).toBeVisible();
+  // The spec's example.
+  await page.keyboard.type("vault");
+  await expect(palette.getByText("Ничего не нашлось по «vault»", { exact: true })).toBeVisible();
   await expect(palette.getByText("Можно так", { exact: true })).toBeVisible();
-  await expect(palette.locator("[data-active]")).toContainText("Блок «zephyr»");
+  await expect(palette.locator("[data-active]")).toContainText("Блок «vault»");
   await expect(palette.getByRole("button", { name: /^Загрузить иконку/ })).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(palette).toBeHidden();
@@ -144,7 +169,7 @@ test("nothing found: Enter makes a plain block with that name", async ({
   await page.keyboard.press("Escape");
   await expect
     .poll(
-      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "zephyr"),
+      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "vault"),
       STORED,
     )
     .toEqual({ type: "shape", kind: "service", icons: 0 });
@@ -199,11 +224,12 @@ test("the name typed into a new block lists catalog blocks; Tab makes it one", a
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.drawRect();
   await page.keyboard.press("Enter");
-  await page.keyboard.type("Postgr");
+  await page.keyboard.type("База");
   const list = page.getByRole("listbox", { name: "Тип блока по имени" });
   await expect(list).toBeVisible();
-  await expect(list.getByRole("option").first()).toContainText("PostgreSQL");
-  await expect(list.getByRole("option", { name: /«Postgr» — просто текст/ })).toBeVisible();
+  await expect(list.getByRole("option").first()).toContainText("База данных");
+  await expect(list.getByRole("option").first()).toContainText("форма блока");
+  await expect(list.getByRole("option", { name: /«База» — просто текст/ })).toBeVisible();
   await expect(canvas.panel.getByText("Новый блок · тип по имени")).toBeVisible();
 
   await page.keyboard.press("Tab");
@@ -211,19 +237,19 @@ test("the name typed into a new block lists catalog blocks; Tab makes it one", a
   // Typing goes on, after the catalog's name.
   const field = page.getByRole("textbox", { name: "Текст блока" });
   await expect(field).toBeFocused();
-  await expect(field).toHaveText("PostgreSQL");
+  await expect(field).toHaveText("База данных");
   await page.keyboard.press("Escape");
   await expect
     .poll(
-      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "PostgreSQL"),
+      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "База данных"),
       STORED,
     )
-    .toEqual({ type: "shape", kind: "database", icons: 1 });
+    .toEqual({ type: "shape", kind: "database", icons: 0 });
 
   // Its label edited later lists nothing.
   await page.keyboard.press("Enter");
-  await page.keyboard.type(" Pro");
-  await expect(field).toHaveText("PostgreSQL Pro");
+  await page.keyboard.type(" заказов");
+  await expect(field).toHaveText("База данных заказов");
   await expect(list).toBeHidden();
   await page.keyboard.press("Escape");
 });
@@ -234,14 +260,14 @@ test("Esc leaves a new block's name without a type", async ({ page, api, createP
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.drawRect();
   await page.keyboard.press("Enter");
-  await page.keyboard.type("Kafka");
+  await page.keyboard.type("Очередь");
   const list = page.getByRole("listbox", { name: "Тип блока по имени" });
   await expect(list).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(list).toBeHidden();
   await expect
     .poll(
-      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "Kafka"),
+      async () => blockNamed(await api.storedNodes(project.id, project.pageId), "Очередь"),
       STORED,
     )
     .toEqual({ type: "rect", kind: undefined, icons: 0 });
@@ -251,7 +277,7 @@ test("«Всё»: blocks as cards, «Контейнер» its own section; the s
   page,
   createProject,
 }) => {
-  await mockIconify(page, { postgres: ["logos:postgresql", "devicon:postgresql"] });
+  await mockIconify(page, { server: ["logos:server", "devicon:server", "mdi:server-network"] });
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   const palette = await canvas.openPalette();
@@ -265,16 +291,19 @@ test("«Всё»: blocks as cards, «Контейнер» its own section; the s
 
   // The search: groups in the spec's order, what matched highlighted, the
   // kind word on the right and ↵ on the highlighted row only.
-  await page.keyboard.type("postgres");
+  await page.keyboard.type("server");
   const groups = palette.getByRole("group");
   await expect
     .poll(async () => groups.evaluateAll((all) => all.map((g) => g.getAttribute("aria-label"))))
     .toEqual(["Блоки", "Иконки"]);
-  await expect(palette.locator("[data-active] mark").first()).toHaveText(/^postgres$/i);
+  // «Сервер», found by its alias.
+  await expect(palette.locator("[data-active]")).toContainText("Сервер");
+  await expect(palette.locator("[data-active]")).toContainText("«server»");
   await expect(palette.locator("[data-active]")).toContainText("↵");
-  await expect(palette.locator("[data-active]")).not.toContainText("блок");
-  // Iconify: a couple beside the catalog, one per name.
-  await expect(palette.getByRole("group", { name: "Иконки" }).getByRole("button")).toHaveCount(1);
+  // Iconify: a couple beside the catalog, one per name, what matched marked.
+  const icons = palette.getByRole("group", { name: "Иконки" }).getByRole("button");
+  await expect(icons).toHaveCount(2);
+  await expect(icons.first().locator("mark")).toHaveText(/^server$/i);
 });
 
 // A page holding a sequence in the frame «Оплата заказа»; its participant
