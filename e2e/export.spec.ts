@@ -489,3 +489,48 @@ test("«Остановить» cancels a project file export on its way", async 
   expect(downloaded).toBe(false);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+// A selected frame's mini bar: «PNG» saves its content as ⇧⌘E does, named
+// after it; the right-click menu's «Сохранить в PNG» too; no frame bar over
+// a block or several units.
+test("a selected frame's «PNG» and the menu's «Сохранить в PNG» save its content", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [framesPage("Схема", ["Контекст", "Потоки"], 4)],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  const frameBar = page.getByRole("toolbar", { name: "Действия с фреймом" });
+  await expect(frameBar).toHaveCount(0);
+
+  // Picked by its name: the bar sits over the name, clear of it.
+  const name = await canvas.world({ x: 12, y: -10 });
+  await page.mouse.click(name.x, name.y);
+  const png = frameBar.getByRole("button", { name: "PNG", exact: true });
+  await expect(png).toBeVisible();
+  const bar = await frameBar.boundingBox();
+  expect((bar?.y ?? 0) + (bar?.height ?? 0)).toBeLessThan(name.y - 6);
+  await png.hover();
+  await expect(page.getByText("Сохранить фрейм в PNG · ⇧⌘E · 2×")).toBeVisible();
+  const saved = await downloaded(page, () => png.click());
+  expect(saved.suggestedFilename()).toBe("Контекст.png");
+  expect(pngSize(await readFile(await saved.path()))).toEqual(atTwice(4));
+
+  // The right-click menu on the frame (it stays the selection).
+  await page.mouse.click(name.x, name.y, { button: "right" });
+  const item = page.getByRole("menuitem", { name: /Сохранить в PNG/ });
+  const fromMenu = await downloaded(page, () => item.click());
+  expect(fromMenu.suggestedFilename()).toBe("Контекст.png");
+  expect(pngSize(await readFile(await fromMenu.path()))).toEqual(atTwice(4));
+
+  // A block: its own bar, no frame bar.
+  const block = await canvas.world({ x: 104, y: 104 });
+  await page.mouse.click(block.x, block.y);
+  await expect(page.getByRole("toolbar", { name: "Действия с блоком" })).toBeVisible();
+  await expect(frameBar).toHaveCount(0);
+  // Several units: the selection's bar.
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.getByRole("toolbar", { name: "Действия с выделением" })).toBeVisible();
+  await expect(frameBar).toHaveCount(0);
+});

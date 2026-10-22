@@ -40,8 +40,9 @@ import { LINE_ROUTES } from "./BundlePanel";
 import type { BundleMode } from "./bundle";
 import { type ConvertKind, convertBlocked, isConvertBlockType, unitsLabel } from "./convert";
 import type { CanvasEditor, Selection } from "./editor";
+import { useExportPrefs } from "./export-prefs";
 import { AssetImage, IconPicker, useUploadPicker } from "./IconLibrary";
-import { constrainOverlay } from "./overlay-placement";
+import { barAbove, constrainOverlay } from "./overlay-placement";
 import { ShapeFormField } from "./ShapeFormField";
 import { matchesPreset, PresetGrid } from "./StylePanel";
 import { BUILT_IN_PRESETS, type Routing, resolveColor, toCss } from "./style";
@@ -60,7 +61,8 @@ const Divider = () => <span aria-hidden className="mx-0.5 h-4.5 w-px flex-none b
 // is dragged.
 // `wrap`: over the container «В контейнер» would make, when there is one
 // (the selection's bar, the design's 1.6 and 4.2), so its preview is clear.
-function useOverSelection(editor: CanvasEditor, wrap = false) {
+// `frame`: a frame's bar, over its name (and the sheet caption on its line).
+function useOverSelection(editor: CanvasEditor, wrap = false, frame?: string) {
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const place = () => {
@@ -68,8 +70,9 @@ function useOverSelection(editor: CanvasEditor, wrap = false) {
       const bar = barRef.current;
       const host = bar?.offsetParent;
       if (box && bar && host instanceof HTMLElement) {
+        const labelTop = frame ? editor.frameLabelTop(frame) : null;
         const { x, y } = constrainOverlay(
-          { x: box.x, y: box.y - bar.offsetHeight - 10 },
+          barAbove(box, bar.offsetHeight, labelTop),
           { width: bar.offsetWidth, height: bar.offsetHeight },
           { width: host.clientWidth, height: host.clientHeight },
         );
@@ -79,7 +82,7 @@ function useOverSelection(editor: CanvasEditor, wrap = false) {
     };
     place();
     return editor.onFrame(place);
-  }, [editor, wrap]);
+  }, [editor, wrap, frame]);
   return barRef;
 }
 
@@ -213,6 +216,34 @@ export function BlockMiniBar({
         editor={editor}
         onSaveComponent={selection.canSaveComponent ? onSaveComponent : undefined}
       />
+    </div>
+  );
+}
+
+// The mini bar over a single selected frame: «PNG» saves its content as
+// ⇧⌘E does (`<frame name>.png`, at the scale remembered for pictures).
+// Nothing that edits, so viewers get it too. Over the frame's name, placed
+// and hidden as the block's bar.
+export function FrameMiniBar({
+  editor,
+  frame,
+  onSavePng,
+}: {
+  editor: CanvasEditor;
+  frame: string;
+  onSavePng(): void;
+}) {
+  const barRef = useOverSelection(editor, false, frame);
+  const scale = useExportPrefs((prefs) => prefs.scale);
+  return (
+    <div ref={barRef} role="toolbar" aria-label="Действия с фреймом" className={barClass}>
+      <Tooltip>
+        <TooltipTrigger render={<button type="button" className={button} onClick={onSavePng} />}>
+          <Glyph d={DOWNLOAD_GLYPH} className="size-3.5" />
+          PNG
+        </TooltipTrigger>
+        <TooltipContent>Сохранить фрейм в PNG · ⇧⌘E · {scale}×</TooltipContent>
+      </Tooltip>
     </div>
   );
 }
@@ -441,6 +472,8 @@ const CONVERT_GLYPH = "M4 7h11l-3-3M20 17H9l3 3";
 const ALIGN_GLYPH = "M3 3v18M7 7h10v4H7zM7 14h6v4H7z";
 const GATHER_GLYPH = "M3 12h8M11 12c4 0 5-6 10-6M11 12h10M11 12c4 0 5 6 10 6";
 const LINE_GLYPH = "M4 18 L10 8 L14 14 L20 5";
+// The design's export glyph (the page panel's «PNG или файл проекта»).
+const DOWNLOAD_GLYPH = "M12 15V3M7 10l5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4";
 const TAKE_OUT_GLYPH = "M3 12h9M12 12l6-6M15 6h3v3";
 
 // «Собрать в пучок ▾»'s choices (the design's 6.2).

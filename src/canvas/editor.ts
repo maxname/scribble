@@ -8586,6 +8586,13 @@ export class CanvasEditor {
     return box ? this.screenBox(box) : null;
   }
 
+  // The top of a top-level frame's name on screen as last drawn (its sheet
+  // caption and the agent's tag share that line), null when none shows: the
+  // frame's mini bar goes above it.
+  frameLabelTop(id: string): number | null {
+    return this.frameLabelRects.get(id)?.y ?? null;
+  }
+
   // The block being edited, on screen (the toolbar goes above it).
   editingScreenBox(): Box | null {
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
