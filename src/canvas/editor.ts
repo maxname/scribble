@@ -9415,13 +9415,15 @@ export class CanvasEditor {
     const box = node ? nodeBounds(node) : unionBounds(members.map(nodeBounds));
     if (!box) return;
     const b = this.screenBox(box);
-    const pad = node ? (isDiagramKind(node.type) ? 4 : 0) : MULTI_PAD;
+    // A frame keeps to its edge; anything else is outlined a little out
+    // from it with softly rounded corners.
+    const pad = !node ? MULTI_PAD : node.type === "frame" ? 0 : isDiagramKind(node.type) ? 4 : 3;
     const radius =
       node?.type === "frame"
         ? this.frameOutlineRadius
         : node?.type === "container" && parseContainer(node.container).zone !== "none"
-          ? 10
-          : 5;
+          ? 12
+          : 8;
     this.overlay
       .roundRect(b.x - pad, b.y - pad, b.width + 2 * pad, b.height + 2 * pad, radius)
       .stroke({ width: SELECTION_WIDTH, color: this.ring, alpha });
