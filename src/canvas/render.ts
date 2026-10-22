@@ -397,8 +397,8 @@ export function baselineShift(style: TextStyle, zoom: number, kind: LabelField =
 }
 
 // A frame as a sheet (frames.ts): its print margins (`inset`, px — where the
-// stamp and the legend keep inside), the band tinted and its line dashed
-// while its bounds are shown (`band`, px: the print margins, else the
+// stamp and the legend keep inside), the band tinted while its bounds are
+// shown (`band`, px: the print margins, else the
 // default ones; 0 when hidden — an editing aid, never in a PNG), and its
 // stamp and legend — what they show (the stamp's fields with
 // the frame's and project's names and the sheet's number; the legend's rows
@@ -499,28 +499,6 @@ const STAMP_WIDTH = 400;
 // tint of the paper, the same in both themes (the sheet keeps its print
 // colours).
 const SHEET_MARGIN_TINT = 0xfdf8f5;
-// The margins' dashed line over that band (the frame names' muted tone).
-const SHEET_MARGIN_LINE = 0xc9c1bc;
-
-// A box's outline as dashes (`dash` on, `gap` off along each side), added
-// to `g`'s path for one stroke.
-function dashedRect(g: Graphics, box: Box, dash: number, gap: number): void {
-  const side = (x1: number, y1: number, x2: number, y2: number) => {
-    const length = Math.hypot(x2 - x1, y2 - y1);
-    for (let at = 0; at < length; at += dash + gap) {
-      const to = Math.min(length, at + dash);
-      g.moveTo(x1 + ((x2 - x1) * at) / length, y1 + ((y2 - y1) * at) / length).lineTo(
-        x1 + ((x2 - x1) * to) / length,
-        y1 + ((y2 - y1) * to) / length,
-      );
-    }
-  };
-  const { x, y, width, height } = box;
-  side(x, y, x + width, y);
-  side(x + width, y, x + width, y + height);
-  side(x + width, y + height, x, y + height);
-  side(x, y + height, x, y);
-}
 // Replicas: how far each copy behind a block steps down and right.
 const STACK_STEP = 6;
 // A port's dot (about 7px across), and its colour when selected (the
@@ -2060,10 +2038,6 @@ export class NodeView {
         .fill(SHEET_MARGIN_TINT)
         .rect(inner.x, inner.y, inner.width, inner.height)
         .cut();
-      // The margins' line dashed (the design's 5.3): what is outside it is
-      // not printed.
-      dashedRect(this.sheetTint, inner, 4, 3);
-      this.sheetTint.stroke({ width: 1, color: SHEET_MARGIN_LINE });
     }
     const stamp = sheet.stamp && new Container();
     const legend = sheet.legend && new Container();
