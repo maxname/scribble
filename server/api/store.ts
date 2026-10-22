@@ -35,7 +35,9 @@ import {
   type ExportOptions,
   type ExportSummary,
   getExportSummary,
-  loadExport,
+  planExport,
+  readAssets,
+  readPageDocument,
 } from "../db/export.ts";
 import { type ImportEvent, type ImportResult, importProject } from "../db/import.ts";
 import { changeMember, getProjectRole, listMembers, type MemberRecord } from "../db/members.ts";
@@ -60,7 +62,7 @@ import {
   setProjectCover,
 } from "../db/projects.ts";
 import { findUserByEmail, type UserRecord, upsertUser } from "../db/users.ts";
-import type { StoredExport } from "../export.ts";
+import type { ExportPlan, ExportSource } from "../export.ts";
 import type { ProjectFile } from "../import.ts";
 import type { MemberChange, Role } from "../permissions.ts";
 
@@ -78,7 +80,10 @@ export interface ApiStore {
   renameProject(projectId: string, name: string): Promise<boolean>;
   setProjectCover(projectId: string, frameId: string | null): Promise<boolean>;
   getExportSummary(projectId: string): Promise<ExportSummary>;
-  loadExport(projectId: string, options: ExportOptions): Promise<StoredExport | null>;
+  // What an export holds and how big it is, nothing big read yet…
+  planExport(projectId: string, options: ExportOptions): Promise<ExportPlan | null>;
+  // …and where its pages and icons are read, a piece at a time.
+  exportSource(projectId: string): ExportSource;
   importProject(
     userId: string,
     file: ProjectFile,
@@ -158,7 +163,11 @@ export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore 
     renameProject: (projectId, name) => renameProject(pool, projectId, name),
     setProjectCover: (projectId, frameId) => setProjectCover(pool, projectId, frameId),
     getExportSummary: (projectId) => getExportSummary(pool, projectId),
-    loadExport: (projectId, options) => loadExport(pool, projectId, options),
+    planExport: (projectId, options) => planExport(pool, projectId, options),
+    exportSource: (projectId) => ({
+      page: (pageId, each) => readPageDocument(pool, pageId, each),
+      assets: (ids) => readAssets(pool, projectId, ids),
+    }),
     importProject: (userId, file, name, onEvent, cancelled) =>
       importProject(pool, userId, file, name, onEvent, cancelled, limits),
     deleteProject: (projectId) => deleteProject(pool, projectId),

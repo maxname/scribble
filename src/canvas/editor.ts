@@ -174,13 +174,14 @@ import { type GuideSnap, type GuideTarget, snapToGuides } from "./guides";
 import { History } from "./history";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
-import { type Gap, lineGaps } from "./jumps";
+import { type Gap, LineCrossings, lineGaps } from "./jumps";
 import {
   FRAME_ICON,
   FRAME_LABEL_GAP,
   FRAME_LABEL_SIZE,
   frameIconRoom,
   frameLabelPlace,
+  frameNameFieldWidth,
   MIND_TEXT,
   mindTextPlace,
   TEXT_RENDERING,
@@ -313,8 +314,8 @@ import {
   FRAME_STYLE,
   type NodeStyle,
   resolveColor,
-  resolveTextColor,
   type StylePreset,
+  textColorCss,
   toCss,
   withAlpha,
 } from "./style";
@@ -643,8 +644,6 @@ function parseAgent(value: unknown): AgentPresence | null {
 // label-layout.ts `frameLabelPlace`; the field renaming one takes this too).
 const frameLabelStyle = (fontWeight: "500" | "600", fill: number) =>
   new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: FRAME_LABEL_SIZE, fontWeight, fill });
-// Room for the caret after a frame's name being renamed (screen px).
-const FRAME_NAME_CARET = 4;
 // How close (screen px) a dragged block's edge or centre must come to a
 // neighbour's to line up with it.
 const GUIDE_REACH = 6;
@@ -867,8 +866,10 @@ export class CanvasEditor {
   private pendingCamera: Camera | null = null;
   private cameraTimer = 0;
   private nodes: StyledNode[] = [];
-  // Where lines are broken for lines crossing over them (`lineGaps`).
-  private gaps = new Map<string, Gap[]>();
+  // Where lines are broken for lines crossing over them (`lineGaps`), kept
+  // up to date from one sync to the next by `crossings`.
+  private gaps = new Map<string, readonly Gap[]>();
+  private readonly crossings = new LineCrossings();
   private tool: Tool = "select";
   // In selection order; operations use document (z-) order.
   private selectedIds: string[] = [];
@@ -4771,7 +4772,7 @@ export class CanvasEditor {
   // --- document sync & rendering ---
 
   private readonly sync = (): void => {
-    const scene = deriveScene(this.reader.read());
+    const scene = deriveScene(this.reader.read(), this.crossings);
     this.nodes = scene.nodes;
     this.tree = scene.tree;
     this.bundles = scene.bundles;
@@ -5455,6 +5456,8 @@ export class CanvasEditor {
     this.emit();
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    // A frame's name longer than its room: the caret at its end in view.
+    if (oneLine) textarea.scrollLeft = textarea.scrollWidth;
   }
 
   // A block's label: formatted text in a contenteditable element, read back
@@ -5535,8 +5538,7 @@ export class CanvasEditor {
     if (!(editable instanceof HTMLDivElement) || !node) {
       return;
     }
-    const base = toCss(resolveTextColor(node.style, false));
-    const rich = richFromDom(editable, base, node.style.fontSize);
+    const rich = richFromDom(editable, textColorCss(node.style), node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
     // An auto-sized sticker grows (and shrinks) with its text, as the canvas
     // lays it out (as when it is picked).
@@ -5654,8 +5656,14 @@ export class CanvasEditor {
     const { style } = node;
     const zoom = this.camera.zoom;
     const laid = labelLayout(node);
+    // The words' colour as the canvas draws them, translucent ones as faint
+    // (pieces of formatted text with a colour of their own keep theirs, and
+    // richFromDom does not take the label's colour, alpha and all, for a mark).
+    const alpha = colorAlpha(style.textColor);
     const color =
-      node.type === "line" ? resolveColor(style.textColor, false) : resolveTextColor(style, false);
+      node.type === "line"
+        ? withAlpha(toCss(resolveColor(style.textColor, false)), alpha)
+        : textColorCss(style);
     Object.assign(textarea.style, {
       left: `${worldToScreen(this.camera, laid.box).x}px`,
       width: `${laid.box.width * zoom}px`,
@@ -5666,14 +5674,11 @@ export class CanvasEditor {
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
       textAlign: laid.align,
-      // A plain field fades like the label; formatted text keeps opaque
-      // colours (they would be read back as marks).
-      color:
-        textarea instanceof HTMLTextAreaElement
-          ? withAlpha(toCss(color), colorAlpha(style.textColor))
-          : toCss(color),
+      color,
       background: "transparent",
     });
+    // Links fade with the words too (index.css `.rich-editor a`).
+    textarea.style.setProperty("--text-alpha", String(alpha));
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
     textarea.style.setProperty("--u", `${zoom}px`);
     // The label's space after each paragraph (index.css `.rich-editor`).
@@ -5696,7 +5701,9 @@ export class CanvasEditor {
 
   // A frame's name being renamed: where its label is drawn (renderFrameLabels
   // — after the type icon, which stays), in its font, as tall as it and as
-  // wide as the words with room for the caret; the field paints nothing.
+  // wide as the words with room for the caret, within the room the drawn
+  // name has (longer words scroll in it, the caret kept in view by the
+  // browser); the field paints nothing.
   private positionFrameName(field: HTMLElement, frame: StyledNode & ShapeNode): void {
     const label = this.frameLabelTexts.get(frame.id);
     const style = label?.style ?? frameLabelStyle("600", this.ring);
@@ -5708,7 +5715,7 @@ export class CanvasEditor {
     Object.assign(field.style, {
       left: `${place.x}px`,
       top: `${place.y + baselineShift(style, 1)}px`,
-      width: `${Math.ceil(width) + FRAME_NAME_CARET}px`,
+      width: `${frameNameFieldWidth(place, width)}px`,
       height: `${height}px`,
       fontFamily: FONT_STACKS.sans,
       fontSize: `${FRAME_LABEL_SIZE}px`,

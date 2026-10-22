@@ -14,6 +14,7 @@ import {
   createCollabHooks,
   startSessionSweep,
 } from "./collab.ts";
+import { redisBudgetStore } from "./collab-budget.ts";
 import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
@@ -43,12 +44,19 @@ void backfillPreviews(pool).then(
 const verifyToken = createTokenVerifier(config.oidc);
 const documents = createDocumentStore(pool);
 const documentAccess = (ref: DocumentRef, userId: string) => getDocumentAccess(pool, ref, userId);
-const collab = createCollabHooks({ verifyToken, getDocumentAccess: documentAccess });
 
 const redis = new Redis({
   host: config.redis.host,
   port: config.redis.port,
   ...(config.redis.password ? { options: { password: config.redis.password } } : {}),
+});
+// A document's size limit holds across the replicas: growing changes are
+// reserved in a total they share in Redis before they are accepted.
+const collab = createCollabHooks({
+  verifyToken,
+  getDocumentAccess: documentAccess,
+  budget: redisBudgetStore(redis.pub),
+  accessStaleMs: config.collab.accessStaleMs,
 });
 const collabServer = new Server<CollabContext>({
   address: config.host,
@@ -56,7 +64,8 @@ const collabServer = new Server<CollabContext>({
   stopOnSignals: false, // shutdown below closes both listeners and the pool
   // Messages over the limit are cut off by the WebSocket server itself;
   // beforeHandleMessage refuses those and changes that would make a
-  // document too large (shared/collab-limits.ts); afterHandleMessage and,
+  // document too large (shared/collab-limits.ts), here or merged with the
+  // other replicas' (the shared budget); afterHandleMessage and,
   // for changes from other instances, afterLoadDocument bound what waits
   // for missing changes.
   websocketOptions: COLLAB_WEBSOCKET_OPTIONS,
@@ -83,12 +92,21 @@ const collabServer = new Server<CollabContext>({
 });
 await collabServer.listen();
 // A connection ends with its token: beforeHandleMessage closes those that
-// send, the sweep those that only listen. Every few minutes the sweep also
-// looks up each connection's access again, in case a revocation from another
-// instance was lost on the way (Redis pub/sub keeps nothing).
+// send, the sweep those that only listen. Every few minutes
+// (COLLAB_ACCESS_RECHECK_MINUTES, 5) the sweep also looks up each
+// connection's access again, in case a revocation from another instance was
+// lost on the way (Redis pub/sub keeps nothing); while the database fails,
+// connections whose access was not confirmed for
+// COLLAB_ACCESS_STALE_MINUTES (15) are closed and have to authenticate again.
 const stopSessionSweep = startSessionSweep(collabServer.hocuspocus, {
   getDocumentAccess: documentAccess,
+  accessRecheckMs: config.collab.accessRecheckMs,
+  accessStaleMs: config.collab.accessStaleMs,
 });
+console.log(
+  `collab access: looked up again every ${config.collab.accessRecheckMs / 60_000} min, ` +
+    `unconfirmed for at most ${config.collab.accessStaleMs / 60_000} min while the database fails`,
+);
 
 // After deletes and permission changes: this instance closes its connections
 // right away, the other instances when the message reaches them over Redis.
@@ -114,10 +132,11 @@ const agent = config.agent && {
   },
 };
 if (config.agent) {
-  const { perMinute, maxConcurrent, dailyTokens } = config.agent.limits;
+  const { perMinute, maxConcurrent, dailyTokensPerProject, dailyTokensPerUser, dailyTokensTotal } =
+    config.agent.limits;
   const or = (limit: number) => (limit > 0 ? limit : "no limit");
   console.log(
-    `agent: ${config.agent.provider} · ${config.agent.model} · ${or(perMinute)} per minute and ${or(maxConcurrent)} at once per user, ${or(dailyTokens)} tokens a day per project`,
+    `agent: ${config.agent.provider} · ${config.agent.model} · ${or(perMinute)} per minute and ${or(maxConcurrent)} at once per user; tokens a day: ${or(dailyTokensPerProject)} per project, ${or(dailyTokensPerUser)} per user, ${or(dailyTokensTotal)} in total`,
   );
 }
 

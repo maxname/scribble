@@ -45,9 +45,23 @@ server:
     # Imports and exports at once per server pod, together; the next one is
     # asked to try again in a minute.
     maxConcurrent: 1
+    # The most one export may read, in MB of stored page documents and
+    # icons, checked before it reads any (bigger ones are refused: export
+    # them by page or without icons). Its file, held until sent, is at most
+    # about as big; 256 fits `limits.memory` above with the heap. At least 1.
+    maxExportMb: 256
   # Projects a user may own (created or imported; 0 = no limit): bounds what
-  # one account stores, and the agent's daily budgets, which are per project.
+  # one account stores (the agent's daily budgets are per user as well).
   maxProjectsPerUser: 1000
+  # Collab access: each connection's access is looked up again every
+  # `accessRecheckMinutes` (a revocation lost on its way to another replica
+  # takes effect then). While the database does not answer, a connection
+  # whose access went unconfirmed for `accessStaleMinutes` is closed and has
+  # to authenticate again (clients try again until the database answers).
+  # Whole minutes, 1 to 1440; the second longer than the first.
+  collab:
+    accessRecheckMinutes: 5
+    accessStaleMinutes: 15
   # Extra environment variables (name/value pairs or valueFrom).
   extraEnv: []
   podAnnotations: {}
@@ -75,11 +89,16 @@ agent:
     ratePerMinute: 10
     # Answers streaming at once per user.
     maxConcurrent: 2
-    # Input + output tokens per project a day (UTC): a token budget, not
-    # money (set a spending limit at the vendor for the bill). Each question
-    # reserves its input and up to 12000 answer tokens before it is sent, so
-    # 0 or at least 24000.
+    # Input + output tokens a day (UTC) per project, per user (over all
+    # their projects) and in total (everyone: the vendor key) — token
+    # budgets, not money (set a spending limit at the vendor for the bill).
+    # Each question reserves an upper bound on what it may use (a token per
+    # byte of its text, its pictures by size, up to 12000 answer tokens) of
+    # all three before it is sent, and keeps it when what it used is
+    # unknown; so each is 0 or at least 100000.
     dailyTokensPerProject: 2000000
+    dailyTokensPerUser: 2000000
+    dailyTokensTotal: 20000000
 
 web:
   replicaCount: 1

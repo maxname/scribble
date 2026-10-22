@@ -28,7 +28,13 @@ const config = (provider: AgentConfig["provider"]): AgentConfig => ({
   apiKey: "key",
   model: "m",
   baseUrl: "https://llm.test",
-  limits: { perMinute: 0, maxConcurrent: 0, dailyTokens: 0 },
+  limits: {
+    perMinute: 0,
+    maxConcurrent: 0,
+    dailyTokensPerProject: 0,
+    dailyTokensPerUser: 0,
+    dailyTokensTotal: 0,
+  },
 });
 
 describe("sseData", () => {
@@ -128,7 +134,7 @@ describe("createChatStream", () => {
       ).then(() => reports.at(-1));
     };
     // Anthropic: input (with the cached system prompt) when the message
-    // starts, output (so far) with each message_delta.
+    // starts, output (so far) with each message_delta, final when it stops.
     expect(
       await stream(
         "anthropic",
@@ -137,8 +143,8 @@ describe("createChatStream", () => {
         'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}\n\n',
         'data: {"type":"message_stop"}\n\n',
       ),
-    ).toEqual({ input: 2000, output: 42 });
-    // OpenAI: a last chunk without choices.
+    ).toEqual({ input: 2000, output: 42, final: true });
+    // OpenAI: a last chunk without choices, final with [DONE].
     expect(
       await stream(
         "openai",
@@ -146,17 +152,28 @@ describe("createChatStream", () => {
         'data: {"choices":[],"usage":{"prompt_tokens":900,"completion_tokens":30,"total_tokens":930}}\n\n',
         "data: [DONE]\n\n",
       ),
-    ).toEqual({ input: 900, output: 30 });
-    // Cut short: what was reported so far.
+    ).toEqual({ input: 900, output: 30, final: true });
+    // Cut short: what was reported so far, not final (the output of 1 sent
+    // at the start is not what the answer was billed).
     expect(
       await stream(
         "anthropic",
         'data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Да"}}\n\n',
       ),
     ).toEqual({ input: 10, output: 1 });
+    expect(
+      await stream(
+        "openai",
+        'data: {"choices":[{"delta":{"content":"Да"}}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":900,"completion_tokens":30}}\n\n',
+      ),
+    ).toEqual({ input: 900, output: 30 });
     expect(await stream("openai", 'data: {"choices":[{"delta":{"content":"Да"}}]}\n\n')).toBe(
       undefined,
     );
+    // Ended without saying what it used: final, but nothing known.
+    expect(await stream("openai", "data: [DONE]\n\n")).toEqual({ final: true });
   });
 
   it("turns a refusal into an LlmError with the vendor's message", async () => {

@@ -1,5 +1,6 @@
 import { DEFAULT_STYLE } from "@/canvas/style";
 import { openPageDoc } from "@/collab/open-page";
+import type { ZipSink } from "@/lib/stored-zip";
 import {
   type ArchivePage,
   type ArchiveProgress,
@@ -9,7 +10,7 @@ import {
 
 export type { ArchivePage, ArchiveProgress };
 
-interface ArchiveOptions {
+interface ArchiveOptions<T> {
   pages: readonly ArchivePage[];
   // Stickers in the pictures too (else only the ones marked for print).
   stickers?: boolean;
@@ -17,6 +18,10 @@ interface ArchiveOptions {
   scale?: number;
   // Only these frames (by id; pages without frames are drawn whole).
   frames?: ReadonlySet<string>;
+  // Where the archive goes, and the most bytes it may take there
+  // (archive-pages.ts).
+  sink: ZipSink<T>;
+  limit?: number;
   token(): string;
   loadAsset(id: string): Promise<Blob>;
   onProgress?(progress: ArchiveProgress): void;
@@ -27,20 +32,24 @@ interface ArchiveOptions {
 
 // The project's pictures for documents and print (archive-pages.ts), drawn in
 // the browser by a hidden, read-only canvas editor per page, exactly like the
-// PNG export.
-export function buildPngArchive({
+// PNG export, and written to `sink` one by one.
+export function buildPngArchive<T>({
   pages,
   stickers = false,
   scale,
   frames,
+  sink,
+  limit,
   token,
   loadAsset,
   onProgress,
   signal,
-}: ArchiveOptions): Promise<Blob> {
+}: ArchiveOptions<T>): Promise<T> {
   return archivePages({
     pages,
     frames,
+    sink,
+    limit,
     onProgress,
     signal,
     open: (page) => openHidden(page, { stickers, scale, token, loadAsset }),
@@ -51,7 +60,7 @@ export function buildPngArchive({
 // `data-png-archive` while it is open).
 async function openHidden(
   page: ArchivePage,
-  options: Pick<ArchiveOptions, "stickers" | "scale" | "token" | "loadAsset">,
+  options: Pick<ArchiveOptions<unknown>, "stickers" | "scale" | "token" | "loadAsset">,
 ): Promise<OpenedPage> {
   const { CanvasEditor } = await import("@/canvas/editor");
   const { doc, close } = await openPageDoc(page.id, options.token);

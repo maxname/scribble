@@ -43,10 +43,13 @@ export function openaiContent({ text, images = [] }: ChatMessage) {
 }
 
 // The tokens a request used, as far as the vendor has said (input counts
-// the cached system prompt too).
+// the cached system prompt too). `final`: the vendor ended the answer
+// (Anthropic's message_stop, OpenAI's [DONE]), so these are what it bills;
+// before that (an answer cut short, failed or stopped) they may be partial.
 export interface ChatUsage {
   input?: number;
   output?: number;
+  final?: boolean;
 }
 
 export interface ChatRequest {
@@ -60,14 +63,21 @@ export interface ChatRequest {
 const tokens = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 
-// Keeps the usage reported so far and passes it on.
+// Keeps the usage reported so far and passes it on; `end` marks it final
+// when the vendor ends the answer.
 function usageReport(onUsage: ChatRequest["onUsage"]) {
   const usage: ChatUsage = {};
-  return (input: number | undefined, output: number | undefined) => {
-    if (input === undefined && output === undefined) return;
-    if (input !== undefined) usage.input = input;
-    if (output !== undefined) usage.output = output;
-    onUsage?.({ ...usage });
+  return {
+    report(input: number | undefined, output: number | undefined) {
+      if (input === undefined && output === undefined) return;
+      if (input !== undefined) usage.input = input;
+      if (output !== undefined) usage.output = output;
+      onUsage?.({ ...usage });
+    },
+    end() {
+      usage.final = true;
+      onUsage?.({ ...usage });
+    },
   };
 }
 
@@ -83,8 +93,10 @@ export class LlmError extends Error {
   }
 }
 
-// Room for a proposal of a hundred-odd edits after the words. Each request
-// reserves this much of its project's day for the answer (agent/limits.ts).
+// Room for a proposal of a hundred-odd edits after the words (thinking and
+// reasoning tokens included: both vendors count them in the cap). Each
+// request reserves this much of the day's budgets for the answer
+// (agent/limits.ts).
 export const MAX_OUTPUT_TOKENS = 12_000;
 
 // The `data:` payloads of an event stream, as they arrive.
@@ -143,7 +155,7 @@ const anthropicInput = (usage: AnthropicUsage | undefined) => {
 
 function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
   return async function* ({ system, messages, signal, onUsage }) {
-    const report = usageReport(onUsage);
+    const { report, end } = usageReport(onUsage);
     const response = await fetchImpl(`${config.baseUrl}/v1/messages`, {
       method: "POST",
       headers: {
@@ -184,6 +196,7 @@ function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
       } else if (event.type === "error") {
         throw new LlmError(502, event.error?.message ?? "stream error");
       } else if (event.type === "message_stop") {
+        end();
         return;
       }
     }
@@ -192,7 +205,7 @@ function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
 
 function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
   return async function* ({ system, messages, signal, onUsage }) {
-    const report = usageReport(onUsage);
+    const { report, end } = usageReport(onUsage);
     const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -216,7 +229,10 @@ function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
     });
     if (!response.ok || !response.body) throw await failure(response);
     for await (const data of sseData(response.body)) {
-      if (data.trim() === "[DONE]") return;
+      if (data.trim() === "[DONE]") {
+        end();
+        return;
+      }
       const chunk = JSON.parse(data) as {
         choices?: { delta?: { content?: string | null } }[];
         usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } | null;

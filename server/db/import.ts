@@ -29,11 +29,12 @@ export class ImportCancelled extends Error {}
 // Creates a project from a checked .scribble file, all or nothing: the user
 // becomes its owner; icons are checked like uploads and get new ids (blocks
 // follow them); pages get their documents and thumbnails; project styles
-// that no longer validate are skipped. `cancelled` is polled between steps
-// (the client went away) and rolls everything back. A page whose document
-// would be over the limit of a stored document (shared/collab-limits.ts:
-// nothing could be added to it) fails it as "unpacked_too_large"; a user
-// who owns as many projects as they may, as "project_limit".
+// that no longer validate are skipped. `cancelled` is polled first and
+// between steps (the client went away) and rolls everything back. A page
+// whose document would be over the limit of a stored document
+// (shared/collab-limits.ts: nothing could be added to it) fails it as
+// "unpacked_too_large"; a user who owns as many projects as they may, as
+// "project_limit".
 export function importProject(
   pool: Pool,
   userId: string,
@@ -50,6 +51,7 @@ export function importProject(
     if (cancelled()) throw new ImportCancelled("import cancelled");
   };
   return withTransaction(pool, async (client) => {
+    check();
     await claimOwnedProject(client, userId, { maxOwned });
     const project = await client.query<{ id: string }>(
       "insert into projects (name, created_by) values ($1, $2) returning id",

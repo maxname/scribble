@@ -3,14 +3,21 @@
 // (plus a grace period), token sync extends it, and an expired one is closed
 // so the provider reconnects with a fresh token.
 
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import {
+  HocuspocusProvider,
+  HocuspocusProviderWebsocket,
+  WebSocketStatus,
+} from "@hocuspocus/provider";
 import { Server } from "@hocuspocus/server";
 import { generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { accessRetry } from "../src/collab/access-retry.ts";
 import { createTokenVerifier } from "./auth.ts";
 import {
   ACCESS_CHANGED,
+  ACCESS_STALE_MS,
+  ACCESS_UNVERIFIED,
   type CollabContext,
   closeExpiredSessions,
   createCollabHooks,
@@ -59,18 +66,27 @@ afterEach(async () => {
 });
 
 // `firstToken`: how long the provider's first token is valid, in seconds
-// (negative: already expired, so the provider is turned away).
-async function setup(firstToken = 60) {
+// (negative: already expired, so the provider is turned away). `retry`: the
+// provider authenticates again by itself when the server could not confirm
+// its access, as useCollabDoc has it do (quickly here).
+async function setup(firstToken = 60, { retry = false } = {}) {
   // Hocuspocus logs every rejected message; the tests check the outcome.
   vi.spyOn(console, "error").mockImplementation(() => {});
   cleanup.push(() => vi.restoreAllMocks());
 
   const clock = { now: Date.now() };
-  // The user's access to the page as the database has it now.
-  const access: { current: DocumentAccess | null } = {
+  // The user's access to the page as the database has it now (`down`: the
+  // database does not answer).
+  const access: { current: DocumentAccess | null; down: boolean } = {
     current: { role: "editor", projectId: PROJECT, deleted: false },
+    down: false,
   };
-  const getDocumentAccess = async () => access.current;
+  let lookups = 0;
+  const getDocumentAccess = async () => {
+    lookups += 1;
+    if (access.down) throw new Error("connection refused");
+    return access.current;
+  };
   const collab = createCollabHooks({
     verifyToken: createTokenVerifier({ issuer, clientId, getKey: async () => keys.publicKey }),
     getDocumentAccess,
@@ -100,6 +116,9 @@ async function setup(firstToken = 60) {
   const doc = new Y.Doc();
   let synced = false;
   let denied = false;
+  // Why the provider was turned away, each time.
+  const reasons: string[] = [];
+  let again: ReturnType<typeof accessRetry> | undefined;
   const socket = new HocuspocusProviderWebsocket({
     url: `ws://127.0.0.1:${server.address.port}`,
     // Reconnect quickly (the retry library wants delay >= minDelay).
@@ -114,13 +133,23 @@ async function setup(firstToken = 60) {
     onSynced: () => {
       synced = true;
     },
-    onAuthenticationFailed: () => {
+    onAuthenticated: () => again?.authenticated(),
+    onAuthenticationFailed: ({ reason }) => {
       denied = true;
+      reasons.push(reason);
+      again?.denied(reason);
     },
     onClose: ({ event }) => {
       closes.push(event.code);
     },
   });
+  if (retry) {
+    again = accessRetry(provider, {
+      delay: () => 50,
+      connected: () => socket.status === WebSocketStatus.Connected,
+    });
+    cleanup.push(() => again?.stop());
+  }
   provider.attach();
   cleanup.push(() => {
     provider.destroy();
@@ -148,6 +177,8 @@ async function setup(firstToken = 60) {
     access,
     getDocumentAccess,
     denied: () => denied,
+    reasons,
+    lookups: () => lookups,
     synced: () => synced,
     setToken: (next: string) => {
       current = next;
@@ -213,6 +244,72 @@ describe("collab sessions end with their token", () => {
     nodes.set("removed", 1);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(accepted("removed")).toBe(false);
+  });
+
+  // While the database fails, a connection keeps going for a while (its
+  // access was confirmed lately), then has to authenticate again.
+  it("closes a connection whose access cannot be confirmed for too long; it gets back in once the database answers", async () => {
+    // A token for an hour: longer than the access may go unconfirmed.
+    const { server, clock, access, getDocumentAccess, provider, nodes, closes, accepted, denied } =
+      await setup(3600);
+    const check = () =>
+      recheckAccess(server.hocuspocus, { getDocumentAccess, now: () => clock.now, warn: () => {} });
+    access.down = true;
+    clock.now += ACCESS_STALE_MS - 1;
+    expect(await check()).toBe(0);
+    nodes.set("during", 1);
+    await waitFor(() => accepted("during"), "a write while the database fails");
+
+    clock.now += 1;
+    expect(await check()).toBe(1);
+    await waitFor(() => closes.includes(ACCESS_UNVERIFIED.code), "the socket to close");
+    // It reconnects, and is turned away while the database fails.
+    await waitFor(denied, "the provider to be turned away");
+    nodes.set("offline", 1);
+
+    // Back: the next renewed token lets it in again (useCollabDoc).
+    access.down = false;
+    await provider.sendToken();
+    provider.startSync();
+    await waitFor(() => provider.isAuthenticated, "the provider back in");
+    await waitFor(() => accepted("offline"), "the edit made meanwhile");
+  });
+
+  // Round 3 follow-up: the provider was let back in only with the next
+  // renewed token (about five minutes): useCollabDoc now authenticates again
+  // by itself, later each time (access-retry.ts).
+  it("gets back in by itself shortly after the database answers again", async () => {
+    const { server, clock, access, getDocumentAccess, provider, nodes, closes, accepted, reasons } =
+      await setup(3600, { retry: true });
+    access.down = true;
+    clock.now += ACCESS_STALE_MS;
+    const check = () =>
+      recheckAccess(server.hocuspocus, { getDocumentAccess, now: () => clock.now, warn: () => {} });
+    expect(await check()).toBe(1);
+    await waitFor(() => closes.includes(ACCESS_UNVERIFIED.code), "the socket to close");
+    // Turned away again and again while the database fails.
+    const unverified = () => reasons.filter((reason) => reason === ACCESS_UNVERIFIED.reason);
+    await waitFor(() => unverified().length >= 3, "the provider to try again");
+    expect(provider.isAuthenticated).toBe(false);
+    nodes.set("offline", 1);
+
+    access.down = false;
+    await waitFor(() => provider.isAuthenticated, "the provider back in", 1000);
+    await waitFor(() => accepted("offline"), "the edit made meanwhile");
+  });
+
+  it("does not try again when it is refused", async () => {
+    const { server, access, getDocumentAccess, closes, reasons, lookups } = await setup(3600, {
+      retry: true,
+    });
+    access.current = null;
+    expect(await recheckAccess(server.hocuspocus, { getDocumentAccess })).toBe(1);
+    await waitFor(() => closes.includes(ACCESS_CHANGED.code), "the socket to close");
+    await waitFor(() => reasons.length > 0, "the provider to be turned away");
+    expect(reasons).toEqual([ACCESS_CHANGED.reason]);
+    const asked = lookups();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(lookups()).toBe(asked);
   });
 
   // What useCollabDoc does when a renewed token arrives after the provider was

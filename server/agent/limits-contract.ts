@@ -9,20 +9,41 @@ export function limiterContract(
 ) {
   // 2026-10-14 23:00 UTC: an hour before the budget's day ends.
   const start = Date.UTC(2026, 9, 14, 23, 0, 0);
-  const limits = { perMinute: 3, maxConcurrent: 2, dailyTokens: 1000 };
+  const none = {
+    perMinute: 0,
+    maxConcurrent: 0,
+    dailyTokensPerProject: 0,
+    dailyTokensPerUser: 0,
+    dailyTokensTotal: 0,
+  };
+  const limits = { ...none, perMinute: 3, maxConcurrent: 2, dailyTokensPerProject: 1000 };
+  // Each budget alone, at 1000 a day, no other limit.
+  const only = {
+    project: { ...none, dailyTokensPerProject: 1000 },
+    user: { ...none, dailyTokensPerUser: 1000 },
+    total: { ...none, dailyTokensTotal: 1000 },
+  };
+  const codes = {
+    project: "agent_budget_exhausted",
+    user: "agent_user_budget_exhausted",
+    total: "agent_total_budget_exhausted",
+  } as const;
   const clock = () => {
     let now = start;
     return { now: () => now, wait: (ms: number) => (now += ms) };
   };
   const budgetGone = { ok: false, code: "agent_budget_exhausted", limit: 1000 };
+  const taken = async (limiter: AgentLimiter, user: string, project: string, tokens: number) => {
+    const slot = await limiter.acquire(user, project, tokens);
+    if (!slot.ok) throw new Error(`refused: ${slot.code}`);
+    return slot;
+  };
 
   it("lets a user ask N times a minute, then says when to try again", async () => {
     const time = clock();
     const limiter = await make({ ...limits, maxConcurrent: 0 }, time.now);
     for (let i = 0; i < 3; i++) {
-      const taken = await limiter.acquire("ann", "p", 10);
-      expect(taken.ok).toBe(true);
-      if (taken.ok) await taken.settle(10);
+      await (await taken(limiter, "ann", "p", 10)).settle(10);
       time.wait(10_000);
     }
     expect(await limiter.acquire("ann", "p", 10)).toEqual({
@@ -64,41 +85,44 @@ export function limiterContract(
 
   it("reserves a request's tokens up front, so requests at once never share the rest", async () => {
     const time = clock();
-    const limiter = await make({ ...limits, perMinute: 0, maxConcurrent: 0 }, time.now);
-    const first = await limiter.acquire("ann", "p", 600);
-    expect(first.ok).toBe(true);
+    const limiter = await make(only.project, time.now);
+    await taken(limiter, "ann", "p", 600);
     // Nothing spent yet, but 600 are held: 600 more do not fit, for anyone.
     expect(await limiter.acquire("bob", "p", 600)).toEqual({ ...budgetGone, retryAfter: 3600 });
-    const second = await limiter.acquire("bob", "p", 400);
-    expect(second.ok).toBe(true);
+    await taken(limiter, "bob", "p", 400);
     expect(await limiter.acquire("carl", "p", 1)).toMatchObject(budgetGone);
     // Other projects have their own day.
     expect((await limiter.acquire("ann", "other", 1000)).ok).toBe(true);
   });
 
-  it("settles a request at what it used: the rest given back, or more charged", async () => {
+  it("settles a request at what it is charged: the rest given back", async () => {
     const time = clock();
-    const limiter = await make({ ...limits, perMinute: 0, maxConcurrent: 0 }, time.now);
-    const first = await limiter.acquire("ann", "p", 600);
-    if (!first.ok) throw new Error("refused");
+    const limiter = await make(only.project, time.now);
+    const first = await taken(limiter, "ann", "p", 600);
     await first.settle(100);
     // Settled once: a second call changes nothing.
     await first.settle(0);
-    const second = await limiter.acquire("bob", "p", 900);
-    expect(second.ok).toBe(true);
+    const second = await taken(limiter, "bob", "p", 900);
     expect(await limiter.acquire("bob", "p", 1)).toMatchObject(budgetGone);
-    if (!second.ok) throw new Error("refused");
-    // Used more than it reserved (the input was underestimated): 100 + 950.
+    // Charged its whole reservation (its usage unknown): nothing comes back.
+    await second.settle(900);
+    expect(await limiter.acquire("carl", "p", 1)).toMatchObject(budgetGone);
+  });
+
+  it("charges what it is told, past the reservation too (the bound failed: logged)", async () => {
+    const time = clock();
+    const limiter = await make(only.project, time.now);
+    await (await taken(limiter, "ann", "p", 100)).settle(100);
+    const second = await taken(limiter, "bob", "p", 900);
     await second.settle(950);
+    // 100 + 950: over the day's 1000, so nothing more today.
     expect(await limiter.acquire("carl", "p", 0)).toMatchObject(budgetGone);
   });
 
   it("stops a project's requests for the day once its tokens are spent", async () => {
     const time = clock();
-    const limiter = await make({ ...limits, perMinute: 0, maxConcurrent: 0 }, time.now);
-    const first = await limiter.acquire("ann", "p", 1000);
-    if (!first.ok) throw new Error("refused");
-    await first.settle(1000);
+    const limiter = await make(only.project, time.now);
+    await (await taken(limiter, "ann", "p", 1000)).settle(1000);
     // Until the next day (UTC), for everyone in the project.
     expect(await limiter.acquire("bob", "p", 0)).toEqual({ ...budgetGone, retryAfter: 3600 });
     time.wait(60 * 60 * 1000);
@@ -107,10 +131,9 @@ export function limiterContract(
 
   it("settles on the day it reserved, also past midnight", async () => {
     const time = clock();
-    const limiter = await make({ ...limits, perMinute: 0, maxConcurrent: 0 }, time.now);
+    const limiter = await make(only.project, time.now);
     time.wait(59 * 60 * 1000);
-    const late = await limiter.acquire("ann", "p", 800);
-    if (!late.ok) throw new Error("refused");
+    const late = await taken(limiter, "ann", "p", 800);
     time.wait(2 * 60 * 1000);
     await late.settle(900);
     // The new day is untouched.
@@ -119,7 +142,7 @@ export function limiterContract(
 
   it("keeps a reservation never settled (its server died) counted", async () => {
     const time = clock();
-    const limiter = await make({ ...limits, perMinute: 0 }, time.now);
+    const limiter = await make({ ...only.project, maxConcurrent: 2 }, time.now);
     expect((await limiter.acquire("ann", "p", 600)).ok).toBe(true);
     expect((await limiter.acquire("ann", "p", 300)).ok).toBe(true);
     // Its slots free with their lease; the tokens stay counted (what the
@@ -131,15 +154,118 @@ export function limiterContract(
 
   it("takes no tokens for a request turned away by the rate", async () => {
     const time = clock();
-    const limiter = await make({ ...limits, perMinute: 1, maxConcurrent: 0 }, time.now);
+    const limiter = await make({ ...only.project, perMinute: 1 }, time.now);
     expect((await limiter.acquire("ann", "p", 100)).ok).toBe(true);
     expect(await limiter.acquire("ann", "p", 500)).toMatchObject({ code: "agent_rate_limited" });
     expect((await limiter.acquire("bob", "p", 900)).ok).toBe(true);
   });
 
+  it("bounds a user's tokens over all their projects, new ones too", async () => {
+    const time = clock();
+    const limiter = await make(only.user, time.now);
+    await taken(limiter, "ann", "p", 600);
+    expect(await limiter.acquire("ann", "q", 600)).toEqual({
+      ok: false,
+      code: "agent_user_budget_exhausted",
+      retryAfter: 3600,
+      limit: 1000,
+    });
+    // A project deleted and made anew (a new id) brings no new budget.
+    expect(await limiter.acquire("ann", "fresh", 600)).toMatchObject({
+      code: "agent_user_budget_exhausted",
+    });
+    // Others have their own.
+    await taken(limiter, "bob", "q", 1000);
+    await taken(limiter, "ann", "fresh", 400);
+    expect(await limiter.acquire("ann", "another", 1)).toMatchObject({
+      code: "agent_user_budget_exhausted",
+    });
+    // Tomorrow, a new day.
+    time.wait(60 * 60 * 1000);
+    expect((await limiter.acquire("ann", "p", 1000)).ok).toBe(true);
+  });
+
+  it("bounds everyone's tokens together", async () => {
+    const time = clock();
+    const limiter = await make(only.total, time.now);
+    const first = await taken(limiter, "ann", "p", 600);
+    expect(await limiter.acquire("bob", "q", 600)).toEqual({
+      ok: false,
+      code: "agent_total_budget_exhausted",
+      retryAfter: 3600,
+      limit: 1000,
+    });
+    // What a request gives back is everyone's again.
+    await first.settle(100);
+    const second = await taken(limiter, "bob", "q", 900);
+    expect(await limiter.acquire("carl", "fresh", 1)).toMatchObject({
+      code: "agent_total_budget_exhausted",
+    });
+    await second.settle(900);
+    time.wait(60 * 60 * 1000);
+    expect((await limiter.acquire("carl", "fresh", 1000)).ok).toBe(true);
+  });
+
+  it("reserves of all three budgets at once and gives back to all three", async () => {
+    const time = clock();
+    const limiter = await make(
+      { ...none, dailyTokensPerProject: 1000, dailyTokensPerUser: 1500, dailyTokensTotal: 2000 },
+      time.now,
+    );
+    const first = await taken(limiter, "ann", "p", 900);
+    // The project's budget refuses Ann's next one there, her own budget one
+    // elsewhere, everyone's budget Bob's.
+    expect(await limiter.acquire("ann", "p", 200)).toMatchObject({ code: codes.project });
+    expect(await limiter.acquire("ann", "q", 700)).toMatchObject({ code: codes.user });
+    await taken(limiter, "bob", "q", 1000);
+    expect(await limiter.acquire("bob", "r", 200)).toMatchObject({ code: codes.total });
+    // Settled low, it gives back to every budget it reserved of.
+    await first.settle(100);
+    await taken(limiter, "ann", "p", 800);
+    expect(await limiter.acquire("carl", "r", 101)).toMatchObject({ code: codes.total });
+    await taken(limiter, "carl", "r", 100);
+  });
+
+  it("refuses for good a request bigger than a whole day's budget", async () => {
+    const time = clock();
+    for (const name of ["project", "user", "total"] as const) {
+      const limiter = await make(only[name], time.now);
+      expect(await limiter.acquire("ann", "p", 1001)).toEqual({
+        ok: false,
+        code: "agent_request_too_large",
+        retryAfter: 0,
+        limit: 1000,
+      });
+      // It took nothing.
+      expect((await limiter.acquire("ann", "p", 1000)).ok).toBe(true);
+    }
+  });
+
+  it("never lets requests at once pass a budget", async () => {
+    const time = clock();
+    for (const name of ["project", "user", "total"] as const) {
+      const limiter = await make(only[name], time.now);
+      // 30 at once of 100 each (the project's budget: one project; the
+      // user's: one user; the total: everyone everywhere).
+      const results = await Promise.all(
+        Array.from({ length: 30 }, (_, i) =>
+          limiter.acquire(
+            name === "user" ? "ann" : `user-${i}`,
+            name === "project" ? "p" : `project-${i}`,
+            100,
+          ),
+        ),
+      );
+      expect(results.filter((result) => result.ok)).toHaveLength(10);
+      expect(results.filter((result) => !result.ok && result.code === codes[name])).toHaveLength(
+        20,
+      );
+    }
+  });
+
   it("has no limit where it is 0", async () => {
     const time = clock();
-    const limiter = await make({ perMinute: 0, maxConcurrent: 0, dailyTokens: 0 }, time.now);
+    const limiter = await make(none, time.now);
     for (let i = 0; i < 20; i++) {
       expect((await limiter.acquire("ann", "p", 10_000_000)).ok).toBe(true);
     }

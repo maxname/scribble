@@ -285,18 +285,14 @@ function measure(path: readonly Point[]) {
   return { along, total, locate };
 }
 
-// The stretches `half` long on both sides of each gap's place on the path,
-// merged, in order (arc lengths).
+// The stretches `half` long on both sides of each gap's place `s` on the
+// path, merged, in order (arc lengths).
 function gapIntervals(
-  gaps: readonly { point: Point; half: number }[],
+  gaps: readonly { s: number; half: number }[],
   total: number,
-  locate: (p: Point) => number,
 ): [number, number][] {
   const cuts = gaps
-    .map(({ point, half }) => {
-      const s = locate(point);
-      return [Math.max(0, s - half), Math.min(total, s + half)] as [number, number];
-    })
+    .map(({ s, half }) => [Math.max(0, s - half), Math.min(total, s + half)] as [number, number])
     .sort((a, b) => a[0] - b[0]);
   const merged: [number, number][] = [];
   for (const cut of cuts) {
@@ -321,9 +317,10 @@ export function cutPath(
     return [[...path]];
   }
   const { along, total, locate } = measure(path);
+  const located = gaps.map(({ point, half }) => ({ s: locate(point), half }));
   const pieces: Point[][] = [];
   let from = 0;
-  for (const [start, end] of [...gapIntervals(gaps, total, locate), [total, total]]) {
+  for (const [start, end] of [...gapIntervals(located, total), [total, total]]) {
     if ((start as number) - from > 1e-6) {
       pieces.push(slice(path, along, from, start as number));
     }
@@ -354,67 +351,132 @@ export function fadeRuns(
   }
   const { along, total, locate } = measure(path);
   const centres = gaps.map((gap) => ({ ...gap, s: locate(gap.point) })).sort((a, b) => a.s - b.s);
-  const alphaAt = (s: number) =>
-    floor +
-    (1 - floor) *
-      Math.min(
-        ...centres.map(({ s: c, clear, half }) =>
-          Math.max(0, Math.min(1, (Math.abs(s - c) - clear) / Math.max(half - clear, 1e-6))),
-        ),
-      );
   // Where the opacity stops being linear: the fades' ends, path corners, and
-  // where the rise of one gap's fade meets the fall of the next one's.
-  const breaks = [
-    ...centres.flatMap(({ s, clear, half }) => [s - half, s - clear, s + clear, s + half]),
-    ...along,
-    ...centres.slice(1).map((b, i) => {
-      const a = centres[i] as (typeof centres)[number];
-      return (a.s + b.s + a.clear - b.clear) / 2;
-    }),
-  ];
-  const pieces: FadePiece[] = [];
-  for (const [start, end] of gapIntervals(gaps, total, locate)) {
-    const cuts = [
-      start,
-      ...[...new Set(breaks)]
-        .filter((b) => b > start + 1e-6 && b < end - 1e-6)
-        .sort((a, b) => a - b),
-      end,
-    ];
-    for (let k = 1; k < cuts.length; k++) {
-      const a = cuts[k - 1] as number;
-      const b = cuts[k] as number;
-      const alphaFrom = alphaAt(a);
-      const alphaTo = alphaAt(b);
-      if (alphaFrom < 0.01 && alphaTo < 0.01) {
-        continue;
-      }
-      const [from, to] = [slice(path, along, a, a), slice(path, along, b, b)].map(
-        (points) => points[0] as Point,
-      ) as [Point, Point];
-      pieces.push({ from, to, alphaFrom, alphaTo });
+  // where the rise of one gap's fade meets the fall of the next one's. Only
+  // those strictly inside a gap's stretch are cuts, so the ones off the path
+  // are left out straight away; the rest are sorted once.
+  const breaks: number[] = [];
+  const addBreak = (b: number) => {
+    if (b > 0 && b < total) {
+      breaks.push(b);
     }
+  };
+  for (const { s, clear, half } of centres) {
+    addBreak(s - half);
+    addBreak(s - clear);
+    addBreak(s + clear);
+    addBreak(s + half);
+  }
+  for (const s of along) {
+    addBreak(s);
+  }
+  for (let i = 1; i < centres.length; i++) {
+    const a = centres[i - 1] as (typeof centres)[number];
+    const b = centres[i] as (typeof centres)[number];
+    addBreak((a.s + b.s + a.clear - b.clear) / 2);
+  }
+  breaks.sort((a, b) => a - b);
+  // The cuts come in ascending order (the stretches do, and the breaks within
+  // each), so the opacity and the points are found sweeping along the path
+  // once: sorting aside, linear in the gaps (it was quadratic).
+  const alphaAt = fadeSweep(centres, floor);
+  const pointAt = pathWalker(path, along);
+  const pieces: FadePiece[] = [];
+  let next = 0;
+  for (const [start, end] of gapIntervals(centres, total)) {
+    const low = start + 1e-6;
+    const high = end - 1e-6;
+    while (next < breaks.length && !((breaks[next] as number) > low)) {
+      next++;
+    }
+    let from = { alpha: alphaAt(start), point: pointAt(start) };
+    const cutAt = (s: number) => {
+      const to = { alpha: alphaAt(s), point: pointAt(s) };
+      if (!(from.alpha < 0.01 && to.alpha < 0.01)) {
+        pieces.push({ from: from.point, to: to.point, alphaFrom: from.alpha, alphaTo: to.alpha });
+      }
+      from = to;
+    };
+    for (; next < breaks.length && (breaks[next] as number) < high; next++) {
+      if (breaks[next] !== breaks[next - 1]) {
+        cutAt(breaks[next] as number); // each value once
+      }
+    }
+    cutAt(end);
   }
   return pieces;
 }
 
-// The part of `path` between arc lengths `from` and `to`.
+// The opacity over a path's gaps at arc length `s` (as fadeRuns describes
+// it), for `s` asked in ascending order: only the gaps whose fade reaches
+// that far are looked at, kept in a short list as `s` moves on.
+function fadeSweep(
+  centres: readonly { s: number; clear: number; half: number }[],
+  floor: number,
+): (s: number) => number {
+  // A gap's fade is below 1 only nearer to it than clear + max(half - clear,
+  // 1e-6); a margin far above rounding keeps every such gap in.
+  const reaches = centres
+    .map((gap) => {
+      const reach = gap.clear + Math.max(gap.half - gap.clear, 1e-6);
+      const margin = 1 + (Math.abs(gap.s) + Math.abs(reach)) * 1e-9;
+      return { gap, from: gap.s - reach - margin, to: gap.s + reach + margin };
+    })
+    .sort((a, b) => a.from - b.from);
+  type Reach = (typeof reaches)[number];
+  const active: Reach[] = [];
+  let next = 0;
+  return (s) => {
+    while (next < reaches.length && (reaches[next] as Reach).from <= s) {
+      active.push(reaches[next++] as Reach);
+    }
+    let lowest = 1; // the gaps out of reach
+    let kept = 0;
+    for (const entry of active) {
+      if (entry.to < s) {
+        continue; // passed for good
+      }
+      active[kept++] = entry;
+      const { s: c, clear, half } = entry.gap;
+      lowest = Math.min(
+        lowest,
+        Math.max(0, Math.min(1, (Math.abs(s - c) - clear) / Math.max(half - clear, 1e-6))),
+      );
+    }
+    active.length = kept;
+    return floor + (1 - floor) * lowest;
+  };
+}
+
+// The point at arc length `s` on a path of at least two points (`along`:
+// the arc lengths of its points): on the first segment reaching `s`, else
+// the last. The segment is looked for from the one found before, so arc
+// lengths asked in order cost O(1) each.
+function pathWalker(path: readonly Point[], along: readonly number[]): (s: number) => Point {
+  const last = path.length - 1;
+  let i = 1;
+  return (s) => {
+    while (i < last && !(s <= (along[i] as number))) {
+      i++;
+    }
+    while (i > 1 && s <= (along[i - 1] as number)) {
+      i--;
+    }
+    const s0 = along[i - 1] as number;
+    const s1 = along[i] as number;
+    return lerp(path[i - 1] as Point, path[i] as Point, s1 === s0 ? 0 : (s - s0) / (s1 - s0));
+  };
+}
+
+// The part of `path` (at least two points) between arc lengths `from` and
+// `to`.
 function slice(
   path: readonly Point[],
   along: readonly number[],
   from: number,
   to: number,
 ): Point[] {
-  const at = (s: number): Point => {
-    for (let i = 1; i < path.length; i++) {
-      const s1 = along[i] as number;
-      if (s <= s1 || i === path.length - 1) {
-        const s0 = along[i - 1] as number;
-        return lerp(path[i - 1] as Point, path[i] as Point, s1 === s0 ? 0 : (s - s0) / (s1 - s0));
-      }
-    }
-    return path[0] as Point;
-  };
+  const at = pathWalker(path, along);
   const points = [at(from)];
   for (let i = 1; i < path.length - 1; i++) {
     const s = along[i] as number;

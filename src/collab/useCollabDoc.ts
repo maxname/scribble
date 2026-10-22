@@ -1,9 +1,10 @@
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import { HocuspocusProvider, WebSocketStatus } from "@hocuspocus/provider";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "react-oidc-context";
 import { toast } from "sonner";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { type AccessRetry, accessRetry } from "./access-retry";
 import { leaveGuard } from "./leave-guard";
 import { collabRefusal, REFUSAL_MESSAGES } from "./refusal";
 import { type SavePill, saveTracker } from "./save-status";
@@ -37,7 +38,10 @@ const INITIAL: CollabState = {
 // server re-authorizes on reconnect (it drops connections after permission
 // changes and once their token has expired) and on token sync, which is sent
 // whenever the token is renewed (react-oidc renews it silently a minute
-// before it expires). While my changes are not saved, closing or reloading the
+// before it expires). While the server cannot confirm the access (its
+// database does not answer), the provider authenticates again by itself,
+// later each time (access-retry.ts), shown as reconnecting; a refusal shows
+// as «unauthorized». While my changes are not saved, closing or reloading the
 // tab asks first. When the server refuses a change as too large
 // (refusal.ts), the document is opened anew from the server's copy and a
 // toast says what was lost.
@@ -97,6 +101,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
       update({ status });
       if (!closed) saves.set({ online: status === "synced" });
     };
+    let retry: AccessRetry | undefined;
 
     const provider = new HocuspocusProvider({
       url,
@@ -105,11 +110,18 @@ export function useCollabDoc(name: string, url: string): CollabState {
       token: () => tokenRef.current ?? "",
       onAuthenticated: ({ scope }) => {
         deniedRef.current = false;
+        retry?.authenticated();
         readOnly = scope === "readonly";
         update({ readOnly });
       },
       onSynced: () => online("synced"),
-      onAuthenticationFailed: () => {
+      onAuthenticationFailed: ({ reason }) => {
+        // Turned away for now (the server's database does not answer): it
+        // tries again by itself.
+        if (retry?.denied(reason)) {
+          online("disconnected");
+          return;
+        }
         deniedRef.current = true;
         online("unauthorized");
       },
@@ -132,6 +144,10 @@ export function useCollabDoc(name: string, url: string): CollabState {
       },
       onUnsyncedChanges: ({ number }) => unsynced(number),
     });
+    retry = accessRetry(provider, {
+      connected: () =>
+        provider.configuration.websocketProvider.status === WebSocketStatus.Connected,
+    });
     providerRef.current = provider;
     deniedRef.current = false;
     update({ awareness: provider.awareness });
@@ -146,6 +162,7 @@ export function useCollabDoc(name: string, url: string): CollabState {
     return () => {
       // Closing (another page, the tab): the guard and the pill go with it.
       closed = true;
+      retry?.stop();
       doc.off("update", onUpdate);
       saves.stop();
       release?.();

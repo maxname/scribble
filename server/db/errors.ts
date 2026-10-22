@@ -11,6 +11,7 @@ export type StoreErrorCode =
   | "color_limit"
   | "bad_file"
   | "asset_limit"
+  | "component_limit"
   | "project_limit"
   | "unpacked_too_large";
 

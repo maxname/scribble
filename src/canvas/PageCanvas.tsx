@@ -147,6 +147,8 @@ export function PageCanvas({
   // Editing waits for authentication: until then we don't know whether the
   // connection is read-only, and the server would drop a viewer's edits anyway.
   const locked = readOnly || status !== "synced";
+  // The editor's Pixi app is up (it takes edits from then on).
+  const [mounted, setMounted] = useState(false);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<CanvasEditor | null>(null);
@@ -255,10 +257,13 @@ export function PageCanvas({
       editor.setProjectInfo(projectInfoRef.current);
       editor.setAwareness(presence.current.awareness, presence.current.cursorUser);
       useActivePage.getState().set({ pageId, doc, editor });
-      void editor.mount();
+      void editor.mount().then(() => {
+        if (!cancelled) setMounted(true);
+      });
     });
     return () => {
       cancelled = true;
+      setMounted(false);
       editor?.destroy();
       editorRef.current = null;
       if (useActivePage.getState().editor === editor) {
@@ -313,8 +318,10 @@ export function PageCanvas({
   // Right after a page switch the previous page's editor is still active.
   const ownEditor = useActivePage((page) => page.pageId === pageId);
   const agentBackground = useAgentBackground();
+  // Only once the editor is mounted and the page synced: it refuses writes
+  // before, and edits that waited are written as soon as it registers.
   useEffect(() => {
-    if (!activeDoc || !activeEditor || !ownEditor || !canEdit || readOnly) return;
+    if (!activeDoc || !activeEditor || !ownEditor || !canEdit || locked || !mounted) return;
     return registerApplier(pageId, {
       doc: activeDoc,
       write: (edits, ids, first, newStep) =>
@@ -325,7 +332,7 @@ export function PageCanvas({
       rollback: (records) => activeEditor.rollbackAgentEdits(records),
       show: (ids) => activeEditor.showAgentEdits(ids),
     });
-  }, [activeDoc, activeEditor, ownEditor, pageId, canEdit, readOnly]);
+  }, [activeDoc, activeEditor, ownEditor, pageId, canEdit, locked, mounted]);
   // While it works and while it waits for an answer, the agent is shown at
   // work (to me and to others) and its area is closed to others' edits.
   const lastAnswer = conversation?.at(-1);

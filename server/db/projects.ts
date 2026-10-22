@@ -76,9 +76,9 @@ export async function getProject(db: Db, projectId: string, userId: string) {
 }
 
 // Projects a user may own (created or imported; MAX_PROJECTS_PER_USER):
-// bounds what one account stores (and the agent's daily budgets, which are
-// per project). Being made an owner of someone else's project is not held
-// back. 0: no limit.
+// bounds what one account stores (the agent's daily budgets are per user as
+// well, agent/limits.ts). Being made an owner of someone else's project is
+// not held back. 0: no limit.
 export const DEFAULT_MAX_OWNED_PROJECTS = 1000;
 
 export interface ProjectLimits {

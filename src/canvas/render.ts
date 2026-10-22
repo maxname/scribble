@@ -1003,19 +1003,20 @@ export class NodeView {
         text.alpha = (segment.color ? colorAlpha(segment.color) : alpha) * (line.done ? 0.7 : 1);
         text.position.set(x, boxTop);
         this.richText.addChild(text);
+        // Underlines and strikes fade with their words.
         if (segment.u || segment.href || (style.underline && !segment.code)) {
           const y = baseline + size * 0.12;
           this.richLines
             .moveTo(x, y)
             .lineTo(x + segment.width, y)
-            .stroke({ width: thickness, color: fill });
+            .stroke({ width: thickness, color: fill, alpha: text.alpha });
         }
         if (segment.s || line.done) {
           const y = baseline - size * 0.28;
           this.richLines
             .moveTo(x, y)
             .lineTo(x + segment.width, y)
-            .stroke({ width: thickness, color: fill });
+            .stroke({ width: thickness, color: fill, alpha: text.alpha });
         }
         if (segment.href) {
           this.links.push({

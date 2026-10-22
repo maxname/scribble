@@ -29,21 +29,29 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { download } from "@/lib/download";
+import { canSaveToFile, download, fileSink, pickSaveFile } from "@/lib/download";
 import { toastError } from "@/lib/notify";
 import { plural } from "@/lib/plural";
-import { progressLabel, progressShare } from "./archive-pages";
+import { ArchiveTooLarge, memorySink } from "@/lib/stored-zip";
+import {
+  ARCHIVE_MEMORY_LIMIT,
+  archiveEstimate,
+  archiveOutgrewText,
+  archiveTooLargeText,
+  formatBytes,
+  progressLabel,
+  progressShare,
+} from "./archive-pages";
 import { type ArchiveProgress, buildPngArchive } from "./png-archive";
+
+export { formatBytes };
 
 type Kind = "file" | "png";
 
-// "640 КБ", "1,2 МБ".
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) {
-    return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
-  }
-  return `${(bytes / 1024 / 1024).toLocaleString("ru", { maximumFractionDigits: 1 })} МБ`;
-}
+const ZIP_FILE = { description: "ZIP-архив", mime: "application/zip", extension: ".zip" };
+
+const isAbortError = (error: unknown) =>
+  error instanceof DOMException && error.name === "AbortError";
 
 // «Экспорт»: the .scribble project file (to import here or elsewhere) or a
 // ZIP of PNGs, one per frame. `pageId`: the page open in the project, offered
@@ -102,16 +110,24 @@ export function ExportDialog({
     const frames = "frames" in page && page.frames ? page.frames : (listed?.preview?.frames ?? []);
     return { id: page.id, name: page.name, preview: { frames } };
   });
-  const frames = chosenPages.reduce((sum, page) => {
-    const list = page.preview?.frames ?? [];
-    if (list.length === 0) return sum + 1;
-    return sum + list.filter((frame) => !excluded.has(frame.id)).length;
-  }, 0);
   // A frame's picture at the scale: about its size (its content, cropped).
   const pictureOf = (frame: { width?: number; height?: number }) =>
     frame.width && frame.height
       ? exportOutput({ x: 0, y: 0, width: frame.width, height: frame.height }, scale)
       : null;
+  // Every picture the archive will have (null: a page without frames, drawn
+  // whole, of a size not known before).
+  const pictures = chosenPages.flatMap((page) => {
+    const list = page.preview?.frames ?? [];
+    if (list.length === 0) return [null];
+    return list.filter((frame) => !excluded.has(frame.id)).map(pictureOf);
+  });
+  const frames = pictures.length;
+  // Too big for where it goes: Chromium writes it to a file as it is made
+  // (ZIP's 4 GB), other browsers build it in memory (ARCHIVE_MEMORY_LIMIT).
+  const archiveBytes = archiveEstimate(pictures);
+  const tooLarge =
+    kind === "png" ? archiveTooLargeText(archiveBytes, { toFile: canSaveToFile(), scale }) : null;
   const reduced = chosenPages
     .flatMap((page) => page.preview?.frames ?? [])
     .filter((frame) => !excluded.has(frame.id) && pictureOf(frame)?.reduced).length;
@@ -140,48 +156,81 @@ export function ExportDialog({
     onOpenChange(next);
   };
 
-  // «Остановить»: the pictures stop at once (buildPngArchive rejects), the
-  // dialog is as before, nothing is downloaded.
+  // «Остановить»: the pictures stop at once (buildPngArchive rejects), a
+  // project file's request is cancelled (the server ends its worker), the
+  // dialog is as before, nothing is downloaded and a file being written is
+  // removed.
   const stop = () => abort.current?.abort();
+
+  // The PNG archive: in Chromium straight into the file the user picks (asked
+  // first, while the click still counts; cancelled, nothing happens), so only
+  // the picture being added is held; elsewhere — or when the browser refuses
+  // to ask — built in memory within ARCHIVE_MEMORY_LIMIT and downloaded. The
+  // name it is saved as.
+  const savePictures = async (signal: AbortSignal): Promise<string> => {
+    const file = await pickSaveFile(fileName, ZIP_FILE);
+    // The picker refused after all: the memory's limit applies.
+    const tooBig = file ? null : archiveTooLargeText(archiveBytes, { toFile: false, scale });
+    if (tooBig) throw new Error(tooBig);
+    const options = {
+      pages: chosen,
+      stickers,
+      scale,
+      frames: new Set(
+        chosenPages.flatMap((page) =>
+          (page.preview?.frames ?? []).flatMap((frame) =>
+            excluded.has(frame.id) ? [] : [frame.id],
+          ),
+        ),
+      ),
+      token: () => tokenRef.current,
+      loadAsset: (id: string) => api.getBlob(`/projects/${project.id}/assets/${id}`),
+      onProgress: (next: ArchiveProgress) => {
+        if (!signal.aborted) setProgress(next);
+      },
+      signal,
+    };
+    if (file) {
+      await buildPngArchive({ ...options, sink: await fileSink(file) });
+      return file.name;
+    }
+    const archive = await buildPngArchive({
+      ...options,
+      sink: memorySink(),
+      limit: ARCHIVE_MEMORY_LIMIT,
+    });
+    download(archive, fileName);
+    return fileName;
+  };
 
   const run = async () => {
     setRunning(kind);
     const controller = new AbortController();
     abort.current = controller;
     try {
+      let saved = fileName;
       if (kind === "file") {
         const params = new URLSearchParams();
         if (scope === "page" && current) params.set("page", current.id);
         if (!icons) params.set("icons", "0");
         if (!styles) params.set("styles", "0");
         const query = params.size > 0 ? `?${params}` : "";
-        const blob = await api.getBlob(`/projects/${project.id}/export${query}`);
+        // Stopped or closed: the request goes, and the server ends its worker.
+        const blob = await api.getBlob(`/projects/${project.id}/export${query}`, controller.signal);
         download(blob, fileName);
       } else {
-        const blob = await buildPngArchive({
-          pages: chosen,
-          stickers,
-          scale,
-          frames: new Set(
-            chosenPages.flatMap((page) =>
-              (page.preview?.frames ?? []).flatMap((frame) =>
-                excluded.has(frame.id) ? [] : [frame.id],
-              ),
-            ),
-          ),
-          token: () => tokenRef.current,
-          loadAsset: (id) => api.getBlob(`/projects/${project.id}/assets/${id}`),
-          onProgress: (next) => {
-            if (!controller.signal.aborted) setProgress(next);
-          },
-          signal: controller.signal,
-        });
-        download(blob, fileName);
+        saved = await savePictures(controller.signal);
       }
-      toast.success(`Готово: ${fileName}`);
+      toast.success(`Готово: ${saved}`);
       onOpenChange(false);
     } catch (error) {
-      if (!controller.signal.aborted) {
+      // Stopped, or «Save as» cancelled: the dialog is as before, quietly.
+      const quiet = controller.signal.aborted || isAbortError(error);
+      if (!quiet && error instanceof ArchiveTooLarge) {
+        toast.error("Не удалось экспортировать проект", {
+          description: archiveOutgrewText(error, scale),
+        });
+      } else if (!quiet) {
         toastError(error, "Не удалось экспортировать проект");
       }
     } finally {
@@ -195,7 +244,7 @@ export function ExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 p-0 sm:max-w-[520px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-0 p-0 sm:max-w-[520px]">
         <DialogHeader className="gap-1 px-5 pt-5 pr-12">
           <DialogTitle className="font-semibold text-[17px]">Экспорт «{project.name}»</DialogTitle>
           <DialogDescription className="text-[13px]">
@@ -322,7 +371,22 @@ export function ExportDialog({
             </div>
           )}
         </div>
-        <DialogFooter className="mx-0 mt-4 mb-0 flex-row items-center gap-2 bg-transparent px-5 py-3 sm:justify-start">
+        {/* Under the list, always in view: why it cannot be exported. */}
+        {tooLarge && (
+          <p
+            role="alert"
+            className="mx-5 mt-4 flex items-start gap-1.5 text-destructive text-xs leading-snug"
+          >
+            <Icon icon={IconAlertTriangle} className="mt-px size-3.5 shrink-0" />
+            {tooLarge}
+          </p>
+        )}
+        <DialogFooter
+          className={cn(
+            "mx-0 mb-0 flex-row items-center gap-2 bg-transparent px-5 py-3 sm:justify-start",
+            tooLarge ? "mt-1" : "mt-4",
+          )}
+        >
           <span className="flex min-w-0 flex-1 gap-1 whitespace-nowrap font-mono text-muted-foreground text-xs">
             {progress ? (
               <span className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -347,7 +411,7 @@ export function ExportDialog({
               </>
             )}
           </span>
-          {running === "png" ? (
+          {running ? (
             <Button variant="outline" onClick={stop}>
               Остановить
             </Button>
@@ -357,7 +421,9 @@ export function ExportDialog({
             </Button>
           )}
           <Button
-            disabled={busy || summary.isPending || (kind === "png" && frames === 0)}
+            disabled={
+              busy || summary.isPending || (kind === "png" && (frames === 0 || tooLarge !== null))
+            }
             onClick={() => void run()}
           >
             {busy ? (

@@ -546,6 +546,7 @@ describe("request body limit", () => {
       body: "{}",
     });
     expect(response.status).toBe(413);
-    expect(await errorOf(response)).toBe("too_large");
+    // The agent's routes take JSON (a request too big), the others files.
+    expect(await errorOf(response)).toBe(route.includes("/agent") ? "body_too_large" : "too_large");
   });
 });

@@ -4,8 +4,10 @@ import {
   FRAME_ICON_GAP,
   FRAME_ICON_ROOM,
   FRAME_LABEL_GAP,
+  FRAME_NAME_CARET,
   frameIconRoom,
   frameLabelPlace,
+  frameNameFieldWidth,
   lineLabelPatch,
   MIND_TEXT,
   mindMarksX,
@@ -56,6 +58,28 @@ describe("frameLabelPlace", () => {
     const place = frameLabelPlace({ x: 100, y: 200 }, 40, 14);
     expect(place.x).toBe(100);
     expect(place.room).toBe(40);
+  });
+});
+
+describe("frameNameFieldWidth", () => {
+  // A 120 px frame: 102 px for the name after the icon.
+  const place = frameLabelPlace({ x: 568 - 18, y: 240 }, 120, 14.35);
+
+  it("is as wide as a short name with room for the caret", () => {
+    expect(frameNameFieldWidth(place, 60.4)).toBe(61 + FRAME_NAME_CARET);
+  });
+
+  it("stops at the room the drawn name has, however long the name", () => {
+    expect(place.room).toBe(102);
+    expect(frameNameFieldWidth(place, 300.7)).toBe(102);
+    expect(place.x + frameNameFieldWidth(place, 300.7)).toBe(550 + 120);
+    // A name just shorter than the room: its caret still stays inside.
+    expect(frameNameFieldWidth(place, 100)).toBe(102);
+  });
+
+  it("keeps room for the caret on a frame too narrow for a letter", () => {
+    const tiny = frameLabelPlace({ x: 0, y: 0 }, 2, 14);
+    expect(frameNameFieldWidth(tiny, 80)).toBe(FRAME_NAME_CARET);
   });
 });
 

@@ -15,8 +15,12 @@
 export const MAX_COLLAB_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 // A document as stored (its encoded Yjs state). No change may grow it past
-// this; deletions always go through, so a page that is full can be cleaned
-// up. The same bound as a page in a project file (MAX_PAGE_FILE_BYTES).
+// this — on any replica, nor all replicas' changes together once merged
+// (MAX_UNSHARED_GROWTH_BYTES) —, counted by what applying it may add
+// (server/update-growth.ts: deletions that split runs grow a document too);
+// a change that frees more than it adds always goes through, so a page that
+// is full can be cleaned up. The same bound as a page in a project file
+// (MAX_PAGE_FILE_BYTES).
 export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 
 // Changes a document holds without having applied them: Yjs keeps an update
@@ -30,6 +34,14 @@ export const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 // What waits is also merged anew with every change that joins it, so this
 // keeps that work small too.
 export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+
+// The document limit holds for the document as the server's replicas merge
+// it: each growing change is reserved first in a total they share in Redis
+// (server/collab-budget.ts). While Redis is unavailable a replica can only
+// check its own copy; it then accepts at most this much growth per document
+// (refusing more), so with N replicas a document can end up at most
+// (N − 1) × this over the limit once their copies merge.
+export const MAX_UNSHARED_GROWTH_BYTES = 4 * 1024 * 1024;
 
 // Stored documents above this are logged as a warning.
 export const DOCUMENT_WARN_BYTES = 16 * 1024 * 1024;

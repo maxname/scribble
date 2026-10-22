@@ -90,6 +90,7 @@ async function server({
   limits = {},
   websocketOptions,
   content = 0,
+  page,
 }: {
   limits?: Pick<
     Parameters<typeof createCollabHooks>[0],
@@ -98,6 +99,8 @@ async function server({
   websocketOptions?: Record<string, unknown>;
   // A page that holds this much already.
   content?: number;
+  // Or what it holds, made so.
+  page?: (doc: Y.Doc) => void;
 }) {
   // Hocuspocus logs every refused message; the tests check the outcome.
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -116,9 +119,10 @@ async function server({
   });
   // The page as stored (the document is unloaded when nobody has it open).
   let stored: Uint8Array | null = null;
-  if (content > 0) {
+  if (content > 0 || page) {
     const doc = new Y.Doc();
-    doc.getMap("nodes").set("old", "o".repeat(content));
+    if (content > 0) doc.getMap("nodes").set("old", "o".repeat(content));
+    page?.(doc);
     stored = Y.encodeStateAsUpdate(doc);
   }
   // What the server holds after each message it handled: its copy of the
@@ -157,13 +161,14 @@ async function server({
     return document;
   };
   // The server's page: the open document, else the stored one.
-  const nodes = () => {
+  const current = (): Y.Doc => {
     const document = instance.hocuspocus.documents.get(PAGE);
-    if (document) return document.getMap("nodes");
+    if (document) return document;
     const doc = new Y.Doc();
     if (stored) Y.applyUpdate(doc, stored);
-    return doc.getMap("nodes");
+    return doc;
   };
+  const nodes = () => current().getMap("nodes");
   // A change from another instance, applied as the Redis extension applies
   // what it receives.
   const fromRedis = async (update: Uint8Array) => {
@@ -174,6 +179,7 @@ async function server({
   return {
     url: `ws://127.0.0.1:${instance.address.port}`,
     nodes,
+    text: () => current().getText("t").toString(),
     held,
     // What the open page holds now, and how much of it waits.
     holds: () => Y.encodeStateAsUpdate(open()).byteLength,
@@ -237,6 +243,7 @@ function client(url: string, { startOver }: { startOver: boolean }) {
     opens: () => opens,
     synced: () => current?.synced === true,
     nodes: () => (current as { doc: Y.Doc }).doc.getMap("nodes"),
+    doc: () => (current as { doc: Y.Doc }).doc,
     // Sends an update of its own making over this client's connection.
     send: (update: Uint8Array) => current?.socket.send(updateMessage(update)),
   };
@@ -316,6 +323,76 @@ describe("collab size limits with the real provider", () => {
     await waitFor(() => nodes().has("old") === false, "the deletion");
     page.nodes().set("more", "m");
     await waitFor(() => nodes().get("more") === "m", "a change once there is room");
+    expect(page.refusals).toEqual(["document"]);
+  });
+
+  // Round 3 follow-up: Yjs encodes a document larger after deletions that
+  // split runs — a text's every other character deleted, about ten times
+  // the deletion. Deletions passed unchecked.
+  it("keeps deletions that split runs from growing the document past the limit", async () => {
+    // A quarter of the limit, deleted every other character: twice over it.
+    const characters = LIMIT / 4;
+    const {
+      url,
+      held,
+      text: serverText,
+    } = await server({
+      limits: { maxDocumentBytes: LIMIT },
+      page: (doc) => doc.getText("t").insert(0, "d".repeat(characters)),
+    });
+    const page = client(url, { startOver: true });
+    await waitFor(() => page.synced() && page.doc().getText("t").length > 0, "the first sync");
+
+    const text = page.doc().getText("t");
+    page.doc().transact(() => {
+      for (let i = 0; i < characters / 2; i++) text.delete(i, 1);
+    });
+    await waitFor(
+      () => page.refusals.length > 0 || serverText().length < characters,
+      "the deletion handled",
+    );
+    expect(Math.max(...held)).toBeLessThanOrEqual(LIMIT);
+    expect(page.refusals).toEqual(["document"]);
+    expect(serverText().length).toBe(characters);
+    // Started over: the server's text, whole.
+    await waitFor(
+      () => page.synced() && page.doc().getText("t").length === characters,
+      "the page anew",
+    );
+  });
+
+  it("lets ordinary deletions through on a full page, also where they split runs", async () => {
+    const { url, nodes, held } = await server({
+      limits: { maxDocumentBytes: LIMIT },
+      page: (doc) => {
+        const order = doc.getArray<string>("order");
+        const elements = doc.getMap<Y.Map<unknown>>("nodes");
+        for (let i = 0; i < 60; i++) {
+          const node = new Y.Map<unknown>();
+          for (let f = 0; f < 20; f++) node.set(`field${f}`, `value ${f} `.repeat(6));
+          elements.set(`n${i}`, node);
+        }
+        order.push(Array.from({ length: 60 }, (_, i) => `n${i}`));
+      },
+    });
+    const page = client(url, { startOver: true });
+    await waitFor(() => page.synced() && page.nodes().has("n30"), "the first sync");
+    // Over the limit: nothing more fits.
+    expect(held.length === 0 || Math.max(...held) > LIMIT).toBe(true);
+    page.nodes().set("more", "m");
+    await waitFor(() => page.refusals.length > 0, "the refusal");
+    await waitFor(
+      () => page.opens() > 1 && page.synced() && page.nodes().has("n30"),
+      "the page anew",
+    );
+
+    // Elements deleted from the middle of the z-order (its run split).
+    page.doc().transact(() => {
+      for (const i of [30, 31, 45]) page.nodes().delete(`n${i}`);
+      page.doc().getArray("order").delete(45, 1);
+      page.doc().getArray("order").delete(30, 2);
+    });
+    await waitFor(() => !nodes().has("n30"), "the deletion");
     expect(page.refusals).toEqual(["document"]);
   });
 
