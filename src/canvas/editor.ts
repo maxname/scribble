@@ -20,6 +20,7 @@ import {
   containerLayoutPatches,
   containerRows,
   containerScene,
+  containerTagBox,
   copyHolder,
   holderAt,
   laidOutChild,
@@ -296,6 +297,16 @@ import {
 } from "./groups";
 import { type GuideSnap, guideTargets, snapToGuides } from "./guides";
 import { History } from "./history";
+import {
+  diagramHoverChip,
+  NO_PLUS,
+  nextPlus,
+  type PlusState,
+  plusPlaces,
+  plusSize,
+  plusUnder,
+  plusWake,
+} from "./hover";
 import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, LineCrossings, lineGaps } from "./jumps";
@@ -945,9 +956,6 @@ const frameLabelStyle = (fontWeight: "500" | "600", fill: number) =>
 // How close (screen px) a dragged block's edge or centre must come to a
 // neighbour's to line up with it.
 const GUIDE_REACH = 6;
-// The «+» round a hovered block: their radius, how far out they sit (screen
-// px), and the gap to the block a click adds (world px).
-const PLUS_RADIUS = 10;
 // How near (screen px) the selected block's edge offers «Добавить порт».
 const ADD_PORT_REACH = 5;
 // The pointer id of a line drawn without a press («Связь»).
@@ -957,7 +965,7 @@ const RUBBER_BAND = -1;
 const BUNDLE_HIT = 12;
 const GRIP_RISE = 24;
 
-const PLUS_OFFSET = 15;
+// The gap (world px) to the block a «+» adds (the rings' size: hover.ts).
 const PLUS_GAP = 64;
 // A sequence being edited: how near (screen px) a press must come to a
 // picked item's ⋮⋮ grip, and the band (screen px) a pulled message's target
@@ -1138,6 +1146,13 @@ export class CanvasEditor {
   private readonly guideChips = new Container();
   // «Клик — такой же блок рядом · тяните — связь» by a hovered «+».
   private readonly plusHint = new Container();
+  // «Последовательность · двойной клик — редактировать» by a hovered diagram.
+  private readonly hoverChip = new Container();
+  private readonly hoverChipBg = new Graphics();
+  private readonly hoverChipText = new Text({
+    text: "",
+    style: new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: 11.5, fill: 0xfdfaf8 }),
+  });
   // «Добавить порт» by the selected block's edge.
   private readonly addPortHint = new Container();
   // «В контейнер» under the pointer (the mini bar's or the panel's button):
@@ -1380,12 +1395,19 @@ export class CanvasEditor {
       this.addPortHint.addChild(bg, text);
       this.addPortHint.visible = false;
     }
+    this.hoverChipText.resolution = window.devicePixelRatio || 1;
+    this.hoverChipText.position.set(8, 4);
+    this.hoverChipBg.tint = this.surface.hint;
+    this.hintPills.push(this.hoverChipBg);
+    this.hoverChip.addChild(this.hoverChipBg, this.hoverChipText);
+    this.hoverChip.visible = false;
     this.app.stage.addChild(
       this.world,
       this.frameLabels,
       this.overlay,
       this.guideChips,
       this.plusHint,
+      this.hoverChip,
       this.addPortHint,
       this.wrapTag,
       this.sizeChip,
@@ -1524,6 +1546,7 @@ export class CanvasEditor {
       this.reportCamera();
     }
     this.destroyed = true;
+    if (this.plusTimer) clearTimeout(this.plusTimer);
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
     }
@@ -2080,8 +2103,9 @@ export class CanvasEditor {
   private readonly onPointerLeave = (): void => {
     this.pointerInside = false;
     this.publishCursor(null);
-    if (this.plus) {
-      this.plus = null;
+    if (this.plus || this.plusState.pending || this.pointerHover) {
+      this.dropPlusHover();
+      this.pointerHover = null;
       this.render();
     }
   };
@@ -9102,22 +9126,83 @@ export class CanvasEditor {
     return this.interaction.kind !== "idle" && this.interaction.kind !== "plus";
   }
 
-  // --- «+» round a hovered block (17.7) ---
+  // --- «+» round a block (17.7) and what a hover shows (hover.ts) ---
 
-  // The block under the pointer whose «+» are shown, and the «+» under it.
+  // The block whose «+» are shown for the pointer, and the «+» under it.
   private plus: { id: string; side: Side | null } | null = null;
+  // The pointer's rest on a block not yet shown (hover.ts nextPlus).
+  private plusState: PlusState = NO_PLUS;
+  private plusTimer: ReturnType<typeof setTimeout> | null = null;
+  // Where a block's «+» sit, kept while the scene, view and block stay.
+  private plusMemo: {
+    key: string;
+    nodes: readonly StyledNode[];
+    camera: Camera;
+    places: Partial<Record<Side, Point>>;
+  } | null = null;
+  // What a press under the pointer would pick (outlined): a node, and the
+  // ids it picks (its group's).
+  private pointerHover: { id: string; ids: string[] } | null = null;
   // The blocks drawn lifted while dragged (`renderLift`).
   private lifted = new Set<string>();
 
-  // Where a block's «+» sit (screen): just outside the middle of each side.
-  private plusPoints(node: StyledNode & ShapeNode): Record<Side, Point> {
-    const b = this.screenBox(nodeBounds(node));
-    return {
-      top: { x: b.x + b.width / 2, y: b.y - PLUS_OFFSET },
-      right: { x: b.x + b.width + PLUS_OFFSET, y: b.y + b.height / 2 },
-      bottom: { x: b.x + b.width / 2, y: b.y + b.height + PLUS_OFFSET },
-      left: { x: b.x - PLUS_OFFSET, y: b.y + b.height / 2 },
+  // The single selected block (its «+» show without a rest), if any.
+  private selectedBlockId(): string | null {
+    const id = this.selectedIds.length === 1 ? this.selectedIds[0] : undefined;
+    return this.plusBlock(id) && !this.selectedPort ? (id as string) : null;
+  }
+
+  // The block whose «+» are drawn: the pointer's, else the selected one;
+  // none while editing text or a diagram, for other tools or for viewers.
+  private plusTarget(): (StyledNode & ShapeNode) | null {
+    if (this.locked || this.tool !== "select" || this.editingId || this.diagramEditing) {
+      return null;
+    }
+    return this.plusBlock(this.plus?.id) ?? this.plusBlock(this.selectedBlockId() ?? undefined);
+  }
+
+  // Where a block's «+» sit (screen, hover.ts plusPlaces): outside each side,
+  // off what is drawn there (lines with their heads and labels, other blocks
+  // — a ring's width clear —, containers' and frames' borders and names);
+  // none round a block too small on screen. The selected block's top one is
+  // left out: its mini bar is there.
+  private plusPoints(node: StyledNode & ShapeNode): Partial<Record<Side, Point>> {
+    const skip: Side[] = node.id === this.selectedBlockId() ? ["top"] : [];
+    const key = `${node.id}|${skip.join()}`;
+    const memo = this.plusMemo;
+    if (memo && memo.key === key && memo.nodes === this.nodes && memo.camera === this.camera) {
+      return memo.places;
+    }
+    const size = plusSize(this.camera.zoom);
+    const box = this.screenBox(nodeBounds(node));
+    const reach = size.offset + 3 * size.radius + 8;
+    const near = {
+      x: box.x - reach,
+      y: box.y - reach,
+      width: box.width + 2 * reach,
+      height: box.height + 2 * reach,
     };
+    const paths: Point[][] = [];
+    const boxes: Box[] = [...this.frameLabelRects.values()].filter((rect) => overlaps(rect, near));
+    const blocks: Box[] = [];
+    const borders: Box[] = [];
+    for (const other of this.nodes) {
+      if (other.id === node.id || !overlaps(this.screenBox(drawExtent(other)), near)) continue;
+      if (other.type === "line") {
+        paths.push(linePath(other).map((p) => worldToScreen(this.camera, p)));
+        const patch = other.text.trim() ? this.shapes.get(other.id)?.labelPatch : null;
+        if (patch) boxes.push(this.screenBox(patch));
+      } else if (other.type === "container" || other.type === "frame") {
+        borders.push(this.screenBox(nodeBounds(other)));
+        const tag = containerTagBox(other, this.containers.draws.get(other.id)?.below ?? false);
+        if (tag) boxes.push(this.screenBox(tag));
+      } else {
+        blocks.push(this.screenBox(nodeBounds(other)));
+      }
+    }
+    const places = plusPlaces(box, size, { paths, boxes, blocks, borders }, skip);
+    this.plusMemo = { key, nodes: this.nodes, camera: this.camera, places };
+    return places;
   }
 
   private plusBlock(id: string | undefined): (StyledNode & ShapeNode) | null {
@@ -9137,14 +9222,11 @@ export class CanvasEditor {
       : null;
   }
 
-  // The «+» under the pointer (of the block whose «+» are shown).
+  // The «+» under the pointer (of the block whose «+» are drawn).
   private plusAt(screen: Point): { id: string; side: Side } | null {
-    const node = this.plusBlock(this.plus?.id);
+    const node = this.plusTarget();
     if (!node) return null;
-    const points = this.plusPoints(node);
-    const side = SIDES.find(
-      (s) => Math.hypot(points[s].x - screen.x, points[s].y - screen.y) <= PLUS_RADIUS + 2,
-    );
+    const side = plusUnder(this.plusPoints(node), plusSize(this.camera.zoom), screen);
     return side ? { id: node.id, side } : null;
   }
 
@@ -9152,7 +9234,8 @@ export class CanvasEditor {
   // their far edge).
   private inPlusReach(node: StyledNode & ShapeNode, screen: Point): boolean {
     const b = this.screenBox(nodeBounds(node));
-    const reach = PLUS_OFFSET + PLUS_RADIUS + 2;
+    const size = plusSize(this.camera.zoom);
+    const reach = size.offset + size.radius + 2;
     return (
       screen.x >= b.x - reach &&
       screen.x <= b.x + b.width + reach &&
@@ -9161,52 +9244,83 @@ export class CanvasEditor {
     );
   }
 
-  // The «+» follow the block under the pointer (and stay while it is on one
-  // of them); none while editing text or a diagram, or for viewers.
+  // The «+» follow the block under the pointer — at once for the selected
+  // block, after a rest for another (hover.ts nextPlus) — and stay while it
+  // is on one of them; a «+» under the pointer keeps its own block.
   private updatePlus(screen: Point): void {
-    let next: { id: string; side: Side | null } | null = null;
+    let hovered: string | null = null;
+    let side: Side | null = null;
     if (!this.locked && this.tool === "select" && !this.editingId && !this.diagramEditing) {
       const on = this.plusAt(screen);
       if (on) {
-        next = on;
+        hovered = on.id;
+        side = on.side;
       } else {
         // On the way from a block to its «+» the pointer may cross what lies
         // between them — a line leaving that side is hit before the block —:
         // the «+» stay while it is within their reach.
+        // So does a block still waiting for its rest: the pointer may already
+        // be where its «+» will show.
         const hit = this.plusBlock(this.nodeAt(screen)?.id);
-        const shown = this.plusBlock(this.plus?.id);
+        const shown = this.plusTarget() ?? this.plusBlock(this.plusState.pending?.id);
         const block = hit ?? (shown && this.inPlusReach(shown, screen) ? shown : null);
-        if (block) next = { id: block.id, side: null };
+        hovered = block?.id ?? null;
       }
     }
+    this.setPlusState(nextPlus(this.plusState, hovered, this.selectedBlockId(), Date.now()), side);
+  }
+
+  // The hover's «+» state taken; a rest still running wakes it when due.
+  private setPlusState(state: PlusState, side: Side | null): void {
+    this.plusState = state;
+    if (this.plusTimer) clearTimeout(this.plusTimer);
+    this.plusTimer = null;
+    const wake = plusWake(state, Date.now());
+    if (wake !== null) {
+      this.plusTimer = setTimeout(() => {
+        this.plusTimer = null;
+        const at = this.pointerInside ? this.lastPointer : null;
+        if (this.destroyed || this.interaction.kind !== "idle" || !at) return;
+        this.updatePlus(at);
+        // Now shown, the «+» may already be under the pointer (its hint).
+        this.updatePlus(at);
+        this.updateCursor(at);
+      }, wake + 10);
+    }
+    const next = state.shown ? { id: state.shown, side } : null;
     if (JSON.stringify(next) !== JSON.stringify(this.plus)) {
       this.plus = next;
       this.render();
     }
   }
 
+  // The pointer left the canvas or a gesture began: no hover «+» (the
+  // selected block keeps its own) and no rest running.
+  private dropPlusHover(): void {
+    if (this.plusTimer) clearTimeout(this.plusTimer);
+    this.plusTimer = null;
+    this.plusState = NO_PLUS;
+    this.plus = null;
+  }
+
   private renderPlus(): void {
     this.plusHint.visible = false;
-    const node = this.plusBlock(this.plus?.id);
-    if (!node || this.interaction.kind !== "idle" || this.editingId) return;
-    if (!this.selectedIds.includes(node.id)) {
-      const b = this.screenBox(nodeBounds(node));
-      this.overlay
-        .roundRect(b.x, b.y, b.width, b.height, 5)
-        .stroke({ width: 1.5, color: this.ring, alpha: 0.55 });
-    }
+    const node = this.plusTarget();
+    if (!node || this.interaction.kind !== "idle") return;
     const points = this.plusPoints(node);
+    const { radius } = plusSize(this.camera.zoom);
     // White rings on a soft shadow; the hovered one stays a ring too (the
     // design's 3.3) — its hint says what it does.
     for (const side of SIDES) {
       const p = points[side];
+      if (!p) continue;
       this.overlay
-        .circle(p.x, p.y + 2, PLUS_RADIUS + 1)
+        .circle(p.x, p.y + 2, radius + 1)
         .fill({ color: 0x28211d, alpha: 0.07 })
-        .circle(p.x, p.y, PLUS_RADIUS)
+        .circle(p.x, p.y, radius)
         .fill({ color: 0xffffff })
         .stroke({ width: 1.5, color: this.ring });
-      const arm = 4;
+      const arm = radius * 0.4;
       this.overlay
         .moveTo(p.x - arm, p.y)
         .lineTo(p.x + arm, p.y)
@@ -9214,17 +9328,111 @@ export class CanvasEditor {
         .lineTo(p.x, p.y + arm)
         .stroke({ width: 1.5, color: this.ring, cap: "round" });
     }
-    if (this.plus?.side) {
+    const hovered = this.plus?.id === node.id ? this.plus.side : null;
+    const at = hovered ? points[hovered] : undefined;
+    if (hovered && at) {
       // Beside the hovered «+», out from the block.
       const { x, y } = plusHintAt(
-        points[this.plus.side],
-        this.plus.side,
-        PLUS_RADIUS,
+        at,
+        hovered,
+        radius,
         this.plusHint.getLocalBounds(),
         this.app.screen,
       );
       this.plusHint.visible = true;
       this.plusHint.position.set(x, y);
+    }
+  }
+
+  // What a press at the pointer would pick, outlined while hovered (not when
+  // already selected; not inside a diagram being edited, which shows its
+  // parts' own hover): a node, or its group.
+  private updatePointerHover(screen: Point | null): void {
+    let next: { id: string; ids: string[] } | null = null;
+    if (screen && !this.locked && this.tool === "select" && !this.diagramEditing) {
+      // On a «+», its block (not what lies under the «+»).
+      const plus = this.plusAt(screen);
+      const node =
+        (plus && this.byId.get(plus.id)) ||
+        (this.nodeAt(screen) ?? this.labelAt(screen) ?? undefined);
+      // A frame only by its name or edge (its inside is the sheet).
+      const label = node && this.frameLabelRects.get(node.id);
+      const byNameOrEdge =
+        node?.type !== "frame" ||
+        (label &&
+          screen.x >= label.x &&
+          screen.x <= label.x + label.width &&
+          screen.y >= label.y &&
+          screen.y <= label.y + label.height) ||
+        onEdge(
+          nodeBounds(node),
+          screenToWorld(this.camera, screen),
+          HIT_TOLERANCE / this.camera.zoom,
+        );
+      if (node && byNameOrEdge && !this.agentLocked(node.id)) {
+        const context = inContext(chainOf(node), this.context) ? this.context : [];
+        const ids = unitIds(this.nodes, node, context);
+        if (!ids.every((id) => this.selectedIds.includes(id))) next = { id: node.id, ids };
+      }
+    }
+    if (JSON.stringify(next) !== JSON.stringify(this.pointerHover)) {
+      this.pointerHover = next;
+      this.render();
+    }
+  }
+
+  // The hover's outline: thin, in the ring colour at 55 % — a line along its
+  // path with a faint halo, a group round its members, a diagram round its
+  // box with a chip naming it and how to go in (hover.ts diagramHoverChip) —;
+  // never in exports (the overlay is the screen's only).
+  private renderPointerHover(): void {
+    this.hoverChip.visible = false;
+    const hover = this.pointerHover;
+    if (!hover || this.interaction.kind !== "idle" || this.editingId) return;
+    const members = hover.ids
+      .map((id) => this.byId.get(id))
+      .filter((node): node is StyledNode => node !== undefined);
+    if (members.length === 0 || members.every((node) => this.selectedIds.includes(node.id))) return;
+    const alpha = 0.55;
+    const node = members.length === 1 ? members[0] : undefined;
+    if (node?.type === "line") {
+      const path = linePath(node).flatMap((p) => {
+        const s = worldToScreen(this.camera, p);
+        return [s.x, s.y];
+      });
+      this.overlay
+        .poly(path, false)
+        .stroke({ width: 7, color: this.ring, alpha: 0.12, join: "round", cap: "round" })
+        .poly(path, false)
+        .stroke({ width: SELECTION_WIDTH, color: this.ring, alpha, join: "round" });
+      return;
+    }
+    const box = node ? nodeBounds(node) : unionBounds(members.map(nodeBounds));
+    if (!box) return;
+    const b = this.screenBox(box);
+    const pad = node ? (isDiagramKind(node.type) ? 4 : 0) : MULTI_PAD;
+    const radius =
+      node?.type === "frame"
+        ? this.frameOutlineRadius
+        : node?.type === "container" && parseContainer(node.container).zone !== "none"
+          ? 10
+          : 5;
+    this.overlay
+      .roundRect(b.x - pad, b.y - pad, b.width + 2 * pad, b.height + 2 * pad, radius)
+      .stroke({ width: SELECTION_WIDTH, color: this.ring, alpha });
+    if (node && isDiagramKind(node.type)) {
+      const words = diagramHoverChip(DIAGRAM_INFO[node.type].name);
+      if (this.hoverChipText.text !== words) {
+        this.hoverChipText.text = words;
+        this.hoverChipBg
+          .clear()
+          .roundRect(0, 0, this.hoverChipText.width + 16, 22, 6)
+          .fill({ color: 0xffffff });
+      }
+      // Over its top-left corner, inside it when there is no room above.
+      const above = b.y - pad - 22 - 6;
+      this.hoverChip.position.set(Math.round(b.x - pad), Math.round(above >= 4 ? above : b.y + 6));
+      this.hoverChip.visible = true;
     }
   }
 
@@ -9306,7 +9514,7 @@ export class CanvasEditor {
         text: "",
       });
     });
-    this.plus = null;
+    this.dropPlusHover();
     this.fresh = newId;
     this.startEditing(newId);
     this.reveal([newId]);
@@ -9467,6 +9675,7 @@ export class CanvasEditor {
     this.renderSeqEdit();
     this.renderLift();
     this.renderGuides();
+    this.renderPointerHover();
     this.renderPlus();
     this.renderAddPort();
     // While moving: the frame the nodes would be dropped into (not the one
@@ -10536,9 +10745,12 @@ export class CanvasEditor {
       if (cursor) return cursor;
     }
     if (!screen || this.locked || this.diagramEditing) return "default";
-    if (this.rowEdge(screenToWorld(this.camera, screen))) return "row-resize";
+    const world = screenToWorld(this.camera, screen);
+    if (this.rowEdge(world)) return "row-resize";
     const handle = this.handleAt(screen);
     if (handle) return handleCursor(handle);
+    // What a click does something to: a «+», a port, a spot for a new one.
+    if (this.plusAt(screen) || this.portAt(world) || this.addPortAt(screen)) return "pointer";
     const run = this.runAt(screen);
     if (run) return run.axis === "x" ? "col-resize" : "row-resize";
     if (this.bendAt(screen) || this.labelAt(screen)) return "move";
@@ -10922,8 +11134,9 @@ export class CanvasEditor {
 
     switch (interaction.kind) {
       case "idle": {
-        this.updateCursor(screen);
         this.updatePlus(screen);
+        this.updatePointerHover(screen);
+        this.updateCursor(screen);
         this.updateSeqGap(screen);
         this.updateAddPort(screen);
         this.updateSheetHover(world);
@@ -10945,7 +11158,7 @@ export class CanvasEditor {
           null,
           "start",
         ).target;
-        this.plus = null;
+        this.dropPlusHover();
         this.interaction = {
           kind: "draw",
           pointerId: interaction.pointerId,
@@ -11385,8 +11598,9 @@ export class CanvasEditor {
   private refreshHover(): void {
     const at = this.pointerInside ? this.lastPointer : null;
     if (!at || this.interaction.kind !== "idle") return;
-    this.updateCursor(at);
     this.updatePlus(at);
+    this.updatePointerHover(at);
+    this.updateCursor(at);
     this.updateAddPort(at);
   }
 

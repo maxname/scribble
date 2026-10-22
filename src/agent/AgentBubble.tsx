@@ -19,11 +19,12 @@ const PILL_MS = 5000;
 export function AgentBubble({ status, onOpen }: { status: BubbleStatus; onOpen(): void }) {
   const detail = "detail" in status ? status.detail : "";
   const [pill, setPill] = useState(true);
-  // Each new status shows its pill again.
+  // Each new status shows its pill again; every pill fades after 5 s, the
+  // «Спросить агента ⌘J» hint too (the bubble itself stays).
   // biome-ignore lint/correctness/useExhaustiveDependencies: restart on a new status
   useEffect(() => {
     setPill(true);
-    if (status.kind === "hint") return;
+    if (status.kind === "idle") return;
     const timer = window.setTimeout(() => setPill(false), PILL_MS);
     return () => window.clearTimeout(timer);
   }, [status.kind, detail]);

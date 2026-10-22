@@ -24,13 +24,22 @@ async function drawBlock(canvas: CanvasPage, at: { x: number; y: number }) {
   await canvas.dragWorld(at, { x: at.x + A.width, y: at.y + A.height });
 }
 
-// Hovers the block (A unless given), then goes over to its right «+» the way
-// a hand does (through the gap between the block and the «+»), and clicks it.
-async function clickRightPlus(canvas: CanvasPage, block = A) {
+// The «+» are white discs with a violet cross: their middle is violet.
+const violet = ([r, g, b]: [number, number, number]) => b - g > 40 && r - g > 20;
+
+// Hovers the block (A unless given) until its «+» show (after a rest, the
+// block not being selected), then goes over to its right «+» the way a hand
+// does (through the gap between the block and the «+»), and clicks it — at
+// the middle of the side unless `along` (a fraction of the side) says where.
+async function clickRightPlus(canvas: CanvasPage, block = A, along = 0.5) {
   await canvas.pickTool("v", "Выделение");
   const centre = await canvas.world({ x: block.x + A.width / 2, y: block.y + A.height / 2 });
-  const plus = await canvas.world({ x: block.x + A.width + PLUS_OUT, y: block.y + A.height / 2 });
+  const plus = await canvas.world({
+    x: block.x + A.width + PLUS_OUT,
+    y: block.y + A.height * along,
+  });
   await canvas.page.mouse.move(centre.x, centre.y);
+  await expect.poll(async () => violet(await canvas.pixel(plus))).toBe(true);
   await canvas.page.mouse.move(plus.x, plus.y, { steps: 12 });
   await canvas.page.mouse.click(plus.x, plus.y);
 }
@@ -60,7 +69,7 @@ test("the hovered «+» stays a white ring, its hint above and to the right of i
     .toBeLessThan(90);
 });
 
-test("a «+» over a line leaving that side can still be clicked", async ({
+test("a «+» keeps off a line leaving that side: it moves along the side", async ({
   page,
   api,
   createProject,
@@ -78,7 +87,17 @@ test("a «+» over a line leaving that side can still be clicked", async ({
     .poll(async () => count(await api.storedNodes(project.id, project.pageId)), STORED)
     .toEqual({ blocks: 2, lines: 1 });
 
-  await clickRightPlus(canvas);
+  // Not over the line: 30 % down the side (hover.ts plusPlaces), none at
+  // its middle (the line not selected: drawn in ink).
+  await canvas.pickTool("v", "Выделение");
+  await page.keyboard.press("Escape");
+  const over = await canvas.world(CENTRE);
+  await page.mouse.move(over.x, over.y);
+  const moved = await canvas.world({ x: A.x + A.width + PLUS_OUT, y: A.y + A.height * 0.3 });
+  await expect.poll(async () => violet(await canvas.pixel(moved))).toBe(true);
+  const middle = await canvas.world({ x: A.x + A.width + PLUS_OUT, y: CENTRE.y });
+  expect(violet(await canvas.pixel(middle))).toBe(false);
+  await clickRightPlus(canvas, A, 0.3);
   await expect(page.getByRole("textbox", { name: "Текст блока" })).toBeVisible();
   await page.keyboard.type("Новый");
   await page.keyboard.press("Escape");
