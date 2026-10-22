@@ -695,8 +695,14 @@ export class NodeView {
   // A data model's drawing (render-er.ts), kept across redraws.
   private erDrawing: ErDrawing | null = null;
 
+  // The soft drop shadow of a block being dragged (`setLifted`).
+  private readonly liftShadow = new Graphics();
+  private liftBlur: BlurFilter | null = null;
+
   constructor() {
+    this.liftShadow.visible = false;
     this.root.addChild(
+      this.liftShadow,
       this.tieLine,
       this.shadow,
       this.fill,
@@ -2290,10 +2296,37 @@ export class NodeView {
     }, first);
   }
 
+  // Lifts the view off the page while it is dragged (the design's 3.4: a
+  // soft shadow below it, like CSS 0 10px 26px -8px at 30%) — `box` is its
+  // world box —, or puts it back (null). Not part of what it draws.
+  setLifted(box: Box | null): void {
+    this.liftShadow.clear();
+    this.liftShadow.visible = !!box;
+    if (!box) {
+      this.liftShadow.filters = [];
+      return;
+    }
+    // The -8px spread: the shadow's shape is the box drawn in by 8 a side,
+    // pushed 10 down.
+    const inset = Math.min(8, box.width / 4, box.height / 4);
+    this.liftShadow
+      .roundRect(
+        box.x + inset,
+        box.y + inset + 10,
+        box.width - 2 * inset,
+        box.height - 2 * inset,
+        6,
+      )
+      .fill({ color: 0x28211d, alpha: 0.3 });
+    this.liftBlur ??= new BlurFilter({ strength: 13, quality: 3 });
+    this.liftBlur.padding = 40;
+    this.liftShadow.filters = [this.liftBlur];
+  }
+
   contentBounds(): Box | null {
     let box: Box | null = null;
     for (const child of this.root.children) {
-      if (!child.visible) continue;
+      if (!child.visible || child === this.liftShadow) continue;
       const b = child.getBounds();
       if (b.width <= 0 && b.height <= 0) continue;
       const blur =
@@ -2324,6 +2357,7 @@ export class NodeView {
     this.overlay.destroy({ children: true, context: true });
     this.erDrawing = null;
     this.blur?.destroy();
+    this.liftBlur?.destroy();
     gradients.release([...this.shapeGradients, ...this.decorGradients]);
     this.shapeGradients = [];
     this.decorGradients = [];

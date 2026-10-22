@@ -188,8 +188,11 @@ export function snapToGuides(
     const target = matched[axis];
     if (!target) continue;
     const o = other(axis);
-    // Every stop of the placed box lying on one of the target's.
-    for (const a of stops(placed, axis)) {
+    // A stop of the placed box lying on one of the target's — the middle
+    // first: a same-sized neighbour lines up on all three, and the design's
+    // 3.4 draws the guide through the middles.
+    const [first, middle, last] = stops(placed, axis) as [number, number, number];
+    for (const a of [middle, first, last]) {
       const hit = stops(target.box, axis).findIndex((b) => Math.abs(b - a) < 0.5);
       if (hit < 0) continue;
       // The holder's middle on the blocks' middle: «центр колонки».
@@ -214,7 +217,9 @@ export function snapToGuides(
     const right = after[axis] - (placed[axis] + placed[SIZE[axis]]);
     if (left <= 0 || Math.abs(left - right) >= 0.5) continue;
     const o = other(axis);
-    const across = placed[o] + placed[SIZE[o]] / 2;
+    // Off the middle (two thirds across, as the design's 3.4 puts «29»), so
+    // the chip leaves the line joining the neighbours through it visible.
+    const across = placed[o] + (placed[SIZE[o]] * 2) / 3;
     const gapAt = (start: number, size: number): Point =>
       axis === "x" ? { x: start + size / 2, y: across } : { x: across, y: start + size / 2 };
     gaps.push({ axis, at: gapAt(placed[axis] - left, left), size: Math.round(left) });

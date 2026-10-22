@@ -9173,6 +9173,8 @@ export class CanvasEditor {
 
   // The block under the pointer whose «+» are shown, and the «+» under it.
   private plus: { id: string; side: Side | null } | null = null;
+  // The blocks drawn lifted while dragged (`renderLift`).
+  private lifted = new Set<string>();
 
   // Where a block's «+» sit (screen): just outside the middle of each side.
   private plusPoints(node: StyledNode & ShapeNode): Record<Side, Point> {
@@ -9418,18 +9420,44 @@ export class CanvasEditor {
     return snapToGuides(box, targets, raw, grid, GUIDE_REACH / this.camera.zoom);
   }
 
-  // While blocks are dragged: where they started (a dashed ghost), dashed
-  // guides through what they line up with, the neighbour's name, and the
-  // even gaps with their size.
+  // Blocks being dragged are lifted off the page by a soft shadow (the
+  // design's 3.4); frames, lines and stickers (which have their own) are not.
+  private renderLift(): void {
+    const moving = this.interaction;
+    const next = new Set<string>();
+    if (moving.kind === "move" && moving.target !== undefined) {
+      for (const node of moving.originals) {
+        if (node.type !== "line" && node.type !== "sticker" && node.type !== "frame") {
+          next.add(node.id);
+        }
+      }
+    }
+    for (const id of this.lifted) {
+      if (!next.has(id)) this.shapes.get(id)?.setLifted(null);
+    }
+    for (const id of next) {
+      const node = this.byId.get(id);
+      this.shapes.get(id)?.setLifted(node ? nodeBounds(node) : null);
+    }
+    this.lifted = next;
+  }
+
+  // While blocks are dragged: where each started (a dashed ghost in its own
+  // border colour, as the design's 3.4 draws it), dashed guides through what
+  // they line up with, the neighbour's name, and the even gaps with their size.
   private renderGuides(): void {
     for (const child of this.guideChips.removeChildren()) child.destroy();
     const moving = this.interaction;
     if (moving.kind !== "move" || !moving.guides) return;
-    const blocks = moving.originals.filter(
-      (node) => node.type !== "line" && node.type !== "sticker",
-    );
-    const ghost = unionBounds(blocks.map(nodeBounds));
-    if (ghost) this.dashScreenBox(ghost, 0, 4, GHOST_COLOR);
+    for (const node of moving.originals) {
+      if (node.type === "line" || node.type === "sticker") continue;
+      const style = this.byId.get(node.id)?.style;
+      const tone =
+        !style || style.strokeStyle === "none"
+          ? GHOST_COLOR
+          : resolveColor(style.strokeColor, false);
+      this.dashScreenBox(nodeBounds(node), 0, 4, tone);
+    }
     const chip = (text: string, at: Point) => {
       const label = new Text({
         text,
@@ -9509,6 +9537,7 @@ export class CanvasEditor {
       }
     }
     this.renderSeqEdit();
+    this.renderLift();
     this.renderGuides();
     this.renderPlus();
     this.renderAddPort();

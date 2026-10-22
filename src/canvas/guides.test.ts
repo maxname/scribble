@@ -27,6 +27,13 @@ describe("snapToGuides", () => {
     expect(snap.lines).toEqual([]);
   });
 
+  it("draws the guide through the middles when a same-sized neighbour lines up whole", () => {
+    const prod = { box: box(400, 0, 100, 40), name: "PROD" };
+    const snap = snapToGuides(box(0, 3, 100, 40), [prod], { x: 0, y: 0 }, { x: 0, y: 0 }, 6);
+    expect(snap.delta).toEqual({ x: 0, y: -3 });
+    expect(snap.lines.map((line) => [line.axis, line.at])).toEqual([["y", 20]]);
+  });
+
   it("evens out the gaps between neighbours in a column", () => {
     const top = { box: box(0, 0, 100, 40), name: "A" };
     const bottom = { box: box(0, 200, 100, 40), name: "C" };
@@ -40,6 +47,11 @@ describe("snapToGuides", () => {
     );
     expect(snap.delta).toEqual({ x: -300, y: 3 });
     expect(snap.gaps.map((gap) => gap.size)).toEqual([60, 60]);
+    // In the gaps' middles, two thirds across the box (off the joining line).
+    expect(snap.gaps.map((gap) => gap.at)).toEqual([
+      { x: 0 + 200 / 3, y: 70 },
+      { x: 0 + 200 / 3, y: 170 },
+    ]);
   });
 });
 
