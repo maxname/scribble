@@ -37,8 +37,9 @@ const iconId = (key: IconKey) => `icon-${key.toLowerCase()}`;
 
 function iconSvg(key: IconKey): string {
   const { bg, fg } = ICONS[key];
-  // The design's badge: 20px, radius 5, 10px bold letters (one or two).
-  const size = 32;
+  // The mockup's letters are half the sidebar's 20px badge but 7.5px in an
+  // 18px tile on the canvas; one picture serves both, so in between.
+  const size = 30;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">` +
     `<rect width="64" height="64" rx="16" fill="${bg}"/>` +
@@ -249,7 +250,8 @@ class FrameBuilder {
       ...(options.icon && {
         icons: [iconId(options.icon)],
         iconCorner: "left",
-        iconSize: options.iconSize ?? Math.max(12, Math.round(16 * this.frame.scale)),
+        // The mockup's tiles are 18 px (3.1).
+        iconSize: options.iconSize ?? Math.max(12, Math.round(18 * this.frame.scale)),
       }),
       ...options.extra,
     });

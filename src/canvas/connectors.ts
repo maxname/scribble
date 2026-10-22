@@ -409,6 +409,97 @@ export function boundPort(
   return boundShape(binding, shapes)?.ports?.find((port) => port.id === binding.port) ?? null;
 }
 
+// The sides of an L between two blocks lying diagonally: out of `from`'s
+// side facing `to` across, into `to`'s side facing `from` along — sideways
+// first, as the design's flowchart (3.6) draws «Заявка» → «Проверить заказ»
+// —, else down/up first. An L fits when each block's middle lies a stub
+// beyond the other's near edge (its legs meet at those middles). Null when
+// neither fits (the sides then face each other, `facingSide`).
+// `blocked(path)`: whether that L would run through something on the way
+// (then it is not taken).
+export function cornerSides(
+  from: Box,
+  to: Box,
+  blocked: (path: readonly Point[]) => boolean = () => false,
+): { start: Side; end: Side } | null {
+  const a = boxCenter(from);
+  const b = boxCenter(to);
+  const right = b.x >= a.x;
+  const down = b.y >= a.y;
+  // Sideways first: from's side reaches the column of to's middle, then
+  // down/up to its near edge.
+  const fromEdgeX = right ? from.x + from.width : from.x;
+  const toEdgeY = down ? to.y : to.y + to.height;
+  // Signed: how far past an edge, in the direction of travel.
+  const past = (value: number, edge: number, forward: boolean) =>
+    forward ? value - edge : edge - value;
+  if (
+    past(b.x, fromEdgeX, right) >= STUB &&
+    past(toEdgeY, a.y, down) >= STUB &&
+    !blocked([
+      { x: fromEdgeX, y: a.y },
+      { x: b.x, y: a.y },
+      { x: b.x, y: toEdgeY },
+    ])
+  ) {
+    return { start: right ? "right" : "left", end: down ? "top" : "bottom" };
+  }
+  const fromEdgeY = down ? from.y + from.height : from.y;
+  const toEdgeX = right ? to.x : to.x + to.width;
+  if (
+    past(b.y, fromEdgeY, down) >= STUB &&
+    past(toEdgeX, a.x, right) >= STUB &&
+    !blocked([
+      { x: a.x, y: fromEdgeY },
+      { x: a.x, y: b.y },
+      { x: toEdgeX, y: b.y },
+    ])
+  ) {
+    return { start: down ? "bottom" : "top", end: right ? "left" : "right" };
+  }
+  return null;
+}
+
+// Whether an axis-aligned `path` runs through a shape other than its ends'
+// (and those holding them, as routes cross their own containers' borders),
+// within the clearance routes keep.
+function pathBlocked(
+  path: readonly Point[],
+  startShape: StyledShape,
+  endShape: StyledShape,
+  shapes: ReadonlyMap<string, StyledShape>,
+): boolean {
+  const start = path[0] as Point;
+  const end = path.at(-1) as Point;
+  const xs = path.map((p) => p.x);
+  const ys = path.map((p) => p.y);
+  const within = {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    width: Math.max(...xs) - Math.min(...xs),
+    height: Math.max(...ys) - Math.min(...ys),
+  };
+  const ends = [nodeBounds(startShape), nodeBounds(endShape)];
+  const boxes = obstaclesFor(start, end, startShape, endShape, shapes, within).filter(
+    (box) => !ends.some((own) => sameBox(own, box)),
+  );
+  const pad = TIGHT_CLEARANCE;
+  return boxes.some((box) =>
+    path.slice(1).some((q, i) => {
+      const p = path[i] as Point;
+      return (
+        Math.max(p.x, q.x) > box.x - pad &&
+        Math.min(p.x, q.x) < box.x + box.width + pad &&
+        Math.max(p.y, q.y) > box.y - pad &&
+        Math.min(p.y, q.y) < box.y + box.height + pad
+      );
+    }),
+  );
+}
+
+const sameBox = (a: Box, b: Box) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
 export function lineSides(
   line: StyledLine,
   shapes: ReadonlyMap<string, StyledShape>,
@@ -427,6 +518,20 @@ export function lineSides(
       shapes,
     );
     return { start: startPort?.side ?? plain.start, end: endPort?.side ?? plain.end };
+  }
+  // Right angles between two blocks lying diagonally: one bend (an L), not two.
+  if (
+    startShape &&
+    endShape &&
+    !line.startBinding?.side &&
+    !line.endBinding?.side &&
+    line.style.routing === "orthogonal" &&
+    !line.channels
+  ) {
+    const corner = cornerSides(nodeBounds(startShape), nodeBounds(endShape), (path) =>
+      pathBlocked(path, startShape, endShape, shapes),
+    );
+    if (corner) return corner;
   }
   const startRef = startShape ? boxCenter(nodeBounds(startShape)) : { x: line.x1, y: line.y1 };
   const endRef = endShape ? boxCenter(nodeBounds(endShape)) : { x: line.x2, y: line.y2 };

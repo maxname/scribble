@@ -4,16 +4,23 @@
 // block — the highlighted one is applied by Tab (form, style, name, icon) —,
 // and «просто текст». The editor handles the keys; a click chooses too. It follows the
 // block on the canvas.
+// Rows as the design's 3.2 draws them: technologies on a letter tile («PG»
+// in white on the catalog's tone — `smartTile`), their key («↵» for a
+// component, «Tab» for a catalog block) on every row.
+import { IconServer } from "@tabler/icons-react";
 import { cn } from "cn";
 import { useLayoutEffect, useRef } from "react";
+import { Icon } from "@/components/icon";
 // Type-only: the editor (and Pixi.js) load lazily in their own chunk.
 import type { CanvasEditor } from "./editor";
-import { ItemBadge, KeyCap, Marked } from "./palette-ui";
-import { smartSubtitle } from "./smart-block";
+import { TINTS } from "./palette";
+import { ItemBadge, Marked, tintStyle } from "./palette-ui";
+import { smartSubtitle, smartTile } from "./smart-block";
 import { paletteComponent } from "./use-components";
 
-// Below the block (and below its label when that is under the drawing).
-const GAP = 6;
+// Below the block (and below its label when that is under the drawing):
+// 10px clear of the selection ring round it.
+const GAP = 14;
 
 export function SmartBlockList({
   editor,
@@ -90,6 +97,7 @@ export function SmartBlockList({
       {options.map((option, i) => {
         const component = option.kind === "component" ? option.component : null;
         const name = component ? component.name : option.kind === "block" ? option.block.name : "";
+        const tile = option.kind === "block" ? smartTile(option.block) : null;
         return (
           <button
             key={
@@ -107,32 +115,45 @@ export function SmartBlockList({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => choose(i)}
             className={cn(
-              "flex h-10 flex-none items-center gap-2.5 rounded-[7px] px-1.5 text-left outline-none",
+              "flex h-10 flex-none items-center gap-2.5 rounded-lg px-2 text-left outline-none",
               i === active && "bg-accent",
             )}
           >
-            <ItemBadge
-              item={
-                component
-                  ? { kind: "component", component: paletteComponent(component) }
-                  : {
-                      kind: "block",
-                      block: (option as Extract<typeof option, { kind: "block" }>).block,
-                    }
-              }
-              projectId={projectId}
-            />
+            {tile ? (
+              <span
+                aria-hidden
+                data-tile={tile.letters}
+                className="flex size-7 flex-none items-center justify-center rounded-[7px] font-bold text-[9px] text-white"
+                style={{ background: tile.color }}
+              >
+                {tile.letters}
+              </span>
+            ) : (
+              <ItemBadge
+                item={
+                  component
+                    ? { kind: "component", component: paletteComponent(component) }
+                    : {
+                        kind: "block",
+                        block: (option as Extract<typeof option, { kind: "block" }>).block,
+                      }
+                }
+                projectId={projectId}
+              />
+            )}
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium text-[13px] leading-tight">
                 <Marked text={name} marks={option.marks} />
               </span>
-              <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
+              <span className="truncate text-[11px] text-muted-foreground leading-tight">
                 {option.kind === "component"
-                  ? "компонент проекта · вставить ссылкой"
+                  ? "компонент проекта · ссылка"
                   : smartSubtitle(option.block)}
               </span>
             </span>
-            {i === active && <KeyCap>{component ? "Enter" : "Tab"}</KeyCap>}
+            <span className="ml-auto flex-none whitespace-nowrap text-[11px] text-muted-foreground">
+              {component ? "↵" : "Tab"}
+            </span>
           </button>
         );
       })}
@@ -144,15 +165,24 @@ export function SmartBlockList({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => choose(plain)}
         className={cn(
-          "flex h-10 flex-none flex-col justify-center rounded-[7px] px-2 text-left outline-none",
+          "flex h-10 flex-none items-center gap-2.5 rounded-lg px-2 text-left outline-none",
           active === plain && "bg-accent",
         )}
       >
-        <span className="truncate font-medium text-[13px] leading-tight">
-          «{text.trim()}» — просто текст
+        <span
+          aria-hidden
+          className="flex size-7 flex-none items-center justify-center rounded-[7px] [&_svg]:size-[15px]"
+          style={tintStyle(TINTS.blue)}
+        >
+          <Icon icon={IconServer} stroke={1.9} />
         </span>
-        <span className="truncate text-[11.5px] text-muted-foreground leading-tight">
-          обычный блок без типа
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate font-medium text-[13px] leading-tight">
+            «{text.trim()}» — просто текст
+          </span>
+          <span className="truncate text-[11px] text-muted-foreground leading-tight">
+            обычный блок без типа
+          </span>
         </span>
       </button>
     </div>

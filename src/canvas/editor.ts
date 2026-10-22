@@ -467,7 +467,13 @@ import {
 import { mixRgb, type ShapeId, type ShapeKind, shapeInfo } from "./shapes";
 import type { LineSheetLink, SheetLink } from "./sheet-links";
 import { shortcutKey } from "./shortcuts";
-import { type SmartOption, smartChoiceKey, smartChoices } from "./smart-block";
+import {
+  SMART_SLOT,
+  type SmartOption,
+  smartChoiceKey,
+  smartChoices,
+  smartLook,
+} from "./smart-block";
 import {
   type FrameStamp,
   parseFrameStamp,
@@ -508,6 +514,7 @@ import type { TemplateCopy } from "./templates";
 import {
   blockOrigin,
   ellipsize,
+  iconBoxes,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -8517,12 +8524,22 @@ export class CanvasEditor {
     if (!smart || smart.done || words === null) return;
     if (words.includes("\n")) {
       smart.done = true;
+      // Back to the block's own layout (no icon place).
+      this.positionTextarea();
+      this.render();
     } else if (words !== smart.text || !smart.typed) {
       smart.text = words;
       smart.typed = true;
       smart.active = 0;
     }
     this.emit();
+  }
+
+  // Whether the block being edited is still choosing its type (a block just
+  // made, until a type, a second line or the end of editing).
+  private smartOpen(): boolean {
+    const smart = this.smart;
+    return !!smart && !smart.done && smart.id === this.editingId;
   }
 
   // The components and catalog blocks listed for the name typed (none: no list).
@@ -8568,6 +8585,11 @@ export class CanvasEditor {
       this.finishEditing();
       this.makeInstance(smart.id, option.component);
     } else if (option) this.applySmart(smart.id, option.block);
+    // The icon's place goes (the block's own layout again).
+    if (this.editingId === smart.id) {
+      this.positionTextarea();
+      this.render();
+    }
     this.emit();
   }
 
@@ -8688,7 +8710,8 @@ export class CanvasEditor {
     // On the dark desk its colours as drawn there (desk.ts).
     const { style } = this.drawn(node);
     const zoom = this.camera.zoom;
-    const laid = labelLayout(node);
+    // While its type is chosen, after the place of the type's icon.
+    const laid = labelLayout(this.smartOpen() ? smartLook(node) : node);
     // The words' colour as the canvas draws them, translucent ones as faint
     // (pieces of formatted text with a colour of their own keep theirs, and
     // richFromDom does not take the label's colour, alpha and all, for a mark).
@@ -9173,6 +9196,8 @@ export class CanvasEditor {
 
   // The block under the pointer whose «+» are shown, and the «+» under it.
   private plus: { id: string; side: Side | null } | null = null;
+  // The blocks drawn lifted while dragged (`renderLift`).
+  private lifted = new Set<string>();
 
   // Where a block's «+» sit (screen): just outside the middle of each side.
   private plusPoints(node: StyledNode & ShapeNode): Record<Side, Point> {
@@ -9261,20 +9286,23 @@ export class CanvasEditor {
         .stroke({ width: 1.5, color: this.ring, alpha: 0.55 });
     }
     const points = this.plusPoints(node);
+    // White rings on a soft shadow; the hovered one stays a ring too (the
+    // design's 3.3) — its hint says what it does.
     for (const side of SIDES) {
       const p = points[side];
-      const on = this.plus?.side === side;
       this.overlay
+        .circle(p.x, p.y + 2, PLUS_RADIUS + 1)
+        .fill({ color: 0x28211d, alpha: 0.07 })
         .circle(p.x, p.y, PLUS_RADIUS)
-        .fill({ color: on ? this.ring : 0xffffff })
+        .fill({ color: 0xffffff })
         .stroke({ width: 1.5, color: this.ring });
-      const arm = 4.5;
+      const arm = 4;
       this.overlay
         .moveTo(p.x - arm, p.y)
         .lineTo(p.x + arm, p.y)
         .moveTo(p.x, p.y - arm)
         .lineTo(p.x, p.y + arm)
-        .stroke({ width: 1.6, color: on ? 0xffffff : this.ring, cap: "round" });
+        .stroke({ width: 1.5, color: this.ring, cap: "round" });
     }
     if (this.plus?.side) {
       // Beside the hovered «+», out from the block.
@@ -9415,18 +9443,44 @@ export class CanvasEditor {
     return snapToGuides(box, targets, raw, grid, GUIDE_REACH / this.camera.zoom);
   }
 
-  // While blocks are dragged: where they started (a dashed ghost), dashed
-  // guides through what they line up with, the neighbour's name, and the
-  // even gaps with their size.
+  // Blocks being dragged are lifted off the page by a soft shadow (the
+  // design's 3.4); frames, lines and stickers (which have their own) are not.
+  private renderLift(): void {
+    const moving = this.interaction;
+    const next = new Set<string>();
+    if (moving.kind === "move" && moving.target !== undefined) {
+      for (const node of moving.originals) {
+        if (node.type !== "line" && node.type !== "sticker" && node.type !== "frame") {
+          next.add(node.id);
+        }
+      }
+    }
+    for (const id of this.lifted) {
+      if (!next.has(id)) this.shapes.get(id)?.setLifted(null);
+    }
+    for (const id of next) {
+      const node = this.byId.get(id);
+      this.shapes.get(id)?.setLifted(node ? nodeBounds(node) : null);
+    }
+    this.lifted = next;
+  }
+
+  // While blocks are dragged: where each started (a dashed ghost in its own
+  // border colour, as the design's 3.4 draws it), dashed guides through what
+  // they line up with, the neighbour's name, and the even gaps with their size.
   private renderGuides(): void {
     for (const child of this.guideChips.removeChildren()) child.destroy();
     const moving = this.interaction;
     if (moving.kind !== "move" || !moving.guides) return;
-    const blocks = moving.originals.filter(
-      (node) => node.type !== "line" && node.type !== "sticker",
-    );
-    const ghost = unionBounds(blocks.map(nodeBounds));
-    if (ghost) this.dashScreenBox(ghost, 0, 4, GHOST_COLOR);
+    for (const node of moving.originals) {
+      if (node.type === "line" || node.type === "sticker") continue;
+      const style = this.byId.get(node.id)?.style;
+      const tone =
+        !style || style.strokeStyle === "none"
+          ? GHOST_COLOR
+          : resolveColor(style.strokeColor, false);
+      this.dashScreenBox(nodeBounds(node), 0, 4, tone);
+    }
     const chip = (text: string, at: Point) => {
       const label = new Text({
         text,
@@ -9506,6 +9560,7 @@ export class CanvasEditor {
       }
     }
     this.renderSeqEdit();
+    this.renderLift();
     this.renderGuides();
     this.renderPlus();
     this.renderAddPort();
@@ -9600,6 +9655,31 @@ export class CanvasEditor {
       }
       if (node.id === this.diagramEditing && node.type !== "line") {
         this.renderEditFrame(node.type === "datamodel" ? this.erShown(node) : node);
+        continue;
+      }
+      if (
+        node.id === this.editingId &&
+        this.textarea instanceof HTMLDivElement &&
+        this.smartOpen()
+      ) {
+        // A block whose type is being chosen stays selected (the design's
+        // 3.2: the ring 4px out, its corner handles) and shows where the
+        // type's icon will go (a dashed square before its words).
+        const b = this.screenBox(nodeBounds(node));
+        this.overlay
+          .roundRect(b.x - 4, b.y - 4, b.width + 8, b.height + 8, 6)
+          .stroke({ width: 1.5, color: this.ring });
+        for (const [x, y] of [
+          [b.x - 4, b.y - 4],
+          [b.x + b.width + 4, b.y - 4],
+          [b.x + b.width + 4, b.y + b.height + 4],
+          [b.x - 4, b.y + b.height + 4],
+        ] as const) {
+          this.drawHandle({ x, y });
+        }
+        const look = smartLook(node);
+        const [slot] = look === node ? [] : iconBoxes(look as ShapeNode, 1, SMART_SLOT, "left");
+        if (slot) this.dashScreenBox(slot, 0, 4 * this.camera.zoom, 0xa8a09b, 1.5);
         continue;
       }
       if (node.id === this.editingId && this.textarea instanceof HTMLDivElement) {
