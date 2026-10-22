@@ -23,7 +23,6 @@ import {
   IconLayoutAlignTop,
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
-  IconLayoutList,
   IconLine,
   IconLineHeight,
   IconLink,
@@ -46,7 +45,13 @@ import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useEffect, useId, useState } from "react";
 import {
   IconBlockPort,
+  IconBundleBus,
+  IconBundleLink,
+  IconBundleMetro,
+  IconContainerNew,
   IconGroup,
+  IconLegendSheet,
+  IconLinksFan,
   IconParagraphSpacing,
   IconSelectionMany,
   IconUngroup,
@@ -318,8 +323,16 @@ const TARGET_ICONS: Record<StyleTarget, IconType> = {
 // A sheet's stamp or legend picked on its own.
 const SHEET_PART_ICONS: Record<SheetPart, IconType> = {
   stamp: IconRubberStamp,
-  legend: IconLayoutList,
+  legend: IconLegendSheet,
 };
+
+// The heading's glyph for links (the design's 6.2–6.5): lines from a block,
+// a bus or a metro selected whole, one link of a bundle.
+function bundleIcon(bundle: BundlePanelProps & { kind: "lines" | "link" | "bundle" }): IconType {
+  if (bundle.kind === "lines") return IconLinksFan;
+  if (bundle.kind === "link") return IconBundleLink;
+  return bundle.settings.mode === "bus" ? IconBundleBus : IconBundleMetro;
+}
 
 const CSS_DIRECTION: Record<GradientDirection, string> = {
   south: "to bottom",
@@ -678,11 +691,15 @@ export function StylePanel({
                         ? IconGroup
                         : sheetPart
                           ? SHEET_PART_ICONS[sheetPart]
-                          : title && !sequence && !mindmap && !er
-                            ? IconSelectionMany
-                            : container
-                              ? containerIcon(container.settings)
-                              : TARGET_ICONS[target]
+                          : bundle && bundle.kind !== "block"
+                            ? bundleIcon(bundle)
+                            : newContainer
+                              ? IconContainerNew
+                              : title && !sequence && !mindmap && !er
+                                ? IconSelectionMany
+                                : container
+                                  ? containerIcon(container.settings)
+                                  : TARGET_ICONS[target]
                   }
                   className="size-4"
                 />
@@ -2403,7 +2420,7 @@ function PortSection({ port: panel, disabled }: { port: PortPanel; disabled: boo
   const value = protocolValue(port.protocol);
   return (
     <>
-      <Section title="Порт">
+      <Section quiet title="Порт">
         <CommitInput
           label="Номер"
           value={port.number ?? ""}
@@ -2588,18 +2605,23 @@ export function Section({
   aside,
   children,
   defaultOpen = true,
+  quiet = false,
 }: {
   title: string;
   aside?: ReactNode;
   children: ReactNode;
   // Folded at first (rarer settings, e.g. a mind map node's «Ещё»).
   defaultOpen?: boolean;
+  // An object's own section (a container's, a bundle's, a port's…): the
+  // design draws no chevron there, so it shows by the title on hover only.
+  quiet?: boolean;
 }) {
   // The title is never cut: what is on its right gives way (an object's
   // name there is cut with the whole of it in a tooltip). Without anything
-  // there, the fold chevron sits at the right end (the design); beside a
-  // note it shows by the title on hover.
-  const side = aside === undefined || aside === null || aside === false;
+  // there, the fold chevron sits at the right end (the design's style
+  // sections); beside a note, or in a quiet section, it shows by the title
+  // on hover.
+  const side = !quiet && (aside === undefined || aside === null || aside === false);
   return (
     <Collapsible defaultOpen={defaultOpen} className="border-sidebar-border border-t p-3">
       <div className="flex h-5 items-center gap-2">
@@ -2743,7 +2765,10 @@ export function Segmented({
   if (!showLabel) return track;
   return (
     <div className={cn("flex w-full min-w-0 flex-col gap-1", className)}>
-      <FieldLabel id={id}>{label}</FieldLabel>
+      {/* The design sets it as the rows' labels: 12px. */}
+      <FieldLabel id={id} className="text-xs">
+        {label}
+      </FieldLabel>
       {track}
     </div>
   );
@@ -2966,21 +2991,26 @@ export function SwitchRow({
   checked,
   disabled,
   onChange,
+  setting = false,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
   disabled: boolean;
   onChange(checked: boolean): void;
+  // A setting of its own without a hint (the design's 6.4 «Толщина по
+  // числу связей»): worded as one with a hint, not as a muted sub-option.
+  setting?: boolean;
 }) {
   const id = useId();
+  const full = !!hint || setting;
   // Labels remain readable; only object names elsewhere may be truncated.
   return (
     <div
-      className={cn("flex items-center justify-between gap-2", hint ? "min-h-8 py-0.5" : "min-h-6")}
+      className={cn("flex items-center justify-between gap-2", full ? "min-h-8 py-0.5" : "min-h-6")}
     >
       <label htmlFor={id} className="flex min-w-0 flex-col">
-        <span className={hint ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
+        <span className={full ? "text-[13px] leading-4.5" : "text-muted-foreground text-xs"}>
           {label}
         </span>
         {hint && (

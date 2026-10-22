@@ -1,5 +1,6 @@
-import { IconArrowsMove, IconArrowsSplit2, IconX } from "@tabler/icons-react";
+import { IconArrowsMove, IconX } from "@tabler/icons-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { IconLinksFan } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/plural";
@@ -45,7 +46,7 @@ export function BundleHint({
       role="status"
       className="absolute top-0 left-0 z-20 flex h-7 max-w-120 items-center gap-1.75 whitespace-nowrap rounded-full border border-ring bg-card pr-1 pl-2 text-foreground text-xs shadow-control ring-3 ring-ring/14"
     >
-      <Icon icon={IconArrowsSplit2} className="size-3.75 flex-none text-ring" />
+      <Icon icon={IconLinksFan} className="size-3.75 flex-none text-ring" />
       <span className="min-w-0 truncate">
         <b className="font-semibold">
           {hint.links} {plural(hint.links, ["связь", "связи", "связей"])} из {hint.name}

@@ -342,6 +342,19 @@ export function revealSelection(
   const chosen = new Set(selected);
   const whole = (groupId: string) =>
     nodes.every((node) => !chainOf(node).some((ref) => ref.id === groupId) || chosen.has(node.id));
+  // Each level's lines: whether all of them are selected.
+  const levels = new Map<string | null, boolean>();
+  const folderWhole = (level: string | null) => {
+    let all = levels.get(level);
+    if (all === undefined) {
+      all = nodes.every(
+        (other) =>
+          other.type !== "line" || lineLevel(other, byId, tree) !== level || chosen.has(other.id),
+      );
+      levels.set(level, all);
+    }
+    return all && selected.length > 1;
+  };
   const open = new Set<string>();
   let target: string | null = null;
   for (const id of selected) {
@@ -356,7 +369,12 @@ export function revealSelection(
       open.add(ref.id);
     }
     if (node.type === "line" && row === id) {
-      open.add(linesFolder(lineLevel(node, byId, tree)));
+      // A folder whose lines are all selected (a bundle picked whole, the
+      // design's 6.3–6.4) shows as its own row, folded.
+      const level = lineLevel(node, byId, tree);
+      const folder = linesFolder(level);
+      if (folderWhole(level)) row = folder;
+      else open.add(folder);
     }
     // The frames it is in, and the groups those frames are in.
     for (let frame = tree.parent.get(id); frame; frame = tree.parent.get(frame)) {

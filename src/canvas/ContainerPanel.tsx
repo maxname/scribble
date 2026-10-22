@@ -7,13 +7,13 @@ import {
   IconArrowUp,
   IconBoxOff,
   IconContainer,
-  IconLayoutBoardSplit,
   IconLayoutRows,
   IconShield,
   IconSquarePlus,
   type TablerIcon,
 } from "@tabler/icons-react";
 import { useEffect, useId, useState } from "react";
+import { IconTreemap } from "@/components/custom-icons";
 import { Icon } from "@/components/icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -82,7 +82,7 @@ const NO_ZONE = "#c9c1bc";
 export function containerIcon(settings: ContainerSettings): TablerIcon {
   if (settings.zone !== "none") return IconShield;
   if (settings.layout === "rows") return IconLayoutRows;
-  return settings.layout === "treemap" ? IconLayoutBoardSplit : IconContainer;
+  return settings.layout === "treemap" ? IconTreemap : IconContainer;
 }
 
 // «Синий», or «Свой» for a colour not among the seven.
@@ -104,7 +104,7 @@ export function ContainerSections({
   const zone = settings.zone === "none" ? null : ZONE_NAMES[settings.zone];
   return (
     <>
-      <Section title="Контейнер">
+      <Section quiet title="Контейнер">
         <FieldRow label="Название" htmlFor={`${id}-name`}>
           <Input
             id={`${id}-name`}
@@ -150,7 +150,7 @@ export function ContainerSections({
         )}
       </Section>
       {settings.layout === "rows" && panel.rows.length > 0 && (
-        <Section title="Ряды" aside={String(panel.rows.length)}>
+        <Section quiet title="Ряды" aside={String(panel.rows.length)}>
           <div className="flex flex-col gap-1">
             {panel.rows.map((row, index) => (
               <div
@@ -179,7 +179,7 @@ export function ContainerSections({
           </div>
         </Section>
       )}
-      <Section title="Безопасность" aside={zone ?? undefined}>
+      <Section quiet title="Безопасность" aside={zone ?? undefined}>
         <ZoneField settings={settings} disabled={disabled} onChange={onChange} />
         <SwitchRow
           label="Шифрование на входе"
@@ -217,7 +217,7 @@ export function ContainerSections({
         )}
       </Section>
       <ColorSection settings={settings} disabled={disabled} onChange={onChange} />
-      <Section title="Граница">
+      <Section quiet title="Граница">
         <Segmented
           label="Линия"
           showLabel
@@ -237,7 +237,7 @@ export function ContainerSections({
         />
       </Section>
       {settings.layout === "treemap" && (
-        <Section title="Тримап">
+        <Section quiet title="Тримап">
           <Segmented
             label="Вес"
             showLabel
@@ -259,7 +259,7 @@ export function ContainerSections({
         </Section>
       )}
       {/* What is done less often: a container inside, or none at all. */}
-      <Section title="Ещё">
+      <Section quiet title="Ещё">
         <Button
           variant="ghost"
           className="w-full justify-start"
@@ -295,6 +295,7 @@ export function NewContainerSections({
   return (
     <>
       <Section
+        quiet
         title="Новый контейнер"
         aside={panel.size ? `${panel.size.width} × ${panel.size.height}` : undefined}
       >
@@ -302,7 +303,7 @@ export function NewContainerSections({
         <ZoneField settings={settings} disabled={disabled} onChange={onChange} />
       </Section>
       <ColorSection settings={settings} disabled={disabled} onChange={onChange} />
-      <Section title="Блоки внутри">
+      <Section quiet title="Блоки внутри">
         <SwitchRow
           label="Захватить блоки"
           hint="всё, что попадёт в рамку"
@@ -359,7 +360,7 @@ function ZoneField({ settings, disabled, onChange }: FieldProps) {
 // «Цвет»: the seven colours (a zone's until one is picked) and the fill.
 function ColorSection({ settings, disabled, onChange }: FieldProps) {
   return (
-    <Section title="Цвет" aside={colorName(settings.color)}>
+    <Section quiet title="Цвет" aside={colorName(settings.color)}>
       <div
         role="radiogroup"
         aria-label="Цвет контейнера"
