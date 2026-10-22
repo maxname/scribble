@@ -255,6 +255,15 @@ describe("diagramRows", () => {
     ]);
   });
 
+  it("leaves empty groups out", () => {
+    const diagram = {
+      ...shape("q", "rect", 0, 0, 300),
+      type: "sequence",
+      sequence: { participants: [], items: [] },
+    } as StyledNode;
+    expect(diagramRows(diagram, [diagram])).toEqual([]);
+  });
+
   it("leaves the numbers out when the diagram has none", () => {
     const diagram = {
       ...shape("q", "rect", 0, 0, 300),
