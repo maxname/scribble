@@ -26,6 +26,7 @@ import {
   weightedWidth,
   wholeBundle,
 } from "./bundle";
+import { containerTagBox } from "./container";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
 import { linePath, type Point } from "./geometry";
@@ -682,10 +683,10 @@ describe("the Kafka fan (6.3–6.4)", () => {
     ({ ...frame(id, x, y), type, width: w, height: h }) as StyledNode;
   const fan = (bundle: object) => {
     const list: StyledNode[] = [
-      box("core", "container", 30, 238, 166, 100),
-      box("pay", "container", 570, 69, 266, 147),
-      box("an", "container", 570, 334, 266, 184),
-      box("crm", "container", 206, 437, 324, 80),
+      { ...box("core", "container", 30, 238, 166, 100), text: "Ядро" },
+      { ...box("pay", "container", 570, 69, 266, 147), text: "Платежи" },
+      { ...box("an", "container", 570, 334, 266, 184), text: "Аналитика" },
+      { ...box("crm", "container", 206, 437, 324, 80), text: "Поиск и CRM" },
       block("kafka", 50, 267, { width: 130, height: 44, parent: "core", bundle: bundle as never }),
     ];
     const target = (id: string, x: number, y: number, w: number, parent: string) => {
@@ -745,6 +746,93 @@ describe("the Kafka fan (6.3–6.4)", () => {
       expect(result.paths.get("l-billing")?.at(-1)?.x).toBe(626);
     });
   }
+
+  // Whether a polyline passes through a box.
+  const through = (
+    path: readonly Point[],
+    box: { x: number; y: number; width: number; height: number },
+  ) =>
+    path.slice(1).some((b, i) => {
+      const a = path[i] as Point;
+      return (
+        Math.max(a.x, b.x) > box.x &&
+        Math.min(a.x, b.x) < box.x + box.width &&
+        Math.max(a.y, b.y) > box.y &&
+        Math.min(a.y, b.y) < box.y + box.height
+      );
+    });
+
+  for (const mode of ["bus", "metro"] as const) {
+    it(`keeps the ${mode} off the containers' names and drops into blocks from the trunk's side`, () => {
+      const list = fan({ ...NEW_BUNDLE, mode });
+      const result = routesOf(list);
+      const names = list.flatMap((node) => {
+        const box = containerTagBox(node);
+        return box ? [box] : [];
+      });
+      expect(names).toHaveLength(4);
+      for (const [id, path] of result.paths) {
+        for (const name of names) expect(through(path, name), id).toBe(false);
+        const [a, b] = path.slice(-2) as [Point, Point];
+        if (["l-search", "l-crm-sync", "l-audit"].includes(id)) {
+          // From above, straight down onto the block's top.
+          expect(a.x).toBe(b.x);
+          expect(b.y).toBe(466);
+          expect(a.y).toBeLessThan(437);
+        } else {
+          // From the left, into the block's near side.
+          expect(a.y).toBe(b.y);
+          expect(b.x).toBe(626);
+          expect(a.x).toBeLessThan(570);
+        }
+      }
+      // «search-index» stands under the name: its run comes down right of it.
+      const search = result.paths.get("l-search")?.at(-1) as Point;
+      const crm = containerTagBox(list.find((node) => node.id === "crm") as StyledNode);
+      expect(search.x).toBeGreaterThan((crm?.x ?? 0) + (crm?.width ?? 0));
+      expect(search.x).toBeLessThan(220 + 97);
+    });
+  }
+
+  it("turns each metro lane ahead once, in a column short of the containers (6.4)", () => {
+    const result = routesOf(fan({ ...NEW_BUNDLE, mode: "metro" }));
+    const ahead = ["billing", "antifraud", "notify", "dwh", "reports", "ml", "rec"];
+    const turns = ahead.map((id) => {
+      const path = result.paths.get(`l-${id}`) ?? [];
+      // Kafka, the turn, the block's level, the block.
+      expect(path).toHaveLength(4);
+      const [start, turn, level, end] = path as [Point, Point, Point, Point];
+      expect(start.x).toBe(180);
+      expect(turn.y).toBe(start.y);
+      expect(level.x).toBe(turn.x);
+      expect(end.y).toBe(level.y);
+      return turn.x;
+    });
+    // Those going up turn the topmost first, those going down the
+    // bottommost first, all within lanes of the last column before «Платежи».
+    expect(turns).toEqual([536, 541, 546, 546, 541, 536, 531]);
+    // The lanes into «Поиск и CRM» leave first, the one to the nearest block
+    // outermost and lowest.
+    const crm = ["search", "crm-sync", "audit"].map((id) => result.paths.get(`l-${id}`) ?? []);
+    expect(crm.map((path) => path[1]?.x)).toEqual([234.5, 239.5, 244.5]);
+    expect(crm.map((path) => path[2]?.y)).toEqual([413, 408, 403]);
+  });
+
+  it("falls back to branches when a lane's run would cut through a block", () => {
+    // A block where the lanes up would turn.
+    const list = [
+      ...fan({ ...NEW_BUNDLE, mode: "metro" }),
+      block("wall", 528, 200, { width: 24, height: 24 }),
+    ];
+    const result = routesOf(list);
+    for (const node of list) {
+      if (node.type !== "line") continue;
+      const path = result.paths.get(node.id) ?? [];
+      expect(through(path, { x: 530, y: 202, width: 20, height: 20 }), node.id).toBe(false);
+    }
+    // A branch to each group, a turn into each block.
+    expect(result.paths.get("l-billing")?.length).toBeGreaterThan(4);
+  });
 
   it("drops a bus's runs straight off the trunk to the blocks beside it", () => {
     const result = routesOf(fan({ ...NEW_BUNDLE, mode: "bus" }));

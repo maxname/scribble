@@ -450,6 +450,33 @@ export function containerCaption(name: string, weight?: number): string {
   return weight === undefined ? title : `${title} · ${weight}`;
 }
 
+// Where a container's name is drawn (render.ts drawContainerTag), estimated
+// without measuring text — 0.62 em a letter, 12px 600, a little wide on
+// purpose —: a zone's tag over its top edge, a «Ряды» title in its band,
+// else its top-left corner, cut to the container's width; null when it shows
+// none (what routes keep clear of: bundle.ts).
+export function containerTagBox(node: StyledNode): Box | null {
+  if (node.type !== "container") return null;
+  const settings = parseContainer(node.container);
+  const text = containerCaption(node.text ?? "").length * 12 * 0.62;
+  if (settings.zone !== "none") {
+    return {
+      x: node.x + 12,
+      y: node.y - 10,
+      width: Math.min(text + 33, node.width - 12),
+      height: 20,
+    };
+  }
+  if (!settings.cornerLabel) return null;
+  const top = settings.layout === "rows" ? node.y + (ROWS_HEADER - 16) / 2 : node.y + 7;
+  return {
+    x: node.x + 10,
+    y: top,
+    width: Math.min(text, Math.max(24, node.width - 20)),
+    height: 16,
+  };
+}
+
 // What a layout writes: a box, or a line's ends and bends.
 export type ContainerGeometryPatch = Partial<Box> &
   Partial<Pick<LineNode, "x1" | "y1" | "x2" | "y2" | "points">>;

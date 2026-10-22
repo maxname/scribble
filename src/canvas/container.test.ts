@@ -19,6 +19,7 @@ import {
   containerLayoutPatches,
   containerRows,
   containerScene,
+  containerTagBox,
   containerWeight,
   copyHolder,
   holderAt,
@@ -151,6 +152,24 @@ describe("container settings", () => {
     expect(zoneChipLabel("DMZ", 11)).toBe("DMZ · 11 связей пересекают");
     expect(containerCaption("Ingest", 6)).toBe("Ingest · 6");
     expect(containerCaption("Ingest", 0)).toBe("Ingest · 0");
+  });
+  it("places a container's name where it is drawn, for routes to keep clear of", () => {
+    const named = (patch: object) =>
+      containerTagBox({ ...box("c"), text: "Поиск и CRM", x: 100, y: 200, ...patch } as StyledNode);
+    // The corner: 10px in, 7px down, a 16px line as wide as its letters.
+    expect(named({})).toMatchObject({ x: 110, y: 207, height: 16 });
+    expect(named({})?.width).toBeGreaterThan(70);
+    // A zone's tag sits over its top edge; a «Ряды» title in its band.
+    expect(named({ container: parseContainer({ zone: "dmz" }) })).toMatchObject({
+      x: 112,
+      y: 190,
+      height: 20,
+    });
+    expect(named({ container: parseContainer({ layout: "rows" }) })?.y).toBe(208);
+    // Cut to a narrow container; none when the name is off, or for a block.
+    expect(named({ width: 40 })?.width).toBe(24);
+    expect(named({ container: parseContainer({ cornerLabel: false }) })).toBeNull();
+    expect(containerTagBox(box("b", "rect"))).toBeNull();
   });
   it("round trips settings, parent and children through Yjs and the clipboard", () => {
     const doc = page([box("c"), box("child", "rect", "c")]);
