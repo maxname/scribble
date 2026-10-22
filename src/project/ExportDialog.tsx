@@ -358,14 +358,22 @@ export function ExportDialog({
               onSelect={() => setKind("file")}
               icon={<Icon icon={IconFile} />}
               title="Файл проекта"
-              description=".scribble — страницы, фреймы, стили и иконки. Можно редактировать после импорта."
+              description={
+                kind === "file"
+                  ? ".scribble — страницы, фреймы, стили и иконки. Можно редактировать после импорта."
+                  : ".scribble — страницы, фреймы, стили и иконки."
+              }
             />
             <KindCard
               selected={kind === "png"}
               onSelect={() => setKind("png")}
               icon={<Icon icon={IconPhoto} />}
               title="Изображения PNG"
-              description="ZIP-архив, по файлу на каждый фрейм. Для документов и печати."
+              description={
+                kind === "file"
+                  ? "ZIP-архив, по файлу на каждый фрейм. Для документов и печати."
+                  : "ZIP-архив, по файлу на каждый фрейм."
+              }
             />
           </fieldset>
           {kind === "file" && (
@@ -388,51 +396,56 @@ export function ExportDialog({
             </div>
           )}
           {/* The pictures: every page's frames (a page without any: the page
-              itself), the open page first, ticked one by one. */}
-          {kind !== "file" &&
-            listed.map((page) => {
-              const frames = framesOf(page);
-              const keys = keysOf(page);
-              const all = keys.every((key) => isPicked(key));
-              return (
-                <div key={page.id} className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-muted-foreground text-xs">
-                      {frames.length > 0 ? `Фреймы на «${page.name}»` : `Страница «${page.name}»`}
-                    </span>
-                    {frames.length > 1 && (
-                      <button
-                        type="button"
-                        className="font-medium text-ring text-xs hover:underline"
-                        onClick={() => toggle(keys, !all)}
-                      >
-                        {all ? "Снять все" : "Выбрать все"}
-                      </button>
+              itself), the open page first, ticked one by one; a long list
+              scrolls on its own, so the scale and the stickers stay in view
+              (the design's 1.9). */}
+          {kind !== "file" && (
+            <div className="-mx-1 flex max-h-[min(42dvh,340px)] flex-col gap-4 overflow-y-auto px-1">
+              {listed.map((page) => {
+                const frames = framesOf(page);
+                const keys = keysOf(page);
+                const all = keys.every((key) => isPicked(key));
+                return (
+                  <div key={page.id} className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-muted-foreground text-xs">
+                        {frames.length > 0 ? `Фреймы на «${page.name}»` : `Страница «${page.name}»`}
+                      </span>
+                      {frames.length > 1 && (
+                        <button
+                          type="button"
+                          className="font-medium text-ring text-xs hover:underline"
+                          onClick={() => toggle(keys, !all)}
+                        >
+                          {all ? "Снять все" : "Выбрать все"}
+                        </button>
+                      )}
+                    </div>
+                    {frames.length > 0 ? (
+                      frames.map((frame) => (
+                        <PictureRow
+                          key={frame.id}
+                          checked={isPicked(frame.id)}
+                          onChange={(on) => toggle([frame.id], on)}
+                          icon={IconFrame}
+                          name={frame.name}
+                        >
+                          <FrameSheet frame={frame} picture={pictureOf(frame)} />
+                        </PictureRow>
+                      ))
+                    ) : (
+                      <PictureRow
+                        checked={isPicked(`page:${page.id}`)}
+                        onChange={(on) => toggle([`page:${page.id}`], on)}
+                        icon={IconFile}
+                        name="Вся страница"
+                      />
                     )}
                   </div>
-                  {frames.length > 0 ? (
-                    frames.map((frame) => (
-                      <PictureRow
-                        key={frame.id}
-                        checked={isPicked(frame.id)}
-                        onChange={(on) => toggle([frame.id], on)}
-                        icon={IconFrame}
-                        name={frame.name}
-                      >
-                        <FrameSheet frame={frame} picture={pictureOf(frame)} />
-                      </PictureRow>
-                    ))
-                  ) : (
-                    <PictureRow
-                      checked={isPicked(`page:${page.id}`)}
-                      onChange={(on) => toggle([`page:${page.id}`], on)}
-                      icon={IconFile}
-                      name="Вся страница"
-                    />
-                  )}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+          )}
           {kind !== "file" && reduced > 0 && (
             <p className="flex items-start gap-1.5 text-warning text-xs leading-snug">
               <Icon icon={IconAlertTriangle} className="mt-px size-3.5 shrink-0" />
