@@ -87,14 +87,10 @@ test("the block panel follows the design's grid: «Порядок» in the label
   await canvas.panel.getByRole("button", { name: "Сверху слева" }).first().click();
   await expect(canvas.panel.getByText("Слева, сверху", { exact: true })).toBeVisible();
 
-  // The border field opens its width and dash: «Тип границы» under its label.
+  // The border field is a list: a width picked closes it.
   await canvas.panel.getByRole("button", { name: /^Граница:/ }).click();
-  const dashes = page.getByRole("group", { name: "Тип границы", exact: true });
-  await expect(dashes).toBeVisible();
-  await dashes.getByRole("button", { name: "Пунктир", exact: true }).click();
-  await page.getByRole("textbox", { name: "Толщина границы" }).fill("3");
-  await page.getByRole("textbox", { name: "Толщина границы" }).press("Enter");
-  await page.keyboard.press("Escape");
+  await page.getByRole("menuitemradio", { name: "3 px", exact: true }).click();
+  await expect(page.getByRole("menu")).toBeHidden();
   await expect(canvas.panel.getByRole("button", { name: "Граница: 3 px" })).toBeVisible();
 
   // Grey text is labels, values and one-line hints — no paragraphs.
@@ -107,6 +103,84 @@ test("the block panel follows the design's grid: «Порядок» in the label
         .filter((text) => text.length > 40),
     );
   expect(grey, "grey text longer than a hint").toEqual([]);
+});
+
+test("the border is a plain list: «Толщина» and «Тип», one click each, one undo step a pick", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [
+      {
+        name: "Схема",
+        nodes: [
+          {
+            id: "a",
+            type: "rect",
+            x: 0,
+            y: 0,
+            width: 160,
+            height: 64,
+            text: "",
+            strokeWidth: 2.5,
+            strokeStyle: "solid",
+          },
+        ],
+      },
+    ],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await page.keyboard.press("ControlOrMeta+a");
+  const stored = async () => {
+    const node = (await api.storedNodes(project.id, project.pageId)).find((n) => n.id === "a");
+    return { width: node?.strokeWidth, dash: node?.strokeStyle };
+  };
+  const STORED = { timeout: 15_000 };
+
+  // A width outside the list shows as it is and is ticked nowhere.
+  const field = canvas.panel.getByRole("button", { name: "Граница: 2,5 px" });
+  await expect(field).toBeVisible();
+  await field.click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("group", { name: "Толщина" })).toBeVisible();
+  await expect(menu.getByRole("group", { name: "Тип" })).toBeVisible();
+  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveCount(1);
+  await expect(menu.getByRole("menuitemradio", { name: "Сплошная" })).toBeChecked();
+  await expect(menu.getByRole("menuitemradio")).toHaveCount(13);
+
+  // One click picks 2 px and closes the list.
+  await menu.getByRole("menuitemradio", { name: "2 px", exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect(canvas.panel.getByRole("button", { name: "Граница: 2 px" })).toBeVisible();
+  await expect.poll(stored, STORED).toEqual({ width: 2, dash: "solid" });
+
+  // One more opens it again, both ticked; one click picks «Пунктир».
+  await canvas.panel.getByRole("button", { name: "Граница: 2 px" }).click();
+  await expect(menu.getByRole("menuitemradio", { name: "2 px", exact: true })).toBeChecked();
+  await menu.getByRole("menuitemradio", { name: "Пунктир", exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect.poll(stored, STORED).toEqual({ width: 2, dash: "dashed" });
+
+  // The keyboard: Enter opens it, Esc closes it without a change.
+  await canvas.panel.getByRole("button", { name: "Граница: 2 px" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+
+  // Each pick is one undo step.
+  const undo = canvas.toolbar.getByRole("button", { name: "Отменить", exact: true });
+  await undo.click();
+  await expect.poll(stored, STORED).toEqual({ width: 2, dash: "solid" });
+  await undo.click();
+  await expect.poll(stored, STORED).toEqual({ width: 2.5, dash: "solid" });
+
+  // «Нет» switches the border off: the field says so.
+  await canvas.panel.getByRole("button", { name: "Граница: 2,5 px" }).click();
+  await menu.getByRole("menuitemradio", { name: "Нет", exact: true }).click();
+  await expect(canvas.panel.getByRole("button", { name: "Граница: Нет" })).toBeVisible();
+  await expect.poll(stored, STORED).toEqual({ width: 2.5, dash: "none" });
 });
 
 test("several blocks: «Смешано» where they differ, «По ширине» / «По высоте»", async ({

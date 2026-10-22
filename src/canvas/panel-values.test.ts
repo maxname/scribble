@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  BORDER_WIDTHS,
+  listedBorderWidth,
   mixedStyleKeys,
   NO_PROTOCOL,
   OWN_PROTOCOL,
@@ -39,6 +41,16 @@ describe("widthLabel", () => {
     expect(widthLabel(1.5)).toBe("1,5 px");
     expect(widthLabel(2)).toBe("2 px");
     expect(widthLabel(0.333)).toBe("0,33 px");
+  });
+});
+
+describe("listedBorderWidth", () => {
+  it("ticks a listed width, never an unlisted or mixed one", () => {
+    expect(BORDER_WIDTHS).toEqual([0.5, 1, 1.5, 2, 3, 4]);
+    expect(listedBorderWidth(1.5, false)).toBe(1.5);
+    expect(listedBorderWidth(0.5, false)).toBe(0.5);
+    expect(listedBorderWidth(2.5, false)).toBeNull();
+    expect(listedBorderWidth(2, true)).toBeNull();
   });
 });
 

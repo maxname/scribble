@@ -62,9 +62,18 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
@@ -119,6 +128,8 @@ import type { CanvasNode, Side } from "./geometry";
 import { LINE_KIND_INFO, LINE_KINDS, type LineKind, lineKindOf } from "./line-kinds";
 import { type MindmapPanelProps, MindmapSections } from "./MindmapPanel";
 import {
+  BORDER_WIDTHS,
+  listedBorderWidth,
   MIXED,
   NO_PROTOCOL,
   OWN_PROTOCOL,
@@ -1705,8 +1716,12 @@ function StrokeStyles({
   );
 }
 
-// A block's border beside its colour (the design's «— 1,5 px ⌄»): the dash
-// and the width on a field that opens both.
+// A block's border beside its colour (the design's «— 1,5 px ⇕»): a select
+// like the fill's — one click opens the list, one click picks and closes it.
+// «Толщина» (`BORDER_WIDTHS`, each drawn at its width in the current dash) and
+// «Тип» (each dash, «Нет» switches the border off), the current ones ticked; a
+// width outside the list shows on the field as it is and is ticked nowhere.
+// Picking a width while the border is off turns it back on, solid.
 function StrokeField({
   style,
   items,
@@ -1724,61 +1739,128 @@ function StrokeField({
 }) {
   const none = style.strokeStyle === "none" && !mixedStyle;
   const dash = items.find((item) => item.value === style.strokeStyle)?.dash;
-  const shown = mixedWidth || mixedStyle ? MIXED : none ? "Нет" : widthLabel(style.strokeWidth);
+  // The dash the width rows are drawn in: solid when off or mixed.
+  const rowDash = mixedStyle || !dash ? "" : dash;
+  const mixed = mixedWidth || mixedStyle;
+  const shown = mixed ? MIXED : none ? "Нет" : widthLabel(style.strokeWidth);
   return (
-    <Popover>
-      <PopoverTrigger
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
         render={
           <button
             type="button"
             aria-label={`Граница: ${shown}`}
             title={shown}
-            disabled={disabled}
-            className="flex h-8 w-25 flex-none items-center gap-1.5 rounded-lg border border-input bg-background pr-1.5 pl-2 text-[13px] inset-shadow-field outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 aria-expanded:border-ring"
+            className="flex h-8 w-25 flex-none items-center gap-1.5 rounded-lg border border-input bg-background pr-1 pl-2 text-[12.5px] inset-shadow-field outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
           />
         }
       >
-        {!none && !mixedStyle && dash !== null && dash !== undefined && (
-          <StrokeSample dash={dash} short />
+        {!none && !mixed && dash !== null && dash !== undefined && (
+          <BorderSample dash={dash} width={Math.min(style.strokeWidth, 3)} length={16} />
         )}
+        {/* Sized to fit the 100px slot whole: «Смешано» has no sample. */}
         <span
           className={cn(
-            "min-w-0 flex-1 truncate text-left tabular-nums",
-            (mixedWidth || mixedStyle) && "text-muted-foreground",
+            "min-w-0 flex-1 whitespace-nowrap text-left tabular-nums",
+            mixed && "text-muted-foreground",
           )}
         >
           {shown}
         </span>
         <Icon icon={IconSelector} className="size-3.5 flex-none text-muted-foreground" />
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-60 gap-2.5 p-3">
-        <FieldRow label="Толщина">
-          <Stepper
-            label="Толщина границы"
-            className="w-24"
-            value={style.strokeWidth}
-            mixed={mixedWidth}
-            unit="px"
-            min={MIN_STROKE_WIDTH}
-            max={MAX_STROKE_WIDTH}
-            increment={0.5}
-            decimals={1}
-            disabled={disabled || none}
-            onChange={(next) => onChange({ strokeWidth: next })}
-          />
-        </FieldRow>
-        <div className="flex flex-col gap-1">
-          <FieldLabel>Тип границы</FieldLabel>
-          <StrokeStyles
-            label="Тип границы"
-            items={items}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="whitespace-nowrap">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Толщина</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={listedBorderWidth(style.strokeWidth, mixedWidth)}
+            onValueChange={(next: number) =>
+              onChange(none ? { strokeWidth: next, strokeStyle: "solid" } : { strokeWidth: next })
+            }
+          >
+            {BORDER_WIDTHS.map((width) => (
+              <DropdownMenuRadioItem key={width} value={width} closeOnClick>
+                <BorderSample dash={rowDash} width={width} length={28} />
+                <span className="tabular-nums">{widthLabel(width)}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Тип</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
             value={mixedStyle ? null : style.strokeStyle}
-            disabled={disabled}
-            onChange={(strokeStyle) => onChange({ strokeStyle })}
-          />
-        </div>
-      </PopoverContent>
-    </Popover>
+            onValueChange={(next: StrokeStyle) => onChange({ strokeStyle: next })}
+          >
+            {items.map((item) => (
+              <DropdownMenuRadioItem key={item.value} value={item.value} closeOnClick>
+                {item.dash === null ? (
+                  <span aria-hidden="true" className="w-7 flex-none" />
+                ) : (
+                  <BorderSample dash={item.dash} width={1.5} length={28} />
+                )}
+                {item.dash === null ? "Нет" : item.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+// A border's sample in the border list: `width` px thick (dashes stretched
+// with it, as the canvas draws them), `length` px long; «Двойная» as two rails.
+function BorderSample({ dash, width, length }: { dash: string; width: number; length: number }) {
+  const height = 10;
+  const mid = height / 2;
+  if (dash === "double") {
+    const rail = Math.max(0.5, width / 3);
+    const gap = Math.max(1.5, width / 2);
+    return (
+      <svg
+        aria-hidden="true"
+        width={length}
+        height={height}
+        style={{ width: length, height }}
+        className="shrink-0"
+      >
+        <path
+          d={`M1 ${mid - gap}H${length - 1}M1 ${mid + gap}H${length - 1}`}
+          stroke="currentColor"
+          strokeWidth={rail}
+        />
+      </svg>
+    );
+  }
+  const stretch = Math.max(1, width / 1.5);
+  const scaled = dash
+    ? dash
+        .split(" ")
+        .map((part) => Number(part) * stretch)
+        .join(" ")
+    : undefined;
+  return (
+    <svg
+      aria-hidden="true"
+      width={length}
+      height={height}
+      style={{ width: length, height }}
+      className="shrink-0"
+    >
+      <line
+        x1={1 + width / 2}
+        y1={mid}
+        x2={length - 1 - width / 2}
+        y2={mid}
+        stroke="currentColor"
+        strokeWidth={width}
+        strokeLinecap={dash ? "round" : "butt"}
+        strokeDasharray={scaled}
+      />
+    </svg>
   );
 }
 
@@ -1937,9 +2019,9 @@ export function LineKindSample({
   );
 }
 
-// `short`: a 16px sample for the border field.
-function StrokeSample({ dash, short = false }: { dash: string; short?: boolean }) {
-  const w = short ? 16 : 22;
+// A dash sample for the line panel's «Тип линии» row.
+function StrokeSample({ dash }: { dash: string }) {
+  const w = 22;
   if (dash === "double") {
     return (
       <svg

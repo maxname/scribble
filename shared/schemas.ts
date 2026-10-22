@@ -78,7 +78,8 @@ export const ARROW_HEADS = ["none", "arrow", "triangle", "circle", "diamond"] as
 // Lines: «Прямая» — a free polyline (manual bends), «Ломаная» — an automatic
 // right-angle route, «Кривая» — a smooth curve through the bends.
 export const ROUTINGS = ["straight", "orthogonal", "curved"] as const;
-export const MIN_STROKE_WIDTH = 1;
+// 0,5 px: the thinnest border the block panel's width list offers.
+export const MIN_STROKE_WIDTH = 0.5;
 export const MAX_STROKE_WIDTH = 16;
 export const MAX_RADIUS = 64;
 export const FONT_FAMILIES = ["sans", "mono", "serif"] as const;

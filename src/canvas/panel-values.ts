@@ -40,6 +40,16 @@ export function widthLabel(width: number): string {
   return `${String(Number(width.toFixed(2))).replace(".", ",")} px`;
 }
 
+// The widths the block panel's border list offers (px), thinnest first.
+export const BORDER_WIDTHS: readonly number[] = [0.5, 1, 1.5, 2, 3, 4];
+
+// The border list's tick for a width: the listed width it is, else none (a
+// stored 2,5 px shows as it is on the field and is ticked nowhere).
+export function listedBorderWidth(width: number, mixed: boolean): number | null {
+  if (mixed) return null;
+  return BORDER_WIDTHS.find((listed) => Math.abs(listed - width) < 0.001) ?? null;
+}
+
 // Protocols offered for a block's port, the commonest first.
 export const PORT_PROTOCOLS: readonly string[] = [
   "HTTP",
