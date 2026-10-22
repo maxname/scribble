@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   anyCross,
-  autoBundle,
   bundleAt,
   bundleBand,
   bundleChip,
@@ -99,7 +98,6 @@ describe("parseBundle", () => {
       groupBy: "contour",
       elbow: "sharp",
       radius: 10,
-      autoCollect: false,
       weighted: false,
     });
     expect(parseBundle({ mode: "tree" })?.mode).toBe("bus");
@@ -114,6 +112,7 @@ describe("parseBundle", () => {
       excludedEdgeIds: ["b"],
       radius: 900,
       elbow: "rounded",
+      // «Собирать автоматически» of the removed setting: not read.
       autoCollect: true,
       // The closed hint's flag of the hint that is gone: not read.
       hintOff: true,
@@ -124,7 +123,6 @@ describe("parseBundle", () => {
       groupBy: "contour",
       elbow: "rounded",
       radius: 80,
-      autoCollect: true,
       weighted: false,
       offset: { x: 100000, y: -32 },
     });
@@ -365,20 +363,6 @@ describe("gathering", () => {
     expect(gatherSettings(bundle, { mode: "bus" }).mode).toBe("bus");
     expect(gatherSettings(undefined)).toEqual(NEW_BUNDLE);
     expect(gatherSettings(undefined, { mode: "metro" })).toEqual({ ...NEW_BUNDLE, mode: "metro" });
-  });
-
-  it("puts a new link in a bundle that collects automatically, from or to its block", () => {
-    const list = patched(nodes("bus"), "kafka", {
-      bundle: { ...settings("bus"), autoCollect: true },
-    });
-    const bundles = routesOf(list).bundles;
-    const typeOf = (id: string) => byIdOf(list).get(id)?.type;
-    expect(autoBundle("kafka", "loader", bundles, typeOf)).toBe("kafka");
-    expect(autoBundle("billing", "kafka", bundles, typeOf)).toBe("kafka");
-    expect(autoBundle("kafka", null, bundles, typeOf)).toBeNull();
-    expect(autoBundle("billing", "notify", bundles, typeOf)).toBeNull();
-    const off = routesOf(nodes("bus")).bundles;
-    expect(autoBundle("kafka", "loader", off, typeOf)).toBeNull();
   });
 
   it("says which way the links run", () => {
@@ -874,7 +858,6 @@ describe("headings", () => {
       way: "out" as const,
       reason: null,
       mode: null,
-      autoCollect: false,
     };
     expect(bundleHeading(lines)).toEqual({ title: "Связи", caption: "Выбрано 10 · все из Kafka" });
     expect(bundleHeading({ ...lines, name: null, reason: "у связей нет общего блока" })).toBeNull();

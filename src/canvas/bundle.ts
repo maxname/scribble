@@ -3,7 +3,7 @@
 // page: a line joins by naming the block in its own `bundle` field (the
 // block may be either of its ends — links in and out, R5), and the block
 // keeps only the settings (`bundle` on it: the view, the elbows, the
-// grouping, «Собирать автоматически», where the trunk was moved), never a
+// grouping, where the trunk was moved), never a
 // list — adding or taking out a link edits that line alone, so concurrent
 // edits merge. The links are derived: the lines
 // naming a block that is still at one of their ends, the other end on
@@ -51,8 +51,6 @@ export interface BundleSettings {
   groupBy: BundleGroupBy;
   elbow: BundleElbow;
   radius: number;
-  // New lines drawn from or to the block join the bundle.
-  autoCollect: boolean;
   // A metro draws its shared runs once, as thick as the links they carry
   // («Толщина по числу связей»).
   weighted: boolean;
@@ -66,7 +64,6 @@ export const NEW_BUNDLE: BundleSettings = {
   groupBy: "contour",
   elbow: "rounded",
   radius: BUNDLE_RADIUS,
-  autoCollect: false,
   weighted: false,
 };
 
@@ -77,7 +74,7 @@ const oneOf = <T extends string>(list: readonly T[], value: unknown, fallback: T
 // what is missing reads as those pages drew it (sharp elbows); membership
 // lists of older versions are not read (the conversion moved them onto the
 // lines: shared/page-bundles.ts), nor the closed hint's `hintOff` of the
-// hint that is gone.
+// hint that is gone, nor `autoCollect` (links join only when selected).
 export function parseBundle(value: unknown): BundleSettings | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -91,7 +88,6 @@ export function parseBundle(value: unknown): BundleSettings | null {
     radius: finite(raw.radius)
       ? Math.max(0, Math.min(MAX_BUNDLE_RADIUS, raw.radius))
       : BUNDLE_RADIUS,
-    autoCollect: raw.autoCollect === true,
     weighted: raw.weighted === true,
     ...(offset &&
       finite(offset.x) &&
@@ -224,22 +220,6 @@ export function bundleWay(
   return starts === bundle.members.length ? "out" : starts === 0 ? "in" : "both";
 }
 
-// The block a new line joins at its creation (its bound ends `from`, `to`):
-// an end's block whose bundle collects automatically (the start's first).
-export function autoBundle(
-  from: string | null | undefined,
-  to: string | null | undefined,
-  bundles: ReadonlyMap<string, Pick<Bundle, "settings">>,
-  typeOf: (id: string) => string | undefined,
-): string | null {
-  for (const block of [from, to]) {
-    if (block && bundles.get(block)?.settings.autoCollect && memberOf(block, from, to, typeOf)) {
-      return block;
-    }
-  }
-  return null;
-}
-
 // --- the selection ---
 
 // The bundle selected whole: the selection is exactly its links (so any
@@ -295,7 +275,6 @@ export type BundleSelection =
       way: "out" | "in" | "both";
       reason: string | null;
       mode: BundleMode | null;
-      autoCollect: boolean;
     }
   | { kind: "block"; links: number };
 
@@ -356,7 +335,6 @@ export function bundleSelection(
           : "both",
     reason: "reason" in target ? target.reason : null,
     mode: bundle?.settings.mode ?? null,
-    autoCollect: bundle?.settings.autoCollect ?? false,
   };
 }
 

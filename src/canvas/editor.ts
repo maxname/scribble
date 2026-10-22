@@ -59,7 +59,6 @@ import { type ArrangeOp, arrange, arrangeSteps } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
 import {
-  autoBundle,
   type Bundle,
   type BundleResult,
   type BundleSelection,
@@ -9260,10 +9259,6 @@ export class CanvasEditor {
     };
     const newId = crypto.randomUUID();
     const from = anchorPoint(node, side);
-    // Its link joins the block's bundle when that collects automatically.
-    const joins = autoBundle(node.id, newId, this.bundles.bundles, (id) =>
-      id === newId ? node.type : this.byId.get(id)?.type,
-    );
     this.history?.step();
     this.doc.transact(() => {
       addNode(
@@ -9291,7 +9286,6 @@ export class CanvasEditor {
         endBinding: { nodeId: newId, side: opposite[side] },
         style: this.options.defaultStyle,
         text: "",
-        ...(joins && { bundle: joins }),
       });
     });
     this.plus = null;
@@ -11309,22 +11303,7 @@ export class CanvasEditor {
               this.agentLocks,
               ["draft"],
             );
-      // A link drawn from or to a block whose bundle collects automatically
-      // joins it.
-      const joins =
-        drafted.type === "line"
-          ? autoBundle(
-              drafted.startBinding?.nodeId,
-              drafted.endBinding?.nodeId,
-              this.bundles.bundles,
-              (id) => this.byId.get(id)?.type,
-            )
-          : null;
-      const node = into
-        ? { ...drafted, parent: into }
-        : drafted.type === "line" && joins
-          ? { ...drafted, bundle: joins }
-          : drafted;
+      const node = into ? { ...drafted, parent: into } : drafted;
       this.doc.transact(() => {
         for (const [target, end] of [
           [interaction.startBinding, "start"],

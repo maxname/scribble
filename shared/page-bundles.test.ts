@@ -55,14 +55,13 @@ describe("bundlesOntoLines", () => {
     ]);
     for (const id of ["out", "in", "free"]) expect(page.get(id)?.bundle).toBe("kafka");
     for (const id of ["loop", "elsewhere"]) expect(page.get(id)).not.toHaveProperty("bundle");
-    // «Дерево» is the bus; it collected every link: automatically from now
-    // on; drawn as it was (sharp elbows).
+    // «Дерево» is the bus, drawn as it was (sharp elbows); new links don't
+    // join by themselves (no `autoCollect`).
     expect(page.get("kafka")?.bundle).toEqual({
       mode: "bus",
       groupBy: "contour",
       elbow: "sharp",
       radius: 10,
-      autoCollect: true,
     });
   });
 
@@ -74,7 +73,7 @@ describe("bundlesOntoLines", () => {
           groupBy: "direction",
           edgeIds: ["l1", "l2", "moved", "gone"],
           excludedEdgeIds: ["l3"],
-          autoCollect: false,
+          autoCollect: true,
           elbow: "rounded",
           radius: 12,
           offset: { x: 16, y: -32 },
@@ -97,7 +96,6 @@ describe("bundlesOntoLines", () => {
       groupBy: "direction",
       elbow: "rounded",
       radius: 12,
-      autoCollect: false,
       offset: { x: 16, y: -32 },
     });
   });
@@ -134,6 +132,31 @@ describe("bundlesOntoLines", () => {
     expect(page.get("a")).toEqual(block("a"));
     expect(page.get("b")).toEqual(block("b"));
     expect(page.get("c")).toEqual(block("c"));
+  });
+
+  it("drops «Собирать автоматически» from a bundle its lines already name", () => {
+    const page = converted([
+      block("kafka", {
+        bundle: {
+          mode: "bus",
+          groupBy: "contour",
+          elbow: "rounded",
+          radius: 10,
+          autoCollect: true,
+        },
+      }),
+      block("a"),
+      { ...line("l1", "kafka", "a"), bundle: "kafka" },
+      { ...line("l2", "a", "kafka"), bundle: "kafka" },
+      line("l3", "kafka", "a"),
+    ]);
+    expect(page.get("kafka")?.bundle).toEqual({
+      mode: "bus",
+      groupBy: "contour",
+      elbow: "rounded",
+      radius: 10,
+    });
+    expect(page.get("l3")).not.toHaveProperty("bundle");
   });
 
   it("leaves a converted page as it is, and finds nothing to do a second time", () => {

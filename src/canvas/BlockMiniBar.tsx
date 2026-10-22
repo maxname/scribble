@@ -14,7 +14,7 @@ import {
   type TablerIcon,
 } from "@tabler/icons-react";
 import { cn } from "cn";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   IconOutlineMindmap,
   IconOutlineSequence,
@@ -33,7 +33,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { plural } from "@/lib/plural";
 import type { AlignOp } from "./align";
@@ -461,8 +460,8 @@ const BUNDLE_VIEWS: { mode: BundleMode; name: string; hint: string; glyph: strin
 ];
 
 // The mini bar over several selected lines (the design's 5.9, 6.2): how
-// many, «Собрать в пучок ▾» — Шина or Метро, «Собирать автоматически» — (or
-// why not, when they share no block), «Линия ▾» — how they run — and «⋯».
+// many, «Собрать в пучок ▾» — Шина or Метро — (or why not, when they share
+// no block), «Линия ▾» — how they run — and «⋯».
 // Placed and hidden as the block's bar.
 export function LinesMiniBar({
   editor,
@@ -477,11 +476,9 @@ export function LinesMiniBar({
 }) {
   const barRef = useOverSelection(editor);
   const [open, setOpen] = useState(false);
-  const [autoCollect, setAutoCollect] = useState(bundle.autoCollect);
-  const autoId = useId();
   const gather = (mode: BundleMode) => {
     setOpen(false);
-    editor.gatherSelection({ mode, autoCollect });
+    editor.gatherSelection({ mode });
   };
   return (
     <div ref={barRef} role="toolbar" aria-label="Действия со связями" className={barClass}>
@@ -525,16 +522,6 @@ export function LinesMiniBar({
               </span>
             </button>
           ))}
-          <div className="mx-0.5 my-1.5 h-px bg-border" />
-          <div className="flex items-center justify-between gap-2.5 px-2 py-1">
-            <label htmlFor={autoId} className="flex min-w-0 flex-col">
-              <span className="font-medium text-[12.5px]">Собирать автоматически</span>
-              <span className="truncate text-[11px] text-muted-foreground">
-                новые связи {bundle.name} попадут в пучок
-              </span>
-            </label>
-            <Switch id={autoId} checked={autoCollect} onCheckedChange={setAutoCollect} />
-          </div>
         </PopoverContent>
       </Popover>
       <DropdownMenu>
