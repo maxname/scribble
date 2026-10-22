@@ -14,6 +14,7 @@ const NORMAL = [
   "Эллипс",
   "Треугольник",
   "Линия",
+  "Текст",
   "Стикер",
   "Вставить",
   "|",
@@ -79,9 +80,16 @@ test("a tool's tooltip names it with its key", async ({ page, createProject }) =
   const project = await createProject();
   const canvas = await openPage(page, project.id, project.pageId);
   await canvas.tool("Прямоугольник").hover();
-  const tip = page.locator("[data-slot=tooltip-content]");
+  const tip = page.locator("[data-slot=tooltip-content][data-open]");
   await expect(tip).toContainText("Прямоугольник");
   await expect(tip.locator("kbd")).toHaveText("R");
+  // T is the text's (as in Figma); the triangle keeps its place, no key.
+  await canvas.tool("Текст").hover();
+  await expect(tip).toContainText("Текст");
+  await expect(tip.locator("kbd")).toHaveText("T");
+  await canvas.tool("Треугольник").hover();
+  await expect(tip).toContainText("Треугольник");
+  await expect(tip.locator("kbd")).toHaveCount(0);
 });
 
 // A sequence, a data model and a mind map side by side on the page.

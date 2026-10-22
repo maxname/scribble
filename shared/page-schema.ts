@@ -138,6 +138,14 @@ export const PAGE_MIGRATIONS: readonly MigrationStep[] = [
     name: "diagrams keep their natural size in a box of their own",
     run: diagramScaleIntoRoom,
   },
+  {
+    to: 10,
+    // Nothing is converted: pages at this schema may hold text elements
+    // (type "text", src/canvas/text-element.ts), which older clients would
+    // read as rectangles and break on — they open such pages read-only.
+    name: "a boundary for text elements",
+    run() {},
+  },
 ];
 
 // Schema 2: the sheet's stamp and legend are no longer nodes of their own

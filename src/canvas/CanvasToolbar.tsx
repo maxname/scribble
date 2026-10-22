@@ -61,6 +61,7 @@ import {
   ToolbarRedo,
   ToolbarSticker,
   ToolbarTable,
+  ToolbarText,
   ToolbarTriangle,
   ToolbarUndo,
   ToolbarZoomIn,
@@ -70,7 +71,8 @@ import {
 interface ToolInfo {
   tool: Tool;
   label: string;
-  shortcut: string;
+  // Its key (none: the triangle, whose T is the text's).
+  shortcut?: string;
   icon: TablerIcon;
   // The lower, the sooner it goes to «⋯» on a narrow canvas.
   priority: number;
@@ -83,8 +85,9 @@ const TOOLS: ToolInfo[] = [
   { tool: "frame", label: "Фрейм", shortcut: "F", icon: ToolbarFrame, priority: 63 },
   { tool: "rect", label: "Прямоугольник", shortcut: "R", icon: ToolbarRect, priority: 66 },
   { tool: "ellipse", label: "Эллипс", shortcut: "O", icon: ToolbarEllipse, priority: 62 },
-  { tool: "triangle", label: "Треугольник", shortcut: "T", icon: ToolbarTriangle, priority: 61 },
+  { tool: "triangle", label: "Треугольник", icon: ToolbarTriangle, priority: 61 },
   { tool: "line", label: "Линия", shortcut: "L", icon: ToolbarLine, priority: 65 },
+  { tool: "text", label: "Текст", shortcut: "T", icon: ToolbarText, priority: 62.5 },
   { tool: "sticker", label: "Стикер", shortcut: "S", icon: ToolbarSticker, priority: 60 },
 ];
 
@@ -411,7 +414,7 @@ export function CanvasToolbar({
         <Icon icon={icon} stroke={STROKE} />
       </TooltipTrigger>
       <TooltipContent side="top">
-        {label} <Kbd>{shortcut}</Kbd>
+        {label} {shortcut && <Kbd>{shortcut}</Kbd>}
       </TooltipContent>
     </Tooltip>
   );
@@ -487,7 +490,7 @@ export function CanvasToolbar({
         >
           <Icon icon={tool.icon} stroke={STROKE} />
           {tool.label}
-          <DropdownMenuShortcut>{tool.shortcut}</DropdownMenuShortcut>
+          {tool.shortcut && <DropdownMenuShortcut>{tool.shortcut}</DropdownMenuShortcut>}
         </DropdownMenuItem>
       );
     }
@@ -691,7 +694,7 @@ export function CanvasToolbar({
                 {label}
               </TooltipTrigger>
               <TooltipContent side="top">
-                {label} <Kbd>{shortcut}</Kbd>
+                {label} {shortcut && <Kbd>{shortcut}</Kbd>}
               </TooltipContent>
             </Tooltip>
           ))}

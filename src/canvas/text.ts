@@ -19,6 +19,9 @@ export function textBox(node: ShapeNode): Box {
       return stickerTextBox(node, node.note ?? parseNote(null));
     case "callout":
       return calloutTextBox(node, node.callout ?? parseCallout(null));
+    case "text":
+      // Words alone, from the box's corner (text-element.ts).
+      return node;
     case "steps":
     case "sequence":
     case "mindmap":

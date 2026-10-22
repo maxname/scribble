@@ -11,6 +11,7 @@ import { type MindNode, parseMindmap } from "./mindmap";
 import { readingOrder } from "./reading-order";
 import { parseSequence } from "./sequence";
 import { shapeInfo } from "./shapes";
+import { textTitle } from "./text-element";
 
 export interface LayerRow {
   // A node's id, a group's (type "group") or a folder's of lines ("lines",
@@ -44,6 +45,7 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
   ellipse: "Эллипс",
   triangle: "Треугольник",
   shape: "Фигура",
+  text: "Текст",
   frame: "Фрейм",
   line: "Линия",
   sticker: "Стикер",
@@ -57,6 +59,8 @@ const TYPE_NAMES: Record<StyledNode["type"], string> = {
 
 // A node's name: the first line of its label, else its type.
 export function layerName(node: StyledNode): string {
+  // A text by its first words (a long paragraph cut).
+  if (node.type === "text") return textTitle(node.text) || TYPE_NAMES.text;
   return (
     node.text.trim().split("\n")[0]?.trim() ||
     (node.type === "shape" && node.kind ? shapeInfo(node.kind).name : TYPE_NAMES[node.type])

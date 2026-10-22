@@ -20,6 +20,8 @@ export const ToolbarRect = icon("rect", [
 export const ToolbarEllipse = icon("ellipse", [["circle", { cx: "12", cy: "12", r: "8" }]]);
 export const ToolbarTriangle = icon("triangle", [["path", { d: "M12 4.5 20.5 19.5h-17z" }]]);
 export const ToolbarLine = icon("line", [["path", { d: "M5 19 19 5M12 5h7v7" }]]);
+// «Текст»: a «T» with serifs at its foot.
+export const ToolbarText = icon("text", [["path", { d: "M5 7V4.5h14V7M12 4.5v15M9 19.5h6" }]]);
 export const ToolbarSticker = icon("sticker", [
   ["path", { d: "M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5z" }],
   ["path", { d: "M15 3v5a1 1 0 0 0 1 1h5" }],

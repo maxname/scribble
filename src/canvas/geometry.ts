@@ -49,7 +49,9 @@ export type ShapeType =
   | "container"
   | "sequence"
   | "mindmap"
-  | "datamodel";
+  | "datamodel"
+  // Plain words on the canvas (text-element.ts): no fill, border or ports.
+  | "text";
 
 // A group a node is in (groups.ts): its id and name.
 export interface GroupRef {
@@ -85,6 +87,8 @@ export interface ShapeNode extends Box {
   legend?: LegendSettings;
   // Library shapes (type "shape"): which outline (shapes.ts).
   kind?: ShapeKind;
+  // Texts (type "text"): the width follows the words (text-element.ts).
+  autoWidth?: true;
   // Stickers (type "sticker"): colour, size, author… (sticker.ts).
   note?: StickerNote;
   // Step lists (type "steps"): each step's words (steps.ts).
@@ -311,6 +315,7 @@ export function hitTest(node: CanvasNode, p: Point, tolerance: number): boolean 
       return path.slice(1).some((b, i) => distanceToSegment(p, path[i] as Point, b) <= tolerance);
     }
     case "rect":
+    case "text":
     case "shape":
     case "frame":
     case "sticker":

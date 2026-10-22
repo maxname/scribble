@@ -49,6 +49,7 @@ const DESK_TYPES: ReadonlySet<StyledNode["type"]> = new Set([
   "ellipse",
   "triangle",
   "shape",
+  "text",
   "container",
   "line",
 ]);

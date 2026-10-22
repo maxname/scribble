@@ -9,6 +9,7 @@ import { PAGE_SCHEMA } from "./page-schema.ts";
 // 1 — frames carry their sheet's format and orientation;
 // 2 — containers (and what is in them) and data models show;
 // 3 — frames carry their place (reading order in the export dialog).
+// (Texts, page schema 10, show as faint bars: raised with the schema.)
 const PREVIEW_FORMAT = 3;
 // What a stored thumbnail was computed at: raised by a new format and by
 // every page schema step (stored pages are read converted, so what they show
@@ -72,6 +73,8 @@ const KINDS: Record<string, PreviewShape["k"]> = {
   frame: "f",
 };
 const HEX = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
+// How strong a text's bar is over white.
+const TEXT_BAR_ALPHA = 0.18;
 // The canvas' "ink" and "paper" (style.ts), light theme.
 const THEME: Record<string, string> = { ink: "#28211d", paper: "#ffffff" };
 
@@ -136,6 +139,11 @@ function toBox(node: RawNode): Box | null {
     );
   }
   if (node.type === "datamodel") return boxIn(node, "r", "#ffffff", "#ddd8d5");
+  // A text's words, too small to read there: a faint bar of their colour.
+  if (node.type === "text") {
+    const ink = color(node.textColor, THEME.ink as string).slice(0, 7);
+    return boxIn(node, "r", overWhite(ink, TEXT_BAR_ALPHA), null);
+  }
   const k = KINDS[node.type as string];
   const { x, y, width, height } = node;
   if (!k || !finite(x) || !finite(y) || !finite(width) || !finite(height)) return null;

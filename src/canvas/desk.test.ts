@@ -90,6 +90,14 @@ describe("what lies on the desk", () => {
     expect([...diagrams].sort()).toEqual(["map", "sequence"]);
   });
 
+  it("takes a text loose on the desk, its ink words made light; one on a sheet keeps print", () => {
+    const nodes = [box("sheet", "frame"), box("note", "text"), box("caption", "text", "sheet")];
+    const { desk } = deskLayout(nodes, frameTree(nodes));
+    expect([...desk]).toEqual(["note"]);
+    const note = nodes[1] as StyledNode;
+    expect(resolveTextColor(deskNode(note).style, false)).toBe(DESK_INK);
+  });
+
   it("follows the holder, not the geometry: a block over a sheet it is not in stays", () => {
     const sheet = box("sheet", "frame");
     const over = { ...box("over", "rect"), x: 20, y: 20 } as StyledNode;

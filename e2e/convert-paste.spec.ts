@@ -202,19 +202,19 @@ test("Mermaid that does not read is pasted as text, with the line it stopped at"
   await expect
     .poll(async () => {
       const nodes = await storedOf(api, project);
-      return nodes.map((node) => [node.type, node.text, node.strokeStyle]);
+      return nodes.map((node) => [node.type, node.text, node.fontFamily]);
     }, STORED)
-    .toEqual([["rect", broken, "none"]]);
+    .toEqual([["text", broken, "mono"]]);
 });
 
-test("plain words are pasted as a text block", async ({ page, api, createProject }) => {
+test("plain words are pasted as a text element", async ({ page, api, createProject }) => {
   const { project } = await emptyCanvas(page, createProject);
   await paste(page, "Позвонить в банк до пятницы");
   await expect
     .poll(async () => {
       const nodes = await storedOf(api, project);
-      return nodes.map((node) => [node.type, node.text, node.strokeStyle, node.fillStyle]);
+      return nodes.map((node) => [node.type, node.text, node.fontFamily, node.autoWidth]);
     }, STORED)
-    .toEqual([["rect", "Позвонить в банк до пятницы", "none", "none"]]);
+    .toEqual([["text", "Позвонить в банк до пятницы", "sans", true]]);
   await expect(page.getByText(/Не удалось разобрать/)).toHaveCount(0);
 });

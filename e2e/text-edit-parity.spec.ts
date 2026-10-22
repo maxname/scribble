@@ -172,6 +172,42 @@ function lineCase(title: string, fields: Omit<StoredNode, "id" | "type">, lines:
 
 const FRAME = { x: 64, y: 128, width: 320, height: 160 };
 
+// A text element: words alone from its box's corner, no padding
+// (text-element.ts); its editing ring is out of the box.
+function textCase(
+  title: string,
+  fields: { width: number; height: number; textAlign: string },
+  autoWidth = false,
+): Case {
+  const box = { ...BLOCK, width: fields.width, height: fields.height };
+  return {
+    title,
+    nodes: [
+      {
+        id: "text",
+        type: "text",
+        ...BLOCK,
+        ...fields,
+        ...(autoWidth && { autoWidth: true }),
+        text: autoWidth ? "Заголовок\nВторая строка" : "Сервис отвечает за приём платежей",
+        verticalAlign: "top",
+        fillStyle: "none",
+        strokeStyle: "none",
+      },
+    ],
+    focus: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    region: (view) => screenBox(view, box),
+    at: { x: box.x + 24, y: box.y + 8 },
+    start: "dblclick",
+    leave: "Escape",
+    async check(field) {
+      expect(await field.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe(
+        autoWidth ? "pre" : "pre-wrap",
+      );
+    },
+  };
+}
+
 // A mind map: the centre, a pill to each side, short words under each.
 const MIND_ROOT = {
   id: "root",
@@ -468,6 +504,8 @@ const CASES: Case[] = [
       );
     },
   },
+  textCase("a text's wrapped words", { width: 160, height: 54, textAlign: "left" }),
+  textCase("an auto-width text, centred", { width: 240, height: 36, textAlign: "center" }, true),
   mindCase("a mind map's centre", "root", "600"),
   mindCase("short words on a right branch", "goal", "500", 1),
   mindCase("short words on a left branch", "risk", "500", -1),
