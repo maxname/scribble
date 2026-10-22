@@ -307,12 +307,16 @@ export function PageCanvas({
   // that waited for it (it was left meanwhile) come in when it registers.
   const conversation = useAgent((agent) => agent.conversations[pageId]);
   const activeEditor = useActivePage((page) => page.editor);
+  // The editor's document (what the agent wrote in the background is
+  // brought into it before the canvas takes over).
+  const activeDoc = useActivePage((page) => page.doc);
   // Right after a page switch the previous page's editor is still active.
   const ownEditor = useActivePage((page) => page.pageId === pageId);
   const agentBackground = useAgentBackground();
   useEffect(() => {
-    if (!activeEditor || !ownEditor || !canEdit || readOnly) return;
+    if (!activeDoc || !activeEditor || !ownEditor || !canEdit || readOnly) return;
     return registerApplier(pageId, {
+      doc: activeDoc,
       write: (edits, ids, first, newStep) =>
         activeEditor.applyAgentEdits(
           (target) => writeEdits(target, edits, ids, initial.current.defaultStyle, first),
@@ -321,7 +325,7 @@ export function PageCanvas({
       rollback: (records) => activeEditor.rollbackAgentEdits(records),
       show: (ids) => activeEditor.showAgentEdits(ids),
     });
-  }, [activeEditor, ownEditor, pageId, canEdit, readOnly]);
+  }, [activeDoc, activeEditor, ownEditor, pageId, canEdit, readOnly]);
   // While it works and while it waits for an answer, the agent is shown at
   // work (to me and to others) and its area is closed to others' edits.
   const lastAnswer = conversation?.at(-1);
@@ -508,7 +512,8 @@ export function PageCanvas({
                 ref={hostRef}
                 role="application"
                 aria-label="Холст страницы"
-                className="absolute inset-0"
+                // The canvas is the diagram's paper in both themes (surface.ts).
+                className="document-surface absolute inset-0"
                 // Images dragged from the library (sidebar) onto a shape.
                 onDragOver={(event) => {
                   const types = event.dataTransfer.types;

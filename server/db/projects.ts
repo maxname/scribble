@@ -1,7 +1,8 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { PagePreview } from "../../shared/preview.ts";
 import type { Role } from "../permissions.ts";
 import { listProjectDocumentNames } from "./access.ts";
+import { StoreError } from "./errors.ts";
 import type { PageRecord } from "./pages.ts";
 import { type Db, withTransaction } from "./tx.ts";
 
@@ -74,13 +75,51 @@ export async function getProject(db: Db, projectId: string, userId: string) {
   return rows[0] ? toProject(rows[0]) : null;
 }
 
-// Creates the project with the creator as owner and a first page.
+// Projects a user may own (created or imported; MAX_PROJECTS_PER_USER):
+// bounds what one account stores (and the agent's daily budgets, which are
+// per project). Being made an owner of someone else's project is not held
+// back. 0: no limit.
+export const DEFAULT_MAX_OWNED_PROJECTS = 1000;
+
+export interface ProjectLimits {
+  maxOwned?: number;
+}
+
+// Inside a transaction about to make `userId` the owner of a new project:
+// refuses when they own `maxOwned` already. A lock per user (not their row:
+// every API request updates it) serializes their creates and imports, so
+// those at once cannot all take the last place; it is held to the end of
+// the transaction, so a create waits for an import of theirs to finish.
+export async function claimOwnedProject(
+  client: PoolClient,
+  userId: string,
+  { maxOwned = DEFAULT_MAX_OWNED_PROJECTS }: ProjectLimits = {},
+): Promise<void> {
+  if (maxOwned <= 0) return;
+  await client.query("select pg_advisory_xact_lock(hashtextextended('owned-projects:' || $1, 0))", [
+    userId,
+  ]);
+  const { rows } = await client.query<{ owned: number }>(
+    "select count(*)::int as owned from project_members where user_id = $1 and role = 'owner'",
+    [userId],
+  );
+  if ((rows[0]?.owned ?? 0) >= maxOwned) {
+    throw new StoreError("project_limit", `a user can own at most ${maxOwned} projects`, {
+      limit: maxOwned,
+    });
+  }
+}
+
+// Creates the project with the creator as owner and a first page, unless
+// they own as many projects as they may.
 export async function createProject(
   pool: Pool,
   userId: string,
   name: string,
+  limits: ProjectLimits = {},
 ): Promise<{ project: ProjectRecord; firstPage: PageRecord }> {
   return withTransaction(pool, async (client) => {
+    await claimOwnedProject(client, userId, limits);
     const { rows } = await client.query<Omit<ProjectRow, "role">>(
       `insert into projects (name, created_by) values ($1, $2)
        returning id, name, created_at, updated_at`,

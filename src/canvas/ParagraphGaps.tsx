@@ -85,7 +85,11 @@ export function ParagraphGaps({
   };
 
   return (
-    <div ref={rootRef} data-text-toolbar className="pointer-events-none absolute inset-0 z-[5]">
+    <div
+      ref={rootRef}
+      data-text-toolbar
+      className="document-surface pointer-events-none absolute inset-0 z-[5]"
+    >
       {gaps.map((gap) => {
         const strong = gap.index === current || gap.index === hover || gap.index === drag;
         const grip = gap.index === hover || gap.index === drag;

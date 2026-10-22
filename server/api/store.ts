@@ -54,6 +54,7 @@ import {
   deleteProject,
   getProject,
   listProjects,
+  type ProjectLimits,
   type ProjectRecord,
   renameProject,
   setProjectCover,
@@ -143,7 +144,8 @@ export interface ApiStore {
   deleteAsset(projectId: string, assetId: string): Promise<boolean>;
 }
 
-export function createPgStore(pool: Pool): ApiStore {
+// `limits.maxOwned`: projects a user may own (MAX_PROJECTS_PER_USER).
+export function createPgStore(pool: Pool, limits: ProjectLimits = {}): ApiStore {
   return {
     upsertUser: (user) => upsertUser(pool, user),
     findUserByEmail: (email) => findUserByEmail(pool, email),
@@ -152,13 +154,13 @@ export function createPgStore(pool: Pool): ApiStore {
 
     listProjects: (userId) => listProjects(pool, userId),
     getProject: (projectId, userId) => getProject(pool, projectId, userId),
-    createProject: (userId, name) => createProject(pool, userId, name),
+    createProject: (userId, name) => createProject(pool, userId, name, limits),
     renameProject: (projectId, name) => renameProject(pool, projectId, name),
     setProjectCover: (projectId, frameId) => setProjectCover(pool, projectId, frameId),
     getExportSummary: (projectId) => getExportSummary(pool, projectId),
     loadExport: (projectId, options) => loadExport(pool, projectId, options),
     importProject: (userId, file, name, onEvent, cancelled) =>
-      importProject(pool, userId, file, name, onEvent, cancelled),
+      importProject(pool, userId, file, name, onEvent, cancelled, limits),
     deleteProject: (projectId) => deleteProject(pool, projectId),
 
     listMembers: (projectId) => listMembers(pool, projectId),

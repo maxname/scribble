@@ -6,7 +6,7 @@
 // attempts are closed so the provider tries again, now reaching the server).
 //
 // Install it before the page opens: only WebSockets created afterwards go
-// through the route.
+// through the route. `CollabSockets` (below) does the same per socket.
 
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { COLLAB_URL } from "./env.ts";
@@ -37,6 +37,11 @@ export class CollabNetwork {
     const network = new CollabNetwork();
     await page.routeWebSocket(isCollabSocket, (route) => network.connect(route));
     return network;
+  }
+
+  // Connections up now (each open document has its own).
+  get connections(): number {
+    return this.links.size;
   }
 
   // My messages wait here; the connection stays up.
@@ -103,4 +108,138 @@ function closeOptions(code: number | undefined, reason: string | undefined) {
   return code === 1000 || (code !== undefined && code >= 3000 && code <= 4999)
     ? { code, reason }
     : undefined;
+}
+
+// One collab socket (a page opens one per document: the canvas', a page the
+// agent writes into in the background, the project's presence), named by
+// the document its messages are about. `holdUpdates` keeps my document
+// updates from the server (the handshake still goes through, so the
+// document opens), `holdIncoming` keeps the server's messages from me (what
+// it passes on from others arrives late); `release…` lets them through in
+// order.
+export class CollabSocket {
+  name: string | null = null;
+  private holdingUpdates = false;
+  private holdingIncoming = false;
+  private readonly updates: (string | Buffer)[] = [];
+  private readonly incoming: (string | Buffer)[] = [];
+  private readonly page: WebSocketRoute;
+  private readonly server: WebSocketRoute;
+
+  constructor(page: WebSocketRoute, server: WebSocketRoute) {
+    this.page = page;
+    this.server = server;
+  }
+
+  // My updates held so far.
+  get heldUpdates(): number {
+    return this.updates.length;
+  }
+
+  holdUpdates(): void {
+    this.holdingUpdates = true;
+  }
+
+  releaseUpdates(): void {
+    this.holdingUpdates = false;
+    for (const message of this.updates.splice(0)) this.server.send(message);
+  }
+
+  holdIncoming(): void {
+    this.holdingIncoming = true;
+  }
+
+  releaseIncoming(): void {
+    this.holdingIncoming = false;
+    for (const message of this.incoming.splice(0)) this.page.send(message);
+  }
+
+  // Closes the socket as the server does when it refuses a change
+  // (shared/collab-limits.ts: 4413 too large an update, 4507 too large a
+  // document); held updates are lost with it.
+  async refuse(code: number, reason: string): Promise<void> {
+    this.updates.length = 0;
+    await this.server.close().catch(() => {});
+    await this.page.close({ code, reason }).catch(() => {});
+  }
+
+  // From CollabSockets, each message either way.
+  toServer(message: string | Buffer): void {
+    if (this.holdingUpdates && isUpdate(message)) this.updates.push(message);
+    else this.server.send(message);
+  }
+
+  toPage(message: string | Buffer): void {
+    if (this.holdingIncoming) this.incoming.push(message);
+    else this.page.send(message);
+  }
+}
+
+// Every collab socket of a page as it opens: `next(name)` is the next one to
+// open for a document (`page:<id>`), known by its first message; with
+// `holdUpdates` its updates are held from the start.
+export class CollabSockets {
+  private readonly waiting: {
+    name: string;
+    holdUpdates: boolean;
+    found: (socket: CollabSocket) => void;
+  }[] = [];
+
+  static async install(page: Page): Promise<CollabSockets> {
+    const sockets = new CollabSockets();
+    await page.routeWebSocket(isCollabSocket, (route) => sockets.connect(route));
+    return sockets;
+  }
+
+  next(name: string, { holdUpdates = false } = {}): Promise<CollabSocket> {
+    return new Promise((found) => this.waiting.push({ name, holdUpdates, found }));
+  }
+
+  private connect(route: WebSocketRoute): void {
+    const server = route.connectToServer();
+    const socket = new CollabSocket(route, server);
+    route.onMessage((message) => {
+      if (socket.name === null) {
+        socket.name = header(message)?.name ?? "";
+        const at = this.waiting.findIndex((wait) => wait.name === socket.name);
+        const wait = at >= 0 ? this.waiting.splice(at, 1)[0] : undefined;
+        if (wait?.holdUpdates) socket.holdUpdates();
+        wait?.found(socket);
+      }
+      socket.toServer(message);
+    });
+    server.onMessage((message) => socket.toPage(message));
+    route.onClose((code, reason) => {
+      void server.close(closeOptions(code, reason)).catch(() => {});
+    });
+    server.onClose((code, reason) => {
+      void route.close(closeOptions(code, reason)).catch(() => {});
+    });
+  }
+}
+
+// Hocuspocus messages start with the document's name (a lib0 varString),
+// then the message type (0: sync, followed by its own type — 2: an update).
+function header(message: string | Buffer): { name: string; type: number; sync: number } | null {
+  if (typeof message === "string") return null;
+  let at = 0;
+  const varUint = () => {
+    let value = 0;
+    for (let unit = 1; at < message.length; unit *= 128) {
+      const byte = message[at++] as number;
+      value += (byte & 0x7f) * unit;
+      if (byte < 0x80) break;
+    }
+    return value;
+  };
+  const length = varUint();
+  const name = message.subarray(at, at + length).toString("utf8");
+  at += length;
+  const type = varUint();
+  return { name, type, sync: type === 0 ? varUint() : -1 };
+}
+
+function isUpdate(message: string | Buffer): boolean {
+  const parsed = header(message);
+  return parsed?.type === 0 && parsed.sync === 2;
 }

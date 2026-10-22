@@ -27,8 +27,9 @@ export async function withTransaction<T>(
   }
 }
 
-// Row-locks the project so structural changes to it (members, page order)
-// are serialized. Returns false when the project does not exist.
+// Row-locks the project so structural changes to it (members, page order,
+// capped counts: pages, images) are serialized. Returns false when the
+// project does not exist.
 export async function lockProject(client: PoolClient, projectId: string): Promise<boolean> {
   const { rowCount } = await client.query("select 1 from projects where id = $1 for update", [
     projectId,

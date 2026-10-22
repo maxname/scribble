@@ -4,7 +4,7 @@ import {
   readProjectArchive,
 } from "../shared/project-file.ts";
 import { StoreError } from "./db/errors.ts";
-import { runWorker, slots, transferList, WorkerLimitError } from "./worker.ts";
+import { DEFAULT_WORKERS, runWorker, transferList, WorkerLimitError } from "./worker.ts";
 
 export type ProjectFile = ProjectArchive;
 
@@ -32,16 +32,15 @@ export type UnpackReply =
   | { error: { code: "bad_file" | "unpacked_too_large"; message: string } };
 
 export const UNPACK_TIMEOUT_MS = 30_000;
-export const UNPACK_HEAP_MB = 1024;
 
 // `readProjectFile` in a worker thread, so a big or hostile file never
 // blocks the process (it also serves the collab WebSockets): bounded in
-// memory (`heapMb`, the worker's old generation) and time (`timeoutMs`);
-// running out of either is "unpacked_too_large". The bytes are handed over
-// to the worker (their buffer is detached).
+// memory (`heapMb`, the worker's old generation — WORKER_HEAP_MB) and time
+// (`timeoutMs`); running out of either is "unpacked_too_large". The bytes
+// are handed over to the worker (their buffer is detached).
 export async function unpackProjectFile(
   bytes: Uint8Array,
-  { timeoutMs = UNPACK_TIMEOUT_MS, heapMb = UNPACK_HEAP_MB } = {},
+  { timeoutMs = UNPACK_TIMEOUT_MS, heapMb = DEFAULT_WORKERS.heapMb } = {},
 ): Promise<ProjectFile> {
   const transfer = transferList();
   const own = transfer.own(bytes);
@@ -65,11 +64,3 @@ export async function unpackProjectFile(
   if ("error" in reply) throw new StoreError(reply.error.code, reply.error.message);
   return reply.file;
 }
-
-// Imports at once per process: each holds a file (≤ 50 MB) and what it
-// unpacks to until its transaction ends.
-export const MAX_CONCURRENT_IMPORTS = 2;
-
-// A place for one import, or null when all are taken; the returned function
-// gives it back (once, however often it is called).
-export const claimImportSlot = slots(MAX_CONCURRENT_IMPORTS);

@@ -9,6 +9,7 @@ import "@fontsource/ibm-plex-serif/600-italic.css";
 import "@fontsource-variable/ibm-plex-sans/standard-italic.css";
 import {
   BlurFilter,
+  CanvasPool,
   CanvasTextMetrics,
   Container,
   FillGradient,
@@ -46,6 +47,7 @@ import {
 import { type Box, linePath, nodeBounds, type Point, type ShapeNode } from "./geometry";
 import { BADGE_FILL, badgeOutline, glyphBox, PLAIN_LOOK } from "./icon-look";
 import { type Gap, JUMP_CLEAR, JUMP_GAP, JUMP_MIN_ALPHA } from "./jumps";
+import { lineLabelPatch, TEXT_RENDERING } from "./label-layout";
 import { LANE_COLORS, laneBoxes, parseLanes } from "./lanes";
 import { LEGEND_SECTIONS, LEGEND_TITLE, type LegendRow } from "./legend";
 import { LINE_KIND_INFO } from "./line-kinds";
@@ -74,8 +76,9 @@ import { RefCache } from "./ref-cache";
 import { drawMindmap, type MindDecor } from "./render-mindmap";
 import { drawSequence, type SequenceSelection } from "./render-sequence";
 import {
-  CODE_SCALE,
   layoutRich,
+  pieceSize,
+  type RichLayout,
   type RichMarks,
   type RichParagraph,
   richFromPlain,
@@ -105,14 +108,15 @@ import {
   resolveColor,
   resolveGradientEnd,
   resolveTextColor,
+  type TextAlign,
   toCss,
+  type VerticalAlign,
 } from "./style";
 import { parsePath } from "./svg-path";
 import {
   blockOrigin,
   ellipsize,
   iconBoxes,
-  LINE_LABEL_PADDING,
   labelBox,
   labelVerticalAlign,
   lineLabelBox,
@@ -128,6 +132,260 @@ export const LABEL_FONTS = (["sans", "mono", "serif"] as const).flatMap((family)
     ["normal", "italic"].map((style) => `${style} ${weight} 16px ${FONT_STACKS[family]}`),
   ),
 );
+
+// --- label layout (the canvas and the field editing a label share it) ---
+
+// Whether a label is drawn as formatted text: formatted, or plain with space
+// between its paragraphs (stickers always: their task boxes). Lines never.
+export function usesRichLabel(node: StyledNode): boolean {
+  if (node.type === "line") return false;
+  const spaced = node.style.paragraphSpacing > 0 && node.text.includes("\n");
+  return Boolean(node.rich) || spaced || node.type === "sticker";
+}
+
+// Where a label is placed (world px): the box it wraps in and how it is
+// aligned there. Lines: centred on the path (at `labelT`, `labelOffset`
+// beside it); shapes: in their text box.
+function labelPlace(node: StyledNode): { box: Box; align: TextAlign; vertical: VerticalAlign } {
+  const { style } = node;
+  if (node.type === "line") {
+    return {
+      box: lineLabelBox(linePath(node), node.labelT, node.labelOffset),
+      align: "center",
+      vertical: "middle",
+    };
+  }
+  return {
+    box: labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow),
+    align: style.textAlign,
+    vertical: labelVerticalAlign(node, style.verticalAlign),
+  };
+}
+
+// A plain label as the canvas lays it out (world px): the words' text style
+// (`fill` their colour), top-left, size and line widths, in its place.
+export interface PlainLabelLayout {
+  box: Box;
+  align: TextAlign;
+  vertical: VerticalAlign;
+  style: TextStyle;
+  origin: Point;
+  width: number;
+  height: number;
+  lineWidths: number[];
+  // Each line's height (font size × the label's line height).
+  lineHeight: number;
+}
+
+export function plainLabelLayout(node: StyledNode, fill = 0): PlainLabelLayout {
+  const { style } = node;
+  const { box, align, vertical } = labelPlace(node);
+  const lineHeight = style.fontSize * style.lineHeight;
+  const textStyle = new TextStyle({
+    fontFamily: FONT_STACKS[style.fontFamily],
+    fontSize: style.fontSize,
+    fontWeight: style.bold ? "600" : "400",
+    fontStyle: style.italic ? "italic" : "normal",
+    fill,
+    align,
+    lineHeight,
+    wordWrap: true,
+    wordWrapWidth: box.width,
+    breakWords: true,
+  });
+  const metrics = CanvasTextMetrics.measureText(node.text, textStyle);
+  return {
+    box,
+    align,
+    vertical,
+    style: textStyle,
+    origin: blockOrigin(box, metrics.width, metrics.height, align, vertical),
+    width: metrics.width,
+    height: metrics.height,
+    lineWidths: metrics.lineWidths,
+    lineHeight,
+  };
+}
+
+// A formatted label as the canvas lays it out (world px): `layoutRich` in
+// the label's box with the canvas' measures, placed there; the text styles
+// of its pieces (`base` the label's colour) and where a piece's baseline
+// sits in its own line box.
+export interface RichLabelLayout {
+  box: Box;
+  align: TextAlign;
+  vertical: VerticalAlign;
+  layout: RichLayout;
+  origin: Point;
+  styleFor(marks: RichMarks, fill: number): TextStyle;
+  ownBaseline(marks: RichMarks): number;
+}
+
+export function richLabelLayout(
+  node: StyledNode,
+  rich: readonly RichParagraph[],
+  base = 0,
+): RichLabelLayout {
+  const { style } = node;
+  const { box, align, vertical } = labelPlace(node);
+  const styles = new Map<string, TextStyle>();
+  const styleFor = (marks: RichMarks, fill: number) => {
+    const size = pieceSize(marks, style.fontSize);
+    const key = `${marks.code ? 1 : 0}${marks.b ? 1 : 0}${marks.i ? 1 : 0}${size}/${fill}`;
+    let textStyle = styles.get(key);
+    if (!textStyle) {
+      textStyle = new TextStyle({
+        fontFamily: FONT_STACKS[marks.code ? "mono" : style.fontFamily],
+        fontSize: size,
+        // Bold is semibold, in the editor too (index.css `.rich-editor b`).
+        fontWeight: marks.b || style.bold ? "600" : "400",
+        fontStyle: marks.i || style.italic ? "italic" : "normal",
+        fill,
+        lineHeight: size * style.lineHeight,
+      });
+      styles.set(key, textStyle);
+    }
+    return textStyle;
+  };
+  const metrics = (marks: RichMarks) => {
+    const font = CanvasTextMetrics.measureFont(fontStringFromTextStyle(styleFor(marks, base)));
+    return { ascent: font.ascent, descent: font.descent };
+  };
+  // Where a piece's baseline sits in its own line box (canvas text is
+  // centred in it).
+  const ownBaseline = (marks: RichMarks) => {
+    const { ascent, descent } = metrics(marks);
+    return (pieceSize(marks, style.fontSize) * style.lineHeight - (ascent + descent)) / 2 + ascent;
+  };
+  const layout = layoutRich(rich, {
+    width: box.width,
+    fontSize: style.fontSize,
+    spacing: style.lineHeight,
+    paragraphSpacing: style.paragraphSpacing,
+    measure: (text, marks) => CanvasTextMetrics.measureText(text, styleFor(marks, base)).width,
+    metrics,
+  });
+  return {
+    box,
+    align,
+    vertical,
+    layout,
+    origin: blockOrigin(box, layout.width, layout.height, align, vertical),
+    styleFor,
+    ownBaseline,
+  };
+}
+
+// A label's words as the canvas places them, plain or formatted (world px):
+// the box they are placed in and how, their top-left and size.
+// `style`: the words' own text style (formatted pieces change it).
+export function labelLayout(node: StyledNode): {
+  box: Box;
+  align: TextAlign;
+  vertical: VerticalAlign;
+  origin: Point;
+  width: number;
+  height: number;
+  style: TextStyle;
+} {
+  if (usesRichLabel(node)) {
+    const laid = richLabelLayout(node, node.rich ?? richFromPlain(node.text));
+    return {
+      ...laid,
+      width: laid.layout.width,
+      height: laid.layout.height,
+      style: laid.styleFor({}, 0),
+    };
+  }
+  return plainLabelLayout(node);
+}
+
+let unhinted = false;
+
+// Words are measured and drawn on the canvas unhinted, as the fields editing
+// them lay them out: glyph advances keep their fractions. Hinted, Linux
+// rounds them to whole px at the size the words are set in — the canvas'
+// at the label's own size, a field's at its size on screen — so at any zoom
+// but 100 % a label and its field had lines of other widths, wrapped
+// elsewhere (macOS never hints: nothing changes there). Pixi has no setting
+// for it: its measuring context and the pooled canvases it draws words on
+// get it. Before any words are measured (Pixi keeps what it measured).
+export function unhintCanvasText(): void {
+  if (unhinted) return;
+  unhinted = true;
+  CanvasTextMetrics._context.textRendering = TEXT_RENDERING;
+  CanvasTextMetrics.clearMetrics();
+  const take = CanvasPool.getOptimalCanvasAndContext.bind(CanvasPool);
+  CanvasPool.getOptimalCanvasAndContext = (...args) => {
+    const taken = take(...args);
+    taken.context.textRendering = TEXT_RENDERING;
+    return taken;
+  };
+}
+
+// The kind of field editing a label: a box of lines (a textarea, the
+// formatted text's editable) or a one-line input (a mind map node's).
+export type LabelField = "box" | "input";
+
+const domBaselines = new Map<string, number>();
+
+// Where the browser puts the baseline of words in `font` (CSS, at the size
+// shown) in a field of `kind` whose lines are `lineHeight` px tall (an input
+// as tall as one), from its top, laid out as the fields are. Measured — a
+// zero-size box beside them sits on their baseline — as it depends on how
+// the platform rounds the font's ascent and descent at that size (Linux
+// moves a pixel from one to the other, more so unhinted), on the leading
+// above the words being floored to whole px, and an input does not keep a
+// line height below the font's own (it centres its words in that).
+function domBaseline(font: string, lineHeight: number, kind: LabelField): number {
+  const key = `${kind}/${font}/${lineHeight}`;
+  let baseline = domBaselines.get(key);
+  if (baseline === undefined) {
+    const line = document.createElement("div");
+    line.style.cssText =
+      "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre";
+    const field = kind === "input" ? document.createElement("input") : line;
+    if (field instanceof HTMLInputElement) {
+      field.value = "M";
+      field.style.cssText = "margin:0;padding:0;border:0;vertical-align:baseline";
+      field.style.height = `${lineHeight}px`;
+      line.append(field);
+    }
+    field.style.font = font;
+    field.style.lineHeight = `${lineHeight}px`;
+    field.style.textRendering = TEXT_RENDERING;
+    const mark = document.createElement("span");
+    mark.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+    line.append(mark);
+    document.body.append(line);
+    baseline = mark.getBoundingClientRect().bottom - field.getBoundingClientRect().top;
+    line.remove();
+    // Kept once the fonts are in (until then the fallback font is measured).
+    if (document.fonts.status === "loaded") {
+      if (domBaselines.size > 500) domBaselines.clear();
+      domBaselines.set(key, baseline);
+    }
+  }
+  return baseline;
+}
+
+// How far below the browser's baseline the canvas puts it, for words in
+// `style` shown at `zoom` (screen px) in a field of `kind` whose lines are as
+// tall as theirs (the font's glyph height when they have no line height): a
+// field over a label moves down by this to put its words on the label's
+// baseline. The canvas centres the glyphs it measures (Pixi measureFont, at
+// the label's own size) in the line box, scaled with the view; the browser
+// places the baseline by the font's ascent and descent, rounded at the size
+// shown (`domBaseline`).
+export function baselineShift(style: TextStyle, zoom: number, kind: LabelField = "box"): number {
+  const glyphs = CanvasTextMetrics.measureFont(fontStringFromTextStyle(style));
+  const height = glyphs.ascent + glyphs.descent;
+  const line = style.lineHeight || height;
+  const canvas = Math.max(0, (line - height) / 2) + glyphs.ascent;
+  const shown = style.clone();
+  shown.fontSize = style.fontSize * zoom;
+  return canvas * zoom - domBaseline(fontStringFromTextStyle(shown), line * zoom, kind);
+}
 
 export interface DrawOptions {
   alpha?: number;
@@ -591,9 +849,12 @@ export class NodeView {
     this.labelPatch = null;
     // A frame's text is its name, drawn above it by the editor (screen size);
     // a zone's is on its tag (drawZoneTag).
+    // A line's label being edited keeps its patch (sized to the words typed
+    // so far): the field over it is clear (editor.ts).
+    const editingLine = hidden && node.type === "line";
     if (
-      node.text.trim() === "" ||
-      hidden ||
+      (node.text.trim() === "" && !editingLine) ||
+      (hidden && !editingLine) ||
       node.type === "frame" ||
       node.type === "zone" ||
       node.type === "lanes" ||
@@ -604,71 +865,47 @@ export class NodeView {
       this.label.visible = false;
       return;
     }
-    // Formatted text, or plain text whose paragraphs need space between them
-    // (stickers always: their task boxes).
-    const spaced = node.style.paragraphSpacing > 0 && node.text.includes("\n");
-    if ((node.rich || spaced || node.type === "sticker") && node.type !== "line") {
+    if (node.type !== "line" && usesRichLabel(node)) {
       this.label.visible = false;
       this.drawRich(node, node.rich ?? richFromPlain(node.text), dark, resolution);
       return;
     }
-    this.label.visible = true;
     const { style } = node;
     const isLine = node.type === "line";
-    // Lines: centred on the path's middle; shapes: in their text box.
-    const box = isLine
-      ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
-    const align = isLine ? "center" : style.textAlign;
-    const vertical = isLine ? "middle" : labelVerticalAlign(node, style.verticalAlign);
     const color = isLine ? resolveColor(style.textColor, dark) : resolveTextColor(style, dark);
-    const textStyle = new TextStyle({
-      fontFamily: FONT_STACKS[style.fontFamily],
-      fontSize: style.fontSize,
-      fontWeight: style.bold ? "600" : "400",
-      fontStyle: style.italic ? "italic" : "normal",
-      fill: color,
-      align,
-      lineHeight: style.fontSize * style.lineHeight,
-      wordWrap: true,
-      wordWrapWidth: box.width,
-      breakWords: true,
-    });
-    this.label.style = textStyle;
+    const laid = plainLabelLayout(node, color);
+    const { origin } = laid;
+    this.label.visible = !hidden;
+    this.label.style = laid.style;
     this.label.text = node.text;
     this.label.resolution = resolution;
-    const metrics = CanvasTextMetrics.measureText(node.text, textStyle);
-    const origin = blockOrigin(box, metrics.width, metrics.height, align, vertical);
     this.label.position.set(origin.x, origin.y);
-    this.labelRect = { x: origin.x, y: origin.y, width: metrics.width, height: metrics.height };
+    this.labelRect = { x: origin.x, y: origin.y, width: laid.width, height: laid.height };
     if (isLine) {
       // A patch of what is under it, so the line does not strike through the text.
-      // Line height adds leading above and below the glyphs, and the font box
-      // keeps room for ascenders/descenders most labels do not use; trim both
-      // so the padding looks the same on all four sides.
-      const pad = LINE_LABEL_PADDING;
-      const leading = (style.fontSize * (style.lineHeight - 1)) / 2 + style.fontSize * 0.12;
-      const patch = {
-        x: origin.x - pad,
-        y: origin.y + leading - pad,
-        width: metrics.width + 2 * pad,
-        height: metrics.height - 2 * leading + 2 * pad,
-      };
+      const patch = lineLabelPatch(
+        origin,
+        laid.width,
+        laid.height,
+        style.fontSize,
+        style.lineHeight,
+      );
       this.labelPatch = patch;
       this.labelBackground
         .roundRect(patch.x, patch.y, patch.width, patch.height, LABEL_PATCH_RADIUS)
         .fill(surface)
         .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 });
     }
+    if (hidden) return;
     // A translucent text colour fades the label as a whole.
     this.label.alpha = colorAlpha(style.textColor);
     this.underline.alpha = this.label.alpha;
     if (style.underline) {
       for (const [a, b] of underlineSegments(
         origin,
-        metrics.lineWidths,
+        laid.lineWidths,
         style.fontSize,
-        align,
+        laid.align,
         style.lineHeight,
       )) {
         this.underline.moveTo(a.x, a.y).lineTo(b.x, b.y);
@@ -696,57 +933,8 @@ export class NodeView {
     resolution: number,
   ): void {
     const { style } = node;
-    const box = labelBox(
-      node,
-      node.icons?.length ?? 0,
-      style.iconSize,
-      style.iconCorner,
-      style.iconFlow,
-    );
     const base = resolveTextColor(style, dark);
-    const styles = new Map<string, TextStyle>();
-    const styleFor = (marks: RichMarks, fill: number) => {
-      const size = marks.size ?? style.fontSize;
-      const key = `${marks.code ? 1 : 0}${marks.b ? 1 : 0}${marks.i ? 1 : 0}${size}/${fill}`;
-      let textStyle = styles.get(key);
-      if (!textStyle) {
-        textStyle = new TextStyle({
-          fontFamily: FONT_STACKS[marks.code ? "mono" : style.fontFamily],
-          fontSize: marks.code ? size * CODE_SCALE : size,
-          fontWeight: marks.b || style.bold ? "600" : "400",
-          fontStyle: marks.i || style.italic ? "italic" : "normal",
-          fill,
-          lineHeight: size * style.lineHeight,
-        });
-        styles.set(key, textStyle);
-      }
-      return textStyle;
-    };
-    const metrics = (marks: RichMarks) => {
-      const font = CanvasTextMetrics.measureFont(fontStringFromTextStyle(styleFor(marks, base)));
-      return { ascent: font.ascent, descent: font.descent };
-    };
-    // Where a piece's baseline sits in its own line box (canvas text is
-    // centred in it).
-    const ownBaseline = (marks: RichMarks) => {
-      const { ascent, descent } = metrics(marks);
-      return ((marks.size ?? style.fontSize) * style.lineHeight - (ascent + descent)) / 2 + ascent;
-    };
-    const layout = layoutRich(rich, {
-      width: box.width,
-      fontSize: style.fontSize,
-      spacing: style.lineHeight,
-      paragraphSpacing: style.paragraphSpacing,
-      measure: (text, marks) => CanvasTextMetrics.measureText(text, styleFor(marks, base)).width,
-      metrics,
-    });
-    const origin = blockOrigin(
-      box,
-      layout.width,
-      layout.height,
-      style.textAlign,
-      labelVerticalAlign(node, style.verticalAlign),
-    );
+    const { layout, origin, styleFor, ownBaseline } = richLabelLayout(node, rich, base);
     const alpha = colorAlpha(style.textColor);
     for (const line of layout.lines) {
       const offset =
@@ -790,8 +978,9 @@ export class NodeView {
             : base;
         const x = left + segment.x;
         const size = segment.fontSize;
+        // The piece's own line box (code's is smaller, like its letters).
         const boxTop = top + segment.y;
-        const boxHeight = size * style.lineHeight;
+        const boxHeight = pieceSize(segment, style.fontSize) * style.lineHeight;
         const thickness = Math.max(1, size / 14);
         if (segment.bg || segment.code) {
           const height = segment.code ? size * 1.15 : boxHeight;
@@ -2282,7 +2471,10 @@ export class NodeView {
   }
 
   destroy(): void {
-    this.root.destroy({ children: true });
+    // `context`: each Graphics' own drawing goes too (with options Pixi
+    // keeps it otherwise, and the renderer holds on to it and its buffers).
+    // Textures stay: icons and gradients are shared.
+    this.root.destroy({ children: true, context: true });
     this.blur?.destroy();
     gradients.release([...this.shapeGradients, ...this.decorGradients]);
     this.shapeGradients = [];

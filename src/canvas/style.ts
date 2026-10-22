@@ -25,6 +25,7 @@ import {
   TEXT_ALIGNS,
   VERTICAL_ALIGNS,
 } from "@shared/schemas";
+import { documentSurface } from "./surface";
 
 export {
   ARROW_HEADS,
@@ -156,8 +157,9 @@ export const FONT_SIZES: readonly number[] = [
 export const STYLE_KEYS = Object.keys(DEFAULT_STYLE) as (keyof NodeStyle)[];
 
 // "ink" (a warm near-black) and "paper" (white). Diagrams are drawn in their
-// print colours in both themes, so the canvas passes `dark = false`; the dark
-// values serve UI that sits on dark chrome.
+// print colours in both themes, on a canvas that stays light paper
+// (surface.ts), so the canvas passes `dark = false`; the dark values serve UI
+// that sits on dark chrome.
 const THEME_COLORS = {
   ink: { light: 0x28211d, dark: 0xece6e3 },
   paper: { light: 0xffffff, dark: 0x140f0c },
@@ -291,11 +293,10 @@ export function toCss(color: number): string {
   return `#${color.toString(16).padStart(6, "0")}`;
 }
 
-// The canvas: half a tone off the app background (the theme's --background
-// mixed with 4.5% of --foreground, warm like the chrome), so frames (white
-// sheets by default) stand out from it.
+// The canvas: the diagram's paper, light in both themes (surface.ts), half a
+// tone off white so frames (white sheets by default) stand out from it.
 export function canvasBackground(dark: boolean): number {
-  return dark ? 0x1e1916 : 0xf3eeeb;
+  return documentSurface(dark).canvas;
 }
 
 function channels(color: number): [number, number, number] {

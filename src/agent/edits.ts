@@ -16,9 +16,11 @@ import {
   writeNodeFields,
 } from "@/canvas/doc";
 import { FRAME_TYPES } from "@/canvas/frame-types";
+import { frameTree } from "@/canvas/frames";
 import { type Box, snap } from "@/canvas/geometry";
 import { layoutMindmap, parseMindmap } from "@/canvas/mindmap";
 import { parseOutline } from "@/canvas/mindmap-text";
+import { referrerLabel, referrersOf } from "@/canvas/refs";
 import { layoutSequence, parseSequence, type SequenceSettings } from "@/canvas/sequence";
 import { parseMermaidSequence } from "@/canvas/sequence-text";
 import { isShapeKind } from "@/canvas/shapes";
@@ -484,7 +486,8 @@ export function writeEdits(
 }
 
 // What a rollback could not undo: an element someone changed since the
-// edit, or a new element something was put in, on or attached to since.
+// edit, or a new element something was put in, on or attached to since, or
+// that something refers to.
 export interface RollbackConflict {
   // The edit.
   index: number;
@@ -492,6 +495,9 @@ export interface RollbackConflict {
   // The element's name, for the message.
   name: string;
   reason: "changed" | "used";
+  // What refers to it («ссылка «Airflow»», «участник «Банк»», «переход на
+  // лист»: src/canvas/refs.ts), when that is why it stays.
+  by?: string;
 }
 
 export interface RollbackResult {
@@ -522,21 +528,50 @@ export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): Rollb
   const map = doc.getMap<Y.Map<unknown>>(NODES);
   const order = doc.getArray<string>(ORDER);
   const result: RollbackResult = { reverted: [], conflicts: [], left: [] };
-  const used = (id: string) =>
+  // Something is put in, on or attached to the element…
+  const attached = (id: string) =>
     [...map.entries()].some(
       ([other, node]) =>
         other !== id && node instanceof Y.Map && refsOf((key) => node.get(key)).includes(id),
     );
+  // …or refers to it, as the canvas asks before deleting it (a reference
+  // copy, a participant, a link to its sheet: src/canvas/refs.ts). The page
+  // is read once; what the rollback changes on the way is read again.
+  const nodes = readNodes(doc);
+  const tree = frameTree(nodes);
+  const changing = new Set(
+    records.flatMap((record) =>
+      record.changes.filter((change) => change.kind !== "add").map((change) => change.id),
+    ),
+  );
+  const referrer = (id: string): string | undefined => {
+    const now = nodes.filter((node) => !changing.has(node.id) && map.has(node.id));
+    for (const other of changing) {
+      const fields = map.get(other);
+      const node =
+        fields instanceof Y.Map ? parseNodeFields(other, (key) => fields.get(key)) : null;
+      if (node) now.push(node);
+    }
+    const found = referrersOf(now, tree, new Set([id]), null)[0];
+    if (!found) return undefined;
+    return referrerLabel(found, now.find((node) => node.id === found.id)?.type === "line");
+  };
   doc.transact(() => {
     for (const record of [...records].reverse()) {
       const left: NodeChange[] = [];
-      const conflict = (change: NodeChange, reason: RollbackConflict["reason"], now: Fields) => {
+      const conflict = (
+        change: NodeChange,
+        reason: RollbackConflict["reason"],
+        now: Fields,
+        by?: string,
+      ) => {
         left.push(change);
         result.conflicts.push({
           index: record.index,
           id: change.id,
           name: nameOf((key) => now[key]),
           reason,
+          ...(by && { by }),
         });
       };
       // Deleted elements come back in their z-order (a frame before its content).
@@ -557,8 +592,12 @@ export function rollbackEdits(doc: Y.Doc, records: readonly EditRecord[]): Rollb
         const now = node.toJSON() as Fields;
         if (change.kind === "add") {
           if (!same(now, change.fields)) conflict(change, "changed", now);
-          else if (used(change.id)) conflict(change, "used", now);
-          else deleteNode(doc, change.id);
+          else if (attached(change.id)) conflict(change, "used", now);
+          else {
+            const by = referrer(change.id);
+            if (by) conflict(change, "used", now, by);
+            else deleteNode(doc, change.id);
+          }
           continue;
         }
         const kept: typeof change.fields = {};
@@ -617,33 +656,38 @@ export function withDependentEdits(
 export interface RollbackSummary {
   tried: number;
   reverted: number;
-  conflicts: { name: string; reason: RollbackConflict["reason"] }[];
+  conflicts: Pick<RollbackConflict, "name" | "reason" | "by">[];
 }
 
 // «Откатил 5 из 6 · «Nginx» не тронул: его изменили после ответа» (null:
 // everything went back).
 export function rollbackNote({ tried, reverted, conflicts }: RollbackSummary): string | null {
   if (conflicts.length === 0) return null;
-  const names = (reason: RollbackConflict["reason"]) => {
-    const list = [
-      ...new Set(conflicts.filter((c) => c.reason === reason).map((c) => `«${c.name}»`)),
-    ];
+  const listed = (values: readonly string[]) => {
+    const list = [...new Set(values)];
     const shown = list.slice(0, 2).join(", ");
     return {
       text: list.length > 2 ? `${shown} и ещё ${list.length - 2}` : shown,
       many: list.length > 1,
     };
   };
+  const names = (reason: RollbackConflict["reason"]) =>
+    listed(conflicts.filter((c) => c.reason === reason).map((c) => `«${c.name}»`));
   const changed = names("changed");
   const used = names("used");
+  // What refers to the elements left, when something does («его использует
+  // ссылка «Airflow»»); else only that something is attached to them.
+  const by = listed(conflicts.flatMap((c) => (c.reason === "used" && c.by ? [c.by] : [])));
+  const attached = conflicts.some((c) => c.reason === "used" && !c.by);
+  const users = by.text
+    ? `${used.many ? "их" : "его"} ${by.many || attached ? "используют" : "использует"} ${by.text}${attached ? " и другие элементы" : ""}`
+    : `к ${used.many ? "ним" : "нему"} привязали другие элементы`;
   return [
     `Откатил ${reverted} из ${tried}`,
     ...(changed.text
       ? [`${changed.text} не тронул: ${changed.many ? "их" : "его"} изменили после ответа`]
       : []),
-    ...(used.text
-      ? [`${used.text} оставил: к ${used.many ? "ним" : "нему"} привязали другие элементы`]
-      : []),
+    ...(used.text ? [`${used.text} оставил: ${users}`] : []),
   ].join(" · ");
 }
 

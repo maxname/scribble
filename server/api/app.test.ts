@@ -417,6 +417,22 @@ describe("image library (assets)", () => {
     );
   });
 
+  it("maps the projects a user may own to 409 with the limit", async () => {
+    const createProject = vi.fn(async () => {
+      throw new StoreError("project_limit", "a user can own at most 3 projects", { limit: 3 });
+    });
+    const { request } = setup(stubStore({ createProject }));
+    const response = await request("POST", "/api/projects", { name: "Ещё" });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "project_limit",
+        message: "a user can own at most 3 projects",
+        details: { limit: 3 },
+      },
+    });
+  });
+
   it("maps the library limit to 409", async () => {
     const createAsset = vi.fn(async () => {
       throw new StoreError("asset_limit");

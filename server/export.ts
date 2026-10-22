@@ -6,7 +6,7 @@ import {
   type ProjectManifest,
 } from "../shared/project-file.ts";
 import { stateNodes } from "./page-doc.ts";
-import { runWorker, slots, transferList } from "./worker.ts";
+import { DEFAULT_WORKERS, runWorker, transferList } from "./worker.ts";
 
 export interface ExportData {
   name: string;
@@ -98,18 +98,18 @@ export interface ExportReply {
 }
 
 export const EXPORT_TIMEOUT_MS = 60_000;
-export const EXPORT_HEAP_MB = 1024;
 
 // `buildStoredProjectFile` in a worker thread, so a big project never blocks
 // the process (it also serves the collab WebSockets), bounded in time and
-// memory (WorkerLimitError past them). The page documents and icons are
-// handed over to the worker (their buffers are detached).
+// memory (`heapMb`, the worker's old generation — WORKER_HEAP_MB;
+// WorkerLimitError past them). The page documents and icons are handed over
+// to the worker (their buffers are detached).
 export async function packProjectFile(
   data: StoredExport,
   {
     now = new Date(),
     timeoutMs = EXPORT_TIMEOUT_MS,
-    heapMb = EXPORT_HEAP_MB,
+    heapMb = DEFAULT_WORKERS.heapMb,
   }: { now?: Date; timeoutMs?: number; heapMb?: number } = {},
 ): Promise<Uint8Array> {
   const transfer = transferList();
@@ -132,11 +132,3 @@ export async function packProjectFile(
   );
   return reply.file;
 }
-
-// Exports at once per process: each holds the project's documents and a
-// worker building its file (up to EXPORT_HEAP_MB).
-export const MAX_CONCURRENT_EXPORTS = 2;
-
-// A place for one export, or null when all are taken; the returned function
-// gives it back (once, however often it is called).
-export const claimExportSlot = slots(MAX_CONCURRENT_EXPORTS);

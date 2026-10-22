@@ -1,8 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorState } from "./editor";
+import { TEXT_RENDERING } from "./label-layout";
+import { FONT_STACKS } from "./style";
 
-// Typing a mind map node's words in place: an input over the node, sized
-// and styled like it. Enter or a click elsewhere keeps the words, Esc drops
+// Room for the caret after the words (screen px).
+const CARET = 2;
+
+let measuring: CanvasRenderingContext2D | null = null;
+
+// The words' width in a CSS font, measured as the canvas measures them.
+function wordsWidth(text: string, font: string): number {
+  if (!measuring) {
+    measuring = document.createElement("canvas").getContext("2d");
+    if (!measuring) return 0;
+    measuring.textRendering = TEXT_RENDERING;
+  }
+  measuring.font = font;
+  return measuring.measureText(text).width;
+}
+
+// Typing a mind map node's words in place: a clear field right where the
+// canvas draws them, in their font and colour (the node's shape and its ring
+// stay on the canvas), growing from where they stay put — their left edge,
+// right edge or middle. Enter or a click elsewhere keeps the words, Esc drops
 // the change, Tab keeps them and adds a child.
 export function MindEditInput({
   edit,
@@ -25,6 +45,15 @@ export function MindEditInput({
     done.current = true;
     onDone(value, then);
   };
+  const width =
+    Math.ceil(wordsWidth(text, `${edit.fontWeight} ${edit.fontSize}px ${FONT_STACKS.sans}`)) +
+    CARET;
+  const left =
+    edit.align === "left"
+      ? edit.anchor
+      : edit.align === "right"
+        ? edit.anchor - width
+        : edit.anchor - width / 2;
   return (
     <input
       ref={ref}
@@ -45,15 +74,19 @@ export function MindEditInput({
           finish(text, "child");
         }
       }}
-      className="absolute z-20 rounded-md border-2 border-ring bg-card px-1.5 outline-none"
+      className="absolute z-20 border-0 bg-transparent p-0 outline-none"
       style={{
-        left: edit.box.x - 2,
-        top: edit.box.y - 2,
-        width: edit.box.width + 4,
-        height: edit.box.height + 4,
+        left,
+        top: edit.top,
+        width,
+        height: edit.height,
+        fontFamily: FONT_STACKS.sans,
         fontSize: edit.fontSize,
-        fontWeight: edit.bold ? 600 : 500,
-        textAlign: edit.center ? "center" : "left",
+        fontWeight: edit.fontWeight,
+        lineHeight: `${edit.height}px`,
+        textRendering: TEXT_RENDERING,
+        color: edit.color,
+        textAlign: edit.align,
       }}
     />
   );

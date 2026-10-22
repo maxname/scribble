@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { StoreError } from "../db/errors.ts";
 import { buildProjectFile } from "../export.ts";
+import type { WorkerConfig } from "../worker.ts";
 import { createApp } from "./app.ts";
 import type { ApiStore } from "./store.ts";
 
@@ -14,7 +15,7 @@ const FILE = buildProjectFile({
   colors: [],
 });
 
-function setup(importProject: ApiStore["importProject"]) {
+function setup(importProject: ApiStore["importProject"], workers?: WorkerConfig) {
   const store = {
     upsertUser: async () => {},
     importProject,
@@ -25,6 +26,7 @@ function setup(importProject: ApiStore["importProject"]) {
     store,
     notifier: { closeDocuments: vi.fn() },
     corsOrigins: [],
+    ...(workers && { workers }),
   });
   return (body: Uint8Array = FILE) =>
     app.request("/api/projects/import", {
@@ -59,6 +61,20 @@ describe("POST /api/projects/import", () => {
     });
   });
 
+  it("ends the stream with the limit when the user owns as many projects as they may", async () => {
+    const post = setup(async () => {
+      throw new StoreError("project_limit", "a user can own at most 3 projects", { limit: 3 });
+    });
+    const lines = (await (await post()).text()).trim().split("\n");
+    expect(JSON.parse(lines.at(-1) ?? "")).toEqual({
+      error: {
+        code: "project_limit",
+        message: "a user can own at most 3 projects",
+        details: { limit: 3 },
+      },
+    });
+  });
+
   it("refuses broken and oversized files before streaming", async () => {
     const post = setup(async () => RESULT);
     const broken = await post(new Uint8Array([1, 2, 3]));
@@ -76,7 +92,7 @@ describe("POST /api/projects/import", () => {
     expect(await errorOf(tooLarge)).toBe("unpacked_too_large");
   });
 
-  it("runs two imports at a time and turns the next one away", async () => {
+  it("runs as many imports at a time as configured and turns the next one away", async () => {
     let finish = () => {};
     const held = new Promise<void>((resolve) => {
       finish = resolve;
@@ -85,7 +101,7 @@ describe("POST /api/projects/import", () => {
       await held;
       return RESULT;
     });
-    const post = setup(importProject);
+    const post = setup(importProject, { heapMb: 256, maxConcurrent: 2 });
     const first = await post();
     const second = await post();
     expect([first.status, second.status]).toEqual([200, 200]);
@@ -104,4 +120,45 @@ describe("POST /api/projects/import", () => {
     expect(next.status).toBe(200);
     await next.text();
   });
+
+  it("runs one at a time by default", async () => {
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const post = setup(async () => {
+      await held;
+      return RESULT;
+    });
+    const first = await post();
+    expect(first.status).toBe(200);
+    expect(await errorOf(await post())).toBe("busy");
+    finish();
+    await first.text();
+    const next = await post();
+    expect(next.status).toBe(200);
+    await next.text();
+  });
+
+  it("unpacks in a worker with the configured heap, a file that needs more is too large", async () => {
+    // ~10 MB of nodes do not fit in a 16 MB heap.
+    const big = buildProjectFile({
+      name: "Q4",
+      pages: [
+        {
+          name: "P",
+          nodes: Array.from({ length: 20_000 }, (_, i) => ({ id: `n${i}`, text: "x".repeat(500) })),
+        },
+      ],
+      assets: [],
+      presets: [],
+      colors: [],
+    });
+    const post = setup(async () => RESULT, { heapMb: 16, maxConcurrent: 1 });
+    const response = await post(big);
+    expect(response.status).toBe(413);
+    expect(await errorOf(response)).toBe("unpacked_too_large");
+    // Its place is free again.
+    expect((await post(FILE)).status).toBe(200);
+  }, 60_000);
 });

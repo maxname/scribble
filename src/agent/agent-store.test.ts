@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { type ApiClient, ApiError } from "@/api/client";
-import { addNode, readNodes, updateNodeText } from "@/canvas/doc";
+import { addNode, NODES, readNodes, updateNodeText } from "@/canvas/doc";
+import type { OpenPage } from "@/collab/open-page";
 import {
   type AgentMessage,
   type Applier,
   canRollBack,
+  keepsConversation,
   loadedMessages,
   outgoing,
   pendingAsk,
@@ -18,21 +20,32 @@ import {
 import { type AgentEdit, type Proposal, rollbackEdits, writeEdits } from "./edits";
 
 // A streamed answer under the test's control: `send` hands over a piece,
-// `end` finishes it.
+// `end` finishes it; the conversation's saves are kept in `saves`.
 function streamed() {
   let onLine: (line: unknown) => void = () => {};
   let finish: () => void = () => {};
+  const saves: AgentMessage[][] = [];
   const api = {
-    postLines: (_path: string, _body: unknown, callback: (line: unknown) => void) => {
+    postLines: (
+      _path: string,
+      _body: unknown,
+      callback: (line: unknown) => void,
+      signal?: AbortSignal,
+    ) => {
       onLine = callback;
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         finish = resolve;
+        signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       });
     },
-    put: async () => ({}),
+    put: async (_path: string, body: { messages: AgentMessage[] }) => {
+      saves.push(structuredClone(body.messages));
+      return { revision: saves.length };
+    },
   } as unknown as ApiClient;
   return {
     api,
+    saves,
     send: (delta: string) => onLine({ delta }),
     end: async () => {
       finish();
@@ -44,6 +57,7 @@ function streamed() {
 // The canvas' applier, on a plain document.
 function docApplier(doc: Y.Doc, writes: AgentEdit[] = []): Applier {
   return {
+    doc,
     write: (edits, ids, first) => {
       writes.push(...edits);
       return writeEdits(doc, edits, ids, {}, first);
@@ -54,6 +68,16 @@ function docApplier(doc: Y.Doc, writes: AgentEdit[] = []): Applier {
 }
 
 const lastAnswer = (pageId: string) => useAgent.getState().conversations[pageId]?.at(-1);
+
+// Lets the promises that are due run.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// An editor's way to the page when it is not on the canvas.
+const background = { token: () => "token", style: () => ({}) };
+// An edits block adding a block named `key`.
+const block = (key: string) =>
+  `<edits>[{"op":"add","key":"${key}","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"${key}"}]</edits>\n`;
+const texts = (doc: Y.Doc | undefined) => (doc ? readNodes(doc).map((node) => node.text) : []);
 
 const proposal: Proposal = { edits: [{ op: "delete", id: "a" }], ids: {}, skipped: 0 };
 
@@ -112,7 +136,6 @@ describe("an answer that does not come", () => {
     useAgent
       .getState()
       .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: false });
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   it("says which limit the server hit and when to ask again", async () => {
     const api = {
@@ -414,10 +437,6 @@ describe("edits while the page is not on the canvas", () => {
     });
     return { docs, log };
   }
-  const background = { token: () => "token", style: () => ({}) };
-  const block = (key: string) =>
-    `<edits>[{"op":"add","key":"${key}","type":"rect","x":0,"y":0,"width":64,"height":64,"text":"${key}"}]</edits>\n`;
-  const texts = (doc: Y.Doc | undefined) => (doc ? readNodes(doc).map((node) => node.text) : []);
 
   it("writes the blocks that closed meanwhile, in order, once the canvas is back", async () => {
     const pageId = "audit-page";
@@ -487,8 +506,111 @@ describe("edits while the page is not on the canvas", () => {
     await end();
     unmount();
     expect(texts(docs.get(pageId))).toEqual(["a"]);
-    expect(texts(canvas)).toEqual(["b"]);
+    // What went into the background is in the canvas' copy at once.
+    expect(texts(canvas)).toEqual(["a", "b"]);
     expect(log).toEqual(["open", "flush", "canvas", "flush", "close"]);
+  });
+
+  it("brings what went into the background into the canvas before an edit there builds on it", async () => {
+    const pageId = "handoff-page";
+    const back = new Y.Doc();
+    const canvas = new Y.Doc();
+    setPageOpener(async () => ({ doc: back, flush: async () => {}, close() {} }));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await settle();
+    // The canvas comes back before the server has passed the block on to it.
+    const undo = new Y.UndoManager(canvas.getMap(NODES));
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    send('<edits>[{"op":"set","id":"a","text":"Updated"}]</edits>\n');
+    send(
+      '<edits>[{"op":"add","key":"b","type":"rect","x":160,"y":0,"width":64,"height":64,"text":"b"},' +
+        '{"op":"connect","from":"a","to":"b"}]</edits>\n',
+    );
+    await end();
+    // Its broadcast comes later, and changes nothing.
+    Y.applyUpdate(canvas, Y.encodeStateAsUpdate(back));
+    unmount();
+    // Every edit applied once, in the answer's order.
+    expect(texts(canvas)).toEqual(["Updated", "b", ""]);
+    const answer = lastAnswer(pageId);
+    expect(answer?.proposal?.edits.map((edit) => edit.op)).toEqual([
+      "add",
+      "set",
+      "add",
+      "connect",
+    ]);
+    expect(answer?.proposal?.skipped).toBe(0);
+    expect(answer).toMatchObject({ decision: "applied", streaming: false });
+    expect(answer?.error).toBeUndefined();
+    // The block from the background is no undo step on the canvas.
+    while (undo.canUndo()) undo.undo();
+    expect(texts(canvas)).toEqual(["a"]);
+  });
+
+  it("keeps the blocks to apply again when the background cannot save them before the canvas takes over", async () => {
+    const pageId = "handoff-unsaved-page";
+    const back = new Y.Doc();
+    setPageOpener(async () => ({
+      doc: back,
+      flush: async () => {
+        throw new Error("Страница не сохранилась");
+      },
+      close() {},
+    }));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await settle();
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    send('<edits>[{"op":"set","id":"a","text":"Updated"}]</edits>\n');
+    await end();
+    // Neither the lost block nor the one building on it is written or counted.
+    expect(texts(canvas)).toEqual([]);
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: страница не сохранилась.",
+    });
+    expect(answer?.proposal).toMatchObject({ skipped: 0 });
+    expect(answer?.proposal?.edits).toHaveLength(2);
+    expect(canRollBack(answer?.id as string)).toBe(false);
+    // «Применить снова» writes them, in order.
+    useAgent.getState().reapply(pageId, answer?.id as string);
+    unmount();
+    expect(texts(canvas)).toEqual(["Updated"]);
+    expect(lastAnswer(pageId)).toMatchObject({ decision: "applied" });
+  });
+
+  it("counts the blocks the background could not save at the end as not written", async () => {
+    const pageId = "end-unsaved-page";
+    setPageOpener(async () => ({
+      doc: new Y.Doc(),
+      flush: async () => {
+        // As open-page says it when the server refuses the change.
+        throw new Error("Страница не сохранилась: страница достигла предела в 32 МБ.");
+      },
+      close() {},
+    }));
+    const { api, send, end } = streamed();
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+    send(block("a"));
+    await end();
+    const answer = lastAnswer(pageId);
+    expect(answer).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: страница не сохранилась: страница достигла предела в 32 МБ.",
+    });
+    expect(answer?.proposal?.edits).toHaveLength(1);
+    expect(canRollBack(answer?.id as string)).toBe(false);
   });
 
   it("keeps the edits to apply again when the page cannot be opened", async () => {
@@ -532,9 +654,182 @@ describe("edits while the page is not on the canvas", () => {
   });
 });
 
+describe("a new conversation while the agent works", () => {
+  const ask = (api: ApiClient, pageId: string) =>
+    useAgent
+      .getState()
+      .ask({ api, projectId: "p", pageId, text: "?", selection: [], canEdit: true, background });
+
+  it("stops the answer, keeps what it wrote and saves it stopped before the window clears", async () => {
+    const pageId = "reset-working-page";
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("a"));
+    useAgent.getState().reset(pageId);
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+    // The request is gone: the rest of the answer never comes in.
+    send(block("b"));
+    await end();
+    unmount();
+    expect(texts(canvas)).toEqual(["a"]);
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(saves[0]?.[1]).toMatchObject({
+      decision: "applied",
+      error: "Остановлено: начат новый диалог.",
+      proposal: { edits: [{ op: "add", key: "a" }] },
+    });
+  });
+
+  it("writes nothing it had not written yet, also into a page still being opened", async () => {
+    const pageId = "reset-pending-page";
+    const doc = new Y.Doc();
+    let opened: (page: OpenPage) => void = () => {};
+    setPageOpener(
+      () =>
+        new Promise((resolve) => {
+          opened = resolve;
+        }),
+    );
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("orphan"));
+    useAgent.getState().reset(pageId);
+    let closed = false;
+    opened({ doc, flush: async () => {}, close: () => (closed = true) });
+    await end();
+    expect(readNodes(doc)).toHaveLength(0);
+    expect(closed).toBe(true);
+    expect(saves.at(-1)?.at(-1)).toMatchObject({
+      error: "Остановлено: начат новый диалог. Не применено правок: 1.",
+    });
+    expect(saves.at(-1)?.at(-1)).not.toHaveProperty("proposal");
+  });
+
+  it("stops and saves the answer a follow-up question stopped too", async () => {
+    const pageId = "reset-two-page";
+    const doc = new Y.Doc();
+    const opening: ((page: OpenPage) => void)[] = [];
+    setPageOpener(() => new Promise((resolve) => opening.push(resolve)));
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("a"));
+    // A follow-up stops the first answer; its block still waits for the page.
+    ask(api, pageId);
+    send(block("b"));
+    useAgent.getState().reset(pageId);
+    for (const open of opening) open({ doc, flush: async () => {}, close() {} });
+    await end();
+    expect(readNodes(doc)).toHaveLength(0);
+    const stopped = "Остановлено: начат новый диалог. Не применено правок: 1.";
+    expect(saves.at(-1)?.map((message) => message.error ?? message.role)).toEqual([
+      "user",
+      stopped,
+      "user",
+      stopped,
+    ]);
+  });
+
+  it("saves what went into the background, and says so when it could not", async () => {
+    const pageId = "reset-background-page";
+    const doc = new Y.Doc();
+    let refuse: (error: Error) => void = () => {};
+    setPageOpener(async () => ({
+      doc,
+      flush: () =>
+        new Promise<void>((_, reject) => {
+          refuse = reject;
+        }),
+      close() {},
+    }));
+    const { api, send, end, saves } = streamed();
+    ask(api, pageId);
+    send(block("a"));
+    await settle();
+    useAgent.getState().reset(pageId);
+    await settle();
+    // Saved stopped at once, with the block as written…
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.at(-1)).toMatchObject({
+      decision: "applied",
+      error: "Остановлено: начат новый диалог.",
+    });
+    // …and again once the background turns out not to have saved it.
+    refuse(new Error("Страница не сохранилась"));
+    await end();
+    expect(saves).toHaveLength(2);
+    expect(saves[1]?.at(-1)).toMatchObject({
+      decision: "dropped",
+      error: "Правки не применены: страница не сохранилась. Остановлено: начат новый диалог.",
+    });
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+  });
+
+  it("stops it too when another conversation is opened", async () => {
+    const pageId = "open-working-page";
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    const stream = streamed();
+    ask(stream.api, pageId);
+    stream.send(block("a"));
+    const api = {
+      ...stream.api,
+      get: async () => ({ content: [{ id: "old", role: "user", text: "Раньше" }], revision: 1 }),
+    } as unknown as ApiClient;
+    expect(await useAgent.getState().open({ api, projectId: "p", pageId, id: "other" })).toBe(true);
+    stream.send(block("b"));
+    await stream.end();
+    unmount();
+    expect(texts(canvas)).toEqual(["a"]);
+    expect(stream.saves.at(-1)?.at(-1)).toMatchObject({
+      error: "Остановлено: открыт другой диалог.",
+    });
+    expect(useAgent.getState().conversations[pageId]?.map((message) => message.text)).toEqual([
+      "Раньше",
+    ]);
+  });
+
+  it("keeps working when the conversation it works on is opened again", async () => {
+    const pageId = "reopen-working-page";
+    const canvas = new Y.Doc();
+    const unmount = registerApplier(pageId, docApplier(canvas));
+    const stream = streamed();
+    ask(stream.api, pageId);
+    stream.send(block("a"));
+    const id = useAgent.getState().conversationIds[pageId] as string;
+    const api = { ...stream.api, get: async () => ({ content: [], revision: 1 }) };
+    expect(
+      await useAgent
+        .getState()
+        .open({ api: api as unknown as ApiClient, projectId: "p", pageId, id }),
+    ).toBe(true);
+    stream.send(block("b"));
+    await stream.end();
+    unmount();
+    expect(texts(canvas)).toEqual(["a", "b"]);
+    expect(lastAnswer(pageId)).toMatchObject({ decision: "applied", streaming: false });
+  });
+
+  it("does not save a deleted conversation again", async () => {
+    const pageId = "remove-working-page";
+    const unmount = registerApplier(pageId, docApplier(new Y.Doc()));
+    const stream = streamed();
+    ask(stream.api, pageId);
+    stream.send(block("a"));
+    const id = useAgent.getState().conversationIds[pageId] as string;
+    const api = { ...stream.api, delete: async () => {} } as unknown as ApiClient;
+    await useAgent.getState().remove({ api, projectId: "p", pageId, id });
+    await stream.end();
+    unmount();
+    expect(stream.saves).toEqual([]);
+    expect(useAgent.getState().conversations[pageId]).toBeUndefined();
+  });
+});
+
 describe("saving a conversation others continue", () => {
   const PID = "shared-project";
-  const conversation = `/projects/${PID}/agent/conversations/c1`;
   const proposal: Proposal = { edits: [{ op: "delete", id: "n0" }], ids: {}, skipped: 0 };
   const said = (id: string, role: "user" | "assistant", text: string, more = {}) => ({
     id,
@@ -544,16 +839,16 @@ describe("saving a conversation others continue", () => {
   });
   type Saved = { id: string; text: string; decision?: string };
 
-  // The server: one stored conversation, saves checked against its revision
-  // (stored as sent: the merging is the server's own business).
-  function server(content: unknown[], revision: number) {
+  // The server: one stored conversation (`id`), saves checked against its
+  // revision (stored as sent: the merging is the server's own business).
+  function server(content: unknown[], revision: number, id = "c1") {
     const stored = { content, revision };
     const puts: { revision: number; messages: Saved[] }[] = [];
     let onLine: (line: unknown) => void = () => {};
     let finish: () => void = () => {};
     const api = {
       get: async (path: string) => {
-        expect(path).toBe(conversation);
+        expect(path).toBe(`/projects/${PID}/agent/conversations/${id}`);
         return structuredClone(stored);
       },
       put: async (_path: string, body: { revision: number; messages: Saved[] }) => {
@@ -653,5 +948,51 @@ describe("saving a conversation others continue", () => {
       streaming: false,
     });
     expect(useAgent.getState().conversations[pageId]?.at(-1)?.error).toBeUndefined();
+  });
+
+  it("keeps only the page's conversation, and those being saved, to put its changes on top", async () => {
+    const pageId = "shared-page-4";
+    const long = "x".repeat(10_000);
+    const content = Array.from({ length: 10 }, (_, i) =>
+      said(`m${i}`, i % 2 ? "assistant" : "user", long),
+    );
+    const reader = { get: async () => ({ content, revision: 1 }) } as unknown as ApiClient;
+    const old = Array.from({ length: 25 }, (_, i) => `old-${i}`);
+    for (const id of old) {
+      await useAgent.getState().open({ api: reader, projectId: PID, pageId, id });
+      expect(keepsConversation(id)).toBe(true);
+    }
+    useAgent.getState().reset(pageId);
+    expect(old.filter(keepsConversation)).toEqual([]);
+
+    // A save still on the way when the window starts a new conversation is
+    // put on top of what others saved meanwhile, as it would be otherwise.
+    const { api, client, stored, puts, answer } = server(before, 3, "c4");
+    await useAgent.getState().open({ api: client, projectId: PID, pageId, id: "c4" });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const put = api.put;
+    api.put = async (path, body) => {
+      await gate;
+      return put(path, body);
+    };
+    ask(client, pageId, "Что ещё?");
+    await answer("Всё.");
+    stored.content = [before[0], { ...before[1], decision: "rolledback", rolledBack: [0] }];
+    stored.revision = 4;
+    useAgent.getState().reset(pageId);
+    expect(keepsConversation("c4")).toBe(true);
+    release();
+    for (let i = 0; i < 5; i++) await settle();
+    expect(puts.map((saved) => saved.revision)).toEqual([3, 4]);
+    expect(puts[1]?.messages.map((message) => message.decision)).toEqual([
+      undefined,
+      "rolledback",
+      undefined,
+      undefined,
+    ]);
+    expect(keepsConversation("c4")).toBe(false);
   });
 });

@@ -18,6 +18,7 @@ import { createCollabNotifier, redisAccessChannel } from "./collab-notifier.ts";
 import { loadConfig } from "./config.ts";
 import { getDocumentAccess } from "./db/access.ts";
 import { backfillPreviews } from "./db/previews.ts";
+import type { DocumentRef } from "./documents.ts";
 import { runMigrations } from "./migrate.ts";
 import { documentNodes, stateNodes } from "./page-doc.ts";
 import { documentPreview } from "./preview.ts";
@@ -41,10 +42,8 @@ void backfillPreviews(pool).then(
 
 const verifyToken = createTokenVerifier(config.oidc);
 const documents = createDocumentStore(pool);
-const collab = createCollabHooks({
-  verifyToken,
-  getDocumentAccess: (ref, userId) => getDocumentAccess(pool, ref, userId),
-});
+const documentAccess = (ref: DocumentRef, userId: string) => getDocumentAccess(pool, ref, userId);
+const collab = createCollabHooks({ verifyToken, getDocumentAccess: documentAccess });
 
 const redis = new Redis({
   host: config.redis.host,
@@ -57,7 +56,9 @@ const collabServer = new Server<CollabContext>({
   stopOnSignals: false, // shutdown below closes both listeners and the pool
   // Messages over the limit are cut off by the WebSocket server itself;
   // beforeHandleMessage refuses those and changes that would make a
-  // document too large (shared/collab-limits.ts).
+  // document too large (shared/collab-limits.ts); afterHandleMessage and,
+  // for changes from other instances, afterLoadDocument bound what waits
+  // for missing changes.
   websocketOptions: COLLAB_WEBSOCKET_OPTIONS,
   extensions: [
     redis,
@@ -76,12 +77,18 @@ const collabServer = new Server<CollabContext>({
   ],
   onAuthenticate: collab.onAuthenticate,
   onTokenSync: collab.onTokenSync,
+  afterLoadDocument: collab.afterLoadDocument,
   beforeHandleMessage: collab.beforeHandleMessage,
+  afterHandleMessage: collab.afterHandleMessage,
 });
 await collabServer.listen();
 // A connection ends with its token: beforeHandleMessage closes those that
-// send, the sweep those that only listen.
-const stopSessionSweep = startSessionSweep(collabServer.hocuspocus);
+// send, the sweep those that only listen. Every few minutes the sweep also
+// looks up each connection's access again, in case a revocation from another
+// instance was lost on the way (Redis pub/sub keeps nothing).
+const stopSessionSweep = startSessionSweep(collabServer.hocuspocus, {
+  getDocumentAccess: documentAccess,
+});
 
 // After deletes and permission changes: this instance closes its connections
 // right away, the other instances when the message reaches them over Redis.
@@ -114,12 +121,17 @@ if (config.agent) {
   );
 }
 
+console.log(
+  `project files: ${config.workers.maxConcurrent} import(s) or export(s) at once, ${config.workers.heapMb} MB of heap each`,
+);
+
 const app = createApp({
   verifyToken: async (token) => (await verifyToken(token)).user,
-  store: createPgStore(pool),
+  store: createPgStore(pool, { maxOwned: config.maxProjectsPerUser }),
   notifier,
   corsOrigins: config.api.corsOrigins,
   ...(agent && { agent }),
+  workers: config.workers,
 });
 const api = serve({ fetch: app.fetch, hostname: config.api.host, port: config.api.port }, (info) =>
   console.log(`REST API: http://${config.api.host}:${info.port}/api`),

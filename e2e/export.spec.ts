@@ -1,12 +1,15 @@
 // PNG export's scale: the canvas' «PNG» popover (1× / 2× / 3×, the size it
 // comes out at, «Сохранить»; ⇧⌘E saves at the remembered scale) and the
-// project's PNG archive, the pictures checked by their own size.
+// project's PNG archive, the pictures checked by their own size; the archive
+// of several pages (a picture per frame, a folder per page) and stopping it.
 
 import { readFile } from "node:fs/promises";
 import type { Download, Page } from "@playwright/test";
 import { unzipSync } from "fflate";
 import { openPage } from "./support/canvas.ts";
+import { CollabNetwork } from "./support/collab.ts";
 import { expect, test } from "./support/fixtures.ts";
+import { blocks, blocksExtent, framesPage } from "./support/project-file.ts";
 
 // A PNG's size from its header (IHDR: width, height at bytes 16 and 20).
 function pngSize(bytes: Uint8Array): { width: number; height: number } {
@@ -17,6 +20,26 @@ function pngSize(bytes: Uint8Array): { width: number; height: number } {
 async function downloaded(page: Page, action: () => Promise<void>): Promise<Download> {
   const [download] = await Promise.all([page.waitForEvent("download"), action()]);
   return download;
+}
+
+// The files in a downloaded ZIP, in its order.
+async function zipFiles(archive: Download): Promise<[string, Uint8Array][]> {
+  return Object.entries(unzipSync(new Uint8Array(await readFile(await archive.path()))));
+}
+
+// The picture of `count` blocks laid out by support/project-file.ts, at 2×.
+function atTwice(count: number) {
+  const { width, height } = blocksExtent(count);
+  return { width: 2 * width, height: 2 * height };
+}
+
+// The project's «Экспорт» dialog with «Изображения PNG» picked.
+async function openPngExport(page: Page) {
+  await page.getByRole("button", { name: "Действия с проектом" }).click();
+  await page.getByRole("menuitem", { name: "Экспортировать проект…" }).click();
+  const dialog = page.getByRole("dialog").filter({ hasText: "Экспорт «" });
+  await dialog.getByRole("button", { name: /Изображения PNG/ }).click();
+  return dialog;
 }
 
 // «3200 × 1800 px» as numbers.
@@ -98,4 +121,88 @@ test("the project's PNG archive is drawn at the picked scale", async ({ page, cr
   const pictures = Object.entries(files).filter(([name]) => name.endsWith(".png"));
   expect(pictures).toHaveLength(1);
   expect(pngSize((pictures[0] as [string, Uint8Array])[1])).toEqual(size);
+});
+
+test("the PNG archive has a picture per frame, in a folder per page", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [
+      framesPage("Схема", ["Контекст", "Контейнеры"], 8),
+      framesPage("Потоки", ["Заказ"], 4),
+      { name: "Черновик", nodes: blocks(2, 0, 0) },
+    ],
+  });
+  await openPage(page, project.id, project.pageId);
+  const dialog = await openPngExport(page);
+  await expect(dialog.getByText("· 4 PNG · 2×")).toBeVisible();
+  const archive = await downloaded(page, () =>
+    dialog.getByRole("button", { name: "Экспортировать" }).click(),
+  );
+  expect(archive.suggestedFilename()).toMatch(/-png\.zip$/);
+  await expect(dialog).toBeHidden();
+  // A frame's picture is its content (the blocks), cropped; a page without
+  // frames is drawn whole.
+  const files = await zipFiles(archive);
+  expect(files.map(([name, bytes]) => [name, pngSize(bytes)])).toEqual([
+    ["Схема/Контекст.png", atTwice(8)],
+    ["Схема/Контейнеры.png", atTwice(8)],
+    ["Потоки/Заказ.png", atTwice(4)],
+    ["Черновик/Черновик.png", atTwice(2)],
+  ]);
+});
+
+test("the PNG archive stops on «Остановить»: nothing is downloaded, the dialog is as before", async ({
+  page,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [1, 2, 3, 4].map((n) =>
+      framesPage(
+        `Страница ${n}`,
+        [1, 2, 3].map((f) => `Фрейм ${n}.${f}`),
+        12,
+      ),
+    ),
+  });
+  const network = await CollabNetwork.install(page);
+  await openPage(page, project.id, project.pageId);
+  const dialog = await openPngExport(page);
+  await expect(dialog.getByText("· 12 PNG · 2×")).toBeVisible();
+  const downloads: Download[] = [];
+  page.on("download", (download) => downloads.push(download));
+  const idle = network.connections;
+
+  await dialog.getByRole("button", { name: "Экспортировать" }).click();
+  // The first page is being drawn; the next ones wait for their documents
+  // (held), so the archive cannot finish before it is stopped.
+  await dialog.getByText(/^Страница 1 из 4/).waitFor();
+  network.hold();
+  const progress = dialog.getByRole("progressbar", { name: "Готовность архива" });
+  await expect(progress).toBeVisible();
+  await expect(dialog.getByText(/^Страница [1-3] из 4 · фрейм [1-3] из 3$/)).toBeVisible();
+  const stop = dialog.getByRole("button", { name: "Остановить" });
+  await stop.click();
+
+  // At once: the dialog as before the export.
+  await expect(stop).toBeHidden();
+  await expect(progress).toBeHidden();
+  await expect(dialog.getByRole("button", { name: "Отмена" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Экспортировать" })).toBeEnabled();
+  await expect(dialog.getByText("· 12 PNG · 2×")).toBeVisible();
+
+  // The page that was opening is closed once it opens: no hidden editor, no
+  // document left open, nothing downloaded.
+  network.online();
+  await expect.poll(() => network.connections, { timeout: 20_000 }).toBe(idle);
+  await expect(page.locator("[data-png-archive]")).toHaveCount(0);
+  expect(downloads).toHaveLength(0);
+
+  // It runs again, to the end.
+  const archive = await downloaded(page, () =>
+    dialog.getByRole("button", { name: "Экспортировать" }).click(),
+  );
+  expect(await zipFiles(archive)).toHaveLength(12);
+  expect(downloads).toHaveLength(1);
 });

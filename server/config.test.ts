@@ -15,7 +15,27 @@ describe("loadConfig", () => {
         corsOrigins: ["http://localhost:5173", "http://127.0.0.1:5173"],
       },
       agent: null,
+      workers: { heapMb: 256, maxConcurrent: 1 },
+      maxProjectsPerUser: 1000,
     });
+  });
+
+  it("caps the projects a user may own as the administrator says (0: no limit)", () => {
+    expect(loadConfig({ MAX_PROJECTS_PER_USER: "50" }).maxProjectsPerUser).toBe(50);
+    expect(loadConfig({ MAX_PROJECTS_PER_USER: "0" }).maxProjectsPerUser).toBe(0);
+    expect(() => loadConfig({ MAX_PROJECTS_PER_USER: "-1" })).toThrow(/MAX_PROJECTS_PER_USER/);
+  });
+
+  it("sizes the project file workers as the administrator says", () => {
+    expect(
+      loadConfig({ WORKER_HEAP_MB: "384", MAX_CONCURRENT_PROJECT_FILES: " 2 " }).workers,
+    ).toEqual({ heapMb: 384, maxConcurrent: 2 });
+    // Far smaller heaps may abort the whole process; at least one at a time.
+    expect(() => loadConfig({ WORKER_HEAP_MB: "64" })).toThrow(/WORKER_HEAP_MB/);
+    expect(() => loadConfig({ WORKER_HEAP_MB: "1.5" })).toThrow(/WORKER_HEAP_MB/);
+    expect(() => loadConfig({ MAX_CONCURRENT_PROJECT_FILES: "0" })).toThrow(
+      /MAX_CONCURRENT_PROJECT_FILES/,
+    );
   });
 
   it("turns the agent on with the first vendor that has a key", () => {
@@ -70,6 +90,17 @@ describe("loadConfig", () => {
         /AGENT_MAX_CONCURRENT/,
       );
     }
+  });
+
+  it("refuses a daily budget too small for a single answer", () => {
+    const env = { ANTHROPIC_API_KEY: "sk-a" };
+    // Each question reserves up to 12000 tokens for its answer plus its input.
+    expect(() => loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_PROJECT: "10000" })).toThrow(
+      /AGENT_DAILY_TOKENS_PER_PROJECT must be 0 \(no limit\) or at least 24000/,
+    );
+    expect(
+      loadConfig({ ...env, AGENT_DAILY_TOKENS_PER_PROJECT: "24000" }).agent?.limits.dailyTokens,
+    ).toBe(24_000);
   });
 
   it("reads the API listener and CORS origins from the environment", () => {

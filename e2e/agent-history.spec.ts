@@ -1,6 +1,7 @@
 // Saved conversations with the agent (audit S3): who asked is what the
 // server knows, not what the client claims; a save based on an old revision
-// is refused; «История диалогов» shows the server's author.
+// is refused; «История диалогов» shows the server's author; an answer stopped
+// by a new conversation is there, saying so (audit R2-C4).
 
 import type { Response } from "@playwright/test";
 import { AgentWindow, agentAnswer } from "./support/agent.ts";
@@ -200,4 +201,50 @@ test("a rollback saved after another member continued the conversation is put on
     { role: "user", author: editor.name, decision: undefined, by: undefined },
     { role: "assistant", author: editor.name, decision: undefined, by: undefined },
   ]);
+});
+
+test("a new conversation while the agent works stops it, and the stopped answer is in the history with what it did (audit R2-C4)", async ({
+  page,
+  api,
+  createProject,
+  mockAgent,
+}) => {
+  const project = await createProject();
+  const agent = await mockAgent();
+  const answer = agent.stream();
+  const canvas = await openPage(page, project.id, project.pageId);
+  const chat = new AgentWindow(page);
+  await chat.open();
+  await chat.ask("Нарисуй два блока");
+  await answer.opened();
+  answer.send(
+    agentAnswer({
+      plan: ["Добавлю «Первый»", "Добавлю «Второй»"],
+      blocks: [
+        [{ op: "add", key: "a", type: "rect", text: "Первый", x: 0, y: 0, width: 160, height: 64 }],
+      ],
+    }),
+  );
+  await expect(canvas.layer("Первый")).toBeVisible();
+
+  // «Новый диалог» while it works: the window starts afresh, the answer is saved stopped.
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" && response.url().includes("/agent/conversations/"),
+  );
+  await chat.button("Новый диалог").click();
+  await expect(chat.text("Чем помочь со схемой?")).toBeVisible();
+  expect((await saved).status()).toBe(200);
+
+  // In the history: what it did, and why it stopped.
+  await chat.button("История диалогов").click();
+  await chat.window.getByRole("button", { name: /^(?!Удалить).*Нарисуй два блока/ }).click();
+  await expect(chat.text("Остановлено: начат новый диалог.")).toBeVisible();
+  await expect(chat.text("Готово · 1 правка")).toBeVisible();
+  await expect
+    .poll(
+      async () => (await api.storedNodes(project.id, project.pageId)).map((node) => node.text),
+      { timeout: 20_000 },
+    )
+    .toEqual(["Первый"]);
 });

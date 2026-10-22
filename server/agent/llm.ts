@@ -83,8 +83,9 @@ export class LlmError extends Error {
   }
 }
 
-// Room for a proposal of a hundred-odd edits after the words.
-const MAX_TOKENS = 12_000;
+// Room for a proposal of a hundred-odd edits after the words. Each request
+// reserves this much of its project's day for the answer (agent/limits.ts).
+export const MAX_OUTPUT_TOKENS = 12_000;
 
 // The `data:` payloads of an event stream, as they arrive.
 export async function* sseData(body: ReadableStream<Uint8Array>): AsyncIterable<string> {
@@ -152,7 +153,7 @@ function anthropic(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
       },
       body: JSON.stringify({
         model: config.model,
-        max_tokens: MAX_TOKENS,
+        max_tokens: MAX_OUTPUT_TOKENS,
         // The page description repeats on every turn of a conversation: cached.
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
         messages: messages.map((message) => ({
@@ -202,7 +203,7 @@ function openai(config: AgentConfig, fetchImpl: typeof fetch): ChatStream {
         model: config.model,
         // Chat Completions' cap on the answer (reasoning included);
         // `max_tokens` is deprecated and refused by reasoning models.
-        max_completion_tokens: MAX_TOKENS,
+        max_completion_tokens: MAX_OUTPUT_TOKENS,
         messages: [
           { role: "system", content: system },
           ...messages.map((message) => ({ role: message.role, content: openaiContent(message) })),

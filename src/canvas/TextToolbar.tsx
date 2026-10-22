@@ -562,10 +562,11 @@ export function TextToolbar({
           onChange={() => refresh(element)}
         />
       )}
+      {/* On the canvas itself (paper in both themes, surface.ts). */}
       <div
         ref={hintRef}
         hidden={!!sticker}
-        className="pointer-events-none absolute top-0 left-0 z-10 whitespace-nowrap text-[10.5px] text-muted-foreground"
+        className="pointer-events-none absolute top-0 left-0 z-10 whitespace-nowrap text-[10.5px] text-document-muted-foreground"
       >
         Enter — новый абзац · Shift Enter — перенос строки · Esc — завершить
       </div>

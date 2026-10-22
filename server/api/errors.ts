@@ -45,5 +45,6 @@ export const STORE_ERROR_STATUS: Record<StoreErrorCode, HttpError["status"]> = {
   color_limit: 409,
   bad_file: 400,
   asset_limit: 409,
+  project_limit: 409,
   unpacked_too_large: 413,
 };

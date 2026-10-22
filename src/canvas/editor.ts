@@ -70,7 +70,7 @@ import {
   shapeMap,
   sidePoint,
 } from "./connectors";
-import { drawExtent, overlaps, viewBox } from "./cull";
+import { drawExtent, overlaps, staleViews, viewBox } from "./cull";
 import {
   addNode,
   deleteNode,
@@ -81,6 +81,7 @@ import {
   type NewNode,
   NodeReader,
   observeNodes,
+  positionOf,
   readNodes,
   type StyledNode,
   setOrder,
@@ -175,6 +176,16 @@ import { type IconLook, isPlain } from "./icon-look";
 import { ImageCache } from "./images";
 import { type Gap, lineGaps } from "./jumps";
 import {
+  FRAME_ICON,
+  FRAME_LABEL_GAP,
+  FRAME_LABEL_SIZE,
+  frameIconRoom,
+  frameLabelPlace,
+  MIND_TEXT,
+  mindTextPlace,
+  TEXT_RENDERING,
+} from "./label-layout";
+import {
   LANE_SIZE,
   type LanesSettings,
   laneBoxes,
@@ -218,8 +229,19 @@ import {
   simplifyBends,
   subtractBox,
 } from "./polyline";
+import { extractCanvas } from "./readback";
 import { canRefer, localCopy, type Referrer, referrerLabel, referrersOf } from "./refs";
-import { type DrawOptions, freeUnusedGradients, LABEL_FONTS, NodeView } from "./render";
+import {
+  baselineShift,
+  type DrawOptions,
+  freeUnusedGradients,
+  LABEL_FONTS,
+  labelLayout,
+  NodeView,
+  richLabelLayout,
+  unhintCanvasText,
+} from "./render";
+import { mindMarksWidth } from "./render-mindmap";
 import { richFromDom, richToHtml, taskBoxAt, toggleTask } from "./rich-dom";
 import { hasFormatting, richFromPlain, richPlain } from "./rich-text";
 import { deriveScene } from "./scene";
@@ -285,7 +307,7 @@ import {
   stickerTie,
 } from "./sticker";
 import {
-  canvasBackground,
+  colorAlpha,
   DEFAULT_STYLE,
   FONT_STACKS,
   FRAME_STYLE,
@@ -294,13 +316,13 @@ import {
   resolveTextColor,
   type StylePreset,
   toCss,
+  withAlpha,
 } from "./style";
+import { type DocumentSurface, documentSurface } from "./surface";
 import { parsePath } from "./svg-path";
 import {
+  blockOrigin,
   ellipsize,
-  LINE_HEIGHT,
-  labelBox,
-  labelVerticalAlign,
   lineLabelBox,
   pathLength,
   projectOnPath,
@@ -471,15 +493,20 @@ export interface EditorState {
   editing: { id: string; rich: boolean; sticker: StickerColor | null } | null;
   canUndo: boolean;
   canRedo: boolean;
-  // A mind map node's words being typed: where (screen px) and how.
+  // A mind map node's words being typed, where the canvas draws them (screen
+  // px; label-layout.ts `mindTextPlace`): their top and height, and the x
+  // that stays put as they change — their left edge, right edge or middle by
+  // `align`; in their font (CSS) and colour.
   mindEdit: {
     item: string;
     text: string;
-    box: Box;
+    anchor: number;
+    top: number;
+    height: number;
+    align: "left" | "right" | "center";
     fontSize: number;
-    bold: boolean;
-    center: boolean;
-    dark: boolean;
+    fontWeight: string;
+    color: string;
   } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только со схемы» / «везде» / cancel.
@@ -530,8 +557,15 @@ const MIN_SEGMENT_FOR_MIDPOINT = 32; // screen px
 const ANCHOR_REACH = 12; // screen px
 // A label dropped this close to its line snaps back onto it.
 const LABEL_SNAP = 6; // screen px
-// Selection and handles: the theme's ring (violet), on screen only.
-const RING = { light: 0x6d28d9, dark: 0x8b5cf6 };
+// Views of nodes off screen: this many of the most recently hidden are kept
+// however long ago they went; the rest go once hidden for VIEW_TTL, up to
+// EVICT_BATCH at a time while the browser is idle. Showing a kept view is
+// cheap, making it again is not (a zoom-out over a big page that has to make
+// thousands takes ~10× longer), but each holds its own Pixi objects (~20 KB
+// and its GPU buffers).
+const KEPT_VIEWS = 1500;
+const VIEW_TTL = 30_000; // ms
+const EVICT_BATCH = 100;
 // The agent's edits on the canvas, outlined until the next action.
 const AGENT_MARK_COLOR = 0x059669;
 
@@ -605,13 +639,12 @@ function parseAgent(value: unknown): AgentPresence | null {
   };
 }
 
-// Frame names: muted, in the ring colour when selected.
-const FRAME_LABEL_COLOR = { light: 0x706762, dark: 0xa59d98 };
-// Frame names above frames (screen px).
-const FRAME_LABEL_SIZE = 12;
-const FRAME_LABEL_GAP = 4;
-// The type icon before a frame's name (screen px), shown when the frame is
-// at least this wide on screen.
+// Frame names: muted, semibold in the ring colour when selected (placed by
+// label-layout.ts `frameLabelPlace`; the field renaming one takes this too).
+const frameLabelStyle = (fontWeight: "500" | "600", fill: number) =>
+  new TextStyle({ fontFamily: FONT_STACKS.sans, fontSize: FRAME_LABEL_SIZE, fontWeight, fill });
+// Room for the caret after a frame's name being renamed (screen px).
+const FRAME_NAME_CARET = 4;
 // How close (screen px) a dragged block's edge or centre must come to a
 // neighbour's to line up with it.
 const GUIDE_REACH = 6;
@@ -626,9 +659,6 @@ const PLUS_OFFSET = 15;
 const PLUS_GAP = 64;
 // The dashed ghost of where dragged blocks started.
 const GHOST_COLOR = 0xa39a94;
-const FRAME_ICON = 12;
-const FRAME_ICON_GAP = 6;
-const FRAME_ICON_ROOM = 64;
 
 // Stickers resize from their corners only.
 const CORNER_HANDLES: readonly BoxHandle[] = ["nw", "ne", "se", "sw"];
@@ -760,6 +790,10 @@ export class CanvasEditor {
   private readonly preview = new NodeView();
   private readonly overlay = new Graphics();
   private readonly shapes = new Map<string, NodeView>();
+  // Views of nodes gone off screen, by when (oldest first): the oldest are
+  // dropped while the canvas is idle once there are many (`staleViews`).
+  private readonly hiddenViews = new Map<string, number>();
+  private evictRequest: { cancel(): void } | null = null;
   // Which frame each node is in (frames.ts), and per frame the container its
   // content is drawn in (masked when the frame clips).
   private tree: FrameTree = { parent: new Map(), children: new Map() };
@@ -880,6 +914,8 @@ export class CanvasEditor {
   private options: EditorOptions;
 
   constructor(host: HTMLElement, doc: Y.Doc, options: EditorOptions) {
+    // Words measured and drawn as the fields editing them lay them out.
+    unhintCanvasText();
     this.host = host;
     this.doc = doc;
     this.reader = new NodeReader(doc);
@@ -1059,7 +1095,11 @@ export class CanvasEditor {
     this.options.onCamera?.(this.reportedCamera);
   }
 
+  // Once: a second call finds nothing left to free.
   destroy(): void {
+    if (this.destroyed) {
+      return;
+    }
     if (this.cameraTimer) {
       this.reportCamera();
     }
@@ -1067,6 +1107,8 @@ export class CanvasEditor {
     if (this.textResTimer) {
       clearTimeout(this.textResTimer);
     }
+    this.evictRequest?.cancel();
+    this.evictRequest = null;
     cancelAnimationFrame(this.frameRequest);
     this.frameListeners.clear();
     this.setAwareness(null, null);
@@ -1080,12 +1122,15 @@ export class CanvasEditor {
     document.removeEventListener("cut", this.onCut);
     document.removeEventListener("paste", this.onPaste);
     document.fonts.removeEventListener("loadingdone", this.redrawAll);
-    this.textarea?.remove();
+    // A field still being edited goes without finishing (its blur, fired by
+    // the removal, finds nothing to finish), so the rest is freed too.
+    this.dropEditingField();
     this.history?.destroy();
     for (const view of this.shapes.values()) {
       view.destroy();
     }
     this.shapes.clear();
+    this.hiddenViews.clear();
     if (this.ready) {
       this.app.destroy(true, { children: true });
     }
@@ -1213,9 +1258,16 @@ export class CanvasEditor {
     return this.options.readOnly;
   }
 
+  // The UI theme: the canvas stays light paper in both (surface.ts), a little
+  // dimmer in the dark one; what is drawn on it follows the paper, not the
+  // chrome.
   setDark(dark: boolean): void {
     this.options = { ...this.options, dark };
     this.render();
+  }
+
+  private get surface(): DocumentSurface {
+    return documentSurface(this.options.dark);
   }
 
   // A frame's selection outline (1px outside it) follows its rounding.
@@ -1223,24 +1275,24 @@ export class CanvasEditor {
     return FRAME_RADIUS * this.camera.zoom + 1;
   }
 
+  // Selection and handles: violet that reads on the paper, on screen only.
   private get ring(): number {
-    return this.options.dark ? RING.dark : RING.light;
+    return this.surface.ring;
   }
 
   // The canvas tone and a dot grid that pans and zooms with the camera (every
   // 32 world px, coarser when zoomed out so dots stay 16+ screen px apart).
   // CSS behind the transparent canvas: never part of an export.
   private paintBackground(): void {
-    const { dark } = this.options;
+    const { canvas, dot } = this.surface;
     let spacing = GRID * 2 * this.camera.zoom;
     while (spacing < 16) {
       spacing *= 2;
     }
     const x = (((this.camera.x % spacing) + spacing) % spacing) - spacing / 2;
     const y = (((this.camera.y % spacing) + spacing) % spacing) - spacing / 2;
-    const dot = dark ? "rgb(236 230 227 / 0.13)" : "rgb(40 33 29 / 0.13)";
     const css = [
-      toCss(canvasBackground(dark)),
+      toCss(canvas),
       `radial-gradient(${dot} 1px, transparent 1.2px)`,
       `${spacing}px ${spacing}px`,
       `${x}px ${y}px`,
@@ -1250,7 +1302,7 @@ export class CanvasEditor {
     }
     this.backgroundCss = css;
     Object.assign(this.host.style, {
-      backgroundColor: toCss(canvasBackground(dark)),
+      backgroundColor: toCss(canvas),
       backgroundImage: `radial-gradient(${dot} 1px, transparent 1.2px)`,
       backgroundSize: `${spacing}px ${spacing}px`,
       backgroundPosition: `${x}px ${y}px`,
@@ -1893,7 +1945,11 @@ export class CanvasEditor {
         const d = deltas[i] as Point;
         if (d.x === 0 && d.y === 0) return;
         for (const node of unit.nodes) {
-          updateNode(this.doc, node.id, geometryOf(translateNode(node, d.x, d.y)));
+          updateNode(
+            this.doc,
+            node.id,
+            positionOf(translateNode(node, d.x, d.y), { x: d.x !== 0, y: d.y !== 0 }),
+          );
         }
       });
     });
@@ -2031,14 +2087,19 @@ export class CanvasEditor {
     }
     try {
       const out = exportOutput(scene.bounds, scale);
-      const canvas = this.app.renderer.extract.canvas({
+      // Read back without stalling the page while the GPU draws (readback.ts).
+      const canvas = await extractCanvas(this.app.renderer, {
         target: scene.layer,
         frame: new Rectangle(out.frame.x, out.frame.y, out.frame.width, out.frame.height),
         resolution: out.resolution,
         clearColor: [0, 0, 0, 0], // transparent
         antialias: true,
-      }) as HTMLCanvasElement;
-      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      });
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      // Its pixels freed now, not whenever it is collected.
+      canvas.width = 0;
+      canvas.height = 0;
+      return blob;
     } finally {
       scene.dispose();
     }
@@ -2765,22 +2826,28 @@ export class CanvasEditor {
     if (node?.type !== "mindmap") return null;
     const laid = this.mindLayout(node).nodes.find((n) => n.node.id === editing.item);
     if (!laid) return null;
-    const topLeft = worldToScreen(this.camera, { x: laid.box.x, y: laid.box.y });
+    // Measured and placed as render-mindmap.ts draws the node's words.
+    const font = MIND_TEXT[laid.level];
+    const style = new TextStyle({
+      fontFamily: FONT_STACKS.sans,
+      fontSize: font.size,
+      fontWeight: font.weight,
+    });
+    const words = CanvasTextMetrics.measureText(laid.node.text || " ", style);
+    const marks = mindMarksWidth(laid, this.mindLinks(node));
+    const place = mindTextPlace(laid, words.width, words.height, marks);
     const zoom = this.camera.zoom;
-    const font = { center: 17, pill: 13, line: 12.5, small: 11.5 }[laid.level];
+    const at = worldToScreen(this.camera, { x: place.anchor, y: place.y });
     return {
       item: editing.item,
       text: editing.text,
-      box: {
-        x: topLeft.x,
-        y: topLeft.y,
-        width: Math.max(120, laid.box.width) * zoom,
-        height: laid.box.height * zoom,
-      },
-      fontSize: font * zoom,
-      bold: laid.level === "center" || laid.level === "pill",
-      center: laid.level === "center" || laid.level === "pill",
-      dark: laid.level === "center",
+      anchor: at.x,
+      top: at.y + baselineShift(style, zoom, "input"),
+      height: words.height * zoom,
+      align: place.align,
+      fontSize: font.size * zoom,
+      fontWeight: font.weight,
+      color: font.color,
     };
   }
 
@@ -3359,10 +3426,15 @@ export class CanvasEditor {
     const dy = settings.vertical
       ? 0
       : lane.body.y + lane.body.height / 2 - (box.y + box.height / 2);
+    const [x, y] = [snap(dx), snap(dy)];
     this.history?.step();
     this.doc.transact(() => {
       for (const moved of this.withContent([node.id])) {
-        updateNode(this.doc, moved.id, geometryOf(translateNode(moved, snap(dx), snap(dy))));
+        updateNode(
+          this.doc,
+          moved.id,
+          positionOf(translateNode(moved, x, y), { x: x !== 0, y: y !== 0 }),
+        );
       }
     });
   }
@@ -3680,7 +3752,10 @@ export class CanvasEditor {
         updateNode(
           this.doc,
           moved.id,
-          geometryOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift)),
+          positionOf(translateNode(moved, vertical ? shift : 0, vertical ? 0 : shift), {
+            x: vertical,
+            y: !vertical,
+          }),
         );
       }
     }
@@ -4935,8 +5010,8 @@ export class CanvasEditor {
     if (!this.ready) {
       return;
     }
-    // The diagram keeps its print colours in the dark theme (no inversion);
-    // only the canvas, frame names and selection follow the theme.
+    // The diagram keeps its print colours in the dark theme (no inversion), on
+    // a canvas that stays light paper (surface.ts).
     const dark = false;
     const resolution = this.settledTextResolution();
     this.world.position.set(this.camera.x, this.camera.y);
@@ -4947,8 +5022,10 @@ export class CanvasEditor {
 
     // Only what can show on screen (plus a margin) is drawn and kept up to
     // date; the rest is hidden and catches up when it comes into view. A
-    // view is made the first time its node shows.
+    // view is made the first time its node shows, and dropped some time
+    // after it went off screen when there are many (`evictViews`).
     const onScreen = viewBox(this.camera, this.app.screen.width, this.app.screen.height, 256);
+    const now = performance.now();
     const alive = new Set<string>();
     const footnotes = this.footnoteLetters();
     const sheets = this.sheets();
@@ -4984,21 +5061,25 @@ export class CanvasEditor {
       alive.add(node.id);
       let view = this.shapes.get(node.id);
       if (!overlaps(drawExtent(node), onScreen)) {
-        if (view) view.root.visible = false;
+        if (view?.root.visible) {
+          view.root.visible = false;
+          this.hiddenViews.set(node.id, now);
+        }
         continue;
       }
       if (!view) {
         view = new NodeView();
         this.shapes.set(node.id, view);
+      } else if (!view.root.visible) {
+        view.root.visible = true;
+        this.hiddenViews.delete(node.id);
       }
-      view.root.visible = true;
       view.draw(node, dark, {
         textResolution: resolution,
         hideLabel: node.id === this.editingId,
         gaps: this.gaps.get(node.id),
         image: this.image,
-        surface:
-          node.type === "line" ? this.surfaceOf(node, dark, canvasBackground(false)) : undefined,
+        surface: node.type === "line" ? this.surfaceOf(node, dark, this.surface.canvas) : undefined,
         ...(node.type === "sticker" && this.stickerExtras(node)),
         ...(node.type !== "line" &&
           node.ports?.length && {
@@ -5087,8 +5168,10 @@ export class CanvasEditor {
       if (!alive.has(id)) {
         view.destroy();
         this.shapes.delete(id);
+        this.hiddenViews.delete(id);
       }
     }
+    this.scheduleEviction();
     this.renderFrameLabels();
 
     if (this.agentLocks.size > 0 && this.selectedIds.some((id) => this.agentLocked(id))) {
@@ -5099,6 +5182,59 @@ export class CanvasEditor {
     this.renderAgentMarks();
     this.positionTextarea();
     this.requestFrame();
+  }
+
+  // Once more views are off screen than are kept, the ones off screen
+  // longest go while the browser is idle (`delay`: not before then).
+  private scheduleEviction(delay = 0): void {
+    if (this.evictRequest || this.destroyed || this.hiddenViews.size <= KEPT_VIEWS) {
+      return;
+    }
+    if (delay > 0) {
+      const timer = window.setTimeout(() => {
+        this.evictRequest = null;
+        this.scheduleEviction();
+      }, delay);
+      this.evictRequest = { cancel: () => window.clearTimeout(timer) };
+      return;
+    }
+    this.evictRequest = whenIdle((deadline) => {
+      this.evictRequest = null;
+      this.evictViews(deadline);
+    });
+  }
+
+  // Drops views off screen for VIEW_TTL beyond the KEPT_VIEWS most recently
+  // hidden, a batch at a time while there is idle time; never one in use
+  // (selected, edited, hovered), nor under a gesture (the next render looks
+  // again). They are made again when their nodes show.
+  private evictViews(deadline: { timeRemaining(): number }): void {
+    if (this.destroyed || this.interaction.kind !== "idle") return;
+    const inUse = new Set(this.selectedIds);
+    for (const id of [this.editingId, this.hoverId, this.mindEditing?.nodeId]) {
+      if (id) inUse.add(id);
+    }
+    for (;;) {
+      const { drop, wait } = staleViews(this.hiddenViews, performance.now(), {
+        keep: KEPT_VIEWS,
+        minAge: VIEW_TTL,
+        limit: EVICT_BATCH,
+        inUse,
+      });
+      for (const id of drop) {
+        this.shapes.get(id)?.destroy();
+        this.shapes.delete(id);
+        this.hiddenViews.delete(id);
+      }
+      if (drop.length < EVICT_BATCH) {
+        if (wait !== null) this.scheduleEviction(wait);
+        return;
+      }
+      if (deadline.timeRemaining() < 2) {
+        this.scheduleEviction();
+        return;
+      }
+    }
   }
 
   // --- clipboard ---
@@ -5267,6 +5403,8 @@ export class CanvasEditor {
     const textarea = document.createElement("textarea");
     textarea.setAttribute("aria-label", "Текст фигуры");
     textarea.spellcheck = false;
+    // Sized to the words by positionTextarea, not to the default two rows.
+    textarea.rows = 1;
     textarea.value = node.text;
     Object.assign(textarea.style, {
       position: "absolute",
@@ -5279,6 +5417,7 @@ export class CanvasEditor {
       overflow: "hidden",
       whiteSpace: "pre-wrap",
       overflowWrap: "anywhere",
+      textRendering: TEXT_RENDERING,
       zIndex: "1",
     });
     // A frame's name is one line: Enter finishes it, pasted line breaks
@@ -5338,6 +5477,7 @@ export class CanvasEditor {
       background: "transparent",
       whiteSpace: "pre-wrap",
       overflowWrap: "anywhere",
+      textRendering: TEXT_RENDERING,
       zIndex: "1",
     });
     editable.addEventListener("input", () => this.commitRichEdit());
@@ -5398,9 +5538,11 @@ export class CanvasEditor {
     const base = toCss(resolveTextColor(node.style, false));
     const rich = richFromDom(editable, base, node.style.fontSize);
     updateNodeRich(this.doc, node.id, hasFormatting(rich) ? rich : null, richPlain(rich));
-    // An auto-sized sticker grows (and shrinks) with its text.
+    // An auto-sized sticker grows (and shrinks) with its text, as the canvas
+    // lays it out (as when it is picked).
     if (node.type === "sticker" && node.note?.size === "auto") {
-      const height = autoHeight(node.note, editable.scrollHeight / this.camera.zoom);
+      const words = richLabelLayout(node, rich).layout.height;
+      const height = autoHeight(node.note, words);
       if (height !== node.height) updateNode(this.doc, node.id, { height });
     }
     this.positionTextarea();
@@ -5468,20 +5610,37 @@ export class CanvasEditor {
   }
 
   private finishEditing(): void {
-    if (!this.textarea) {
+    // Removing the focused field blurs it, which finishes editing again: by
+    // then the field is no longer ours, so that call does nothing.
+    const textarea = this.dropEditingField();
+    if (!textarea) {
       return;
     }
-    const textarea = this.textarea;
-    this.textarea = null;
-    this.editingId = null;
-    textarea.remove();
     this.history?.step();
     this.render();
     this.emit();
   }
 
-  // Keeps the textarea over the label: same box, font and alignment, scaled
-  // with the zoom, grown to fit its content.
+  // Takes the editing field off the page, once (its words are in the
+  // document already: they are written as they are typed). Null when there
+  // is none.
+  private dropEditingField(): HTMLElement | null {
+    const textarea = this.textarea;
+    if (!textarea) {
+      return null;
+    }
+    this.textarea = null;
+    this.editingId = null;
+    textarea.remove();
+    return textarea;
+  }
+
+  // Keeps the editing field over the label, laid out as the canvas lays the
+  // label out (render.ts `labelLayout`): the same box, font, line height and
+  // alignment, scaled with the zoom, its top at the words' top and as tall as
+  // they are (to the fraction) — taller only when the browser wraps them into
+  // more lines. The field paints nothing: a line's label keeps its patch on
+  // the canvas, sized to the words.
   private positionTextarea(): void {
     const textarea = this.textarea;
     const node = this.nodes.find((candidate) => candidate.id === this.editingId);
@@ -5489,70 +5648,78 @@ export class CanvasEditor {
       return;
     }
     if (node.type === "frame") {
-      // A frame's name: over its label above the frame, screen-sized.
-      const corner = worldToScreen(this.camera, { x: node.x, y: node.y });
-      const height = FRAME_LABEL_SIZE * LINE_HEIGHT;
-      Object.assign(textarea.style, {
-        left: `${corner.x}px`,
-        top: `${corner.y - height - FRAME_LABEL_GAP}px`,
-        width: `${Math.max(120, node.width * this.camera.zoom)}px`,
-        height: `${height}px`,
-        fontFamily: FONT_STACKS.sans,
-        fontSize: `${FRAME_LABEL_SIZE}px`,
-        lineHeight: String(LINE_HEIGHT),
-        fontWeight: "600",
-        fontStyle: "normal",
-        textDecoration: "none",
-        textAlign: "left",
-        color: toCss(this.ring),
-        background: toCss(canvasBackground(this.options.dark)),
-      });
+      this.positionFrameName(textarea, node);
       return;
     }
     const { style } = node;
     const zoom = this.camera.zoom;
-    const isLine = node.type === "line";
-    // Same placement as the rendered label (render.ts).
-    const box = isLine
-      ? lineLabelBox(linePath(node), node.labelT, node.labelOffset)
-      : labelBox(node, node.icons?.length ?? 0, style.iconSize, style.iconCorner, style.iconFlow);
-    const verticalAlign = isLine ? "middle" : labelVerticalAlign(node, style.verticalAlign);
-    const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
+    const laid = labelLayout(node);
+    const color =
+      node.type === "line" ? resolveColor(style.textColor, false) : resolveTextColor(style, false);
     Object.assign(textarea.style, {
-      left: `${topLeft.x}px`,
-      width: `${box.width * zoom}px`,
+      left: `${worldToScreen(this.camera, laid.box).x}px`,
+      width: `${laid.box.width * zoom}px`,
       fontFamily: FONT_STACKS[style.fontFamily],
       fontSize: `${style.fontSize * zoom}px`,
-      lineHeight: String(isLine ? LINE_HEIGHT : style.lineHeight),
+      lineHeight: String(style.lineHeight),
       fontWeight: style.bold ? "600" : "400",
       fontStyle: style.italic ? "italic" : "normal",
       textDecoration: style.underline ? "underline" : "none",
-      textAlign: isLine ? "center" : style.textAlign,
-      color: toCss(isLine ? resolveColor(style.textColor, false) : resolveTextColor(style, false)),
-      // A line's label edits on a patch of canvas colour, like it renders.
-      background: isLine
-        ? toCss(this.surfaceOf(node, false, canvasBackground(false)))
-        : "transparent",
-      borderRadius: isLine ? `${4 * zoom}px` : "0",
-      height: "auto",
+      textAlign: laid.align,
+      // A plain field fades like the label; formatted text keeps opaque
+      // colours (they would be read back as marks).
+      color:
+        textarea instanceof HTMLTextAreaElement
+          ? withAlpha(toCss(color), colorAlpha(style.textColor))
+          : toCss(color),
+      background: "transparent",
     });
     // Sized pieces of formatted text are in world px × this (rich-dom.ts).
     textarea.style.setProperty("--u", `${zoom}px`);
     // The label's space after each paragraph (index.css `.rich-editor`).
     textarea.style.setProperty("--para", `${style.paragraphSpacing * zoom}px`);
-    const height = Math.max(
-      textarea.scrollHeight,
-      style.fontSize * (isLine ? LINE_HEIGHT : style.lineHeight) * zoom,
-    );
-    const boxHeight = box.height * zoom;
-    const offset =
-      verticalAlign === "top"
-        ? 0
-        : verticalAlign === "bottom"
-          ? boxHeight - height
-          : (boxHeight - height) / 2;
+    const laidHeight = laid.height * zoom;
+    textarea.style.height = `${laidHeight}px`;
+    // What the field holds overflows it when the browser wraps the words
+    // into more lines than the canvas: then it grows (scrollHeight is whole
+    // px, so a fraction more is no other line).
+    const height = textarea.scrollHeight > laidHeight + 1 ? textarea.scrollHeight : laidHeight;
+    const origin =
+      height === laidHeight
+        ? laid.origin
+        : blockOrigin(laid.box, laid.width, height / zoom, laid.align, laid.vertical);
     textarea.style.height = `${height}px`;
-    textarea.style.top = `${topLeft.y + offset}px`;
+    // On the label's baseline (the browser centres glyphs by other metrics).
+    const top = worldToScreen(this.camera, origin).y + baselineShift(laid.style, zoom);
+    textarea.style.top = `${top}px`;
+  }
+
+  // A frame's name being renamed: where its label is drawn (renderFrameLabels
+  // — after the type icon, which stays), in its font, as tall as it and as
+  // wide as the words with room for the caret; the field paints nothing.
+  private positionFrameName(field: HTMLElement, frame: StyledNode & ShapeNode): void {
+    const label = this.frameLabelTexts.get(frame.id);
+    const style = label?.style ?? frameLabelStyle("600", this.ring);
+    const height = label?.height ?? CanvasTextMetrics.measureText("Фрейм", style).height;
+    const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
+    const place = frameLabelPlace(corner, frame.width * this.camera.zoom, height);
+    const words = field instanceof HTMLTextAreaElement ? field.value : (field.textContent ?? "");
+    const width = CanvasTextMetrics.measureText(words, style).width;
+    Object.assign(field.style, {
+      left: `${place.x}px`,
+      top: `${place.y + baselineShift(style, 1)}px`,
+      width: `${Math.ceil(width) + FRAME_NAME_CARET}px`,
+      height: `${height}px`,
+      fontFamily: FONT_STACKS.sans,
+      fontSize: `${FRAME_LABEL_SIZE}px`,
+      lineHeight: `${height}px`,
+      fontWeight: String(style.fontWeight),
+      fontStyle: "normal",
+      textDecoration: "none",
+      textAlign: "left",
+      color: toCss(this.ring),
+      background: "transparent",
+    });
   }
 
   private renderPreview(): void {
@@ -5574,7 +5741,6 @@ export class CanvasEditor {
   // Names above top-level frames: screen-sized text at the frame's top-left
   // corner (blue when the frame is selected), hidden while being renamed.
   private renderFrameLabels(): void {
-    const { dark } = this.options;
     const frames = this.nodes.filter(
       (node): node is StyledShape => node.type === "frame" && !this.tree.parent.has(node.id),
     );
@@ -5606,40 +5772,31 @@ export class CanvasEditor {
       }
       const selected = this.selectedIds.includes(frame.id);
       const dropping = frame.id === dropTarget;
-      const fill = dropping
-        ? 0xffffff
-        : selected
-          ? this.ring
-          : dark
-            ? FRAME_LABEL_COLOR.dark
-            : FRAME_LABEL_COLOR.light;
+      // Muted, in the ring colour when selected.
+      const fill = dropping ? 0xffffff : selected ? this.ring : this.surface.frameLabel;
       const fontWeight = selected || dropping ? "600" : "500";
       if (text.style.fill !== fill || text.style.fontWeight !== fontWeight) {
-        text.style = new TextStyle({
-          fontFamily: FONT_STACKS.sans,
-          fontSize: FRAME_LABEL_SIZE,
-          fontWeight,
-          fill,
-        });
+        text.style = frameLabelStyle(fontWeight, fill);
       }
       // No wider than the frame on screen, so neighbours' names never overlap
       // (the type icon goes first when there is room for it).
-      const room = frame.width * this.camera.zoom;
-      const iconRoom = room >= FRAME_ICON_ROOM ? FRAME_ICON + FRAME_ICON_GAP : 0;
+      const width = frame.width * this.camera.zoom;
       const name = this.fitFrameLabel(
         frame.text.trim().split("\n")[0] || "Фрейм",
-        room - iconRoom,
+        width - frameIconRoom(width),
         text.style,
       );
       if (text.text !== name) text.text = name;
       text.resolution = window.devicePixelRatio || 1;
       const corner = worldToScreen(this.camera, { x: frame.x, y: frame.y });
-      text.position.set(corner.x + iconRoom, corner.y - text.height - FRAME_LABEL_GAP);
-      text.visible = frame.id !== this.editingId && name !== "";
-      this.drawFrameIcon(frame, fill, iconRoom > 0 && text.visible, {
-        x: corner.x,
-        y: text.y + (text.height - FRAME_ICON) / 2,
-      });
+      const place = frameLabelPlace(corner, width, text.height);
+      const { iconRoom } = place;
+      text.position.set(place.x, place.y);
+      // While renamed the field takes the words' place (positionTextarea);
+      // the icon stays.
+      const renaming = frame.id === this.editingId;
+      text.visible = !renaming && name !== "";
+      this.drawFrameIcon(frame, fill, iconRoom > 0 && (text.visible || renaming), place.icon);
       if (dropping && text.visible) {
         this.frameLabelChip
           .roundRect(
@@ -7495,7 +7652,7 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               original.id,
-              geometryOf(translateNode(original, delta.x, delta.y)),
+              positionOf(translateNode(original, delta.x, delta.y)),
             );
           }
         });
@@ -7559,7 +7716,10 @@ export class CanvasEditor {
             updateNode(
               this.doc,
               node.id,
-              geometryOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift)),
+              positionOf(translateNode(node, vertical ? shift : 0, vertical ? 0 : shift), {
+                x: vertical,
+                y: !vertical,
+              }),
             );
           }
         });
@@ -8119,6 +8279,20 @@ function intersectBox(a: Box, b: Box): Box | null {
   const right = Math.min(a.x + a.width, b.x + b.width);
   const bottom = Math.min(a.y + a.height, b.y + b.height);
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
+}
+
+// Runs `work` when the browser is idle (a moment later where it cannot
+// tell), with how long it may take.
+function whenIdle(work: (deadline: { timeRemaining(): number }) => void): { cancel(): void } {
+  if (typeof requestIdleCallback === "function") {
+    const handle = requestIdleCallback(work, { timeout: 2000 });
+    return { cancel: () => cancelIdleCallback(handle) };
+  }
+  const handle = window.setTimeout(() => {
+    const end = performance.now() + 8;
+    work({ timeRemaining: () => Math.max(0, end - performance.now()) });
+  }, 100);
+  return { cancel: () => window.clearTimeout(handle) };
 }
 
 function placeViews(
