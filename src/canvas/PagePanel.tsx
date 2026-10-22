@@ -1,4 +1,4 @@
-import { IconFileExport, IconFileText, IconFrame } from "@tabler/icons-react";
+import { IconDownload, IconFileText, IconFrame } from "@tabler/icons-react";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 import type { Project } from "@/api/types";
@@ -110,7 +110,7 @@ export function PagePanel({
               Нарисуйте фрейм — инструмент «Фрейм» · F
             </span>
           ) : (
-            <ul aria-label="Фреймы страницы" className="-mx-1 flex flex-col">
+            <ul aria-label="Фреймы страницы" className="-mx-1 flex flex-col gap-2">
               {frames.map((frame) => (
                 <li key={frame.id}>
                   <button
@@ -135,11 +135,11 @@ export function PagePanel({
         <Section title="Экспорт">
           <Button
             variant="outline"
-            className="w-full"
+            className="w-full justify-start"
             disabled={!project}
             onClick={() => setExporting(true)}
           >
-            <Icon icon={IconFileExport} data-icon="inline-start" />
+            <Icon icon={IconDownload} data-icon="inline-start" />
             PNG или файл проекта
           </Button>
         </Section>
