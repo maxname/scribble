@@ -324,6 +324,34 @@ test("a picked message's ⋮⋮ grip moves it to another row", async ({ page, ap
     .toEqual(["ok", "pay"]);
 });
 
+test("«Порядок» moves a picked message's row, a picked participant's place", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const { project, canvas } = await openDiagram(page, createProject);
+  await press(canvas, { x: (OK.x1 + OK.x2) / 2, y: OK.y - 4 });
+  await expect(heading(canvas, "Сообщение")).toBeVisible();
+  await canvas.panel.getByRole("button", { name: "На передний план" }).click();
+  await expect
+    .poll(
+      async () => (await storedDiagram(api, project))?.sequence?.items.map((item) => item.id),
+      STORED,
+    )
+    .toEqual(["ok", "pay"]);
+  // The second head one place up: before the first.
+  await press(canvas, { x: API, y: HEAD_Y });
+  await expect(heading(canvas, "Участник")).toBeVisible();
+  await canvas.panel.getByRole("button", { name: "Вперёд" }).click();
+  await expect
+    .poll(
+      async () =>
+        (await storedDiagram(api, project))?.sequence?.participants.map((item) => item.id),
+      STORED,
+    )
+    .toEqual(["api", "client"]);
+});
+
 test("«Шаг» spaces the diagram out and changes its stored size", async ({
   page,
   api,

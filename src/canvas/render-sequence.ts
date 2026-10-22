@@ -321,9 +321,10 @@ export function drawSequence(
       words.push(sub);
     }
     if (!moving && selection?.participant === participant.id) {
-      const box = head.head;
-      over.roundRect(box.x, box.y - 2, box.width, box.height + 2, 8).stroke({
-        width: 1.5,
+      // Round the figure only, the name and caption left under it (the
+      // design's 2.6).
+      over.roundRect(figure.x - 2, figure.y - 2, figure.width + 4, figure.height + 4, 10).stroke({
+        width: 2.5,
         color: VIOLET,
       });
     }

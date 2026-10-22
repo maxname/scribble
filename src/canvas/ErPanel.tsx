@@ -36,6 +36,9 @@ import {
 export interface ErPanelProps {
   settings: ErSettings;
   picked: ErPick | null;
+  // The column typed in place on the canvas: the panel stays the table's
+  // (the design's 2.9), its row lit in «Колонки».
+  edit?: { table: string; column: string } | null;
   editing: boolean;
   onEdit(): void;
   textOpen?: boolean;
@@ -319,7 +322,7 @@ function TableSections({
           </button>
         )}
       </Section>
-      {column && (
+      {column && panel.edit?.column !== column.id && (
         <Section title="Колонка" aside={column.name}>
           <TextField
             key={`${column.id}-name`}

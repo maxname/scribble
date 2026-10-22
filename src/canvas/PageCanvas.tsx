@@ -1060,7 +1060,10 @@ export function PageCanvas({
           onArrange={
             state.selection && !state.diagram
               ? (op) => editorRef.current?.arrangeSelection(op)
-              : undefined
+              : // Inside a diagram: what is picked in it (the design's 2.5–2.9).
+                state.diagram && arrangeablePick(state.selection)
+                ? (op) => editorRef.current?.arrangeDiagramPick(op)
+                : undefined
           }
           container={
             state.selection?.container && state.selection.ids.length === 1
@@ -1495,7 +1498,11 @@ function diagramHeading(selection: Selection): { title: string; caption: string 
     const relation = er.settings.relations.find((r) => r.id === er.picked?.relation);
     if (relation) return { title: "Связь", caption: erRelationName(er.settings, relation) };
     const table = er.settings.tables.find((table) => table.id === er.picked?.table);
-    const column = table?.table.columns.find((column) => column.id === er.picked?.column);
+    // A column typed in place keeps the table's heading (the design's 2.9).
+    const column =
+      er.edit?.column === er.picked.column
+        ? undefined
+        : table?.table.columns.find((column) => column.id === er.picked?.column);
     const name = table ? [table.table.schema, table.table.name].filter(Boolean).join(".") : "";
     return {
       title: column ? "Колонка" : "Таблица",
@@ -1565,4 +1572,16 @@ function SheetPreviewCard({
       </div>
     </div>
   );
+}
+
+// Whether «Порядок» moves what is picked in the diagram being edited: a
+// sequence's participant or row (not a fragment's «иначе» or end), a map's
+// node other than the centre, a table's column.
+function arrangeablePick(selection: Selection | null): boolean {
+  const seq = selection?.sequence;
+  if (seq?.participant) return true;
+  if (seq?.item) return seq.item.type !== "else" && seq.item.type !== "end";
+  const mind = selection?.mindmap?.picked;
+  if (mind) return mind.depth > 0;
+  return Boolean(selection?.er?.picked?.column);
 }

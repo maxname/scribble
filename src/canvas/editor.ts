@@ -55,7 +55,7 @@ import type { DiagramFormat } from "../diagram/detect";
 import { type Pasted, readPaste } from "../diagram/paste";
 import { offsetNodes } from "../diagram/to-nodes";
 import { type AlignOp, alignDeltas, distributeDeltas, scaleBox, scaleNodes } from "./align";
-import { type ArrangeOp, arrange } from "./arrange";
+import { type ArrangeOp, arrange, arrangeSteps } from "./arrange";
 import type { BlockBadges, Replicas } from "./block-meta";
 import { type BlockPort, MAX_PORTS, nearestSide, portTag } from "./block-ports";
 import {
@@ -759,6 +759,9 @@ export interface EditorState {
     fontSize: number;
     fontWeight: string;
     color: string;
+    // A pill's words: the canvas draws the pill as the field (white, ringed),
+    // so the input is bare.
+    bare: boolean;
   } | null;
   // Deleting blocks or sheets other frames refer to: what refers to them,
   // waiting for «только этот блок» / «везде» / cancel.
@@ -3986,6 +3989,7 @@ export class CanvasEditor {
       fontSize: font.size * zoom,
       fontWeight: font.weight,
       color: font.color,
+      bare: laid.level === "pill",
     };
   }
 
@@ -4518,6 +4522,54 @@ export class CanvasEditor {
     if (items) this.writeSequence(node, { ...settings, items });
   }
 
+  // «Порядок» on what is picked in the diagram being edited (the design's
+  // 2.5–2.9): a sequence's row or participant, a map's node among its
+  // siblings, a table's column (`arrangeSteps`); one undo step.
+  arrangeDiagramPick(op: ArrangeOp): void {
+    if (this.locked) return;
+    const seq = this.selectedSeq;
+    const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
+    if (seq && node?.type === "sequence") {
+      const settings = node.sequence ?? parseSequence(null);
+      const participant = seq.participant;
+      const next = participant
+        ? arrangeSteps(settings.participants, op, (list, by) => {
+            const index = list.findIndex((p) => p.id === participant);
+            const other = index + by;
+            if (index === -1 || other < 0 || other >= list.length) return null;
+            const moved = [...list];
+            [moved[index], moved[other]] = [
+              moved[other] as Participant,
+              moved[index] as Participant,
+            ];
+            return moved;
+          })
+        : null;
+      if (next) this.writeSequence(node, { ...settings, participants: next });
+      const item = seq.item;
+      const items =
+        item && arrangeSteps(settings.items, op, (list, by) => moveItem(list, item, by));
+      if (items) this.writeSequence(node, { ...settings, items });
+      return;
+    }
+    const mind = this.pickedMind();
+    if (mind) {
+      const root = (mind.node.mindmap ?? parseMindmap(null)).root;
+      const next = arrangeSteps(root, op, (tree, by) => moveNode(tree, mind.item, by));
+      if (next) this.writeMindmap(mind.node, next);
+      return;
+    }
+    const er = this.erNode();
+    const pick = this.selectedEr;
+    if (er && pick?.column) {
+      const { table, column } = pick;
+      const next = arrangeSteps(er.er ?? parseEr(null), op, (settings, by) =>
+        moveErColumn(settings, table, column, by),
+      );
+      if (next) this.writeEr(er, next);
+    }
+  }
+
   removeSeq(id: string): void {
     const node = this.selectedNodes().find((candidate) => candidate.type === "sequence");
     if (node?.type !== "sequence" || this.locked) return;
@@ -4723,7 +4775,11 @@ export class CanvasEditor {
       empty,
       // The popover hangs under the gap's line (the design's 2.2).
       insert: gap ? this.seqScreen(node, { x: gap.x, y: gap.bottom }) : null,
-      draft: arrow && draft ? this.seqScreen(node, { x: arrow.middle, y: draft.y }) : null,
+      // The draft's popover sits over its arrow's head (the design's 2.4).
+      draft:
+        arrow && draft
+          ? this.seqScreen(node, { x: arrow.x1 === arrow.x2 ? arrow.middle : arrow.x2, y: draft.y })
+          : null,
       label,
       drag,
     };
@@ -4898,6 +4954,19 @@ export class CanvasEditor {
   // lifeline a pull would end on and the arrow to the pointer, a pulled
   // message waiting for its words, a gap's «+», the picked item's grip, and
   // while something is dragged the place it would go.
+  // The frame a move would drop the selection into, shown while dragging:
+  // null on the page, and when every moved block is already in it.
+  private dropHighlight(): string | null {
+    const moving = this.interaction;
+    if (moving.kind !== "move" || !moving.target) return null;
+    const target = moving.target;
+    const moved = this.selectedIds.flatMap((id) => {
+      const node = this.byId.get(id);
+      return node && node.type !== "line" ? [node] : [];
+    });
+    return moved.length > 0 && moved.every((node) => node.parent === target) ? null : target;
+  }
+
   private renderSeqEdit(): void {
     const node = this.editedSequence();
     if (!node || this.locked) return;
@@ -4912,9 +4981,9 @@ export class CanvasEditor {
         for (let t = 0; t < length; t += 9) {
           this.overlay.moveTo(a.x + dir * t, a.y).lineTo(a.x + dir * Math.min(length, t + 5), a.y);
         }
-        this.overlay.stroke({ width: 1.5, color: ring });
+        this.overlay.stroke({ width: 1.8, color: ring });
       } else {
-        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1.5, color: ring });
+        this.overlay.moveTo(a.x, a.y).lineTo(b.x, b.y).stroke({ width: 1.8, color: ring });
       }
       const dir = Math.sign(b.x - a.x) || 1;
       this.overlay.poly([b.x, b.y, b.x - 9 * dir, b.y - 4.5, b.x - 9 * dir, b.y + 4.5]).fill(ring);
@@ -4934,21 +5003,25 @@ export class CanvasEditor {
         .fill(ring);
     };
 
+    // The lifeline a message would end on: a 12 px band, rounded.
+    const band = (x: number) => {
+      const top = at({ x, y: layout.lifelineTop });
+      const bottom = at({ x, y: layout.lifelineBottom });
+      this.overlay
+        .roundRect(top.x - SEQ_TARGET_BAND / 2, top.y, SEQ_TARGET_BAND, bottom.y - top.y, 6)
+        .fill({ color: ring, alpha: 0.14 });
+    };
+
     // Pulling a message: the lifeline it would end on, the arrow so far.
     if (interaction.kind === "seqMessage" && interaction.id === node.id) {
       const from = layout.participants.find((laid) => laid.participant.id === interaction.from);
       const target = this.seqPullTarget(node, layout, interaction);
       const to = layout.participants.find((laid) => laid.participant.id === target);
-      if (to) {
-        const top = at({ x: to.x, y: layout.lifelineTop });
-        const bottom = at({ x: to.x, y: layout.lifelineBottom });
-        this.overlay
-          .rect(top.x - SEQ_TARGET_BAND / 2, top.y, SEQ_TARGET_BAND, bottom.y - top.y)
-          .fill({ color: ring, alpha: 0.14 });
-      }
+      if (to) band(to.x);
       if (from) {
         const y = this.diagramLocal(node, interaction.start).y;
         const a = at({ x: from.x, y });
+        this.overlay.circle(a.x, a.y, 4.5).fill(ring);
         const b = worldToScreen(this.camera, interaction.current);
         arrow(a, { x: b.x, y: a.y });
       }
@@ -4960,6 +5033,10 @@ export class CanvasEditor {
     if (draft && drafted) {
       const a = at({ x: drafted.x1, y: draft.y });
       const reply = draft.kind === "reply";
+      // The receiver's lifeline stays banded and the sender's end dotted
+      // while the words are typed (the design's 2.4).
+      band(drafted.x2);
+      this.overlay.circle(a.x, a.y, 4.5).fill(ring);
       if (drafted.x1 === drafted.x2) loop(a, reply);
       else arrow(a, at({ x: drafted.x2, y: draft.y }), reply);
     }
@@ -5021,9 +5098,10 @@ export class CanvasEditor {
       const settings = node.sequence ?? parseSequence(null);
       const slot = headSlot(layout, this.diagramLocal(node, interaction.current).x);
       if (moveParticipantTo(settings.participants, interaction.target, slot) && first) {
+        // Across the heads only (the design's 2.3), not down the lifelines.
         const x = slotX(layout, slot);
         const a = at({ x, y: first.head.y });
-        const b = at({ x, y: layout.lifelineBottom });
+        const b = at({ x, y: first.head.y + first.head.height });
         this.overlay
           .moveTo(a.x, a.y)
           .lineTo(b.x, b.y)
@@ -8702,8 +8780,7 @@ export class CanvasEditor {
     }
     // While moving nodes: the frame they would be dropped into gets its name
     // on a ring-coloured chip.
-    const moving = this.interaction;
-    const dropTarget = moving.kind === "move" ? moving.target : null;
+    const dropTarget = this.dropHighlight();
     this.frameLabelChip.clear();
     for (const tag of this.agentTagTexts.values()) tag.visible = false;
     const rects = new Map<string, Box>();
@@ -9410,10 +9487,11 @@ export class CanvasEditor {
     this.renderGuides();
     this.renderPlus();
     this.renderAddPort();
-    // While moving: the frame the nodes would be dropped into.
-    const moving = this.interaction;
-    if (moving.kind === "move" && moving.target) {
-      const frame = this.nodes.find((node) => node.id === moving.target);
+    // While moving: the frame the nodes would be dropped into (not the one
+    // they are already in — the design's 3.4).
+    const dropInto = this.dropHighlight();
+    if (dropInto) {
+      const frame = this.nodes.find((node) => node.id === dropInto);
       if (frame) {
         const box = nodeBounds(frame);
         const topLeft = worldToScreen(this.camera, { x: box.x, y: box.y });
@@ -9547,7 +9625,12 @@ export class CanvasEditor {
           1,
           node.type === "frame" ? this.frameOutlineRadius : 5,
         );
-        if (single && !laidOutChild(this.nodes, this.tree, node)) {
+        // No handles while it is dragged (the design's 3.4).
+        if (
+          single &&
+          this.interaction.kind !== "move" &&
+          !laidOutChild(this.nodes, this.tree, node)
+        ) {
           for (const handle of handlesOf(node)) {
             this.drawHandle(worldToScreen(this.camera, boxHandlePoint(nodeBounds(node), handle)));
           }
