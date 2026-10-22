@@ -320,3 +320,104 @@ for (const grey of ["over", "below"] as const) {
     }
   });
 }
+
+test("labels in a bus are dragged: a link's along its own run, the bundle's along its trunk", async ({
+  page,
+  api,
+  createProject,
+}) => {
+  const project = await createProject({
+    pages: [{ name: "Смежные системы", nodes: gathered() }],
+  });
+  const canvas = await openPage(page, project.id, project.pageId);
+  await page.evaluate(() => document.fonts.ready);
+  const stored = () => api.storedNodes(project.id, project.pageId);
+  const link = async () => (await stored()).find((node) => node.id === "link-db4");
+  const bundle = async () =>
+    (await stored()).find((node) => node.id === BUS_SOURCE)?.bundle as
+      | { label?: string; labelAt?: { x: number; y: number; offset: number }; offset?: unknown }
+      | undefined;
+  const cursor = () => canvas.surface.evaluate((el) => el.style.cursor);
+  const deselect = async () => {
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Escape");
+    await expect(canvas.host).not.toHaveAttribute("aria-description", /пучок/);
+  };
+  // Dark pixels in a band 16 px tall round y between x0 and x1 (fixture px).
+  const ink = async (x0: number, x1: number, y: number) => {
+    const a = await canvas.world(at(x0, y - 8));
+    const b = await canvas.world(at(x1, y + 8));
+    return darkPixels(page, { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y });
+  };
+
+  // «JDBC» in the middle of db4's last run (544–628 at y 936): a press picks
+  // that link, not the bundle, and a drag moves the words along the run.
+  const jdbc = await canvas.world(at(586, 936));
+  await page.mouse.move(jdbc.x, jdbc.y);
+  await expect.poll(cursor).toBe("move");
+  await page.mouse.down();
+  const left = await canvas.world(at(556, 936));
+  await page.mouse.move(left.x + 2, left.y + 1, { steps: 6 });
+  await page.mouse.up();
+  await expect(canvas.panel.getByText("Связь в пучке")).toBeVisible();
+  await expect
+    .poll(async () => (await link())?.bundleLabel as { t: number } | undefined, STORED)
+    .toBeDefined();
+  // Kept apart from the free line's place, the bus still gathered.
+  expect((await link())?.labelT).toBeUndefined();
+  expect((await link())?.bundleLabel).toMatchObject({ offset: 0 });
+  expect((await stored()).filter((node) => node.bundle === BUS_SOURCE)).toHaveLength(6);
+  await deselect();
+  // Drawn there: the run's right end clear, its left end inked.
+  await expect.poll(() => ink(592, 612, 936)).toBeLessThan(3);
+  await expect.poll(() => ink(542, 566, 936)).toBeGreaterThan(15);
+
+  // The bundle's words on its trunk (y 840; given in its panel — the v1
+  // file the page comes from predates them), moved along it: a press picks
+  // the bundle whole, a drag moves the words, not the trunk.
+  const trunk = await canvas.world(at(840, 840));
+  await page.mouse.click(trunk.x, trunk.y);
+  await expect(canvas.host).toHaveAttribute("aria-description", "пучок · 6 связей · шина");
+  const panelField = canvas.panel.getByRole("textbox", { name: "Подпись пучка" });
+  await panelField.fill("JDBC-шина");
+  await panelField.press("Enter");
+  await expect.poll(async () => (await bundle())?.label, STORED).toBe("JDBC-шина");
+  await deselect();
+  await expect.poll(() => ink(770, 810, 840)).toBeGreaterThan(15);
+  const words = await canvas.world(at(785, 840));
+  await page.mouse.move(words.x, words.y);
+  await expect.poll(cursor).toBe("move");
+  await page.mouse.down();
+  await expect(canvas.host).toHaveAttribute("aria-description", "пучок · 6 связей · шина");
+  const along = await canvas.world(at(716, 840));
+  await page.mouse.move(along.x + 3, along.y + 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await bundle())?.labelAt, STORED).toBeDefined();
+  expect((await bundle())?.labelAt?.offset).toBe(0);
+  // The trunk stays where it was (its grip moves it).
+  expect((await bundle())?.offset).toBeUndefined();
+  await deselect();
+  await expect.poll(() => ink(700, 732, 840)).toBeGreaterThan(15);
+  await expect.poll(() => ink(796, 830, 840)).toBeLessThan(3);
+  await shot(canvas.host, "labels-dragged");
+  if (process.env.BUS_LABEL_SHOT) {
+    await page.waitForTimeout(300);
+    const centre = await canvas.world(at(700, 880));
+    await page.screenshot({ path: process.env.BUS_LABEL_SHOT, clip: around(centre, 560, 280) });
+  }
+
+  // One undo step each: the bundle's words back to their place (still
+  // there), then (past the words typed) the link's.
+  await page.keyboard.press("ControlOrMeta+KeyZ");
+  await expect.poll(async () => (await bundle())?.labelAt, STORED).toBeUndefined();
+  expect((await bundle())?.label).toBe("JDBC-шина");
+  await deselect();
+  await expect.poll(() => ink(770, 810, 840)).toBeGreaterThan(15);
+  await page.keyboard.press("ControlOrMeta+KeyZ");
+  await expect.poll(async () => (await bundle())?.label, STORED).toBeUndefined();
+  await page.keyboard.press("ControlOrMeta+KeyZ");
+  await expect.poll(async () => (await link())?.bundleLabel, STORED).toBeUndefined();
+  await deselect();
+  await expect.poll(() => ink(592, 612, 936)).toBeGreaterThan(5);
+});
