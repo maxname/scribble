@@ -443,10 +443,8 @@ test.describe("screens", () => {
     const map = roadmapMap();
     const found = map.laid.nodes.find((n) => n.node.id === id);
     if (!found) throw new Error(id);
-    // The layout is at scale 1 from the map's corner.
-    const sx = map.box.x + (found.box.x + found.box.width / 2 - map.box.x) * map.scale;
-    const sy = map.box.y + (found.box.y + found.box.height / 2 - map.box.y) * map.scale;
-    return screen(m, sx, sy);
+    // The layout is laid out from the map's corner, in world points.
+    return screen(m, found.box.x + found.box.width / 2, found.box.y + found.box.height / 2);
   }
 
   test("2.7 a mind map's node picked", async ({ page, createProject, api }) => {
