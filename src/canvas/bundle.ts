@@ -59,7 +59,13 @@ export interface BundleSettings {
   weighted: boolean;
   // Where the trunk was moved (world px, on the grid); the ends stay.
   offset?: Point;
+  // The bundle's own words («JDBC-шина»), drawn once on its shared trunk as
+  // a line's label is (`Bundle.label`); absent: none.
+  label?: string;
 }
+
+// How long a bundle's words may be.
+export const MAX_BUNDLE_LABEL = 200;
 
 // What a new bundle starts with.
 export const NEW_BUNDLE: BundleSettings = {
@@ -95,6 +101,8 @@ export function parseBundle(value: unknown): BundleSettings | null {
     ...(offset &&
       finite(offset.x) &&
       finite(offset.y) && { offset: { x: clamp(offset.x), y: clamp(offset.y) } }),
+    ...(typeof raw.label === "string" &&
+      raw.label.trim() !== "" && { label: raw.label.slice(0, MAX_BUNDLE_LABEL) }),
   };
 }
 
@@ -520,6 +528,13 @@ export interface Bundle {
     width: number;
     radius: number;
   } | null;
+  // Its own words (settings.label), drawn once on the shared trunk: centred
+  // on `stretch` (the longest straight run of the trunk clear of runs
+  // leaving it; a metro: of its middle lane) as a line's label is on its
+  // path, on a patch of what is under it; `box`: about what they cover
+  // (counted in `extent` when there are words). `text` "" without words
+  // (the stretch is where they are typed in); null with no stretch.
+  label: { text: string; stretch: [Point, Point]; box: Box } | null;
   // Where the grip that moves the trunk sits (the main arm's fork).
   handle: Point;
   // Everything its routes cover (what decides whether the block's view, which
@@ -1315,6 +1330,19 @@ export function bundleRoutes(
               ]),
               ...width(group.members.length),
             });
+            // A drop moved back along its block (another block in the way of
+            // its middle) can lie before the rail's turn: the rail reaches
+            // back to it too, else its run would start off the bus.
+            const back = Math.min(...drops);
+            if (back < from) {
+              armTrunks.push({
+                points: uv([
+                  { u: from, v: rail },
+                  { u: back, v: rail },
+                ]),
+                ...width(group.members.length),
+              });
+            }
             group.members.forEach((member, i) => {
               const u = drops[i] as number;
               const own = [
@@ -1431,6 +1459,30 @@ export function bundleRoutes(
         if (route.casing) result.casing.add(route.id);
       });
     }
+    // The bundle's words: on the longest free stretch of its shared trunk
+    // (a metro: of its middle lane), as a line's label is placed.
+    const owns = links.flatMap((link) => {
+      const own = result.lines.get(link.line.id);
+      return own ? [[{ x: own.x1, y: own.y1 }, ...own.points, { x: own.x2, y: own.y2 }]] : [];
+    });
+    // (Found without words too: where they are typed when first added.)
+    const text = settings.label ?? "";
+    // Room for the words (on their patch) and a grid step of line each side,
+    // the elbows' arcs too.
+    const words = text ? bundleLabelBox(text, [sc, sc], style.fontSize, style.lineHeight).width : 0;
+    const stretch = labelStretch(
+      shared ? trunks.map((trunk) => trunk.points) : [],
+      shared ? owns : [],
+      shared ? [] : drawn,
+      Math.max(words, 2 * GRID) + 2 * GRID + 2 * radius,
+    );
+    const label = stretch
+      ? {
+          text,
+          stretch,
+          box: bundleLabelBox(text, stretch, style.fontSize, style.lineHeight),
+        }
+      : null;
     result.bundles.set(blockId, {
       block: blockId,
       settings,
@@ -1444,14 +1496,206 @@ export function bundleRoutes(
             radius,
           }
         : null,
+      label,
       handle: handle ?? sc,
       extent:
         drawn.length + trunks.length > 0
-          ? pathsBox([...drawn, ...trunks.map((trunk) => trunk.points)])
+          ? unionBox([
+              pathsBox([...drawn, ...trunks.map((trunk) => trunk.points)]),
+              ...(label?.text ? [label.box] : []),
+            ])
           : s,
     });
   }
   return result;
+}
+
+// --- crossings ---
+
+const TRUNK_MARK = "\u0000trunk:";
+// The id a bus's shared run goes by among the lines crossings are found on.
+export const trunkLineId = (block: string, index: number) => `${block}${TRUNK_MARK}${index}`;
+
+// The lines crossings are found on (jumps.ts LineCrossings / lineGaps): the
+// page's lines as drawn (bundled links: their own parts, a metro's lanes)
+// and every bus's shared runs (`bus.trunks`, by index: trunkLineId) as lines
+// of their own, in the links' style and each run's width. A bundle stands in
+// the z-order where its topmost link is (its runs right after it; with none
+// of its links among `nodes`, right after its block): lines above it pass
+// over its runs, which fade there as a line does, and its runs pass over the
+// lines below. `group` (crossingGroup) keeps a bundle's runs and links from
+// fading under one another.
+export function crossingLines(
+  nodes: readonly StyledNode[],
+  result: BundleResult,
+): readonly StyledNode[] {
+  if (result.bundles.size === 0) return nodes;
+  const anchor = new Map<string, number>();
+  nodes.forEach((node, i) => {
+    const block =
+      node.type === "line"
+        ? result.owners.get(node.id)
+        : result.bundles.has(node.id)
+          ? node.id
+          : undefined;
+    if (!block) return;
+    const known = anchor.get(block);
+    // A link outranks the block; a later link an earlier one.
+    const isLink = node.type === "line";
+    const knownIsLink = known !== undefined && nodes[known]?.type === "line";
+    if (known === undefined || isLink || !knownIsLink) anchor.set(block, i);
+  });
+  const after = new Map<number, StyledNode[]>();
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  for (const [block, i] of anchor) {
+    const bundle = result.bundles.get(block);
+    const link = bundle?.members.map((id) => byId.get(id)).find(Boolean);
+    const style = link?.style ?? nodes[i]?.style;
+    if (!bundle?.bus || !style) continue;
+    const runs = bundle.bus.trunks.flatMap((trunk, index): StyledNode[] =>
+      trunk.points.length < 2
+        ? []
+        : [
+            {
+              id: trunkLineId(block, index),
+              type: "line",
+              x1: (trunk.points[0] as Point).x,
+              y1: (trunk.points[0] as Point).y,
+              x2: (trunk.points.at(-1) as Point).x,
+              y2: (trunk.points.at(-1) as Point).y,
+              points: trunk.points.slice(1, -1),
+              startBinding: null,
+              endBinding: null,
+              text: "",
+              style: {
+                ...style,
+                routing: "straight",
+                strokeWidth: trunk.width ?? bundle.bus?.width ?? style.strokeWidth,
+              },
+            } as StyledNode,
+          ],
+    );
+    after.set(i, [...(after.get(i) ?? []), ...runs]);
+  }
+  if (after.size === 0) return nodes;
+  return nodes.flatMap((node, i) => [node, ...(after.get(i) ?? [])]);
+}
+
+// Which bundle a line crossings are found on belongs to (a link, a shared
+// run), for `crossingLines`' group; undefined for other lines.
+export function crossingGroup(result: BundleResult): (line: StyledNode) => string | undefined {
+  return (line) => {
+    const owner = result.owners.get(line.id);
+    if (owner) return owner;
+    const at = line.id.indexOf(TRUNK_MARK);
+    return at > 0 ? line.id.slice(0, at) : undefined;
+  };
+}
+
+// --- the bundle's words ---
+
+// Where a bundle's words go: the longest straight stretch of its shared runs
+// (`runs`: a bus's trunk pieces and patches) between the places other runs
+// (`runs` and the links' own parts, `owns`) start or end on it — so not over
+// a fork, a leave-off or an arc —, the trunk out of the block (`runs[0]`)
+// first while its longest is `room` long at least; without shared runs, the
+// longest run of the middle one of `lanes` (a metro's routes, side by side
+// there) but its last, into its block. Null when there is none.
+export function labelStretch(
+  runs: readonly (readonly Point[])[],
+  owns: readonly (readonly Point[])[],
+  lanes: readonly (readonly Point[])[],
+  room = 0,
+): [Point, Point] | null {
+  // The longest of `stretches` (ties: the first).
+  const longest = (stretches: readonly [Point, Point][]) => {
+    let best: [Point, Point] | null = null;
+    for (const stretch of stretches) {
+      if (!best || gap(...stretch) > gap(...best) + 0.5) best = stretch;
+    }
+    return best;
+  };
+  if (runs.length > 0) {
+    const ends = [...runs, ...owns].flatMap((run) =>
+      run.length > 1 ? [run[0] as Point, run.at(-1) as Point] : [],
+    );
+    // A run's free stretches: its segments cut where other runs start or end.
+    const free = (run: readonly Point[]) =>
+      run.slice(1).flatMap((b, i) => {
+        const a = run[i] as Point;
+        const way = unitTo(a, b);
+        const cuts = [0, gap(a, b)];
+        for (const p of ends) {
+          if (distanceToSegment(p, a, b) < NEAR) {
+            cuts.push(dot({ x: p.x - a.x, y: p.y - a.y }, way));
+          }
+        }
+        cuts.sort((x, y) => x - y);
+        return cuts
+          .slice(1)
+          .map((cut, k): [Point, Point] => [step(a, way, cuts[k] as number), step(a, way, cut)]);
+      });
+    const first = longest(free(runs[0] as Point[]));
+    if (first && gap(...first) >= room) return first;
+    return longest(runs.flatMap(free));
+  }
+  const lane = lanes[Math.floor((lanes.length - 1) / 2)];
+  if (!lane || lane.length < 2) return null;
+  const inner = lane.length > 2 ? lane.slice(0, -1) : lane;
+  return longest(inner.slice(1).map((b, i): [Point, Point] => [inner[i] as Point, b]));
+}
+
+// About what a bundle's words cover centred on `stretch` (world px): wrapped
+// as a line's label is (LINE_LABEL_WIDTH), on its patch.
+export function bundleLabelBox(
+  text: string,
+  stretch: readonly [Point, Point],
+  fontSize: number,
+  lineHeight: number,
+): Box {
+  const [a, b] = stretch;
+  const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const lines = text.split("\n");
+  const width = Math.min(200, Math.max(...lines.map((line) => line.length)) * fontSize * 0.62);
+  const height = lines.length * fontSize * lineHeight;
+  return {
+    x: middle.x - width / 2 - LABEL_PAD / 2,
+    y: middle.y - height / 2 - LABEL_PAD / 2,
+    width: width + LABEL_PAD,
+    height: height + LABEL_PAD,
+  };
+}
+
+// The id the bundle's words go by while drawn and edited (never stored).
+export const bundleLabelId = (block: string) => `${block}\u0000label`;
+
+// The bundle's words as a line's label (a line along `stretch`, labelled at
+// its middle, in the style of the bundle's first link) — what the view draws
+// and the field edits (`text`: what it holds, else the words stored). Null
+// with no stretch for them.
+export function bundleLabelLine(
+  bundle: Bundle,
+  link: StyledNode | undefined,
+  text = bundle.label?.text ?? "",
+): StyledNode | null {
+  if (!bundle.label || link?.type !== "line") return null;
+  const [a, b] = bundle.label.stretch;
+  const { bundle: _member, bundleFree: _free, ...rest } = link;
+  return {
+    ...rest,
+    id: bundleLabelId(bundle.block),
+    x1: a.x,
+    y1: a.y,
+    x2: b.x,
+    y2: b.y,
+    points: [],
+    startBinding: null,
+    endBinding: null,
+    style: { ...link.style, routing: "straight" },
+    text,
+    labelT: 0.5,
+    labelOffset: 0,
+  } as StyledNode;
 }
 
 // --- rounded junctions ---
@@ -1540,6 +1784,68 @@ export function roundJunctions(
       break;
     }
   }
+  // Every piece runs away from the block, as the links' own parts do: a
+  // piece reached at its end is turned round. (A spine stopping where the
+  // trunk runs into it would otherwise end at the junction, and a link going
+  // straight on from the trunk would curve off that spine's end instead —
+  // its arc and the trunk's end not meeting: a break in the drawn bus.) The
+  // first piece is the one with an end nothing else touches (the block's).
+  const touches = (p: Point, except: Trunk) =>
+    pieces.some((other) => other !== except && onPiece(p, other)) ||
+    ownList.some((own) => own.some((q) => samePoint(p, q)));
+  const root = pieces.find(
+    (piece) =>
+      !touches(piece.points[0] as Point, piece) || !touches(piece.points.at(-1) as Point, piece),
+  );
+  if (root) {
+    if (touches(root.points[0] as Point, root)) root.points.reverse();
+    const reached = new Set<Trunk>([root]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const piece of pieces) {
+        if (reached.has(piece)) continue;
+        const on = (p: Point) => [...reached].some((other) => onPiece(p, other));
+        if (on(piece.points[0] as Point)) {
+          reached.add(piece);
+          grew = true;
+        } else if (!piece.arrow && on(piece.points.at(-1) as Point)) {
+          piece.points.reverse();
+          reached.add(piece);
+          grew = true;
+        }
+      }
+    }
+  }
+  // A run leaving a piece's corner the other way from where the piece turns
+  // (the trunk turning up into the spine, a run going down from there): the
+  // piece is cut at that corner, so both ways leave its end alike — a fork,
+  // as where the trunk runs into the middle of the spine — instead of the
+  // run's arc reaching back over the piece's own rounded corner.
+  for (const { points } of [
+    ...pieces.map((piece) => ({ points: piece.points })),
+    ...ownList.map((points) => ({ points })),
+  ]) {
+    if (points.length < 2) continue;
+    const start = points[0] as Point;
+    const way = unitTo(start, points[1] as Point);
+    for (const piece of pieces) {
+      if (piece.points === points) continue;
+      const pp = piece.points;
+      const k = pp.findIndex((q, i) => i > 0 && i < pp.length - 1 && samePoint(q, start));
+      if (k < 0) continue;
+      const on = unitTo(pp[k] as Point, pp[k + 1] as Point);
+      if (dot(on, way) > -0.99) continue;
+      // (The head at the block stays with the part that starts there.)
+      const { arrow: _head, ...rest } = piece;
+      pieces.splice(
+        pieces.indexOf(piece),
+        1,
+        { ...piece, points: pp.slice(0, k + 1) },
+        { ...rest, points: pp.slice(k) },
+      );
+      break;
+    }
+  }
   type Leaving = {
     points: Point[];
     piece: Trunk | null;
@@ -1575,7 +1881,11 @@ export function roundJunctions(
         if (Math.abs(dot(along, way)) < 0.01) {
           // Where the parent turns the run's way, the run lies along it.
           if (turnsOn && dot(unitTo(b, pp[i + 1] as Point), way) > 0.99) continue;
-          const t = Math.min(radius, gap(a, at) / 2, first / 3);
+          // A run leaving just past the parent's corner starts its arc past
+          // that corner's rounding, so its patch begins on the drawn parent.
+          const before = pp[i - 2];
+          const corner = before ? Math.min(radius, gap(before, a) / 2, gap(a, b) / 2) : 0;
+          const t = Math.min(radius, (gap(a, at) - corner) / 2, first / 3);
           if (t > NEAR) {
             found = { points, piece, at, way, parent, along, t, atEnd: atEnd && !turnsOn };
           }
@@ -1661,8 +1971,26 @@ export function bundledLine<T extends Line>(line: T, result: BundleResult): T {
   if (bundle.bus) {
     style.strokeWidth = bundle.bus.width;
     style[line.startBinding?.nodeId === bundle.block ? "startArrow" : "endArrow"] = "none";
+    // Its words in the middle of its last run, into its block (the room
+    // `labelRoom` left there), on the line: never on the shared trunk.
+    return { ...line, ...route, style, labelT: lastRunMiddle(route, bundle, line), labelOffset: 0 };
   }
   return { ...line, ...route, style };
+}
+
+// Where the middle of a bus link's last run (into its block) lies along its
+// drawn part, as a fraction of its length (a line label's `labelT`).
+function lastRunMiddle(route: BundledLine, bundle: Bundle, line: Line): number {
+  const path = [{ x: route.x1, y: route.y1 }, ...route.points, { x: route.x2, y: route.y2 }];
+  const lengths = path.slice(1).map((b, i) => gap(path[i] as Point, b));
+  const total = lengths.reduce((sum, l) => sum + l, 0);
+  if (total === 0) return 0.5;
+  // The drawn part runs the line's way: its block is at its end unless the
+  // line starts there.
+  const intoEnd = line.startBinding?.nodeId === bundle.block;
+  const last = intoEnd ? (lengths.at(-1) as number) : (lengths[0] as number);
+  const middle = intoEnd ? total - last / 2 : last / 2;
+  return middle / total;
 }
 
 // --- picking ---

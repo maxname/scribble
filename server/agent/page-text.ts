@@ -463,7 +463,11 @@ export function describePage(
       const n = bundle.links.length;
       const way = bundle.out === n ? "из блока" : bundle.out === 0 ? "в блок" : "в обе стороны";
       const mode = BUNDLE_MODES[str(record(node.bundle)?.mode)] ?? "шина";
-      parts.push(`пучок связей: ${mode}, ${n} ${linksWord(n)} ${way}`);
+      // Its own words, drawn on its trunk.
+      const label = str(record(node.bundle)?.label).trim().replace(/\s+/g, " ");
+      parts.push(
+        `пучок связей${label ? ` «${label.slice(0, 200)}»` : ""}: ${mode}, ${n} ${linksWord(n)} ${way}`,
+      );
     }
     return parts;
   };

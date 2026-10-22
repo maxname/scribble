@@ -33,6 +33,19 @@ describe("lineGaps", () => {
     expect(gaps.has("v")).toBe(false);
   });
 
+  it("leaves lines of one group whole where they cross (a bundle's runs and links)", () => {
+    const group = (node: StyledNode) => (node.id === "x" ? undefined : "bundle");
+    expect(lineGaps([horizontal, vertical], group).size).toBe(0);
+    // Another group's line, or none, still fades it.
+    const other = line("x", { x1: 150, y1: 0, x2: 150, y2: 200 });
+    expect(lineGaps([horizontal, vertical, other], group).get("h")).toHaveLength(1);
+    // Joining a group is a change: kept crossings are tested again.
+    const crossings = new LineCrossings();
+    expect(crossings.gaps([horizontal, vertical]).get("h")).toHaveLength(1);
+    expect(crossings.gaps([horizontal, vertical], group).size).toBe(0);
+    expect(crossings.gaps([horizontal, vertical]).get("h")).toHaveLength(1);
+  });
+
   it("follows z-order", () => {
     const gaps = lineGaps([vertical, horizontal]);
     expect(gaps.get("v")?.[0]?.point).toEqual({ x: 100, y: 50 });

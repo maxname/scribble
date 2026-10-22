@@ -1,3 +1,4 @@
+import { seededRandom } from "@shared/testing";
 import { describe, expect, it } from "vitest";
 import {
   anyCross,
@@ -25,6 +26,7 @@ import {
   weightedWidth,
   wholeBundle,
 } from "./bundle";
+import { resolveConnectors } from "./connectors";
 import { captionsBelow, containerTagBox } from "./container";
 import type { StyledNode } from "./doc";
 import { frameTree } from "./frames";
@@ -33,7 +35,7 @@ import { lineGaps } from "./jumps";
 import { roundedPolyline } from "./outline";
 import { deriveScene } from "./scene";
 import { DEFAULT_STYLE } from "./style";
-import { forksThroughSpine, squareJoins } from "./testing";
+import { drawnGaps, forksThroughSpine, randomScene, squareJoins } from "./testing";
 
 const block = (id: string, x: number, y: number, extra: Partial<StyledNode> = {}): StyledNode =>
   ({
@@ -610,6 +612,25 @@ describe("metro directions and target slots", () => {
 
 // The design's 6.x fan: Kafka in «Ядро», three targets in «Платежи» and four
 // in «Аналитика» to the right, three in «Поиск и CRM» below, side by side.
+// Random pages (testing.ts randomScene: buses and metros, sharp and rounded,
+// weighted, in frames and containers): every link drawn unbroken. The seeds
+// include those that once broke — a drop moved back before a rail's turn, a
+// run leaving just past a rounded corner or the other way from a corner.
+describe("bundles on random pages", () => {
+  it("draw every link unbroken", () => {
+    const broken: string[] = [];
+    for (const seed of [1, 2, 3, 4, 11, 21, 33, 59]) {
+      const list = resolveConnectors(randomScene(seededRandom(seed)));
+      const result = bundleRoutes(list, frameTree(list));
+      for (const bundle of result.bundles.values()) {
+        const gaps = drawnGaps(bundle, result);
+        if (gaps.length > 0) broken.push(`${seed} ${bundle.block}: ${JSON.stringify(gaps)}`);
+      }
+    }
+    expect(broken).toEqual([]);
+  }, 20_000);
+});
+
 describe("the Kafka fan (6.3–6.4)", () => {
   const box = (id: string, type: string, x: number, y: number, w: number, h: number) =>
     ({ ...frame(id, x, y), type, width: w, height: h }) as StyledNode;
@@ -796,6 +817,8 @@ describe("the Kafka fan (6.3–6.4)", () => {
     const { forks, through } = forksThroughSpine(bundle);
     expect(forks).toBe(1);
     expect(through).toEqual([]);
+    // Every link drawn unbroken, from Kafka to its arrowhead.
+    expect(drawnGaps(bundle, result)).toEqual([]);
     const sharp = routesOf(fan({ ...NEW_BUNDLE, mode: "bus", elbow: "sharp" }));
     const square = sharp.bundles.get("kafka");
     if (!square) throw new Error("no bundle");

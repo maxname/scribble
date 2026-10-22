@@ -2,7 +2,13 @@
 // blocks, connectors routed, the frame tree, bundled links on their shared
 // routes, the drawing order and where lines cross. The editor derives it
 // after every document change; it depends on the nodes alone.
-import { type BundleResult, bundledLine, bundleRoutes } from "./bundle";
+import {
+  type BundleResult,
+  bundledLine,
+  bundleRoutes,
+  crossingGroup,
+  crossingLines,
+} from "./bundle";
 import { type ComponentIndex, resolveComponents } from "./components";
 import { resolveConnectors } from "./connectors";
 import type { StyledNode } from "./doc";
@@ -23,7 +29,8 @@ export interface Scene {
   // what is copied, moved and written back — a bundle's route, width and
   // elbows are its own, never the line's.
   unbundled: Map<string, StyledNode>;
-  // Where lines are broken for lines crossing over them.
+  // Where lines are broken for lines crossing over them — a bus's shared
+  // runs too, by trunkLineId(block, index).
   gaps: Map<string, readonly Gap[]>;
 }
 
@@ -61,6 +68,7 @@ export function deriveScene(
     tree,
     bundles,
     unbundled,
-    gaps: crossings.gaps(nodes),
+    // A bus's shared runs cross lines as lines do (bundle.ts crossingLines).
+    gaps: crossings.gaps(crossingLines(nodes, bundles), crossingGroup(bundles)),
   };
 }

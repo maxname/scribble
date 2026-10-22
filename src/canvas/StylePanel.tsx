@@ -807,6 +807,9 @@ export function StylePanel({
         {/* A bundle, one of its links, lines to gather: their sections only
             (the design's 5.9, 6.2–6.5 — no grouping, no line's own). */}
         {bundleOnly && bundle && <BundleSections panel={bundle} disabled={disabled} />}
+        {/* A link of a bundle keeps its words, drawn on its own last run:
+            their font as a line's «Подпись» (double-click or Enter types them). */}
+        {bundle?.kind === "link" && isLine && <Section title="Подпись">{textControls}</Section>}
         {!bundleOnly &&
           !sticker &&
           !sheetPart &&

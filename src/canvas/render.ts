@@ -466,7 +466,15 @@ export interface DrawOptions {
     color: number;
     width: number;
     radius: number;
+    // Where lines over it cross each run (by the run's index): it fades
+    // there as a line does (jumps.ts; bundle.ts crossingLines).
+    gaps?: readonly (readonly Gap[] | undefined)[];
   };
+  // A bundle's own words on its shared trunk (on its block's view): drawn as
+  // a line's label is (`line`: bundle.ts bundleLabelLine), on a patch of
+  // `surface`; `hidden` while they are typed (the patch stays, the field
+  // over it shows them).
+  bundleLabel?: { line: StyledNode; surface: number; hidden: boolean };
   // Mind maps: what is picked and edited, sheet links' labels.
   mindmap?: MindDecor;
   // Sequence diagrams and mind maps lying on the dark desk outside a sheet:
@@ -775,6 +783,7 @@ export class NodeView {
     const mindExtras = options.mindmap ?? null;
     const onDesk = options.onDesk === true;
     const bundleExtras = options.bundle ?? null;
+    const bundleLabel = options.bundleLabel ?? null;
     const sequenceIcons =
       node.type === "sequence"
         ? (sequenceExtras?.participants ?? node.sequence?.participants ?? []).map(
@@ -803,6 +812,7 @@ export class NodeView {
       options.er,
       options.container,
       bundleExtras,
+      bundleLabel,
       onDesk,
     ]);
     if (labelKey !== this.labelKey) {
@@ -828,6 +838,7 @@ export class NodeView {
       this.drawSheetLink(node, textResolution, sheetLink);
       this.drawContainerTag(node, textResolution, options.container);
       if (bundleExtras) this.drawTrunks(bundleExtras);
+      if (bundleLabel) this.drawBundleLabel(bundleLabel, textResolution);
       // A diagram is laid out from its corner and drawn where its content
       // sits in its box (diagram.ts), at its natural size.
       const diagram =
@@ -1642,23 +1653,55 @@ export class NodeView {
   // bundle's radius (the arcs where runs leave it come as patches —
   // bundle.ts roundJunctions), a head at the block where its links have one
   // there; no junction dots, no count (the spec's «Шина»).
+  // Lines crossing over a run make it fade there as a line does (drawLine).
   private drawTrunks(bundle: NonNullable<DrawOptions["bundle"]>): void {
     const g = new Graphics();
     const { color } = bundle;
-    for (const trunk of bundle.trunks) {
-      const width = trunk.width ?? bundle.width;
-      const [tip, from] = trunk.points as [Point, Point];
-      const head = trunk.arrow && from ? arrowHead(trunk.arrow, tip, from, width) : null;
-      const path = head ? insetPath(trunk.points, head.inset, 0) : trunk.points;
-      g.poly(flat(roundedPolyline(path, bundle.radius)), false).stroke({
-        width,
-        color,
-        join: "round",
-        cap: "round",
-      });
-      if (head?.shape) drawHead(g, head.shape, width, color);
-    }
+    bundle.trunks.forEach((trunk, i) => {
+      if (trunk.points.length < 2) return;
+      const style: NodeStyle = {
+        ...DEFAULT_STYLE,
+        strokeWidth: trunk.width ?? bundle.width,
+        strokeStyle: "solid",
+        routing: "orthogonal",
+        radius: bundle.radius,
+        startArrow: trunk.arrow ?? "none",
+        endArrow: "none",
+      };
+      drawLine(g, { points: trunk.points, closed: false }, style, color, bundle.gaps?.[i] ?? []);
+    });
     this.decor.addChild(g);
+  }
+
+  // A bundle's own words, as a line's label is drawn (drawLabel): on a patch
+  // of what is under them, centred on the trunk's stretch.
+  private drawBundleLabel(
+    { line, surface, hidden }: NonNullable<DrawOptions["bundleLabel"]>,
+    resolution: number,
+  ): void {
+    if (line.type !== "line" || line.text.trim() === "") return;
+    const { style } = line;
+    const color = resolveColor(style.textColor, false);
+    const laid = plainLabelLayout(line, color);
+    const patch = lineLabelPatch(
+      laid.origin,
+      laid.width,
+      laid.height,
+      style.fontSize,
+      style.lineHeight,
+    );
+    this.decor.addChild(
+      new Graphics()
+        .roundRect(patch.x, patch.y, patch.width, patch.height, LABEL_PATCH_RADIUS)
+        .fill(surface)
+        .stroke({ width: 1, color: LABEL_PATCH_BORDER, alignment: 1 }),
+    );
+    if (hidden) return;
+    const text = new Text({ text: line.text, style: laid.style });
+    text.resolution = resolution;
+    text.position.set(laid.origin.x, laid.origin.y);
+    text.alpha = colorAlpha(style.textColor);
+    this.decor.addChild(text);
   }
 
   // Locks where a line crosses a zone's boundary: a white pill with a

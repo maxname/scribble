@@ -421,6 +421,17 @@ describe("bundles", () => {
     expect(text).toContain("- l3: hub «HUB» → c «C» без подписи\n");
     expect(text).not.toContain("в пучке solo");
     expect(text).toContain("- solo · прямоугольник «SOLO» (1200, 0, 96×48)\n");
+    // A bundle's own words, as drawn on its trunk.
+    const named = describePage("P", [
+      { ...block("hub", 0), bundle: { mode: "bus", label: "JDBC-шина" } },
+      block("a", 300),
+      block("b", 600),
+      line("l1", "hub", "a", "hub"),
+      line("l2", "hub", "b", "hub"),
+    ]);
+    expect(named).toContain(
+      "- hub · прямоугольник «HUB» (0, 0, 96×48) пучок связей «JDBC-шина»: шина, 2 связи из блока\n",
+    );
   });
 });
 

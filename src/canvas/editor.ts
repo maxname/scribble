@@ -67,13 +67,17 @@ import {
   bundleAt,
   bundleBand,
   bundleChip,
+  bundleLabelLine,
   bundleSelection,
+  crossingGroup,
+  crossingLines,
   emptyBundles,
   gatherSettings,
   gatherTarget,
   linkBundle,
   movedOffset,
   pickLink,
+  trunkLineId,
   wholeBundle,
 } from "./bundle";
 import {
@@ -1269,6 +1273,8 @@ export class CanvasEditor {
   private lastEmitted = "";
   // Label being edited in an HTML textarea laid over the shape.
   private editingId: string | null = null;
+  // The block whose bundle's words are being typed (startBundleLabel).
+  private editingBundle: string | null = null;
   // A block just made (drawn, put in from the palette, added by a «+»):
   // while it is the only selection, typing its label is the smart block's.
   private fresh: string | null = null;
@@ -2607,7 +2613,7 @@ export class CanvasEditor {
       const by = inPicture.has(bundle.block)
         ? bundle.block
         : bundle.members.find((id) => inPicture.has(id));
-      if (bundle.bus && by) buses.set(by, bundle);
+      if ((bundle.bus || bundle.label?.text) && by) buses.set(by, bundle);
     }
     const sheet = this.soleFrame(picked)?.id;
     // A lone frame shows nothing of its own, but its stamp and legend.
@@ -2629,7 +2635,7 @@ export class CanvasEditor {
           ],
     );
     await Promise.all(icons.map((id) => this.images?.ready(id)));
-    const gaps = lineGaps(nodes);
+    const gaps = lineGaps(crossingLines(nodes, this.bundles), crossingGroup(this.bundles));
     const ports = this.portDecor(nodes);
     const { marks: locks, draws: containerDraws } = this.containers;
     const layer = new Container();
@@ -2642,7 +2648,11 @@ export class CanvasEditor {
         gaps: gaps.get(node.id),
         locks: locks.get(node.id),
         ...(this.bundles.casing.has(node.id) && { casing: true }),
-        ...this.busDraw(buses.get(node.id)),
+        ...this.busDraw(
+          buses.get(node.id),
+          gaps,
+          this.bundleSurface(buses.get(node.id), false, resolveColor("paper", false), sheet),
+        ),
         ...(node.type === "sequence" && {
           sequence: {
             names: this.seqNames(node),
@@ -3011,7 +3021,10 @@ export class CanvasEditor {
     const bundle = this.bundleTarget();
     if (!bundle || this.locked) return;
     this.history?.step(`bundle:${bundle.block}:${Object.keys(patch).sort()}`);
-    updateBundle(this.doc, bundle.block, { ...bundle.settings, ...patch });
+    const next = { ...bundle.settings, ...patch };
+    // No words: no field (the panel's «Подпись» emptied).
+    if (!next.label?.trim()) delete next.label;
+    updateBundle(this.doc, bundle.block, next);
   }
 
   // «Разобрать пучок»: each link takes its own route again (one undo step).
@@ -3101,18 +3114,37 @@ export class CanvasEditor {
 
   // A bus's shared part as a view draws it (its colour as worked out with
   // the routes; print colours on the canvas too).
-  private busDraw(bundle: Bundle | undefined): Pick<DrawOptions, "bundle"> {
-    const bus = bundle?.bus;
-    return bus
-      ? {
-          bundle: {
-            trunks: bus.trunks,
-            color: resolveColor(bus.color, false),
-            width: bus.width,
-            radius: bus.radius,
-          },
-        }
-      : {};
+  // Its runs fade under lines crossing over them (`gaps`: this.gaps, or the
+  // picture's); its own words on its trunk, on a patch of `surface` (what
+  // its first link's label would sit on), hidden while typed.
+  private busDraw(
+    bundle: Bundle | undefined,
+    gaps: ReadonlyMap<string, readonly Gap[]>,
+    surface: number,
+  ): Pick<DrawOptions, "bundle" | "bundleLabel"> {
+    if (!bundle) return {};
+    const bus = bundle.bus;
+    const line = bundleLabelLine(bundle, this.byId.get(bundle.members[0] ?? ""));
+    return {
+      ...(bus && {
+        bundle: {
+          trunks: bus.trunks,
+          color: resolveColor(bus.color, false),
+          width: bus.width,
+          radius: bus.radius,
+          gaps: bus.trunks.map((_, i) => gaps.get(trunkLineId(bundle.block, i))),
+        },
+      }),
+      ...(line && {
+        bundleLabel: { line, surface, hidden: this.editingBundle === bundle.block },
+      }),
+    };
+  }
+
+  // The surface a bundle's words sit on: what its first link's label would.
+  private bundleSurface(bundle: Bundle | undefined, dark: boolean, page: number, hidden?: string) {
+    const link = bundle && this.byId.get(bundle.members[0] ?? "");
+    return link ? this.surfaceOf(link, dark, page, hidden, this.drawnFrame) : page;
   }
 
   // The tick from the grip down to the fork it moves.
@@ -7862,7 +7894,10 @@ export class CanvasEditor {
       let view = this.shapes.get(node.id);
       // A block draws its bus's trunk too: on screen while that is.
       const bus = this.bundles.bundles.get(node.id);
-      if (!overlaps(drawExtent(node), onScreen) && !(bus?.bus && overlaps(bus.extent, onScreen))) {
+      if (
+        !overlaps(drawExtent(node), onScreen) &&
+        !((bus?.bus || bus?.label?.text) && overlaps(bus.extent, onScreen))
+      ) {
         if (view?.root.visible) {
           view.root.visible = false;
           // A sheet's stamp and legend go with it.
@@ -7913,7 +7948,11 @@ export class CanvasEditor {
         ...(node.link && { sheetLink: sheetOf(node.link) }),
         ...(locks.has(node.id) && { locks: locks.get(node.id) }),
         ...(this.bundles.casing.has(node.id) && { casing: true }),
-        ...this.busDraw(this.bundles.bundles.get(node.id)),
+        ...this.busDraw(
+          this.bundles.bundles.get(node.id),
+          this.gaps,
+          this.bundleSurface(this.bundles.bundles.get(node.id), dark, this.surface.canvas),
+        ),
         ...(node.type === "datamodel" && {
           er: this.diagramEditing === node.id ? this.selectedEr : null,
         }),
@@ -8296,12 +8335,33 @@ export class CanvasEditor {
       this.startRichEditing(node, selectAll);
       return;
     }
+    // A frame's name is one line: Enter finishes it, pasted line breaks
+    // become spaces. A bundled link's words sit on its short last run:
+    // Enter finishes them too (Shift+Enter breaks the line).
+    this.openTextField(
+      node.text,
+      node.type === "frame" ? "one-line" : this.bundles.owners.has(id) ? "enter" : "multi",
+      (text) => updateNodeText(this.doc, id, text),
+    );
+  }
+
+  // The field a line's label, a frame's name or a bundle's words are typed
+  // in (positionTextarea puts it over them): written on every input
+  // (`write`); Esc or ⌘/Ctrl+Enter leaves; plain Enter leaves too unless
+  // `lines` is "multi" (a new line), and a "one-line" field turns line breaks
+  // into spaces.
+  private openTextField(
+    value: string,
+    lines: "multi" | "enter" | "one-line",
+    write: (text: string) => void,
+    label = "Текст фигуры",
+  ): void {
     const textarea = document.createElement("textarea");
-    textarea.setAttribute("aria-label", "Текст фигуры");
+    textarea.setAttribute("aria-label", label);
     textarea.spellcheck = false;
     // Sized to the words by positionTextarea, not to the default two rows.
     textarea.rows = 1;
-    textarea.value = node.text;
+    textarea.value = value;
     Object.assign(textarea.style, {
       position: "absolute",
       margin: "0",
@@ -8316,11 +8376,9 @@ export class CanvasEditor {
       textRendering: TEXT_RENDERING,
       zIndex: "1",
     });
-    // A frame's name is one line: Enter finishes it, pasted line breaks
-    // become spaces.
-    const oneLine = node.type === "frame";
+    const oneLine = lines === "one-line";
     if (oneLine) {
-      textarea.value = node.text.replace(/\s*\n\s*/g, " ");
+      textarea.value = value.replace(/\s*\n\s*/g, " ");
       textarea.style.whiteSpace = "pre";
     }
     textarea.addEventListener("input", () => {
@@ -8329,15 +8387,14 @@ export class CanvasEditor {
         textarea.value = textarea.value.replace(/\n/g, " ");
         textarea.setSelectionRange(at, at);
       }
-      updateNodeText(this.doc, id, textarea.value);
+      write(textarea.value);
       this.positionTextarea();
     });
     textarea.addEventListener("keydown", (event) => {
-      // Esc or ⌘/Ctrl+Enter leaves editing; plain Enter is a new line
-      // (in a frame's name it leaves editing too).
       if (
         event.key === "Escape" ||
-        (event.key === "Enter" && (oneLine || event.metaKey || event.ctrlKey))
+        (event.key === "Enter" &&
+          (oneLine || (lines === "enter" && !event.shiftKey) || event.metaKey || event.ctrlKey))
       ) {
         if (event.isComposing) return;
         event.preventDefault();
@@ -8353,6 +8410,29 @@ export class CanvasEditor {
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     // A frame's name longer than its room: the caret at its end in view.
     if (oneLine) textarea.scrollLeft = textarea.scrollWidth;
+  }
+
+  // A bundle's own words typed in place, on its trunk (double-click on the
+  // trunk, Enter with the bundle selected whole, the panel's «Подпись»):
+  // written into its settings as they are typed; the session one undo step.
+  startBundleLabel(block: string): void {
+    const bundle = this.bundles.bundles.get(block);
+    if (!bundle?.label || this.locked || this.agentLocked(block)) return;
+    this.finishEditing();
+    this.cancelInteraction();
+    this.selectedIds = [...bundle.members];
+    this.editingBundle = block;
+    this.history?.step();
+    this.openTextField(
+      bundle.settings.label ?? "",
+      "enter",
+      (text) => {
+        const current = this.bundles.bundles.get(block)?.settings ?? bundle.settings;
+        const { label: _old, ...rest } = current;
+        updateBundle(this.doc, block, text.trim() === "" ? rest : { ...rest, label: text });
+      },
+      "Подпись пучка",
+    );
   }
 
   // A block's label: formatted text in a contenteditable element, read back
@@ -8630,6 +8710,7 @@ export class CanvasEditor {
     }
     this.textarea = null;
     this.editingId = null;
+    this.editingBundle = null;
     this.smart = null;
     textarea.remove();
     return textarea;
@@ -8643,7 +8724,15 @@ export class CanvasEditor {
   // the canvas, sized to the words.
   private positionTextarea(): void {
     const textarea = this.textarea;
-    const node = this.nodes.find((candidate) => candidate.id === this.editingId);
+    // A bundle's words: as a line's label on its trunk's stretch.
+    const bundle = this.editingBundle ? this.bundles.bundles.get(this.editingBundle) : undefined;
+    const node = bundle
+      ? bundleLabelLine(
+          bundle,
+          this.byId.get(bundle.members[0] ?? ""),
+          textarea instanceof HTMLTextAreaElement ? textarea.value : undefined,
+        )
+      : this.nodes.find((candidate) => candidate.id === this.editingId);
     if (!textarea || !node) {
       return;
     }
@@ -11682,6 +11771,15 @@ export class CanvasEditor {
       return;
     }
     const node = this.labelAt(screen) ?? this.nodeAt(screen);
+    // On a bus's shared trunk (a link's own part is the line itself): the
+    // bundle's own words, typed in place.
+    if (!node || node.type === "frame" || node.type === "container") {
+      const block = bundleAt(this.bundles, world, BUNDLE_HIT / this.camera.zoom, true);
+      if (block && this.bundles.bundles.get(block)?.bus) {
+        this.startBundleLabel(block);
+        return;
+      }
+    }
     // On a group (not entered yet): go into it and select what is under the
     // pointer there.
     if (node) {
@@ -11924,6 +12022,13 @@ export class CanvasEditor {
       if (this.selectedPort) this.deletePort();
       else if (part) this.deleteSheetPart(part.part);
       else this.deleteSelection();
+      return;
+    }
+    // A bundle selected whole: its own words.
+    const whole = event.key === "Enter" ? this.wholeBundle() : null;
+    if (whole) {
+      event.preventDefault();
+      this.startBundleLabel(whole.block);
       return;
     }
     const single = this.selectedNode();

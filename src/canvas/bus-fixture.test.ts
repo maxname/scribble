@@ -2,17 +2,40 @@
 // a block in a tall column to blocks in three rectangles stacked on its left.
 import { pageDoc } from "@shared/page-doc";
 import { describe, expect, it } from "vitest";
-import { bundleRoutes } from "./bundle";
+import {
+  bundleLabelLine,
+  bundleRoutes,
+  crossingGroup,
+  crossingLines,
+  labelStretch,
+  parseBundle,
+  trunkLineId,
+} from "./bundle";
 import { BUS_CONTOURS, BUS_SOURCE, BUS_TARGETS, busFixture } from "./bus-fixture";
 import { readNodes, type StyledNode } from "./doc";
 import { frameTree } from "./frames";
-import { type Box, GRID, nodeBounds, type Point } from "./geometry";
-import { forksThroughSpine, squareJoins } from "./testing";
+import { type Box, GRID, linePath, nodeBounds, type Point } from "./geometry";
+import { LineCrossings, lineGaps } from "./jumps";
+import { deriveScene } from "./scene";
+import { drawnGaps, forksThroughSpine, squareJoins } from "./testing";
+import { lineLabelBox } from "./text";
 
-const sheet = (mode: "bus" | "metro", extra: object[] = [], elbow?: "sharp" | "rounded") => {
+const sheet = (
+  mode: "bus" | "metro",
+  extra: object[] = [],
+  elbow?: "sharp" | "rounded",
+  radius?: number,
+) => {
   const fields = busFixture(true, mode).map((node) =>
-    elbow && node.id === BUS_SOURCE
-      ? { ...node, bundle: { ...(node.bundle as object), elbow } }
+    (elbow || radius !== undefined) && node.id === BUS_SOURCE
+      ? {
+          ...node,
+          bundle: {
+            ...(node.bundle as object),
+            ...(elbow && { elbow }),
+            ...(radius !== undefined && { radius }),
+          },
+        }
       : node,
   );
   const nodes = readNodes(pageDoc([...fields, ...extra] as never));
@@ -185,5 +208,243 @@ describe("a bus to blocks in rectangles drawn round them", () => {
     // The spine is shared: every branch is as long.
     const unlabelled = result.lines.get("link-db1");
     expect(unlabelled?.x1).toBe(drawn?.x1);
+  });
+
+  // «Что за обрезка?»: every link drawn unbroken from the block to its
+  // arrowhead, whatever the elbows and their radius.
+  for (const mode of ["bus", "metro"] as const) {
+    for (const elbow of ["rounded", "sharp"] as const) {
+      for (const radius of [4, 10, 20]) {
+        it(`draws every link unbroken (${mode}, ${elbow}, radius ${radius})`, () => {
+          for (const extra of [[], walls]) {
+            const { result } = sheet(mode, extra, elbow, radius);
+            const bundle = result.bundles.get(BUS_SOURCE);
+            if (!bundle) throw new Error("no bundle");
+            expect(drawnGaps(bundle, result)).toEqual([]);
+          }
+        });
+      }
+    }
+  }
+
+  // The block moved up and down its column: the trunk meets the spine
+  // anywhere, at a target's level too (then that link goes straight on from
+  // the trunk, and the spine's halves leave the junction both ways).
+  it("draws every link unbroken wherever the trunk meets the spine", () => {
+    const broken: string[] = [];
+    for (let dy = -560; dy <= 560; dy += GRID) {
+      for (const radius of [4, 10, 20]) {
+        const fields = busFixture(true, "bus").map((node) =>
+          node.id === BUS_SOURCE
+            ? {
+                ...node,
+                y: (node.y as number) + dy,
+                bundle: { ...(node.bundle as object), elbow: "rounded", radius },
+              }
+            : node,
+        );
+        const nodes = readNodes(pageDoc(fields as never));
+        const result = bundleRoutes(nodes, frameTree(nodes));
+        const bundle = result.bundles.get(BUS_SOURCE);
+        if (!bundle) continue;
+        const gaps = drawnGaps(bundle, result);
+        if (gaps.length > 0) broken.push(`dy ${dy}, radius ${radius}: ${JSON.stringify(gaps)}`);
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+});
+
+// The fixture's sheet with `extra` nodes, read and derived as the editor does.
+const scene = (mode: "bus" | "metro", label?: string, extra: object[] = [], below = false) => {
+  const fields = busFixture(true, mode).map((node) =>
+    label && node.id === BUS_SOURCE
+      ? { ...node, bundle: { ...(node.bundle as object), label } }
+      : node,
+  );
+  const list = below ? [fields[0], ...extra, ...fields.slice(1)] : [...fields, ...extra];
+  return deriveScene(readNodes(pageDoc(list as never)));
+};
+const runOf = (line: StyledNode) =>
+  line.type === "line"
+    ? [{ x: line.x1, y: line.y1 }, ...(line.points ?? []), { x: line.x2, y: line.y2 }]
+    : [];
+
+describe("a bundled link's words", () => {
+  it("are drawn in the middle of its last run, in the room left for them", () => {
+    const { byId } = scene("bus");
+    const link = byId.get("link-db4") as StyledNode;
+    const path = linePath(link as never);
+    // The middle of its last run (its only one), into db4, on the line.
+    const box = lineLabelBox(path, link.type === "line" ? link.labelT : 0.5, 0);
+    const [a, b] = path.slice(-2) as [Point, Point];
+    expect(box.y).toBe(a.y);
+    expect(box.x + box.width / 2).toBeCloseTo((a.x + b.x) / 2, 5);
+    expect(link.type === "line" && link.labelOffset).toBe(0);
+    // Not on the shared trunk: the run is the link's own.
+    expect(link.text).toBe("JDBC");
+    expect(Math.abs(b.x - a.x)).toBeGreaterThanOrEqual(34 + 16 + 2 * GRID);
+  });
+});
+
+describe("a bundle's own words", () => {
+  it("are read with its settings, not when blank", () => {
+    expect(parseBundle({ mode: "bus", label: "JDBC-шина" })?.label).toBe("JDBC-шина");
+    expect(parseBundle({ mode: "bus", label: "  " })?.label).toBeUndefined();
+    expect(parseBundle({ mode: "bus", label: 5 })?.label).toBeUndefined();
+    expect(parseBundle({ mode: "bus", label: "x".repeat(500) })?.label).toHaveLength(200);
+  });
+
+  it("sit on the longest free stretch of the trunk, counted in its extent", () => {
+    const { bundles, byId } = scene("bus", "JDBC-шина");
+    const bundle = bundles.bundles.get(BUS_SOURCE);
+    const label = bundle?.label;
+    if (!bundle || !label) throw new Error("no label");
+    expect(label.text).toBe("JDBC-шина");
+    // On the trunk from the block to the spine (y 840), clear of the fork.
+    const [a, b] = label.stretch;
+    expect(a.y).toBe(840);
+    expect(b.y).toBe(840);
+    const trunk = bundle.bus?.trunks[0]?.points ?? [];
+    expect(trunk.every((p) => p.y === 840)).toBe(true);
+    // Not on any link's own part.
+    for (const id of bundle.members) {
+      const own = runOf(byId.get(id) as StyledNode);
+      expect(own.some((p) => Math.abs(p.y - 840) < 1 && p.x > Math.min(a.x, b.x))).toBe(false);
+    }
+    const extent = bundle.extent;
+    expect(extent.x).toBeLessThanOrEqual(label.box.x);
+    expect(extent.y).toBeLessThanOrEqual(label.box.y);
+    expect(extent.y + extent.height).toBeGreaterThanOrEqual(label.box.y + label.box.height);
+    // As a line's label: along the stretch, at its middle, in the links' style.
+    const line = bundleLabelLine(bundle, byId.get("link-db1"));
+    expect(line?.type === "line" && [line.x1, line.y1, line.x2, line.y2]).toEqual([
+      a.x,
+      a.y,
+      b.x,
+      b.y,
+    ]);
+    expect(line?.text).toBe("JDBC-шина");
+    expect(line?.style.fontFamily).toBe("mono");
+  });
+
+  it("sit on the middle lane of a metro", () => {
+    const { bundles } = scene("metro", "JDBC-шина");
+    const label = bundles.bundles.get(BUS_SOURCE)?.label;
+    expect(label?.text).toBe("JDBC-шина");
+    const [a, b] = label?.stretch ?? [];
+    expect(Math.hypot((b?.x ?? 0) - (a?.x ?? 0), (b?.y ?? 0) - (a?.y ?? 0))).toBeGreaterThan(64);
+  });
+
+  it("leave a stretch to type them in when there are none yet", () => {
+    const { bundles } = scene("bus");
+    const bundle = bundles.bundles.get(BUS_SOURCE);
+    expect(bundle?.label?.text).toBe("");
+    expect(bundle?.label?.stretch).toBeDefined();
+  });
+
+  it("take the longest stretch between the places runs leave", () => {
+    const p = (x: number, y: number) => ({ x, y });
+    // A trunk 0→300 with runs leaving at 100 and 250: the stretch 100–250.
+    expect(
+      labelStretch(
+        [[p(0, 0), p(300, 0)]],
+        [
+          [p(100, 0), p(100, 50)],
+          [p(250, 0), p(250, 50)],
+        ],
+        [],
+      ),
+    ).toEqual([p(100, 0), p(250, 0)]);
+    // A metro: the middle lane's longest run but its first and last.
+    expect(
+      labelStretch(
+        [],
+        [],
+        [
+          [p(0, 0), p(10, 0), p(10, 200), p(50, 200)],
+          [p(0, 5), p(15, 5), p(15, 300), p(60, 300)],
+          [p(0, 10), p(20, 10), p(20, 400), p(70, 400)],
+        ],
+      ),
+    ).toEqual([p(15, 5), p(15, 300)]);
+  });
+});
+
+// A grey line across the trunk (x 780, the trunk at y 840, the spine at x
+// 648 — off it), over the bundle or under it.
+const across = {
+  id: "grey",
+  type: "line",
+  x1: 780,
+  y1: 700,
+  x2: 780,
+  y2: 1000,
+  strokeColor: "#5f5f5f",
+  strokeWidth: 2,
+  strokeStyle: "solid",
+  routing: "straight",
+  startArrow: "none",
+  endArrow: "none",
+  text: "",
+};
+// A grey line across the links' own parts into the Test group (x 600).
+const acrossOwn = { ...across, id: "grey-own", x1: 600, x2: 600, y1: 760, y2: 1000 };
+
+describe("a bundle crossing lines", () => {
+  it("fades its trunk under a line over it, as a line does", () => {
+    const { gaps, bundles } = scene("bus", undefined, [across]);
+    const bus = bundles.bundles.get(BUS_SOURCE)?.bus;
+    const index = bus?.trunks.findIndex((trunk) =>
+      trunk.points.some((q, i) => i > 0 && q.y === 840 && (trunk.points[i - 1] as Point).y === 840),
+    );
+    const under = gaps.get(trunkLineId(BUS_SOURCE, index ?? -1)) ?? [];
+    expect(under.map((gap) => gap.point)).toEqual([{ x: 780, y: 840 }]);
+    expect(gaps.get("grey")).toBeUndefined();
+  });
+
+  it("fades a line under it", () => {
+    const { gaps } = scene("bus", undefined, [across], true);
+    expect(gaps.get("grey")?.map((gap) => gap.point)).toEqual([{ x: 780, y: 840 }]);
+    for (const [id] of gaps) expect(id.includes("trunk")).toBe(false);
+  });
+
+  it("fades a metro's lanes, or a line under them, the same way", () => {
+    const over = scene("metro", undefined, [across]);
+    const faded = BUS_TARGETS.filter((t) => (over.gaps.get(`link-${t}`)?.length ?? 0) > 0);
+    expect(faded).toHaveLength(BUS_TARGETS.length);
+    expect(over.gaps.get("grey")).toBeUndefined();
+    const under = scene("metro", undefined, [across], true);
+    expect(under.gaps.get("grey")).toHaveLength(BUS_TARGETS.length);
+  });
+
+  it("fades its links' own parts under a line over them", () => {
+    const { gaps } = scene("bus", undefined, [acrossOwn]);
+    expect(gaps.get("link-db3")?.length).toBe(1);
+    expect(gaps.get("link-db4")?.length).toBe(1);
+  });
+
+  it("never fades its runs under its own links", () => {
+    for (const mode of ["bus", "metro"] as const) {
+      const { gaps, bundles } = scene(mode);
+      const ids = [
+        ...BUS_TARGETS.map((t) => `link-${t}`),
+        ...(bundles.bundles.get(BUS_SOURCE)?.bus?.trunks ?? []).map((_, i) =>
+          trunkLineId(BUS_SOURCE, i),
+        ),
+      ];
+      for (const id of ids) expect(gaps.get(id), id).toBeUndefined();
+    }
+  });
+
+  it("is the same found afresh as kept from one change to the next", () => {
+    const crossings = new LineCrossings();
+    for (const extra of [[across], [across, acrossOwn], [acrossOwn], []]) {
+      const fields = [...busFixture(true, "bus"), ...extra];
+      const nodes = readNodes(pageDoc(fields as never));
+      const kept = deriveScene(nodes, crossings);
+      const fresh = lineGaps(crossingLines(kept.nodes, kept.bundles), crossingGroup(kept.bundles));
+      expect([...kept.gaps]).toEqual([...fresh]);
+    }
   });
 });
