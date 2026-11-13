@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+
+# Защита от коммита .env файла
+if git diff --cached --name-only | grep -qE '^\.env$'; then
+  echo "❌ Попытка закоммитить .env файл!"
+  echo "   .env должен быть в .gitignore и содержать только локальные настройки"
+  exit 1
+fi
+
+# Проверка на случайно добавленные секреты (Anthropic, OpenAI, длинные токены)
+if git diff --cached --diff-filter=ACM | grep -qE '(sk-ant-api[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9]{40,}|["\x27][a-zA-Z0-9+/=]{60,}["\x27])'; then
+  echo "❌ Обнаружены возможные секреты в изменениях!"
+  echo "   Проверьте staged файлы на наличие API ключей"
+  exit 1
+fi
+
+echo "✅ Pre-commit проверки пройдены"
