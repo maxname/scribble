@@ -97,6 +97,16 @@ export function createApp({ verifyToken, store, notifier, corsOrigins, agent, wo
     }),
   );
 
+  // Security headers for all API responses.
+  app.use("/api/*", async (c, next) => {
+    await next();
+    c.header("X-Frame-Options", "DENY");
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    c.header("Permissions-Policy", "geolocation=(), microphone=(), camera=()");
+    // HSTS is set by the reverse proxy (nginx, ingress) in production.
+  });
+
   // Liveness/readiness for orchestrators: no token, no database round trip.
   app.get("/api/health", (c) => c.json({ status: "ok" }));
 
