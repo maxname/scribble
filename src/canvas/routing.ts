@@ -278,6 +278,12 @@ export function findRoute(
   const goalI = xs.indexOf(to.x);
   const goalJ = ys.indexOf(to.y);
   const arrive = { x: -toDir.x, y: -toDir.y }; // direction of the last move into `to`
+  // An end lying inside an obstacle is never stepped onto (only the start is
+  // taken unchecked), so there is no way in: say so without searching the
+  // whole grid for one.
+  if (blocked(to) && (startI !== goalI || startJ !== goalJ)) {
+    return null;
+  }
 
   // State: grid node + the direction we arrived with (0..3).
   const DIRS: Direction[] = [
