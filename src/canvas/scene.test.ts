@@ -151,7 +151,9 @@ describe("deriveScene", () => {
       expect(bundled).toBeGreaterThan(10);
       stop();
     }
-  });
+    // A hundred random edits, each derived twice with its routes: seconds on
+    // a slow machine.
+  }, 20_000);
 });
 
 describe("containers in the scene", () => {

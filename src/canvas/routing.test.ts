@@ -47,6 +47,13 @@ describe("findRoute", () => {
       findRoute({ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 500, y: 0 }, { x: -1, y: 0 }, walls),
     ).toBeNull();
   });
+
+  it("returns null for an end inside an obstacle, unless it starts there", () => {
+    const end = { x: 150, y: 0 };
+    const right = { x: 1, y: 0 };
+    expect(findRoute({ x: 0, y: 0 }, right, end, { x: -1, y: 0 }, [box])).toBeNull();
+    expect(findRoute(end, right, end, { x: -1, y: 0 }, [box])).toEqual([end]);
+  });
 });
 
 describe("crossings with other lines", () => {
