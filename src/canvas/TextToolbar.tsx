@@ -290,27 +290,28 @@ export function TextToolbar({
       document.execCommand("removeFormat");
       document.execCommand("unlink");
     });
+  const bigger = () => stepSize(1);
+  const smaller = () => stepSize(-1);
+  const checklist = () =>
+    run(() =>
+      toggleChecklist(element, textColorCss(editor.editingStyle()), editor.editingFontSize()),
+    );
+  const code = () => run(() => toggleCode(element));
   onKey.current = (event) => {
     if (!(event.metaKey || event.ctrlKey)) return;
     const shift = event.shiftKey;
+    // By `KeyboardEvent.code`.
     const actions: Record<string, () => void> = shift
       ? {
           KeyX: exec("strikeThrough"),
           Digit7: exec("insertOrderedList"),
-          Period: () => stepSize(1),
-          Comma: () => stepSize(-1),
+          Period: bigger,
+          Comma: smaller,
           Digit8: exec("insertUnorderedList"),
-          Digit9: () =>
-            run(() =>
-              toggleChecklist(
-                element,
-                textColorCss(editor.editingStyle()),
-                editor.editingFontSize(),
-              ),
-            ),
+          Digit9: checklist,
         }
       : {
-          KeyE: () => run(() => toggleCode(element)),
+          KeyE: code,
           KeyK: toggleLink,
           Backslash: clear,
         };

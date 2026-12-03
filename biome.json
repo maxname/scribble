@@ -16,7 +16,9 @@
       "!src/lib/compose-refs.ts",
       "!.release-please-manifest.json",
       "!.claude",
-      "!output"
+      "!output",
+      "!deploy/helm/scribble/templates",
+      "!**/*.md"
     ]
   },
   "css": {
