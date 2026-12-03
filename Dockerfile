@@ -36,7 +36,7 @@ EXPOSE 3000 1234
 # TypeScript runs natively (type stripping); pending migrations run on start.
 CMD ["node", "server/index.ts"]
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine AS web
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS web
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY docker/web-config.sh /docker-entrypoint.d/40-scribble-config.sh
 COPY --from=build-web /app/dist /usr/share/nginx/html
