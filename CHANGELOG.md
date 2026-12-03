@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/maxname/scribble/compare/v0.2.0...v0.3.0) (2026-12-03)
+
+
+### Features
+
+* add pre-commit secret detection and API security headers ([ccef31c](https://github.com/maxname/scribble/commit/ccef31c78ac01632efebca72423448fdcacd01a0))
+* add pre-commit secret detection and API security headers ([7a5df75](https://github.com/maxname/scribble/commit/7a5df759390aaa7053ef7195306efec9acc6b5d8))
+
+
+### Bug Fixes
+
+* **canvas:** no route search for a line end inside a shape; lint ready for Biome 2.6 ([#26](https://github.com/maxname/scribble/issues/26)) ([62a0dc9](https://github.com/maxname/scribble/commit/62a0dc9ccf167109c9a56d4b7536c84c3cca8805))
+* **docker:** the prepare script no longer fails without husky ([8cdeb25](https://github.com/maxname/scribble/commit/8cdeb25666cbaa3de2f9060049e78407f766171b))
+
 ## [0.2.0](https://github.com/maxname/scribble/compare/v0.1.0...v0.2.0) (2026-10-22)
 
 
