@@ -527,6 +527,21 @@ export function DiagramImportDialog({
   );
 }
 
+function SummaryRow({ ok, title, text }: { ok: boolean; title: string; text: string }) {
+  return (
+    <div className="flex gap-2.5 py-1.5">
+      <Icon
+        icon={ok ? IconCheck : IconInfoCircle}
+        className={cn("mt-0.5 size-4 shrink-0", ok ? "text-success" : "text-warning")}
+      />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="font-medium">{title}</span>
+        <span className="text-muted-foreground text-xs">{text}</span>
+      </div>
+    </div>
+  );
+}
+
 function DrawioPanel({
   file,
   picked,
@@ -590,18 +605,6 @@ function DrawioPanel({
   const containers = chosen.reduce((s, p) => s + p.diagram.boxes.length, 0);
   const images = chosen.reduce((s, p) => s + p.images, 0);
   const chosenLinks = chosen.reduce((s, p) => s + p.diagram.edges.length, 0);
-  const Row = ({ ok, title, text }: { ok: boolean; title: string; text: string }) => (
-    <div className="flex gap-2.5 py-1.5">
-      <Icon
-        icon={ok ? IconCheck : IconInfoCircle}
-        className={cn("mt-0.5 size-4 shrink-0", ok ? "text-success" : "text-warning")}
-      />
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-medium">{title}</span>
-        <span className="text-muted-foreground text-xs">{text}</span>
-      </div>
-    </div>
-  );
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-3 rounded-[10px] border bg-card px-3 py-2.5">
@@ -687,7 +690,7 @@ function DrawioPanel({
           <div className="flex flex-col gap-1.5">
             <Label>Как перенесётся</Label>
             <div className="flex flex-col rounded-[10px] border px-3 py-1.5">
-              <Row
+              <SummaryRow
                 ok
                 title={`Фигуры · ${total}`}
                 text={
@@ -697,7 +700,7 @@ function DrawioPanel({
                 }
               />
               {unknown.length > 0 && (
-                <Row
+                <SummaryRow
                   ok={false}
                   title={`${plural(unknown.length, "фигура", "фигуры", "фигур")} → прямоугольник`}
                   text={`Похожей формы в scribble нет — останутся прямоугольниками с тем же текстом, цветом и размером: ${unknownKinds
@@ -706,20 +709,20 @@ function DrawioPanel({
                     .join(", ")}${unknownKinds.length > 3 ? "…" : ""}`}
                 />
               )}
-              <Row
+              <SummaryRow
                 ok
                 title={`Связи · ${chosenLinks}`}
                 text="Линии сохранят изгибы, подписи и стрелки"
               />
               {containers > 0 && (
-                <Row
+                <SummaryRow
                   ok
                   title={`Контейнеры · ${containers}`}
                   text="Станут группами, вложенность сохранится"
                 />
               )}
               {images > 0 && (
-                <Row
+                <SummaryRow
                   ok
                   title={`Картинки · ${images}`}
                   text="Встроенные картинки добавятся в иконки проекта"
