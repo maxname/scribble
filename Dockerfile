@@ -3,7 +3,7 @@
 #   docker build --target server -t scribble-server .   (REST API + collab, Node 24)
 #   docker build --target web    -t scribble-web .      (the SPA on nginx)
 
-FROM node:24-alpine AS base
+FROM node:25-alpine AS base
 WORKDIR /app
 RUN corepack enable
 
@@ -22,7 +22,7 @@ FROM base AS prod-deps
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
-FROM node:24-alpine AS server
+FROM node:25-alpine AS server
 ENV NODE_ENV=production \
     HOCUSPOCUS_HOST=0.0.0.0 \
     API_HOST=0.0.0.0
