@@ -9,7 +9,7 @@ import {
   WebSocketStatus,
 } from "@hocuspocus/provider";
 import { Server } from "@hocuspocus/server";
-import { generateKeyPair, SignJWT } from "jose";
+import { decodeJwt, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { accessRetry } from "../src/collab/access-retry.ts";
@@ -112,6 +112,12 @@ async function setup(firstToken = 60, { retry = false } = {}) {
   cleanup.push(() => server.destroy());
 
   let current = await token(firstToken);
+  // Just past the first token and the grace period on the hooks' clock. The
+  // token's `exp` is whole seconds, cut down from when it was signed: counting
+  // from `clock.now` instead is a second late whenever a second ticks over
+  // between the clock's start and the signing, and the session is not yet
+  // expired then.
+  const firstExpired = (decodeJwt(current).exp ?? 0) * 1000 + GRACE + 1;
   const closes: number[] = [];
   const doc = new Y.Doc();
   let synced = false;
@@ -168,6 +174,10 @@ async function setup(firstToken = 60, { retry = false } = {}) {
     (server.hocuspocus.documents.get(PAGE)?.getConnections()[0]?.context as CollabContext)?.session;
   return {
     clock,
+    // Moves the hooks' clock just past the first token's expiry and grace.
+    expireFirstToken: () => {
+      clock.now = firstExpired;
+    },
     server,
     provider,
     nodes,
@@ -188,11 +198,11 @@ async function setup(firstToken = 60, { retry = false } = {}) {
 
 describe("collab sessions end with their token", () => {
   it("refuses a write after the token expired, closes the socket, and lets a fresh token back in", async () => {
-    const { clock, nodes, closes, accepted, setToken } = await setup();
+    const { expireFirstToken, nodes, closes, accepted, setToken } = await setup();
     nodes.set("before", 1);
     await waitFor(() => accepted("before"), "the write before expiry");
 
-    clock.now += 60_000 + GRACE + 1;
+    expireFirstToken();
     nodes.set("after", 1);
     await waitFor(() => closes.includes(TOKEN_EXPIRED.code), "the socket to close");
     expect(accepted("after")).toBe(false);
@@ -204,7 +214,8 @@ describe("collab sessions end with their token", () => {
   });
 
   it("keeps the connection open while the token sync renews the session", async () => {
-    const { clock, provider, nodes, closes, accepted, session, setToken } = await setup();
+    const { expireFirstToken, provider, nodes, closes, accepted, session, setToken } =
+      await setup();
     const first = session()?.expiresAt ?? 0;
     expect(first).toBeGreaterThan(Date.now());
 
@@ -213,17 +224,17 @@ describe("collab sessions end with their token", () => {
     await provider.sendToken();
     await waitFor(() => (session()?.expiresAt ?? 0) > first, "the session to be extended");
 
-    clock.now += 60_000 + GRACE + 1; // past the first token, not the renewed one
+    expireFirstToken(); // past the first token, not the renewed one
     nodes.set("renewed", 1);
     await waitFor(() => accepted("renewed"), "the write with the renewed session");
     expect(closes).toEqual([]);
   });
 
   it("closes an idle connection whose token expired", async () => {
-    const { clock, server, closes } = await setup();
+    const { clock, expireFirstToken, server, closes } = await setup();
     expect(closeExpiredSessions(server.hocuspocus, { now: clock.now, graceMs: GRACE })).toBe(0);
 
-    clock.now += 60_000 + GRACE + 1;
+    expireFirstToken();
     expect(closeExpiredSessions(server.hocuspocus, { now: clock.now, graceMs: GRACE })).toBe(1);
     await waitFor(() => closes.includes(TOKEN_EXPIRED.code), "the socket to close");
   });
