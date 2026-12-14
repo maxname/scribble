@@ -1,11 +1,16 @@
 # syntax=docker/dockerfile:1.7
 # Two images from one file:
-#   docker build --target server -t scribble-server .   (REST API + collab, Node 24)
+#   docker build --target server -t scribble-server .   (REST API + collab, Node 26)
 #   docker build --target web    -t scribble-web .      (the SPA on nginx)
 
-FROM node:24-alpine AS base
+FROM node:26-alpine AS base
 WORKDIR /app
-RUN corepack enable
+# Node 25+ ships without corepack: install the pnpm that package.json's
+# packageManager pins ("pnpm@x.y.z"), so the image and CI use the same one.
+COPY package.json ./
+RUN npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')" \
+ && npm cache clean --force \
+ && pnpm --version
 
 # All dependencies, to build the web app.
 FROM base AS deps
@@ -22,7 +27,7 @@ FROM base AS prod-deps
 COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
-FROM node:24-alpine AS server
+FROM node:26-alpine AS server
 ENV NODE_ENV=production \
     HOCUSPOCUS_HOST=0.0.0.0 \
     API_HOST=0.0.0.0

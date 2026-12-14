@@ -19,7 +19,7 @@ pnpm dev                    # http://localhost:5173 (вход: dev / dev)
 Один `Dockerfile`, две цели:
 
 ```bash
-docker build --target server -t scribble-server .   # REST API + collab (Node 24), миграции при старте
+docker build --target server -t scribble-server .   # REST API + collab (Node 26), миграции при старте
 docker build --target web    -t scribble-web .      # SPA на nginx (порт 8080)
 ```
 
