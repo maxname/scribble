@@ -104,13 +104,7 @@ export function saveTracker(onPill: (pill: SavePill) => void, now: () => number 
 }
 
 export type StatusPillKind =
-  | "newer"
-  | "readonly"
-  | "connecting"
-  | "reconnecting"
-  | "unsaved"
-  | "saving"
-  | "saved";
+  "newer" | "readonly" | "connecting" | "reconnecting" | "unsaved" | "saving" | "saved";
 
 // The one pill over the canvas: my unsaved changes first, then the
 // connection, a page saved by a newer scribble (`newer`: reload to edit it),

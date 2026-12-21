@@ -59,8 +59,7 @@ export const MAX_TEXT_LENGTH = 5000;
 const TEXT = "text";
 const RICH = "rich";
 export type GeometryPatch =
-  | Partial<Omit<ShapeNode, "id" | "type">>
-  | Partial<Omit<LineNode, "id" | "type">>;
+  Partial<Omit<ShapeNode, "id" | "type">> | Partial<Omit<LineNode, "id" | "type">>;
 
 function nodesMap(doc: Y.Doc) {
   return doc.getMap<Y.Map<unknown>>(NODES);

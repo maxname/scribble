@@ -32,7 +32,7 @@ export class BoxGrid {
 
   private cell(v: number): number {
     const c = Math.floor(v / this.size);
-    return c < -LIMIT ? -LIMIT : c > LIMIT ? LIMIT : c;
+    return Math.max(-LIMIT, Math.min(c, LIMIT));
   }
 
   // Adds box `id` spanning x1..x2 × y1..y2 (ends included). Ids are small
