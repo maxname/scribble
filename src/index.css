@@ -285,10 +285,6 @@
   .rich-editor :where(ol) > li::before {
     content: counter(rich-item) ".";
   }
-  .rich-editor > div:last-child,
-  .rich-editor > :is(ul, ol):last-child > li:last-child {
-    margin-bottom: 0;
-  }
   /* Task lists (stickers): a box in the indent, ticked items struck through. */
   .rich-editor ul[data-check] > li {
     position: relative;
@@ -322,6 +318,11 @@
   .rich-editor ul[data-check] > li[data-done] * {
     -webkit-text-fill-color: color-mix(in srgb, currentColor 70%, transparent);
     text-decoration-color: color-mix(in srgb, currentColor 70%, transparent);
+  }
+  /* No space after the last paragraph (see --para above). */
+  .rich-editor > div:last-child,
+  .rich-editor > :is(ul, ol):last-child > li:last-child {
+    margin-bottom: 0;
   }
   /* The patch reaches 2 world px past the words on both sides without
      moving them (padding and margin cancel out), as on the canvas. */

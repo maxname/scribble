@@ -10,8 +10,7 @@ export type Inline =
   | { kind: "ref"; id: string };
 
 export type Block =
-  | { kind: "p"; inlines: Inline[] }
-  | { kind: "ol" | "ul"; items: Inline[][]; start?: number };
+  { kind: "p"; inlines: Inline[] } | { kind: "ol" | "ul"; items: Inline[][]; start?: number };
 
 export interface Answer {
   blocks: Block[];

@@ -31,8 +31,7 @@ export function readProjectFile(bytes: Uint8Array): ProjectFile {
 
 // What the worker (import-worker.ts) answers.
 export type UnpackReply =
-  | { file: ProjectFile }
-  | { error: { code: "bad_file" | "unpacked_too_large"; message: string } };
+  { file: ProjectFile } | { error: { code: "bad_file" | "unpacked_too_large"; message: string } };
 
 export const UNPACK_TIMEOUT_MS = 30_000;
 

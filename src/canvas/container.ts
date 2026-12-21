@@ -293,9 +293,7 @@ export function capturedChildren(
 // inside their container when they are in one) and its box; a notice when
 // they cannot go together.
 export type WrapPlan =
-  | { members: string[]; parent: string | null; box: Box }
-  | { notice: string }
-  | null;
+  { members: string[]; parent: string | null; box: Box } | { notice: string } | null;
 
 export function wrapPlan(
   nodes: readonly StyledNode[],
